@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <utility>
 
@@ -8,6 +9,12 @@
 #include "Cuda/JuicerCudaDeviceLedger.h"
 
 namespace JuicerCuda {
+
+    enum class FrameAllocationCompletion : std::uint8_t {
+        Pending,
+        Proven,
+        LossOnly
+    };
 
     // These handles move within one context epoch. The owning frame or pool
     // must prove completion before release, or retain them for context
@@ -37,6 +44,8 @@ namespace JuicerCuda {
         bool mark_retiring(Failure& failure) noexcept;
         bool free_after_completion(Failure& failure) noexcept;
         bool free_after_completion(Failure& failure, cudaError_t (*freeDevice)(void*)) noexcept;
+
+        FrameAllocationCompletion frameCompletion = FrameAllocationCompletion::Pending;
 
     private:
         void* _pointer = nullptr;

@@ -203,6 +203,7 @@ namespace ofx_test {
         void set_image_get_status(OfxImageEffectHandle effect, std::string_view clip, OfxStatus status);
         void set_image_release_status(OfxImageEffectHandle effect, std::string_view clip, OfxStatus status);
         std::size_t image_release_count(OfxImageEffectHandle effect, std::string_view clip) const;
+        void observe_image_release(std::function<void(std::string_view)> observer);
         void set_abort(bool abort) noexcept;
         // Fixture callbacks execute synchronously and exceptions are contained
         // by the host before returning through the foreign suite boundary.

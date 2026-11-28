@@ -18,6 +18,18 @@ namespace {
 namespace JuicerCuda::ResourceOperations {
     using JuicerTest::calls;
 
+    cudaError_t meter_launch_status(MeterLaunch launch) {
+        const auto index = static_cast<std::size_t>(launch);
+        ++calls.meterLaunches[index];
+        const auto result = cudaGetLastError();
+        const auto fault = std::exchange(calls.meterLaunchFaults[index], cudaSuccess);
+        if (fault != cudaSuccess && calls.meterCleanupWaitFault != cudaSuccess) {
+            calls.nextRecord = cudaErrorInvalidResourceHandle;
+            calls.nextSynchronization = std::exchange(calls.meterCleanupWaitFault, cudaSuccess);
+        }
+        return result == cudaSuccess ? fault : result;
+    }
+
     cudaError_t allocate_upload(void** destination, std::size_t bytes) {
         ++calls.uploadAllocations;
         return cudaMallocHost(destination, bytes);
@@ -77,7 +89,7 @@ namespace JuicerCuda::ResourceOperations {
     cudaError_t synchronize_stream(cudaStream_t stream) {
         ++calls.synchronizations;
         if (const auto before = std::exchange(calls.beforeSynchronization, nullptr)) {
-            before(std::exchange(calls.beforeSynchronizationUser, nullptr));
+            before(stream, std::exchange(calls.beforeSynchronizationUser, nullptr));
         }
         if (calls.scheduledSynchronization && calls.scheduledSynchronization->call == calls.synchronizations) {
             const auto code = calls.scheduledSynchronization->code;

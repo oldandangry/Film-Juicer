@@ -1,5 +1,7 @@
 #pragma once
 
+#include <thread>
+
 #include "ProcessRoot.h"
 #include "Cuda/JuicerCudaExecutor.h"
 
@@ -74,8 +76,9 @@ namespace JuicerProcess {
         const char* failurePrefix = "CUDA prepared frame failed";
         Root::CudaResourceOwner resourceOwner;
         Root::CudaResourceOwner grainStaticOwner;
-        JuicerCuda::TrackedDeviceAllocations
-            deviceAllocationRecords;
+        std::optional<std::list<JuicerCuda::FrameDeviceAllocations>::iterator> deviceAllocations;
+        std::thread::id producerThread;
+        void* producerStream = nullptr;
         JuicerCuda::CameraFilmLinearExposurePlanes scatterHalationCarrier{};
         Scanner::ScannerPostEffectsDescriptor scannerPostEffectsDescriptor{};
         WorkspaceDerivation requestedWorkspace;
@@ -130,12 +133,7 @@ namespace JuicerProcess {
             std::size_t bytes,
             const char* label,
             JuicerCuda::Failure& outError);
-        bool retire_device_bytes(
-            void* ptr,
-            void* cudaStreamOpaque,
-            const char* label,
-            JuicerCuda::Failure& outError);
-        bool free_device_bytes_now(void* ptr, JuicerCuda::Failure& outError) noexcept;
+        void detach_device_allocations() noexcept;
         bool transfer_remaining_device_allocations(
             JuicerCuda::Failure& outError) noexcept;
         bool prepare_diffusion_resources(
@@ -158,7 +156,7 @@ namespace JuicerProcess {
         bool prepare_highlight_boost(
             const JuicerCuda::HighlightBoostDescriptor& descriptor,
             JuicerCuda::Failure& outError);
-        bool release_scatter_halation_resources(
+        bool release_highlight_status(
             void* cudaStreamOpaque,
             JuicerCuda::Failure& outError);
 
@@ -167,9 +165,6 @@ namespace JuicerProcess {
             JuicerCuda::Failure& outError);
         bool allocate_scan_error_stage(JuicerCuda::Failure& outError);
         bool release_scan_error_stage_after_use(
-            void* cudaStreamOpaque,
-            JuicerCuda::Failure& outError);
-        bool release_auto_exposure_workspace_after_use(
             void* cudaStreamOpaque,
             JuicerCuda::Failure& outError);
         JuicerCuda::ResourceManager::ScratchRequestDescriptor post_frame_scratch_request_descriptor() const noexcept;
@@ -183,7 +178,6 @@ namespace JuicerProcess {
         bool submit_frame_use_event(
             void* cudaStreamOpaque,
             JuicerCuda::Failure& outError);
-        void free_auto_exposure_workspace_now() noexcept;
     };
 
     bool spatial_dir_scratch_has_required_roles(

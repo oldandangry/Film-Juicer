@@ -530,6 +530,9 @@ namespace {
 } // namespace
 
 namespace JuicerCuda::ResourceOperations {
+    cudaError_t meter_launch_status(MeterLaunch) {
+        return cudaGetLastError();
+    }
     cudaError_t allocate_upload(void** destination, std::size_t bytes) {
         return cudaMallocHost(destination, bytes);
     }

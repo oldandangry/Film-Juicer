@@ -1473,8 +1473,19 @@ namespace {
                     std::cout << test.id << " equivalent shifted delivered words; active seam interior\n";
                 }
                 Json row{{"case_id", test.id}, {"route", test.routeName}, {"paused_repeat", true}};
-                if (eightMmProxy)
+                if (eightMmProxy) {
                     row["sample_footprint_recovered"] = true;
+                    // At 1:256 each pixel integrates 256 Full cells per axis.
+                    // Gold must therefore use the prepared proxy workspace.
+                    change_stock("kodak_gold_200");
+                    change("GrainActive", {0});
+                    const auto cleanGold = render(0.0);
+                    change("GrainActive", {1});
+                    const auto proxyGold = render(0.0);
+                    require(proxyGold != cleanGold && proxyGold == render(0.0),
+                            "Gold workspace-backed proxy was not active and repeatable");
+                    row["gold_integrated_proxy_workspace"] = true;
+                }
                 routes.push_back(std::move(row));
                 require(lifecycle.destroy(effect) == kOfxStatOK, "preview destroy");
                 device.release_images();

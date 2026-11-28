@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 #include <cuda_runtime_api.h>
 #include <cufft.h>
@@ -24,6 +25,11 @@ namespace JuicerCuda {
         Failure& outError) noexcept;
 
     namespace ResourceOperations {
+        enum class MeterLaunch : std::uint8_t {
+            Weights,
+            Meter
+        };
+        cudaError_t meter_launch_status(MeterLaunch launch);
         cudaError_t allocate_upload(void** destination, std::size_t bytes);
         cudaError_t create_upload_event(cudaEvent_t* event);
         cudaError_t copy_upload(void* destination, const void* source, std::size_t bytes, cudaStream_t stream);
