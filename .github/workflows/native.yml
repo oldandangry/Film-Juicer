@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   native:
@@ -30,6 +30,7 @@ jobs:
           - {platform: Windows, runner: windows-2025-vs2026, preset: windows-clang-release, profile: Release, suite: host, target: x86_64-pc-windows-msvc}
           - {platform: Windows, runner: windows-2025-vs2026, preset: windows-clang-release, profile: Release, suite: package, target: x86_64-pc-windows-msvc}
     env:
+      BINDGEN_VERSION: '0.72.1'
       PRESET: ${{ matrix.preset }}
       CMAKE_BUILD_PARALLEL_LEVEL: "3"
       CUDA_VISIBLE_DEVICES: "-1"
@@ -212,7 +213,7 @@ jobs:
             ~/.cargo/git/db
             out/build/${{ matrix.preset }}/cargo
             out/sccache
-          key: native-${{ matrix.runner }}-${{ env.COMPILER_SDK }}-${{ matrix.target }}-${{ matrix.profile }}-${{ matrix.suite }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'Cargo.toml', 'rust/**/Cargo.toml') }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'rust/**/*.rs', 'src/**', 'native/**', 'tests/**/*.c', 'tests/**/*.cpp', 'tests/**/*.h') }}
+          key: native-${{ matrix.runner }}-${{ env.COMPILER_SDK }}-${{ matrix.target }}-${{ matrix.profile }}-${{ matrix.suite }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'Cargo.toml', 'rust/**/Cargo.toml') }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**', '.cargo/**', 'rust/**', 'src/**', 'native/**', 'tests/**', 'third_party/**', 'Resources/**', 'LICENSE', '.github/workflows/native.yml') }}
           restore-keys: |
             native-${{ matrix.runner }}-${{ env.COMPILER_SDK }}-${{ matrix.target }}-${{ matrix.profile }}-${{ matrix.suite }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'Cargo.toml', 'rust/**/Cargo.toml') }}-
 
@@ -256,17 +257,32 @@ jobs:
         shell: bash
         run: python scripts/check.py tidy --build-dir "out/build/$PRESET"
 
+      - name: Cache pinned bindgen CLI
+        if: matrix.suite == 'host' && matrix.profile == 'Debug'
+        id: bindgen-cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: out/build/${{ matrix.preset }}/bindgen/bin
+          key: bindgen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ env.BINDGEN_VERSION }}
+
+      - name: Install pinned bindgen CLI
+        if: matrix.suite == 'host' && matrix.profile == 'Debug' && steps.bindgen-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: out/build/${{ matrix.preset }}/cargo/bindgen
+        run: cargo install bindgen-cli --locked --version "=$env:BINDGEN_VERSION" --root "out/build/$env:PRESET/bindgen"
+
       - name: Verify committed CUDA and OFX bindings
         if: matrix.suite == 'host' && matrix.profile == 'Debug'
         shell: pwsh
         run: |
-          cargo install bindgen-cli --locked --version 0.72.1
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $clang = (Get-Command clang).Source
+          $extension = if ($IsWindows) { '.exe' } else { '' }
+          $bindgen = Join-Path $PWD "out/build/$env:PRESET/bindgen/bin/bindgen$extension"
+          $clang = if ($IsWindows) { (Get-Command clang).Source } else { '/usr/bin/clang-22' }
           $libclang = if ($IsWindows) { Join-Path (Split-Path $clang) 'libclang.dll' } else { '/usr/lib/llvm-22/lib/libclang-22.so.1' }
           $formatter = (rustup which rustfmt).Trim()
           foreach ($api in 'cuda', 'ofx') {
-            python scripts/regenerate-rust-bindings.py --check --api $api --bindgen (Get-Command bindgen).Source --clang $clang --libclang $libclang --rustfmt $formatter
+            python scripts/regenerate-rust-bindings.py --check --api $api --bindgen $bindgen --clang $clang --libclang $libclang --rustfmt $formatter
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
 

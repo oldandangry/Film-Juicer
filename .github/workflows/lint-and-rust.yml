@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -41,11 +41,12 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            BASE=HEAD^
+          options=()
+          if [[ -n "$BASE" ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            options+=(--base "$BASE")
           fi
-          python scripts/check.py format --base "$BASE" --clang-format clang-format-22
-          python scripts/check.py hygiene --base "$BASE"
+          python scripts/check.py format "${options[@]}" --clang-format clang-format-22
+          python scripts/check.py hygiene "${options[@]}"
           python scripts/check.py tooling
 
   rust:
@@ -74,11 +75,22 @@ jobs:
         run: |
           toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
           rustup toolchain install "$toolchain" --profile minimal --component clippy --component rustfmt
-          platform=linux
-          if [[ "$RUNNER_OS" == Windows ]]; then platform=windows-tar; fi
-          curl -fsSL "https://get.nexte.st/$NEXTEST_VERSION/$platform" | tar xzf - -C "$HOME/.cargo/bin"
+          # SHA-256 values from the x86_64 tar.gz release assets for 0.9.143.
+          # https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.143
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            platform=windows-tar
+            sha256=c42a1dbde532da06dc9b4a43d44fd0ce668b836c2ab7388410f10ff9834476a2
+          else
+            platform=linux
+            sha256=66786b9abe23920d022a182d1416b1bbc8130dd4872a9553d76985a1708dcd1e
+          fi
+          archive="$(mktemp)"
+          trap 'rm -f -- "$archive"' EXIT
+          curl -fsSL "https://get.nexte.st/$NEXTEST_VERSION/$platform" -o "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          tar xzf "$archive" -C "${CARGO_HOME:-$HOME/.cargo}/bin"
           version="$(cargo nextest --version)"
-          [[ "$version" == "cargo-nextest $NEXTEST_VERSION"* ]]
+          [[ "$version" == "cargo-nextest $NEXTEST_VERSION" || "$version" == "cargo-nextest $NEXTEST_VERSION "* ]]
       - name: Fingerprint the host Rust compiler and SDK
         shell: bash
         run: |
@@ -96,7 +108,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             out/build/ci-rust/cargo
-          key: rust-${{ matrix.runner }}-${{ env.RUST_COMPILER_SDK }}-${{ matrix.target }}-${{ matrix.profile }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'rust/**/Cargo.toml') }}-${{ hashFiles('rust/**/*.rs') }}
+          key: rust-${{ matrix.runner }}-${{ env.RUST_COMPILER_SDK }}-${{ matrix.target }}-${{ matrix.profile }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'rust/**/Cargo.toml') }}-${{ hashFiles('rust/**', '.cargo/**', '.config/nextest.toml') }}
           restore-keys: |
             rust-${{ matrix.runner }}-${{ env.RUST_COMPILER_SDK }}-${{ matrix.target }}-${{ matrix.profile }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'rust/**/Cargo.toml') }}-
       - name: Run Rust checks and tests

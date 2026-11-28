@@ -34,10 +34,12 @@ Install **bindgen-cli 0.72.1** separately on each native host:
 cargo +1.98.1 install bindgen-cli --version 0.72.1 --locked
 ```
 
-Use native x64 tools. Linux generation is qualified with Clang/libclang 22.1.8;
-Windows uses VS 18's Clang/libclang 22.1.3. Both use the repository's Rust 1.98.1
-rustfmt component, `rustfmt 1.9.0-stable (48a229ceae 2026-09-01)`. The entry point
-checks each version and records the exact commands and output SHA-256.
+Use native x64 tools on Windows and Linux (including WSL). The Clang executable
+and the selected, loaded libclang must each report major version 22. Any 22.x
+patch can qualify through the byte-for-byte check. Both hosts use the
+repository's Rust 1.98.1 rustfmt component,
+`rustfmt 1.9.0-stable (48a229ceae 2026-09-01)`. The entry point checks and
+reports both Clang versions and records the exact commands and output SHA-256.
 
 Linux example (paths may be supplied explicitly for a local tool installation):
 
@@ -98,7 +100,7 @@ and the four CUDA properties. `tests/ofx/descriptor_manifest.json` is an
 expectation reader; it does not replace the vendored declarations. Generic
 OFXS suite fetches alone do not justify additional capabilities.
 
-OFX uses the same pinned bindgen/Clang/rustfmt versions and native targets
+OFX uses the same bindgen, Clang and rustfmt requirements and native targets
 `x86_64-unknown-linux-gnu` / `x86_64-pc-windows-msvc`. Its flags add exact anchored
 allowlists, `--clang-macro-fallback --default-macro-constant-type signed`
 (for cast status macros), and the explicit vendored `-I` root to the common

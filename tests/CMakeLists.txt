@@ -38,14 +38,6 @@ endif()
 
 find_package(Python3 3.13 EXACT REQUIRED COMPONENTS Interpreter)
 
-enable_language(C)
-string(REGEX REPLACE "(^| )[/-]DNDEBUG( |$)" " "
-    CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
-set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_RELEASE}")
-if(NOT WIN32)
-    string(APPEND CMAKE_C_FLAGS_DEBUG " -g")
-endif()
-
 function(juicer_add_host_test name target)
     add_test(NAME "${name}" COMMAND ${target} ${ARGN})
     set_tests_properties("${name}" PROPERTIES LABELS "host" TIMEOUT 300)
@@ -101,8 +93,7 @@ add_executable(JuicerRenderAssertionTests ofx/render_assertions_test.cpp ofx/ren
 target_compile_features(JuicerRenderAssertionTests PRIVATE cxx_std_20)
 target_include_directories(JuicerRenderAssertionTests PRIVATE "${JUICER_TEST_ROOT}/third_party")
 target_link_libraries(JuicerRenderAssertionTests PRIVATE GTest::gtest juicer_host_gtest_main)
-add_test(NAME Ofx.Host.RenderAssertions COMMAND JuicerRenderAssertionTests)
-set_tests_properties(Ofx.Host.RenderAssertions PROPERTIES LABELS "host" TIMEOUT 300)
+juicer_add_host_test(Ofx.Host.RenderAssertions JuicerRenderAssertionTests --gtest_fail_if_no_test_selected)
 
 add_executable(JuicerCudaInspectTests ffi/cuda_inspect_test.cpp)
 target_link_libraries(JuicerCudaInspectTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies GTest::gtest juicer_host_gtest_main)
@@ -123,7 +114,10 @@ add_test(NAME Ffi.Gpu.CudaInspect.MultiDevice COMMAND JuicerCudaInspectGpuTests
     --gtest_fail_if_no_test_selected --gtest_filter=InspectGpu.DeviceMismatchWhenTwoDevicesAreAvailable)
 set_tests_properties(Ffi.Gpu.CudaInspect.MultiDevice PROPERTIES LABELS "gpu;multi-gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
-add_executable(JuicerOfxModuleTests ofx/module_test.cpp ofx/module_host.cpp ../native/ofx_exports.cpp)
+add_library(juicer_ofx_test_discovery OBJECT "${PROJECT_SOURCE_DIR}/native/ofx_exports.cpp")
+target_link_libraries(juicer_ofx_test_discovery PRIVATE juicer_settings juicer_ofx_headers)
+
+add_executable(JuicerOfxModuleTests ofx/module_test.cpp ofx/module_host.cpp)
 target_compile_features(JuicerOfxModuleTests PRIVATE cxx_std_20)
 target_include_directories(JuicerOfxModuleTests PRIVATE "${JUICER_TEST_ROOT}/native" "${JUICER_TEST_ROOT}/third_party")
 target_link_libraries(JuicerOfxModuleTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies juicer_ofx_headers)
@@ -131,7 +125,7 @@ set_target_properties(JuicerOfxModuleTests PROPERTIES LINKER_LANGUAGE CXX RUNTIM
 juicer_add_host_test(Ofx.Host.Module JuicerOfxModuleTests
     "${CMAKE_CURRENT_SOURCE_DIR}/ofx/descriptor_manifest.json")
 
-add_executable(JuicerOfxContextTests ofx/context_test.cpp ofx/context_host.cpp ../native/ofx_exports.cpp)
+add_executable(JuicerOfxContextTests ofx/context_test.cpp ofx/context_host.cpp)
 target_compile_features(JuicerOfxContextTests PRIVATE cxx_std_20)
 target_include_directories(JuicerOfxContextTests PRIVATE "${JUICER_TEST_ROOT}/native" "${JUICER_TEST_ROOT}/third_party")
 target_link_libraries(JuicerOfxContextTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies juicer_ofx_headers)
@@ -140,7 +134,7 @@ add_dependencies(JuicerOfxContextTests juicer_test_resources)
 juicer_add_host_test(Ofx.Host.Context JuicerOfxContextTests --reference "${CMAKE_CURRENT_SOURCE_DIR}/ofx/fixtures/s6-d/context.json")
 set_tests_properties(Ofx.Host.Context PROPERTIES LABELS "host;boundary")
 
-add_executable(JuicerOfxInstanceTests ofx/instance_test.cpp ofx/instance_host.cpp ../native/ofx_exports.cpp)
+add_executable(JuicerOfxInstanceTests ofx/instance_test.cpp ofx/instance_host.cpp)
 target_compile_features(JuicerOfxInstanceTests PRIVATE cxx_std_20)
 target_include_directories(JuicerOfxInstanceTests PRIVATE "${JUICER_TEST_ROOT}/native" "${JUICER_TEST_ROOT}/third_party")
 target_link_libraries(JuicerOfxInstanceTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies juicer_ofx_headers)
@@ -151,7 +145,7 @@ juicer_add_host_test(Ofx.Host.Instance JuicerOfxInstanceTests
 juicer_add_host_test(Ofx.Host.GrainV2Instance JuicerOfxInstanceTests
     --grain-v2 --reference "${CMAKE_CURRENT_SOURCE_DIR}/ofx/fixtures/s6-d/instance.json")
 
-add_executable(JuicerOfxActionTests ofx/action_test.cpp ofx/instance_host.cpp ../native/ofx_exports.cpp)
+add_executable(JuicerOfxActionTests ofx/action_test.cpp ofx/instance_host.cpp)
 target_compile_features(JuicerOfxActionTests PRIVATE cxx_std_20)
 target_include_directories(JuicerOfxActionTests PRIVATE "${JUICER_TEST_ROOT}/native" "${JUICER_TEST_ROOT}/third_party")
 target_link_libraries(JuicerOfxActionTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies juicer_ofx_headers)
@@ -160,7 +154,7 @@ add_dependencies(JuicerOfxActionTests juicer_test_resources)
 juicer_add_host_test(Ofx.Host.Actions JuicerOfxActionTests --reference "${CMAKE_CURRENT_SOURCE_DIR}/ofx/fixtures/s6-d/actions.json")
 set_tests_properties(Ofx.Host.Actions PROPERTIES LABELS "host;boundary")
 
-add_executable(JuicerOfxRenderTests ofx/render_test.cpp ofx/instance_host.cpp ../native/ofx_exports.cpp)
+add_executable(JuicerOfxRenderTests ofx/render_test.cpp ofx/instance_host.cpp)
 target_compile_features(JuicerOfxRenderTests PRIVATE cxx_std_20)
 target_include_directories(JuicerOfxRenderTests PRIVATE "${JUICER_TEST_ROOT}/native" "${JUICER_TEST_ROOT}/third_party")
 target_link_libraries(JuicerOfxRenderTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies juicer_ofx_headers)
@@ -168,6 +162,11 @@ set_target_properties(JuicerOfxRenderTests PROPERTIES LINKER_LANGUAGE CXX RUNTIM
 add_dependencies(JuicerOfxRenderTests juicer_test_resources)
 juicer_add_host_test(Ofx.Host.Render JuicerOfxRenderTests
     --reference "${CMAKE_CURRENT_SOURCE_DIR}/ofx/fixtures/s6-d/render.json")
+
+foreach(target IN ITEMS JuicerOfxModuleTests JuicerOfxContextTests JuicerOfxInstanceTests JuicerOfxActionTests JuicerOfxRenderTests)
+    target_link_libraries(${target} PRIVATE juicer_ofx_test_discovery)
+    set_property(TARGET ${target} PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
+endforeach()
 
 foreach(reference_target IN ITEMS JuicerOfxContextTests JuicerOfxInstanceTests JuicerOfxActionTests JuicerOfxRenderTests)
     target_sources(${reference_target} PRIVATE ofx/host_reference.cpp)
@@ -180,8 +179,7 @@ target_include_directories(JuicerScratchRequestTests PRIVATE "${CMAKE_CURRENT_SO
 target_link_libraries(JuicerScratchRequestTests PRIVATE juicer_core film_juicer_rust GTest::gtest juicer_host_gtest_main)
 set_target_properties(JuicerScratchRequestTests PROPERTIES
     LINKER_LANGUAGE CXX RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}")
-add_test(NAME Resource.Host.ScratchRequest COMMAND JuicerScratchRequestTests)
-set_tests_properties(Resource.Host.ScratchRequest PROPERTIES LABELS "host" TIMEOUT 300)
+juicer_add_host_test(Resource.Host.ScratchRequest JuicerScratchRequestTests --gtest_fail_if_no_test_selected)
 
 add_executable(JuicerProfileCudaSafetyTests profile/native_cuda_safety_test.cu)
 target_link_libraries(JuicerProfileCudaSafetyTests PRIVATE juicer_core film_juicer_rust GTest::gtest juicer_host_gtest_main)
@@ -193,7 +191,7 @@ endif()
 set_target_properties(JuicerProfileCudaSafetyTests PROPERTIES
     LINKER_LANGUAGE CXX
     RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}")
-add_test(NAME Profile.Gpu.NativeSafety COMMAND JuicerProfileCudaSafetyTests)
+add_test(NAME Profile.Gpu.NativeSafety COMMAND JuicerProfileCudaSafetyTests --gtest_fail_if_no_test_selected)
 set_tests_properties(Profile.Gpu.NativeSafety PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
@@ -296,7 +294,6 @@ set_tests_properties(Scanner.Gpu.Routes PROPERTIES LABELS "gpu" TIMEOUT 300 RESO
 add_executable(JuicerPinnedUploadTests
     resource/pinned_upload_test.cpp resource/observed_operations.cpp resource/allocation_fault.cpp)
 target_compile_definitions(JuicerPinnedUploadTests PRIVATE
-    JUICER_TEST_SEAMS=1
     JUICER_TEST_PRESET_NAME="${JUICER_TEST_PRESET_NAME}"
     JUICER_PREFLASH_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/print/preflash-fixtures"
     JUICER_DIR_BOUNDARY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/dir/boundary-fixtures/${JUICER_TEST_PRESET_NAME}.json")
@@ -307,7 +304,6 @@ add_test(NAME Resource.Gpu.PinnedUpload COMMAND JuicerPinnedUploadTests --gtest_
 set_tests_properties(Resource.Gpu.PinnedUpload PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
 add_executable(JuicerDeferredDestroyTests resource/deferred_destroy_test.cpp)
-target_compile_definitions(JuicerDeferredDestroyTests PRIVATE JUICER_TEST_SEAMS=1)
 target_link_libraries(JuicerDeferredDestroyTests PRIVATE
     juicer_core film_juicer_rust juicer_dependencies CUDA::cuda_driver)
 set_property(TARGET JuicerDeferredDestroyTests PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
@@ -329,7 +325,6 @@ set_property(TARGET JuicerGrainOfxApertureTests PROPERTY CUDA_RESOLVE_DEVICE_SYM
 add_test(NAME Grain.Gpu.V2OfxApertures COMMAND JuicerGrainOfxApertureTests --gtest_fail_if_no_test_selected)
 set_tests_properties(Grain.Gpu.V2OfxApertures PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
-foreach(target IN ITEMS JuicerScannerBindingTests JuicerCudaInspectTests JuicerCudaInspectGpuTests
-        JuicerOfxModuleTests JuicerOfxContextTests JuicerOfxInstanceTests JuicerOfxActionTests JuicerOfxRenderTests)
+foreach(target IN ITEMS JuicerScannerBindingTests JuicerCudaInspectTests JuicerCudaInspectGpuTests)
     set_property(TARGET ${target} PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 endforeach()

@@ -106,18 +106,15 @@ elseif(UNIX)
     set_property(TARGET juicer APPEND PROPERTY LINK_DEPENDS "${PROJECT_SOURCE_DIR}/cmake/juicer.exports")
 endif()
 
-foreach(probe JuicerProductionPreparedRenderProbe)
-    add_executable(${probe} EXCLUDE_FROM_ALL
-        tests/ffi/production-ofx-render.cpp tests/ofx/instance_host.cpp tests/ofx/production_images.cpp)
-    target_include_directories(${probe} PRIVATE
-        "${PROJECT_SOURCE_DIR}/tests/ofx" "${PROJECT_SOURCE_DIR}/tests/ffi")
-    target_link_libraries(${probe} PRIVATE
-        juicer_settings juicer_ofx_headers Threads::Threads ${CMAKE_DL_LIBS}
-        CUDA::cudart)
-    set_target_properties(${probe} PROPERTIES
-        LINKER_LANGUAGE CXX
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/bin")
-endforeach()
+add_executable(JuicerProductionPreparedRenderProbe EXCLUDE_FROM_ALL
+    tests/ffi/production-ofx-render.cpp tests/ofx/instance_host.cpp tests/ofx/production_images.cpp)
+target_include_directories(JuicerProductionPreparedRenderProbe PRIVATE
+    "${PROJECT_SOURCE_DIR}/tests/ofx" "${PROJECT_SOURCE_DIR}/tests/ffi")
+target_link_libraries(JuicerProductionPreparedRenderProbe PRIVATE
+    juicer_settings juicer_ofx_headers Threads::Threads ${CMAKE_DL_LIBS}
+    CUDA::cudart)
+set_target_properties(JuicerProductionPreparedRenderProbe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/bin")
 
 enable_language(C)
 add_executable(JuicerProductionOfxProbe EXCLUDE_FROM_ALL tests/ffi/production-ofx.c)
@@ -130,7 +127,7 @@ foreach(probe_target IN ITEMS JuicerProductionOfxProbe JuicerProductionCudaAbiPr
         C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
         LINKER_LANGUAGE CXX RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/bin")
     target_include_directories(${probe_target} PRIVATE
-        "${PROJECT_SOURCE_DIR}/native" "${PROJECT_SOURCE_DIR}/tests/ffi")
+        "${PROJECT_SOURCE_DIR}/native")
     if(WIN32)
         target_compile_options(${probe_target} PRIVATE /TC /W4 /WX /Od /Ob0 /UNDEBUG)
     else()

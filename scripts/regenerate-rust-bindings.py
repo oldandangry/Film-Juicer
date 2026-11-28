@@ -7,12 +7,13 @@ import argparse
 import ctypes
 import hashlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 BINDGEN_VERSION = "0.72.1"
-CLANG_VERSIONS = {"linux": "22.1.8", "win32": "22.1.3"}
+CLANG_MAJOR = 22
 TARGETS = {"linux": "x86_64-unknown-linux-gnu", "win32": "x86_64-pc-windows-msvc"}
 
 
@@ -210,9 +211,22 @@ def libclang_version(path: Path) -> str:
     library.clang_disposeString.argtypes = [ClangString]
     value = library.clang_getClangVersion()
     try:
-        return library.clang_getCString(value).decode("utf-8")
+        return (library.clang_getCString(value) or b"").decode("utf-8")
     finally:
         library.clang_disposeString(value)
+
+
+def check_clang_version(tool: str, version: str) -> None:
+    # Count banner lines, including malformed ones. Driver fields have their own labels.
+    reports = re.findall(r"^[ \t]*(?:[\w.+()-]+[ \t]+)*?clang[ \t]+version\b([^\r\n]*)", version, re.MULTILINE)
+    if len(reports) == 1:
+        match = re.fullmatch(
+            r"[ \t]+([0-9]+)\.[0-9]+\.[0-9]+(?:[-+~][\w.+~-]+)?(?:[ \t]+\([^()\r\n]+\))*[ \t]*",
+            reports[0],
+        )
+        if match is not None and match[1] == str(CLANG_MAJOR):
+            return
+    raise RuntimeError(f"expected {tool} major {CLANG_MAJOR}, got {version.strip()!r}")
 
 
 def run(command: list[str], **kwargs: object) -> str:
@@ -241,11 +255,10 @@ def main() -> int:
     if version != f"bindgen {BINDGEN_VERSION}":
         raise RuntimeError(f"expected bindgen {BINDGEN_VERSION}, got {version}")
     clang_version = run([clang, "--version"])
+    check_clang_version("Clang executable", clang_version)
     library_version = libclang_version(libclang)
-    required = CLANG_VERSIONS[sys.platform]
-    if f"clang version {required} " not in clang_version or f"clang version {required} " not in library_version:
-        raise RuntimeError(f"expected Clang and libclang {required}: {clang_version}; {library_version}")
-    print(version, clang_version.strip(), library_version, sep="\n")
+    check_clang_version("loaded libclang", library_version)
+    print(version, f"Clang executable: {clang_version.strip()}", f"Loaded libclang: {library_version}", sep="\n")
     # rustfmt is a rustup proxy in qualified installations. Preserve its filename
     # (resolving the symlink to rustup changes argv[0] and selects the wrong tool).
     rustfmt = os.path.abspath(arguments.rustfmt)
@@ -320,6 +333,7 @@ def main() -> int:
         .replace("\r\n", "\n")
         .encode("utf-8")
     )
+    print("SHA256:", hashlib.sha256(formatted).hexdigest())
     if arguments.check:
         if destination.read_bytes() != formatted:
             raise RuntimeError(f"{arguments.api.upper()} bindings differ; regenerate and review the change")
@@ -327,7 +341,6 @@ def main() -> int:
     else:
         destination.write_bytes(formatted)
         print(f"Wrote {destination}")
-    print("SHA256:", hashlib.sha256(formatted).hexdigest())
     return 0
 
 
