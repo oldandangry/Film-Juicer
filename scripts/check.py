@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tomllib
+import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -122,6 +123,11 @@ def check_hygiene(args):
 
 
 def check_tooling(args):
+    tests = unittest.TestLoader().discover(str(ROOT / "tests/tooling"))
+    if tests.countTestCases() == 0:
+        raise ValueError("no tooling tests discovered in tests/tooling")
+    if not unittest.TextTestRunner(verbosity=2).run(tests).wasSuccessful():
+        raise ValueError("tooling tests failed")
     ruff = pinned(args.ruff, "--version", r"^ruff 0\.15\.22$")
     run([ruff, "check", "--no-cache"])
     run([ruff, "format", "--check", "--no-cache"])
@@ -539,7 +545,7 @@ def main():
     tidy.add_argument("files", nargs="*", help="optional translation unit selection")
     tidy.set_defaults(check=check_tidy)
 
-    tooling = commands.add_parser("tooling", help="run Ruff, ShellCheck, and actionlint")
+    tooling = commands.add_parser("tooling", help="run tooling tests, Ruff, ShellCheck, and actionlint")
     tooling.add_argument("--ruff", default="ruff")
     tooling.add_argument("--shellcheck", default="shellcheck")
     tooling.add_argument("--actionlint", default="actionlint")
