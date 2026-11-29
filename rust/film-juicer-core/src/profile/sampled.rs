@@ -205,10 +205,24 @@ pub enum PrintDensityError {
 
 impl fmt::Display for PrintDensityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "print density curves: {self:?}")
+        f.write_str("print density curves: ")?;
+        match self {
+            Self::InvalidGamma => f.write_str("gamma must be finite and positive"),
+            Self::Size => f.write_str("sample count exceeds the supported size"),
+            Self::Capacity => f.write_str("unable to reserve samples"),
+            Self::Density { index, source } => write!(f, "sample {index}: {source}"),
+            Self::ZeroHash => f.write_str("sampled curve identity is zero"),
+        }
     }
 }
-impl std::error::Error for PrintDensityError {}
+impl std::error::Error for PrintDensityError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Density { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
 
 fn print_gamma_model(
     baseline: &DensityCurveModel,
@@ -304,12 +318,38 @@ impl fmt::Display for ProfileCompletionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "profile {} role={:?} completion: {:?}",
-            self.stock, self.role, self.kind
-        )
+            "profile {} role={:?} completion: ",
+            self.stock, self.role
+        )?;
+        match self.kind {
+            ProfileCompletionErrorKind::SelectedRole => {
+                f.write_str("source role does not match selected role")
+            }
+            ProfileCompletionErrorKind::EmptyAxis => f.write_str("exposure axis is empty"),
+            ProfileCompletionErrorKind::NanAxis { index } => {
+                write!(f, "exposure axis sample {index} is NaN")
+            }
+            ProfileCompletionErrorKind::DescendingAxis { index } => {
+                write!(f, "exposure axis descends at sample {index}")
+            }
+            ProfileCompletionErrorKind::Size => {
+                f.write_str("sample count exceeds the supported size")
+            }
+            ProfileCompletionErrorKind::Capacity => f.write_str("unable to reserve profile tables"),
+            ProfileCompletionErrorKind::Density { index, source } => {
+                write!(f, "density sample {index}: {source}")
+            }
+        }
     }
 }
-impl std::error::Error for ProfileCompletionError {}
+impl std::error::Error for ProfileCompletionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.kind {
+            ProfileCompletionErrorKind::Density { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
 
 fn complete(
     source: ProfileSource,

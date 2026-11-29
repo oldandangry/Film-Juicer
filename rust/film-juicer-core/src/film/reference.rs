@@ -102,11 +102,6 @@ fn sample_density(query: f32, axis: &[f32], curves: &[[f32; 3]], channel: usize)
     Some(curves[lo][channel] + t * (curves[hi][channel] - curves[lo][channel]))
 }
 
-fn visit(exposure: Exposure, operation: Operation) -> Result<(), Error> {
-    let _ = (exposure, operation);
-    Ok(())
-}
-
 fn reconstruct(
     ev: f32,
     exposure: Exposure,
@@ -116,7 +111,6 @@ fn reconstruct(
         exposure,
         operation,
     };
-    visit(exposure, Operation::Source)?;
     let source = exposure::reference_source(ev)
         .map_err(|_| failure(Some(Operation::Source)))?
         .value();
@@ -126,25 +120,20 @@ fn reconstruct(
             illuminant,
             sensitivity_rgb,
             green_scale,
-        } => {
-            visit(exposure, Operation::MallettRaw)?;
-            *exposure::mallett_reference_raw(exposure::ReferenceInput {
-                basis_rgb,
-                illuminant,
-                sensitivity_rgb,
-                source,
-                green_scale: *green_scale,
-            })
-            .map_err(|_| failure(Some(Operation::MallettRaw)))?
-            .rgb()
-        }
+        } => *exposure::mallett_reference_raw(exposure::ReferenceInput {
+            basis_rgb,
+            illuminant,
+            sensitivity_rgb,
+            source,
+            green_scale: *green_scale,
+        })
+        .map_err(|_| failure(Some(Operation::MallettRaw)))?
+        .rgb(),
         Reconstruction::Tc {
             samples,
             projection_white_xyz,
         } => {
-            visit(exposure, Operation::InputMatrices)?;
             let matrices = color::input_matrices(color::InputSpace::SrgbRec709);
-            visit(exposure, Operation::LinearSrgb)?;
             let xyz = color::linear_srgb_to_xyz([source; 3]);
             let projected = color::adapt_cat16(
                 xyz,
@@ -153,7 +142,6 @@ fn reconstruct(
                     destination_xyz: *projection_white_xyz,
                 },
             );
-            visit(exposure, Operation::TcSample)?;
             reconstruction::sample_tc_lut(samples, projected)
                 .map_err(|_| failure(Some(Operation::TcSample)))?
         }

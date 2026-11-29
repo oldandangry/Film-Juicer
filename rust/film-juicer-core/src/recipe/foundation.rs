@@ -34,7 +34,7 @@ pub(super) fn named_illuminant(
     curves: &Illuminants,
     label: &str,
 ) -> Result<Option<[f32; 81]>, PrepareError> {
-    let key = normalize_illuminant(label);
+    let key = illuminant::normalize_label(label);
     Ok(match key.as_str() {
         "D65" => curves.d65().copied(),
         "D55" => curves.d55().copied(),
@@ -65,43 +65,16 @@ fn foundation_reference(curves: &Illuminants, profile: &FilmProfile) -> Option<[
     {
         return Some(illuminant::blackbody(temperature_kelvin as f32));
     }
-    let label = normalize_illuminant(profile.info().reference_illuminant());
+    let label = illuminant::normalize_label(profile.info().reference_illuminant());
     match label.as_str() {
         "D65" => curves.d65().copied(),
         "D55" => curves.d55().copied(),
         "D50" => curves.d50().copied(),
         "T" | "TUNGSTEN" => curves.tungsten().copied(),
+        // Film sensitivity uses the lens-filtered curve for this profile label.
         "TH-KG3" | "TUNGSTEN-KG3" => curves.tungsten_kg3_lens().copied(),
         _ => None,
     }
-}
-
-fn normalize_illuminant(raw: &str) -> String {
-    let mut result = String::with_capacity(raw.len());
-    let mut hyphen = true;
-    for byte in raw.bytes() {
-        if byte.is_ascii_alphanumeric() {
-            result.push(byte.to_ascii_uppercase() as char);
-            hyphen = false;
-        } else if (byte == b'-' || byte == b'_' || byte.is_ascii_whitespace())
-            && !result.is_empty()
-            && !hyphen
-        {
-            result.push('-');
-            hyphen = true;
-        }
-    }
-    while result.ends_with('-') {
-        result.pop();
-    }
-    if result.is_empty() {
-        result = raw
-            .chars()
-            .filter(|c| !c.is_ascii_whitespace())
-            .map(|c| c.to_ascii_uppercase())
-            .collect();
-    }
-    result
 }
 
 pub(super) struct FoundationInput {
@@ -236,4 +209,128 @@ fn optional_white(
     Ok(spectral::integrate_white(observer, illuminant)
         .ok()
         .map(|white| *white.xyz()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{Requirement, test_film_source};
+    use crate::recipe::test_support::{assets, params};
+    use crate::route::ScanRoute;
+    use serde_json::{Value, json};
+
+    fn pinned_curve(name: &str) -> [f32; 81] {
+        let manifest: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/illuminants/manifest.json"
+        ))
+        .unwrap();
+        let order = manifest["order"].as_array().unwrap();
+        let index = order.iter().position(|label| label == name).unwrap();
+        // The manifest records identical words on both native producers.
+        let words = include_str!("../../tests/fixtures/illuminants/linux.bits");
+        assert_eq!(words.lines().count(), order.len() * 2 * 81);
+        let mut samples = words.lines().skip((index * 2 + 1) * 81);
+        std::array::from_fn(|_| f32::from_bits(samples.next().unwrap().parse().unwrap()))
+    }
+
+    fn expected_white(samples: &[f32; 81]) -> [f32; 3] {
+        let observer = include_str!("../../../../Resources/cie1931_2deg.csv");
+        assert_eq!(observer.lines().count(), samples.len());
+        let mut tristimulus = [0.0_f64; 3];
+        for (&sample, row) in samples.iter().zip(observer.lines()) {
+            let mut channels = row.split(',').skip(1);
+            for sum in &mut tristimulus {
+                let matching = channels.next().unwrap().parse::<f32>().unwrap();
+                *sum += f64::from(sample) * f64::from(matching);
+            }
+            assert!(channels.next().is_none());
+        }
+        tristimulus.map(|value| (value / tristimulus[1]) as f32)
+    }
+
+    #[test]
+    fn foundation_samples_and_named_white_use_their_own_illuminants() {
+        let assets = assets();
+        let curves = assets.illuminants().unwrap();
+        let params = params(ScanRoute::NegativeDirect, 1);
+        let mut document: Value = serde_json::from_str(include_str!(
+            "../../../../Resources/profiles/kodak_portra_400.json"
+        ))
+        .unwrap();
+        let d55 = pinned_curve("D55");
+        let tungsten = pinned_curve("T");
+        let kg3 = pinned_curve("TH-KG3");
+        let kg3_lens = pinned_curve("TH-KG3-L");
+        assert_ne!(kg3.map(f32::to_bits), kg3_lens.map(f32::to_bits));
+        assert_ne!(expected_white(&kg3), expected_white(&kg3_lens));
+        let blackbody = illuminant::blackbody(3400.0);
+
+        for (label, kind, reference, white_curve) in [
+            (" th_kg3 ", IlluminantKind::Named, Some(&kg3_lens), &kg3),
+            (" th-kg3_l ", IlluminantKind::Named, None, &kg3_lens),
+            (" d55 ", IlluminantKind::Named, Some(&d55), &d55),
+            (" t ", IlluminantKind::Named, Some(&tungsten), &tungsten),
+            (
+                " \tBb+3.4e3 ",
+                IlluminantKind::Blackbody {
+                    temperature_kelvin: 3400.0,
+                },
+                Some(&blackbody),
+                &blackbody,
+            ),
+        ] {
+            document["info"]["reference_illuminant"] = json!(label);
+            let source = test_film_source(&document).unwrap();
+            assert_eq!(source.info().reference_illuminant(), label);
+            assert_eq!(source.info().reference_illuminant_kind(), kind);
+            let selected = profile_illuminant(&curves, label, kind).unwrap().unwrap();
+            assert_eq!(
+                selected.map(f32::to_bits),
+                white_curve.map(f32::to_bits),
+                "{label}"
+            );
+
+            let profile = Arc::new(FilmProfile::new(source).unwrap());
+            let acquired = acquire_foundation(&assets, &params, profile).unwrap();
+            assert_eq!(
+                acquired
+                    .reference_samples
+                    .map(|curve| curve.map(f32::to_bits)),
+                reference.map(|curve| curve.map(f32::to_bits)),
+                "{label}"
+            );
+            assert_eq!(
+                acquired.reference_white.unwrap(),
+                expected_white(white_curve),
+                "{label}"
+            );
+        }
+
+        // Named lookup has its own aliases and never parses raw temperatures.
+        for (label, expected) in [
+            ("incandescent", Some(tungsten)),
+            ("th-kg3l", Some(kg3_lens)),
+            ("Bb+3.4e3", None),
+            ("", None),
+            (" _-?! ", None),
+        ] {
+            assert_eq!(
+                named_illuminant(&curves, label).unwrap(),
+                expected,
+                "{label}"
+            );
+        }
+        document["info"]["viewing_illuminant"] = json!("invalid viewing");
+        for label in ["", " _-?! ", "BB_3400", "incandescent", "th-kg3l"] {
+            document["info"]["reference_illuminant"] = json!(label);
+            assert_eq!(
+                test_film_source(&document).unwrap_err(),
+                (
+                    "info.reference_illuminant".to_owned(),
+                    Requirement::Illuminant
+                ),
+                "{label}"
+            );
+        }
+    }
 }

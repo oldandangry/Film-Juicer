@@ -36,7 +36,6 @@ impl Mixer {
         }
     }
 }
-/// Hash copied key bytes before UTF-8 admission, matching the native snapshot stream.
 /// Captured recipe inputs. Integer choices stay unadmitted until their
 /// owning construction stage, preserving competing-failure precedence.
 pub struct Params {
@@ -612,7 +611,75 @@ impl EffectsControls {
     }
 }
 
-pub fn halation(active: bool, values: [f64; 4]) -> Result<HalationControls, &'static str> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HalationControlField {
+    ScatterAmount,
+    ScatterSpatialScale,
+    HalationAmount,
+    HalationSpatialScale,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HalationControlReason {
+    Nonfinite,
+    BelowMinimum,
+    AboveMaximum,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HalationControlError {
+    pub field: HalationControlField,
+    pub reason: HalationControlReason,
+}
+
+impl HalationControlError {
+    pub fn diagnostic(self) -> &'static str {
+        use HalationControlField as Field;
+        use HalationControlReason as Reason;
+
+        let by_reason = match self.field {
+            Field::ScatterAmount => [
+                "InvalidAuthoredControl component=scatter_halation field=scatter_amount reason=non_finite",
+                "InvalidAuthoredControl component=scatter_halation field=scatter_amount reason=below_minimum",
+                "InvalidAuthoredControl component=scatter_halation field=scatter_amount reason=above_maximum",
+            ],
+            Field::ScatterSpatialScale => [
+                "InvalidAuthoredControl component=scatter_halation field=scatter_spatial_scale reason=non_finite",
+                "InvalidAuthoredControl component=scatter_halation field=scatter_spatial_scale reason=below_minimum",
+                "InvalidAuthoredControl component=scatter_halation field=scatter_spatial_scale reason=above_maximum",
+            ],
+            Field::HalationAmount => [
+                "InvalidAuthoredControl component=scatter_halation field=halation_amount reason=non_finite",
+                "InvalidAuthoredControl component=scatter_halation field=halation_amount reason=below_minimum",
+                "InvalidAuthoredControl component=scatter_halation field=halation_amount reason=above_maximum",
+            ],
+            Field::HalationSpatialScale => [
+                "InvalidAuthoredControl component=scatter_halation field=halation_spatial_scale reason=non_finite",
+                "InvalidAuthoredControl component=scatter_halation field=halation_spatial_scale reason=below_minimum",
+                "InvalidAuthoredControl component=scatter_halation field=halation_spatial_scale reason=above_maximum",
+            ],
+        };
+        let [nonfinite, below, above] = by_reason;
+        match self.reason {
+            Reason::Nonfinite => nonfinite,
+            Reason::BelowMinimum => below,
+            Reason::AboveMaximum => above,
+        }
+    }
+}
+
+impl std::fmt::Display for HalationControlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.diagnostic())
+    }
+}
+
+impl std::error::Error for HalationControlError {}
+
+pub fn halation(active: bool, values: [f64; 4]) -> Result<HalationControls, HalationControlError> {
+    use HalationControlField as Field;
+    use HalationControlReason as Reason;
+
     let mut result = HalationControls {
         active,
         ..Default::default()
@@ -620,44 +687,28 @@ pub fn halation(active: bool, values: [f64; 4]) -> Result<HalationControls, &'st
     if !active {
         return Ok(result);
     }
-    const DIAGNOSTICS: [[&str; 3]; 4] = [
-        [
-            "InvalidAuthoredControl component=scatter_halation field=scatter_amount reason=non_finite",
-            "InvalidAuthoredControl component=scatter_halation field=scatter_amount reason=below_minimum",
-            "InvalidAuthoredControl component=scatter_halation field=scatter_amount reason=above_maximum",
-        ],
-        [
-            "InvalidAuthoredControl component=scatter_halation field=scatter_spatial_scale reason=non_finite",
-            "InvalidAuthoredControl component=scatter_halation field=scatter_spatial_scale reason=below_minimum",
-            "InvalidAuthoredControl component=scatter_halation field=scatter_spatial_scale reason=above_maximum",
-        ],
-        [
-            "InvalidAuthoredControl component=scatter_halation field=halation_amount reason=non_finite",
-            "InvalidAuthoredControl component=scatter_halation field=halation_amount reason=below_minimum",
-            "InvalidAuthoredControl component=scatter_halation field=halation_amount reason=above_maximum",
-        ],
-        [
-            "InvalidAuthoredControl component=scatter_halation field=halation_spatial_scale reason=non_finite",
-            "InvalidAuthoredControl component=scatter_halation field=halation_spatial_scale reason=below_minimum",
-            "InvalidAuthoredControl component=scatter_halation field=halation_spatial_scale reason=above_maximum",
-        ],
+    let fields = [
+        Field::ScatterAmount,
+        Field::ScatterSpatialScale,
+        Field::HalationAmount,
+        Field::HalationSpatialScale,
     ];
     let mut out = [0.0; 4];
-    for (i, raw) in values.into_iter().enumerate() {
+    for ((field, raw), value) in fields.into_iter().zip(values).zip(&mut out) {
         let reason = if !raw.is_finite() {
-            Some(0)
+            Some(Reason::Nonfinite)
         } else if raw < 0.0 {
-            Some(1)
+            Some(Reason::BelowMinimum)
         } else if raw > 2.0 {
-            Some(2)
+            Some(Reason::AboveMaximum)
         } else {
             None
         };
         if let Some(reason) = reason {
-            return Err(DIAGNOSTICS[i][reason]);
+            return Err(HalationControlError { field, reason });
         }
         let v = raw as f32;
-        out[i] = if v == 0.0 { 0.0 } else { v };
+        *value = if v == 0.0 { 0.0 } else { v };
     }
     [
         result.scatter_amount,
@@ -666,6 +717,43 @@ pub fn halation(active: bool, values: [f64; 4]) -> Result<HalationControls, &'st
         result.halation_spatial_scale,
     ] = out;
     Ok(result)
+}
+
+#[cfg(test)]
+#[test]
+fn halation_bounds_preserve_values_and_first_invalid_control() {
+    use HalationControlField as Field;
+    use HalationControlReason as Reason;
+
+    let valid = halation(true, [-0.0, 2.0, 1.25, 0.5]).unwrap();
+    assert!(valid.active);
+    assert_eq!(valid.scatter_amount.to_bits(), 0.0_f32.to_bits());
+    assert_eq!(
+        [
+            valid.scatter_spatial_scale,
+            valid.halation_amount,
+            valid.halation_spatial_scale
+        ],
+        [2.0, 1.25, 0.5],
+    );
+    let rejected = [f64::INFINITY, -1.0, 3.0, f64::NAN];
+    assert!(!halation(false, rejected).unwrap().active);
+    for (index, (field, reason)) in [
+        (Field::ScatterAmount, Reason::Nonfinite),
+        (Field::ScatterSpatialScale, Reason::BelowMinimum),
+        (Field::HalationAmount, Reason::AboveMaximum),
+        (Field::HalationSpatialScale, Reason::Nonfinite),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut values = rejected;
+        values[..index].fill(1.0);
+        assert_eq!(
+            halation(true, values).unwrap_err(),
+            HalationControlError { field, reason },
+        );
+    }
 }
 
 pub fn diffusion(active: bool, family: i32, values: [f64; 9]) -> optics::DiffusionParams {

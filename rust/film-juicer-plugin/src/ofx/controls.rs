@@ -178,7 +178,7 @@ fn capture_halation(controls: &Controls<'_>) -> Result<HalationControls, Capture
             controls.double(ParamId::HalationSpatialScale)?,
         ],
     )
-    .map_err(invalid_diagnostic)?;
+    .map_err(|error| invalid_diagnostic(error.diagnostic()))?;
     halation.shape = optics::HalationShape {
         scatter_core_um: controls.double3(ParamId::HalationScatterCoreSigmaUm)?,
         scatter_tail_um: controls.double3(ParamId::HalationScatterTailScaleUm)?,

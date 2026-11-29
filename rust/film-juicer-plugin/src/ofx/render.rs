@@ -517,6 +517,17 @@ fn failure_category(error: &film_juicer_core::recipe::PrepareError) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn film_input_panic_maps_to_internal_failure() {
+        use film_juicer_core::film::input::{Error, Operation};
+        use film_juicer_core::recipe::PrepareError;
+
+        assert_eq!(
+            super::failure_category(&PrepareError::Input(Error::Panic(Operation::Sensitivity))),
+            crate::cuda::sys::FJ_STATUS_INTERNAL_FAILURE
+        );
+    }
+
     use super::frame_position;
 
     #[test]

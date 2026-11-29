@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::error::Error as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -715,6 +716,16 @@ fn completion_reports_computed_failure_after_prior_successful_samples() {
                 .err()
                 .unwrap();
             assert_eq!(error.kind, *expected);
+            let ProfileCompletionErrorKind::Density { index, source } = *expected else {
+                panic!("expected a computed density failure");
+            };
+            let leaf = error.source().unwrap();
+            assert_eq!(leaf.downcast_ref::<DensitySampleError>(), Some(&source));
+            assert!(leaf.source().is_none());
+            let diagnostic = error.to_string();
+            assert!(diagnostic.contains(&format!(
+                "role={role:?} completion: density sample {index}: nonfinite"
+            )));
             assert!(
                 cases_remaining.remove(&row),
                 "unexpected or repeated comparison: {row}"
@@ -724,6 +735,41 @@ fn completion_reports_computed_failure_after_prior_successful_samples() {
     assert!(
         cases_remaining.is_empty(),
         "missing comparisons: {cases_remaining:?}"
+    );
+}
+
+#[test]
+fn print_gamma_sampling_preserves_computed_failure_source() {
+    use film_juicer_core::profile::PrintDensityError;
+
+    let directory = Directory::new();
+    let mut document = fixture("completed.json")["base"].clone();
+    document["info"]["stage"] = json!("printing");
+    document["info"]["type"] = json!("negative");
+    document["data"]["log_exposure"] = json!([-10.0, -3.0]);
+    document["data"]["density_curves_model"] = json!({
+        "centers": ([[0.0; 3], [-2.0; 3], [0.0; 3]]),
+        "amplitudes": ([[1.0; 3], [3e38; 3], [1.0; 3]]),
+        "sigmas": ([[0.1; 3]; 3]),
+    });
+    let profile = PrintProfile::new(directory.source(&document, Role::Print)).unwrap();
+    assert!(profile.sample_density_curves(1.0).is_ok());
+
+    let error = profile.sample_density_curves(0.5).unwrap_err();
+    let cause = DensitySampleError::NonfiniteTotal { channel: 1 };
+    assert_eq!(
+        error,
+        PrintDensityError::Density {
+            index: 1,
+            source: cause
+        }
+    );
+    let leaf = error.source().unwrap();
+    assert_eq!(leaf.downcast_ref::<DensitySampleError>(), Some(&cause));
+    assert!(leaf.source().is_none());
+    assert_eq!(
+        error.to_string(),
+        "print density curves: sample 1: nonfinite total density at channel 1"
     );
 }
 
