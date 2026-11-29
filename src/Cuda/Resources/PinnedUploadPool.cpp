@@ -27,6 +27,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <new>
 #include <numeric>
 #include <atomic>
@@ -282,7 +283,13 @@ namespace JuicerCuda {
             trimmedBytes += block->capacity;
             pool.totalBytes -= block->capacity;
             detached.push_back({candidate.key, std::move(*block)});
-            pool.blocks.erase(block);
+            // The detached block now owns the handles. Preserve the remaining
+            // pool order with move construction into each vacated slot.
+            for (auto next = block + 1; next != pool.blocks.end(); ++next) {
+                std::destroy_at(&*(next - 1));
+                std::construct_at(&*(next - 1), std::move(*next));
+            }
+            pool.blocks.pop_back();
         }
         return detached;
     }
@@ -497,7 +504,8 @@ namespace JuicerCuda {
 
         void* pinnedPtr = nullptr;
         const auto allocErr = ResourceOperations::allocate_upload(&pinnedPtr, bytes);
-        block->buffer = PinnedBuffer(pinnedPtr);
+        std::destroy_at(&block->buffer);
+        std::construct_at(&block->buffer, pinnedPtr);
         if (allocErr != cudaSuccess || !pinnedPtr) {
             // Host staging exhaustion must not select device reclaim.
             FjStatus status = runtime_failure_status(allocErr);
@@ -511,7 +519,8 @@ namespace JuicerCuda {
 
         cudaEvent_t doneEvent = nullptr;
         const auto eventErr = ResourceOperations::create_upload_event(&doneEvent);
-        block->completion = RetiredEvent(doneEvent);
+        std::destroy_at(&block->completion);
+        std::construct_at(&block->completion, doneEvent);
         if (eventErr != cudaSuccess || !doneEvent) {
             FjStatus status = runtime_failure_status(eventErr);
             if (eventErr == cudaErrorMemoryAllocation) {

@@ -182,6 +182,10 @@ namespace {
         calls.nextDestroyEvent = cudaErrorContextIsDestroyed;
         calls.nextFreeHost = cudaErrorInvalidValue;
         EXPECT_FALSE(upload(source.data(), sizeof(source)));
+        auto* const retainedPointer = calls.lastUploadAllocation;
+        auto* const retainedEvent = calls.lastUploadEvent;
+        ASSERT_NE(retainedPointer, nullptr);
+        ASSERT_NE(retainedEvent, nullptr);
         EXPECT_EQ(failure.status.native_code, cudaErrorInvalidResourceHandle);
         EXPECT_TRUE(JuicerCuda::context_loss(failure));
         EXPECT_EQ(charged(), initialCharge + sizeof(source));
@@ -197,6 +201,8 @@ namespace {
         EXPECT_EQ(charged(), initialCharge);
         EXPECT_EQ(calls.successfulEventDestroys, eventDestroys + 1);
         EXPECT_EQ(calls.successfulHostFrees, hostFrees + 1);
+        EXPECT_EQ(calls.lastDestroyedEvent, retainedEvent);
+        EXPECT_EQ(calls.lastHostFree, retainedPointer);
         ASSERT_TRUE(JuicerCuda::purge_pinned_upload_staging_for_context(
             key.deviceId, key.contextOpaque, 1, PinnedUploadPurgeDisposition::NormalRetire, failure));
         EXPECT_EQ(calls.successfulEventDestroys, eventDestroys + 1);

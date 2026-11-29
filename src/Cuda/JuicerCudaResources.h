@@ -220,7 +220,7 @@ namespace JuicerCuda {
             RetireEntry(const RetireEntry&) = delete;
             RetireEntry& operator=(const RetireEntry&) = delete;
             RetireEntry(RetireEntry&&) noexcept = default;
-            RetireEntry& operator=(RetireEntry&&) noexcept = default;
+            RetireEntry& operator=(RetireEntry&&) = delete;
         };
 
         struct DeviceFilmDensityTables {

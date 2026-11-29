@@ -17,6 +17,10 @@ namespace JuicerTest {
         std::array<std::size_t, 2> meterLaunches{};
         cudaError_t meterCleanupWaitFault = cudaSuccess;
         std::size_t uploadAllocations = 0;
+        void* lastUploadAllocation = nullptr;
+        cudaEvent_t lastUploadEvent = nullptr;
+        void* lastHostFree = nullptr;
+        cudaEvent_t lastDestroyedEvent = nullptr;
         std::size_t copies = 0;
         std::size_t copyBytes = 0;
         void (*afterGaussianCopy)(void*, std::size_t, void*) = nullptr;

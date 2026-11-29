@@ -20,6 +20,9 @@
 #include "Cuda/Resources/ResourceInternals.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceCore.h"
 #include "juicer_host_preparation.h"
+#include "allocation_fault.h"
+#include "../ffi/failure_points.h"
+#include "Cuda/JuicerCudaExecutor.h"
 
 namespace {
     bool failFree = false;
@@ -27,6 +30,7 @@ namespace {
     void* failBuffer = nullptr;
     unsigned bufferFailures = 0;
     unsigned hostFrees = 0;
+    void* lastFreedHost = nullptr;
     unsigned eventDestroys = 0;
     unsigned planFailures = 0;
     bool failHost = false;
@@ -68,6 +72,167 @@ namespace {
         if (!condition) {
             throw std::runtime_error(message);
         }
+    }
+
+    void check_failure_containment() {
+        using namespace JuicerCuda;
+        require(cudaSetDevice(0) == cudaSuccess && cudaFree(nullptr) == cudaSuccess, "initialize containment context");
+        CUcontext context = nullptr;
+        require(cuCtxGetCurrent(&context) == CUDA_SUCCESS && context, "get containment context");
+        const ResourceManager::DeviceContextKey key{0, context};
+        std::string diagnostic;
+        auto ledger = DeviceAllocationLedger::create({0, 65536}, diagnostic);
+        require(ledger && ledger->bind_or_validate_cap(65536, diagnostic), "bind containment ledger");
+        Failure failure;
+
+        DeviceByteReservation rejected;
+        JuicerTest::fail_allocations(2);
+        const bool reserved = ledger->reserve({key, 1, 64}, rejected, failure);
+        const auto reserveFaults = JuicerTest::allocation_fault_count();
+        require(!reserved && reserveFaults == 2 && failure.status.category == FJ_STATUS_ALLOCATION_FAILURE &&
+                    ledger->snapshot().chargedBytes == 0 && !rejected.active(),
+                "reserve and diagnostic allocation failures were not contained");
+        std::puts("PASS D4 reserve: two allocation failures, false, no charge");
+
+        for (bool committed : {false, true}) {
+            {
+                DeviceByteReservation abandoned;
+                require(ledger->reserve({key, 1, 64}, abandoned, failure), "reserve rollback witness");
+                if (committed) {
+                    require(abandoned.commit(64, diagnostic), "commit rollback witness");
+                }
+                JuicerTest::failureHook = [](JuicerTest::FailurePoint point, Failure*) {
+                    if (point == JuicerTest::FailurePoint::LedgerRollback) {
+                        throw std::bad_alloc{};
+                    }
+                    return false;
+                };
+            }
+            JuicerTest::failureHook = {};
+            require(ledger->snapshot().chargedBytes == 64 && ledger->snapshot().recordCount == 1, "rollback failure lost the retained charge");
+            JuicerTest::failureHook = [](JuicerTest::FailurePoint point, Failure*) {
+                if (point == JuicerTest::FailurePoint::LedgerLossRelease) {
+                    JuicerTest::fail_allocations(2);
+                    return true;
+                }
+                return false;
+            };
+            std::uint64_t released = 99;
+            const bool lost = ledger->release_context_after_proven_loss(key, 1, released, diagnostic);
+            const auto releaseFaults = JuicerTest::allocation_fault_count();
+            JuicerTest::failureHook = {};
+            require(!lost && releaseFaults == 2 && released == 0 && diagnostic.empty() && ledger->snapshot().chargedBytes == 64,
+                    "proven-loss diagnostic failures were not contained");
+            require(ledger->release_context_after_proven_loss(key, 1, released, diagnostic) && released == 64 && ledger->snapshot().chargedBytes == 0,
+                    "retained rollback charge could not retire");
+        }
+        std::puts("PASS D4 destructor rollback: reserved and committed charges quarantined, later retired");
+        std::puts("PASS D4 proven-loss release: two diagnostic failures, false, retained charge");
+
+        void* first = nullptr;
+        void* second = nullptr;
+        require(cudaMalloc(&first, 64) == cudaSuccess && cudaMalloc(&second, 64) == cudaSuccess, "allocate move buffers");
+        DeviceByteReservation firstCharge, secondCharge;
+        require(ledger->reserve({key, 1, 64}, firstCharge, failure) && ledger->reserve({key, 1, 64}, secondCharge, failure), "reserve move buffers");
+        require(firstCharge.commit(64, diagnostic) && secondCharge.commit(64, diagnostic), "commit move buffers");
+        TrackedDeviceBuffer target(first, std::move(firstCharge)), source(second, std::move(secondCharge));
+        require(!target.take(source, failure) && failure.status.category == FJ_STATUS_INTERNAL_FAILURE, "live device transfer was accepted");
+        require(target.get() == first && source.get() == second && ledger->snapshot().chargedBytes == 128, "device move changed live ownership");
+        require(target.free_after_completion(failure) && target.take(source, failure) && target.get() == second && !source.get() &&
+                    target.free_after_completion(failure) && ledger->snapshot().chargedBytes == 0,
+                "retry device transfer and release move buffers");
+        std::puts("PASS D4 TrackedDeviceBuffer move: typed rejection, both handles and charges survive");
+
+        cudaEvent_t firstEvent = nullptr, secondEvent = nullptr;
+        require(cudaEventCreate(&firstEvent) == cudaSuccess && cudaEventCreate(&secondEvent) == cudaSuccess, "create move events");
+        RetiredEvent eventTarget(firstEvent), eventSource(secondEvent);
+        require(!eventTarget.take(eventSource, failure) && failure.status.category == FJ_STATUS_INTERNAL_FAILURE, "live event transfer was accepted");
+        require(eventTarget.get() == firstEvent && eventSource.get() == secondEvent, "event move changed live handles");
+        require(eventTarget.destroy() == cudaSuccess && eventTarget.take(eventSource, failure) && !eventSource &&
+                    eventTarget.get() == secondEvent && eventTarget.destroy() == cudaSuccess,
+                "retry event transfer and destroy move events");
+        std::puts("PASS D4 RetiredEvent move: typed rejection, both handles survive");
+
+        require(cudaMallocHost(&first, 64) == cudaSuccess && cudaMallocHost(&second, 64) == cudaSuccess, "allocate move pinned buffers");
+        PinnedBuffer pinnedTarget(first), pinnedSource(second);
+        require(!pinnedTarget.take(pinnedSource, failure) && failure.status.category == FJ_STATUS_INTERNAL_FAILURE, "live pinned transfer was accepted");
+        require(pinnedTarget.get() == first && pinnedSource.get() == second, "pinned move changed live handles");
+        require(pinnedTarget.free_after_completion() == cudaSuccess && pinnedTarget.take(pinnedSource, failure) && !pinnedSource &&
+                    pinnedTarget.get() == second && pinnedTarget.free_after_completion() == cudaSuccess,
+                "retry pinned transfer and free move pinned buffers");
+        std::puts("PASS D4 PinnedBuffer move: typed rejection, both handles survive");
+
+        Diffusion::CufftPlan planTarget, planSource;
+        require(planTarget.create() == CUFFT_SUCCESS && planSource.create() == CUFFT_SUCCESS, "create move plans");
+        const auto targetHandle = planTarget.get(), sourceHandle = planSource.get();
+        require(!planTarget.take(planSource, failure) && failure.status.category == FJ_STATUS_INTERNAL_FAILURE, "live plan transfer was accepted");
+        require(planTarget.get() == targetHandle && planSource.get() == sourceHandle, "plan move changed live handles");
+        std::puts("PASS D4 CufftPlan move: typed rejection, both handles survive");
+        require(planTarget.create() == CUFFT_INVALID_PLAN && planTarget.get() == targetHandle, "live FFT create lost its handle");
+        require(planTarget.destroy_after_completion() == CUFFT_SUCCESS && planTarget.take(planSource, failure) && planSource.get() == 0 &&
+                    planTarget.get() == sourceHandle && planTarget.destroy_after_completion() == CUFFT_SUCCESS,
+                "retry plan transfer and destroy move plans");
+        std::puts("PASS D4 CufftPlan create: CUFFT_INVALID_PLAN, original handle survives");
+
+        auto quarantineLedger = DeviceAllocationLedger::create({0, 65536}, diagnostic);
+        require(quarantineLedger != nullptr, "create dedicated quarantine ledger");
+        const std::weak_ptr<DeviceAllocationLedger> ownerLifetime(quarantineLedger);
+        auto quarantineOwner = std::make_unique<Resources>(key, 1, std::move(quarantineLedger));
+        auto* const invalidated = quarantineOwner.get();
+        require(ownerLifetime.use_count() == 1, "quarantine ledger must be owned only by Resources");
+        invalidated->contextInvalidatedByProvenLoss = true;
+        require(cudaMallocHost(&first, 64) == cudaSuccess, "allocate quarantine pinned buffer");
+        {
+            auto& entry = invalidated->retireQueue.emplace_back();
+            PinnedBuffer quarantined(first);
+            require(entry.pinnedBuffer.take(quarantined, failure), "attach quarantine pinned buffer");
+            entry.kind = Resources::RetireKind::EventOnly;
+            entry.bytes = invalidated->retireBytes = 64;
+        }
+        const auto freesBeforeQuarantine = hostFrees;
+        require(!drain_for_context_retire(*invalidated, failure) && failure.status.category == FJ_STATUS_INTERNAL_FAILURE,
+                "unexpected retire kind was not quarantined");
+        destroy(quarantineOwner.release());
+        const auto checkQuarantine = [&] {
+            // The dedicated ledger has no other strong owner. Check lifetime
+            // before touching Resources, including if a regression deleted it.
+            require(!ownerLifetime.expired(), "deferred quarantine owner was deleted");
+            require(ownerLifetime.use_count() == 1, "quarantine lifetime witness gained another owner");
+            require(!drain_deferred_resources(key, 1, failure) && failure.status.category == FJ_STATUS_INTERNAL_FAILURE &&
+                        failure.status.api == FJ_API_NONE && failure.status.native_code == 0 &&
+                        failure.diagnostic == "invalidated retire queue contains a non-host allocation",
+                    "deferred queue no longer owns the malformed quarantine");
+            require(!ownerLifetime.expired(), "quarantine owner was deleted during membership check");
+            require(invalidated->contextEpoch == 1 && invalidated->ownerContextKey == key &&
+                        invalidated->retireQueue.size() == 1 && invalidated->retireBytes == 64,
+                    "quarantine owner identity or charge changed");
+            const auto& entry = invalidated->retireQueue.front();
+            require(entry.kind == Resources::RetireKind::EventOnly && entry.pinnedBuffer.get() == first &&
+                        entry.bytes == 64 && hostFrees == freesBeforeQuarantine,
+                    "quarantine pointer, tag or charge changed, or it was freed prematurely");
+        };
+        checkQuarantine();
+        for (unsigned retry = 0; retry < 2; ++retry) {
+            invalidated->retireQueue.front().requiresContextDrain = true;
+            invalidate_deferred_resources_after_proven_context_loss(key, 2);
+            checkQuarantine();
+            require(invalidated->retireQueue.front().requiresContextDrain, "successor epoch processed the quarantine");
+            invalidate_deferred_resources_after_proven_context_loss(key, 1);
+            checkQuarantine();
+            require(!invalidated->retireQueue.front().requiresContextDrain, "matching epoch skipped quarantine invalidation");
+        }
+        invalidated->retireQueue.front().kind = Resources::RetireKind::HostPinnedFree;
+        require(drain_for_context_retire(*invalidated, failure), "repaired quarantine drain failed");
+        require(!ownerLifetime.expired(), "direct drain disposed its borrowed quarantine owner");
+        require(invalidated->retireQueue.empty() && invalidated->retireBytes == 0 &&
+                    hostFrees == freesBeforeQuarantine + 1 && lastFreedHost == first,
+                "quarantine repair did not free once and clear the charge");
+        invalidate_deferred_resources_after_proven_context_loss(key, 1);
+        require(ownerLifetime.expired(), "final deferred disposal retained the quarantine owner");
+        require(drain_deferred_resources(key, 1, failure) && hostFrees == freesBeforeQuarantine + 1, "quarantine owner disposal freed twice");
+        std::puts("PASS D4 retire-queue kind: live deferred owner checked before reads; successor skips, matching processes twice; original pinned pointer and 64 bytes survive; repair frees once to zero; final owner expires");
+        freeAttempts = hostFrees = eventDestroys = planFailures = 0;
+        lastFreedHost = nullptr;
     }
 
     struct PendingWork {
@@ -888,6 +1053,9 @@ namespace JuicerCuda::ResourceOperations {
         }
         const auto result = cudaFreeHost(pointer);
         hostFrees += result == cudaSuccess;
+        if (result == cudaSuccess) {
+            lastFreedHost = pointer;
+        }
         return result;
     }
 
@@ -916,6 +1084,7 @@ namespace JuicerCuda::ResourceOperations {
 
 int main() {
     try {
+        check_failure_containment();
         check();
         check_retirement_failures();
         std::puts("PASS deferred resource ownership");

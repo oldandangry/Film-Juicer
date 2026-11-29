@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -31,6 +32,7 @@
 
 #include "../resource/allocation_fault.h"
 #include "../resource/observed_operations.h"
+#include "../ffi/failure_points.h"
 
 #include "Cuda/JuicerCudaExecutor.h"
 #include "Cuda/JuicerCudaResourceOperations.h"
@@ -1755,6 +1757,20 @@ namespace {
         ASSERT_NE(retirement.ledger, nullptr);
         EXPECT_EQ(retirement.ledger->record_count_for_context(key, context.epoch), 1U);
         EXPECT_EQ(retirement.ledger->snapshot().chargedBytes, quarantined.chargedBytes);
+        JuicerTest::failureHook = [](JuicerTest::FailurePoint point, JuicerCuda::Failure*) {
+            if (point == JuicerTest::FailurePoint::LedgerLossRelease) {
+                JuicerTest::fail_allocations(2);
+                return true;
+            }
+            return false;
+        };
+        EXPECT_EQ(fj_cuda_retire_context(owner, &outcome.retirement, nullptr).category, FJ_STATUS_PREPARATION_FAILURE);
+        EXPECT_EQ(JuicerTest::allocation_fault_count(), 2U);
+        JuicerTest::failureHook = {};
+        EXPECT_EQ(quarantined.invalidations, 0U);
+        EXPECT_EQ(retirement.removedRegistrations, 0U);
+        EXPECT_EQ(retirement.ledger->snapshot().chargedBytes, quarantined.chargedBytes);
+        EXPECT_EQ(retirement.ledger->record_count_for_context(key, context.epoch), 1U);
         ASSERT_EQ(fj_cuda_retire_context(owner, &outcome.retirement, nullptr).category, FJ_STATUS_SUCCESS);
         EXPECT_EQ(quarantined.physicalAttempts, 0U);
         EXPECT_EQ(quarantined.ledgerReleases, 0U);
@@ -2067,6 +2083,82 @@ namespace {
     }
 
     class GrainOwnerFence : public ProductionScan, public testing::WithParamInterface<bool> {};
+
+    TEST_F(ProductionScan, ContextRetirementPreservesExceptionDetailsWithoutAllocating) {
+        FjCudaContext context{};
+        ASSERT_EQ(fj_cuda_inspect(owner, &frame, &context, nullptr).category, FJ_STATUS_SUCCESS);
+        const FjCudaRetirement identity{context, 0, 0};
+        for (int fault = 0; fault < 3; ++fault) {
+            JuicerTest::failureHook = [fault](JuicerTest::FailurePoint point, JuicerCuda::Failure*) {
+                if (point == JuicerTest::FailurePoint::ContextRetirement) {
+                    if (fault == 1) {
+                        JuicerCuda::ExecutionFailure exception{{{FJ_STATUS_CUDA_FAILURE, FJ_API_CUDA_RUNTIME, cudaErrorInvalidValue}, "original typed context retirement diagnostic"}};
+                        JuicerTest::fail_allocations(1);
+                        throw std::move(exception);
+                    }
+                    if (fault == 2) {
+                        const std::bad_alloc exception;
+                        JuicerTest::fail_allocations(1);
+                        throw std::bad_alloc{exception};
+                    }
+                    const std::runtime_error exception("original standard context retirement diagnostic");
+                    JuicerTest::fail_allocations(1);
+                    throw std::runtime_error{exception};
+                }
+                return false;
+            };
+            std::array<char, 128> text{};
+            FjErrorBuffer error{text.data(), text.size(), 0};
+            const auto result = fj_cuda_retire_context(owner, &identity, &error);
+            const auto allocations = JuicerTest::allocation_fault_count();
+            JuicerTest::failureHook = {};
+            EXPECT_EQ(allocations, 0U);
+            EXPECT_EQ(result.category, fault == 1 ? FJ_STATUS_CUDA_FAILURE : fault == 2 ? FJ_STATUS_ALLOCATION_FAILURE
+                                                                                        : FJ_STATUS_INTERNAL_FAILURE);
+            EXPECT_EQ(result.api, fault == 1 ? FJ_API_CUDA_RUNTIME : FJ_API_NONE);
+            EXPECT_EQ(result.native_code, fault == 1 ? cudaErrorInvalidValue : 0);
+            EXPECT_STREQ(text.data(), fault == 1 ? "original typed context retirement diagnostic" : fault == 2 ? "CUDA context retirement allocation failed"
+                                                                                                               : "original standard context retirement diagnostic");
+        }
+        EXPECT_EQ(fj_cuda_retire_context(owner, &identity, nullptr).category, FJ_STATUS_SUCCESS);
+    }
+
+    TEST_F(ProductionScan, GrainStaticCreatePreservesTheOriginalFailureAtTheAbi) {
+        const Input backing;
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
+        const std::array<std::uint8_t, 1> noise{0};
+        input.noise = {{noise.data(), noise.size()}, 1, 1, 1, {noise.data(), noise.size()}, {noise.data(), noise.size()}, 1, 1, 1, 1};
+        auto& grain = input.grain;
+        grain.flags = FJ_GRAIN_ACTIVE;
+        grain.recipe_hash = 91;
+        grain.render_extent = grain.full_frame_extent = {0, 0, kWidth, kHeight};
+        grain.pixel_size_um = frame.pixel_size_um;
+        grain.pitch_px = kHeight;
+        grain.sublayer_count = 1;
+        grain.debug_scale = grain.size_mix_gain = grain.size_mix_scale = grain.amplitude = 1.F;
+        grain.chroma_mix = grain.chroma_independent_weight = 1.F;
+        grain.size_mix_weights[0] = 1.F;
+        grain.wang_cell_mm = 1.F;
+        std::ranges::fill(grain.density_max_cmy, 1.F);
+        std::ranges::fill(grain.n_particles_cmy, 1.F);
+        std::ranges::fill(grain.od_particle_cmy, 0.1F);
+        unsigned creates = 0;
+        JuicerTest::failureHook = [&](JuicerTest::FailurePoint point, JuicerCuda::Failure* failure) {
+            if (point == JuicerTest::FailurePoint::GrainCreate) {
+                ++creates;
+                JuicerCuda::set_failure(*failure, {FJ_STATUS_CUDA_FAILURE, FJ_API_CUDA_RUNTIME, cudaErrorInvalidValue}, "specific grain-static resource create diagnostic");
+                return true;
+            }
+            return false;
+        };
+        const auto result = render(input, 1);
+        JuicerTest::failureHook = {};
+        EXPECT_EQ(creates, 1U);
+        EXPECT_EQ(result.status.category, FJ_STATUS_CUDA_FAILURE);
+        EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(result.status.native_code, cudaErrorInvalidValue);
+        EXPECT_EQ(diagnostic, "specific grain-static resource create diagnostic route=NegativeDirectScan");
+    }
 
     TEST_P(GrainOwnerFence, PersistentFrameFenceFailureStillFencesTheGrainOwnerBeforeInstanceRetirement) {
         const Input backing;

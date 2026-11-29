@@ -21,6 +21,10 @@ namespace JuicerTest {
 
 namespace JuicerCuda {
 
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+    bool registered_owner_closed(FjCuda* cuda);
+#endif
+
     struct PendingContextLossRecovery;
 
     // Callback-local binding from the supplied registered handle; never creates.

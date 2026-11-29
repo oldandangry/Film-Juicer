@@ -44,7 +44,8 @@ namespace JuicerCuda::Diffusion {
         CufftPlan(const CufftPlan&) = delete;
         CufftPlan& operator=(const CufftPlan&) = delete;
         CufftPlan(CufftPlan&& other) noexcept : _handle(std::exchange(other._handle, 0)) {}
-        CufftPlan& operator=(CufftPlan&& other) noexcept;
+        CufftPlan& operator=(CufftPlan&& other) = delete;
+        [[nodiscard]] bool take(CufftPlan& other, Failure& failure) noexcept;
 
         [[nodiscard]] cufftHandle get() const noexcept {
             return _handle;

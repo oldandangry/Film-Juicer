@@ -28,6 +28,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <new>
 #include <numeric>
 #include <atomic>
@@ -393,14 +394,17 @@ namespace JuicerCuda {
           _pointer(std::exchange(other._pointer, nullptr)), _reservation(std::move(other._reservation)) {
     }
 
-    TrackedDeviceBuffer& TrackedDeviceBuffer::operator=(TrackedDeviceBuffer&& other) noexcept {
+    bool TrackedDeviceBuffer::take(TrackedDeviceBuffer& other, Failure& failure) noexcept {
         if (this != &other) {
-            assert(!_pointer && !_reservation.active());
+            if (_pointer || _reservation.active()) {
+                set_failure(failure, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "device buffer transfer requires an empty destination");
+                return false;
+            }
             frameCompletion = std::exchange(other.frameCompletion, FrameAllocationCompletion::Pending);
             _pointer = std::exchange(other._pointer, nullptr);
             _reservation = std::move(other._reservation);
         }
-        return *this;
+        return true;
     }
 
     void TrackedDeviceBuffer::forget_after_context_loss() noexcept {
@@ -460,12 +464,15 @@ namespace JuicerCuda {
         return false;
     }
 
-    RetiredEvent& RetiredEvent::operator=(RetiredEvent&& other) noexcept {
+    bool RetiredEvent::take(RetiredEvent& other, Failure& failure) noexcept {
         if (this != &other) {
-            assert(!_event);
+            if (_event) {
+                set_failure(failure, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "event transfer requires an empty destination");
+                return false;
+            }
             _event = other.release();
         }
-        return *this;
+        return true;
     }
 
     cudaError_t RetiredEvent::destroy() noexcept {
@@ -479,12 +486,15 @@ namespace JuicerCuda {
         return result;
     }
 
-    PinnedBuffer& PinnedBuffer::operator=(PinnedBuffer&& other) noexcept {
+    bool PinnedBuffer::take(PinnedBuffer& other, Failure& failure) noexcept {
         if (this != &other) {
-            assert(!_pointer);
+            if (_pointer) {
+                set_failure(failure, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "pinned buffer transfer requires an empty destination");
+                return false;
+            }
             _pointer = std::exchange(other._pointer, nullptr);
         }
-        return *this;
+        return true;
     }
 
     cudaError_t PinnedBuffer::free_after_completion() noexcept {
@@ -534,7 +544,9 @@ namespace JuicerCuda {
             return false;
         }
         node.key() = allocated;
-        node.mapped() = TrackedDeviceBuffer(allocated, std::move(reservation));
+        // The extracted node was default-constructed before CUDA acquisition.
+        std::destroy_at(&node.mapped());
+        std::construct_at(&node.mapped(), allocated, std::move(reservation));
         return true;
     }
 
@@ -632,7 +644,10 @@ namespace JuicerCuda {
         if (entry.scratchTier) {
             resources.retireScratchBytes -= entry.bytes;
         }
-        entry = std::move(resources.retireQueue.back());
+        if (index + 1 != resources.retireQueue.size()) {
+            std::destroy_at(&entry);
+            std::construct_at(&entry, std::move(resources.retireQueue.back()));
+        }
         resources.retireQueue.pop_back();
     }
 
@@ -728,14 +743,17 @@ namespace JuicerCuda {
         entry.kind = Resources::RetireKind::HostPinnedFree;
         cudaEvent_t completion = nullptr;
         const auto createStatus = cudaEventCreateWithFlags(&completion, cudaEventDisableTiming);
-        entry.completion = RetiredEvent(completion);
+        // This unpublished entry was just emplaced under the resource lock.
+        std::destroy_at(&entry.completion);
+        std::construct_at(&entry.completion, completion);
         if (createStatus != cudaSuccess || !completion) {
             set_failure(outError, runtime_failure_status(createStatus), "highlight boost status event allocation failed");
             return false;
         }
         void* pinned = nullptr;
         const auto allocationStatus = cudaMallocHost(&pinned, bytes);
-        entry.pinnedBuffer = PinnedBuffer(pinned);
+        std::destroy_at(&entry.pinnedBuffer);
+        std::construct_at(&entry.pinnedBuffer, pinned);
         if (pinned) {
             entry.bytes = bytes;
             resources.retireBytes += bytes;
@@ -778,8 +796,13 @@ namespace JuicerCuda {
 
     static bool acquire_retire_event_locked(Resources& resources, RetiredEvent& outEvent, Failure& outError) {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
+        if (outEvent) {
+            set_failure(outError, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "retire event acquisition requires an empty destination");
+            return false;
+        }
         while (!resources.completionEventPool.empty()) {
-            outEvent = std::move(resources.completionEventPool.back());
+            std::destroy_at(&outEvent);
+            std::construct_at(&outEvent, std::move(resources.completionEventPool.back()));
             resources.completionEventPool.pop_back();
             if (outEvent) {
                 return true;
@@ -787,7 +810,9 @@ namespace JuicerCuda {
         }
         cudaEvent_t ev = nullptr;
         const auto status = cudaEventCreateWithFlags(&ev, cudaEventDisableTiming);
-        outEvent = RetiredEvent(ev);
+        // The checked empty output is exclusive to this retirement operation.
+        std::destroy_at(&outEvent);
+        std::construct_at(&outEvent, ev);
         if (status != cudaSuccess || !ev) {
             set_failure(outError, runtime_failure_status(status), "cudaEventCreateWithFlags failed");
             return false;
@@ -805,7 +830,14 @@ namespace JuicerCuda {
                                             recycle_completion_event_locked(resources, entry.event)
                                       : entry.event.destroy() == cudaSuccess;
             if (released) {
-                pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(i));
+                // The erased event has completed and released its handle. Move
+                // construction shifts the remaining owners without assignment
+                // into a live completion-bound wrapper.
+                for (std::size_t next = i + 1; next < pending.size(); ++next) {
+                    std::destroy_at(&pending[next - 1]);
+                    std::construct_at(&pending[next - 1], std::move(pending[next]));
+                }
+                pending.pop_back();
                 continue;
             }
             ++i;
@@ -939,7 +971,10 @@ namespace JuicerCuda {
                     }
                     return discardFence();
                 }
-                entry.deviceBuffer = std::move(*externalAllocation);
+                // The new queue entry is empty; installation cannot reject after
+                // the fence record and ledger retirement have succeeded.
+                std::destroy_at(&entry.deviceBuffer);
+                std::construct_at(&entry.deviceBuffer, std::move(*externalAllocation));
             } else {
                 std::lock_guard<std::mutex> lock(resources.deviceAllocationRecordsMutex);
                 const auto allocation = resources.deviceAllocationRecords.find(ptr);
@@ -951,7 +986,8 @@ namespace JuicerCuda {
                 if (!allocation->second.mark_retiring(outError)) {
                     return discardFence();
                 }
-                entry.deviceBuffer = std::move(allocation->second);
+                std::destroy_at(&entry.deviceBuffer);
+                std::construct_at(&entry.deviceBuffer, std::move(allocation->second));
                 resources.deviceAllocationRecords.erase(allocation);
             }
         }
@@ -1261,7 +1297,9 @@ namespace JuicerCuda {
                 auto& entry = resources.retireQueue[index];
                 entry.deviceBuffer.forget_after_context_loss();
                 (void)entry.completion.release();
-                if (entry.kind != Resources::RetireKind::HostPinnedFree) {
+                // Pinned ownership survives loss even when its tag is malformed.
+                // A repeated invalidation must retain the quarantine and charge.
+                if (entry.kind != Resources::RetireKind::HostPinnedFree && !entry.pinnedBuffer) {
                     erase_retire_entry(resources, index);
                     continue;
                 }
@@ -1293,7 +1331,10 @@ namespace JuicerCuda {
         outError = {{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
         for (std::size_t index = 0; index < resources.retireQueue.size();) {
             auto& entry = resources.retireQueue[index];
-            assert(entry.kind == Resources::RetireKind::HostPinnedFree);
+            if (entry.kind != Resources::RetireKind::HostPinnedFree) {
+                set_failure(outError, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "invalidated retire queue contains a non-host allocation");
+                return false;
+            }
             if (const auto status = entry.pinnedBuffer.free_after_completion(); status != cudaSuccess) {
                 Failure failure;
                 set_failure(failure, runtime_failure_status(status), "invalidated frame status staging free failed");
@@ -1682,7 +1723,9 @@ namespace JuicerCuda {
         }
         cudaEvent_t event = nullptr;
         const auto status = cudaEventCreateWithFlags(&event, cudaEventDisableTiming);
-        available->event = RetiredEvent(event);
+        // Successful destruction above established an empty exclusive slot.
+        std::destroy_at(&available->event);
+        std::construct_at(&available->event, event);
         if (status != cudaSuccess || !event) {
             set_failure(outError, runtime_failure_status(status), "allocate scan error event failed");
             return false;

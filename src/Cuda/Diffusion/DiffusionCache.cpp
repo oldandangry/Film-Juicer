@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -187,7 +188,8 @@ namespace JuicerCuda::Diffusion {
         if (outError.status.category != FJ_STATUS_SUCCESS) {
             return false;
         }
-        entry = DiffusionSpectrumEntry{};
+        std::destroy_at(&entry);
+        std::construct_at(&entry);
         return true;
     }
 
@@ -524,7 +526,8 @@ namespace JuicerCuda::Diffusion {
                     retain_first_failure(outError, std::move(failure));
                     continue;
                 }
-                workspace = DiffusionWorkspaceSlot{};
+                std::destroy_at(&workspace);
+                std::construct_at(&workspace);
             }
 
             for (DiffusionSpectrumEntry& entry : resources.spectra) {
@@ -567,7 +570,8 @@ namespace JuicerCuda::Diffusion {
                 for (auto& buffer : entry.spectrumBuffers) {
                     buffer.forget_after_context_loss();
                 }
-                entry = DiffusionSpectrumEntry{};
+                std::destroy_at(&entry);
+                std::construct_at(&entry);
             }
             for (DiffusionWorkspaceSlot& workspace : resources.workspaces) {
                 (void)workspace.completionEvent.release();
@@ -578,7 +582,8 @@ namespace JuicerCuda::Diffusion {
                 for (auto& buffer : workspace.stagePlaneBuffers) {
                     buffer.forget_after_context_loss();
                 }
-                workspace = DiffusionWorkspaceSlot{};
+                std::destroy_at(&workspace);
+                std::construct_at(&workspace);
             }
             resources.nextReleaseSequence = 1;
         } catch (...) {

@@ -258,6 +258,9 @@ namespace JuicerProcess {
     }
 
     bool Root::retire_context(const FjCudaRetirement& identity, JuicerCuda::Failure& failure) {
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+        JuicerTest::failure_point(JuicerTest::FailurePoint::ContextRetirement);
+#endif
         const JuicerCuda::ResourceManager::DeviceContextKey key{
             identity.context.device_id, reinterpret_cast<void*>(identity.context.context)};
         return retire_cuda_context(key, identity.submission_id != 0, failure, &identity);
@@ -290,7 +293,17 @@ namespace JuicerProcess {
         if (contextSnapshot.inspectionOnly) {
             // An inspection-only epoch has no resources to drain, even if a
             // different context on this device created a ledger.
-            return JuicerCuda::ResourceManager::registry_retire(deviceContextKey);
+            bool retired = false;
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+            if (!JuicerTest::failure_point(JuicerTest::FailurePoint::InspectionRetirement))
+#endif
+            {
+                retired = JuicerCuda::ResourceManager::registry_retire(deviceContextKey);
+            }
+            if (!retired) {
+                JuicerCuda::set_failure(outError, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "inspection-only context registry retire rejected");
+            }
+            return retired;
         }
 
         std::vector<CudaResourceOwner> owners;
@@ -619,13 +632,18 @@ namespace JuicerProcess {
 
             if (active) {
                 if (!entry.grainOwner) {
-                    candidateOwner = CudaResourceOwner(
-                        JuicerCuda::create(
-                            deviceContextKey,
-                            contextEpoch,
-                            deviceLedger,
-                            outError),
-                        CudaResourcesDeleter{});
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+                    if (!JuicerTest::failure_point(JuicerTest::FailurePoint::GrainCreate, &outError))
+#endif
+                    {
+                        candidateOwner = CudaResourceOwner(
+                            JuicerCuda::create(
+                                deviceContextKey,
+                                contextEpoch,
+                                deviceLedger,
+                                outError),
+                            CudaResourcesDeleter{});
+                    }
                     if (!candidateOwner) {
                         if (change.applied) {
                             (void)detail::rollback_grain_static_membership(
@@ -635,7 +653,6 @@ namespace JuicerProcess {
                         if (!entry.frameOwner && entry.grainInstances.empty()) {
                             _cudaContextResources.erase(contextKey);
                         }
-                        outError.diagnostic = "failed to allocate grain-static CUDA resources";
                         return false;
                     }
                     if (!(candidateOwner->ownerContextKey == deviceContextKey) ||

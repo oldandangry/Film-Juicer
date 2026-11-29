@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <utility>
 
 #include <cuda.h>
@@ -16,16 +17,21 @@
 
 namespace JuicerCuda::Diffusion {
 
-    CufftPlan& CufftPlan::operator=(CufftPlan&& other) noexcept {
+    bool CufftPlan::take(CufftPlan& other, Failure& failure) noexcept {
         if (this != &other) {
-            assert(_handle == 0);
+            if (_handle != 0) {
+                set_failure(failure, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "FFT plan transfer requires an empty destination");
+                return false;
+            }
             _handle = std::exchange(other._handle, 0);
         }
-        return *this;
+        return true;
     }
 
     cufftResult CufftPlan::create() noexcept {
-        assert(_handle == 0);
+        if (_handle != 0) {
+            return CUFFT_INVALID_PLAN;
+        }
         return cufftCreate(&_handle);
     }
 
@@ -46,6 +52,10 @@ namespace JuicerCuda::Diffusion {
         TrackedDeviceBuffer& outBuffer,
         Failure& outError) {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
+        if (outBuffer.get() || outBuffer.active()) {
+            set_failure(outError, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "diffusion allocation requires an empty buffer");
+            return false;
+        }
         if (bytes == 0 ||
             bytes > static_cast<std::uint64_t>(
                         std::numeric_limits<std::size_t>::max())) {
@@ -59,7 +69,9 @@ namespace JuicerCuda::Diffusion {
         }
         void* pointer = nullptr;
         const auto allocationResult = cudaMalloc(&pointer, static_cast<std::size_t>(bytes));
-        outBuffer = TrackedDeviceBuffer(pointer, std::move(reservation));
+        // The caller exclusively owns the output checked empty before allocation.
+        std::destroy_at(&outBuffer);
+        std::construct_at(&outBuffer, pointer, std::move(reservation));
         if (allocationResult != cudaSuccess || !pointer) {
             set_failure(outError, runtime_failure_status(allocationResult), "cudaMalloc(diffusion) failed");
             return false;
@@ -289,7 +301,8 @@ namespace JuicerCuda::Diffusion {
                 set_failure(outError, runtime_failure_status(eventResult), "cudaEventCreate(diffusion workspace) failed");
                 return false;
             }
-            slot.completionEvent = RetiredEvent(event);
+            std::destroy_at(&slot.completionEvent);
+            std::construct_at(&slot.completionEvent, event);
         }
         return true;
     }
@@ -304,6 +317,10 @@ namespace JuicerCuda::Diffusion {
         cudaStream_t stream,
         Failure& outError) {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
+        if (entry.buildEvent) {
+            set_failure(outError, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "diffusion spectrum build requires an empty event");
+            return false;
+        }
         for (std::size_t index = 0; index < 3; ++index) {
             if (!allocate_from_aggregate(
                     aggregate,
@@ -323,7 +340,8 @@ namespace JuicerCuda::Diffusion {
             set_failure(outError, runtime_failure_status(eventResult), "cudaEventCreate(diffusion spectrum) failed");
             return false;
         }
-        entry.buildEvent = RetiredEvent(buildEvent);
+        std::destroy_at(&entry.buildEvent);
+        std::construct_at(&entry.buildEvent, buildEvent);
 
         SpectrumBuildRequest request{};
         request.layout = descriptor.layout;
