@@ -20,6 +20,23 @@ namespace ofx_test {
         int target = 0;
     };
 
+    struct Message {
+        void* handle;
+        std::string type;
+        std::string id;
+        std::string format;
+        std::string text;
+        bool terminated;
+    };
+
+    struct MessageTrace {
+        std::vector<Message> calls;
+        std::function<void()> reentry;
+        bool callback_error = false;
+    };
+
+    extern thread_local MessageTrace messages;
+
     class Host {
     public:
         Host();

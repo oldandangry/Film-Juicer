@@ -107,3 +107,105 @@ fn write_diagnostic(error: *mut sys::FjErrorBuffer, message: &str) {
         diagnostic.write(message);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_diagnostic(text: &str, mut callback: impl FnMut(&mut sys::FjErrorBuffer)) {
+        let mut check = |capacity: usize, fixture: Option<&'static str>, written: &[u8]| {
+            let mut bytes = vec![0xa5u8; capacity + 2];
+            let mut error = sys::FjErrorBuffer {
+                data: bytes[1..].as_mut_ptr().cast(),
+                capacity,
+                length: usize::MAX,
+            };
+            edge::DIAGNOSTIC_TEXT.with(|text| {
+                let previous = text.replace(fixture);
+                callback(&mut error);
+                text.set(previous);
+            });
+
+            assert_eq!(error.length, written.len(), "capacity {capacity}");
+            let mut expected = vec![0xa5u8; capacity + 2];
+            if capacity > 0 {
+                expected[1..1 + written.len()].copy_from_slice(written);
+                expected[1 + written.len()] = 0;
+            }
+            assert_eq!(bytes, expected, "capacity {capacity}");
+        };
+
+        check(0, None, b"");
+        check(1, None, b"");
+        check(4, None, &text.as_bytes()[..3]);
+        check(text.len() + 1, None, text.as_bytes());
+        check(3, Some("AéZ"), b"A");
+        check(4, Some("AéZ"), "Aé".as_bytes());
+        check(5, Some("AéZ"), "AéZ".as_bytes());
+    }
+
+    #[test]
+    fn dir_callback_bounds_diagnostic_bytes() {
+        let preparation = Call::new();
+        let host = preparation.raw();
+        check_diagnostic(
+            "spatial DIR reflected-boundary arguments are invalid",
+            |error| {
+                // SAFETY: These ABI records contain only numbers and raw pointers.
+                let (mut view, mut reason) = unsafe {
+                    (
+                        std::mem::zeroed::<sys::FjDirBoundaryView>(),
+                        std::mem::zeroed::<sys::FjDirBoundaryFailure>(),
+                    )
+                };
+                // SAFETY: The live callback context and outputs are disjoint. A null
+                // input exercises the real callback's typed raw-argument rejection.
+                let result = unsafe {
+                    host.dir_boundary.unwrap()(
+                        host.user,
+                        std::ptr::null(),
+                        &mut view,
+                        &mut reason,
+                        error,
+                    )
+                };
+                assert_eq!(
+                    (result.category, result.api, result.native_code),
+                    (sys::FJ_STATUS_UNSUPPORTED_INPUT, sys::FJ_API_NONE, 0)
+                );
+                assert_eq!(reason.reason, sys::FJ_DIR_BOUNDARY_RAW);
+                assert!(view.weights.is_null());
+                assert_eq!(view.count, 0);
+            },
+        );
+    }
+
+    #[test]
+    fn gaussian_callback_bounds_diagnostic_bytes() {
+        let preparation = Call::new();
+        let host = preparation.raw();
+        check_diagnostic("invalid Gaussian kernel sigma", |error| {
+            let input = sys::FjGaussianKernelInput {
+                radius: 1,
+                sigma_px: f32::NAN,
+            };
+            // SAFETY: These ABI records contain only numbers and raw pointers.
+            let (mut view, mut reason) = unsafe {
+                (
+                    std::mem::zeroed::<sys::FjGaussianKernelView>(),
+                    std::mem::zeroed::<sys::FjGaussianKernelFailure>(),
+                )
+            };
+            // SAFETY: Context, input, outputs and diagnostic are live and disjoint.
+            let result =
+                unsafe { host.gaussian.unwrap()(host.user, &input, &mut view, &mut reason, error) };
+            assert_eq!(
+                (result.category, result.api, result.native_code),
+                (sys::FJ_STATUS_PREPARATION_FAILURE, sys::FJ_API_NONE, 0)
+            );
+            assert_eq!(reason.reason, 3);
+            assert!(view.weights.data.is_null());
+            assert_eq!(view.weights.count, 0);
+        });
+    }
+}

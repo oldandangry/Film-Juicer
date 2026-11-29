@@ -64,12 +64,29 @@ impl Status {
         })
     }
 
-    pub(super) fn runtime(error: crate::cuda::Failure) -> Self {
+    pub(super) fn runtime(error: &crate::cuda::Failure) -> Self {
         if error.status.category == crate::cuda::sys::FJ_STATUS_ALLOCATION_FAILURE {
             Self(sys::kOfxStatErrMemory)
         } else {
             Self::FAILED
         }
+    }
+}
+
+impl Suites {
+    pub(super) fn log_lifecycle_failure(self, id: &CStr, failure: &crate::cuda::Failure) {
+        let text = failure.diagnostic_c_str();
+        // SAFETY: The acquired V1 function remains live. This synchronous call
+        // has no effect handle, and only the fixed format interprets percent signs.
+        let _ = unsafe {
+            (self.message)(
+                std::ptr::null_mut(),
+                ofx_str(sys::kOfxMessageLog).as_ptr(),
+                id.as_ptr(),
+                c"%s".as_ptr(),
+                text.as_ptr(),
+            )
+        };
     }
 }
 

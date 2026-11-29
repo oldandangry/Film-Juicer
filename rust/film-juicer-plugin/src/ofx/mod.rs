@@ -99,7 +99,12 @@ fn load() -> Result<(), Status> {
         if directory.as_os_str().is_empty() {
             return Err(Status::FAILED);
         }
-        let runtime = Runtime::new(directory).map_err(Status::runtime)?;
+        let runtime = Runtime::new(directory).map_err(|failure| {
+            let status = Status::runtime(&failure);
+            // Native creation has returned and Loading still excludes reentry.
+            suites.log_lifecycle_failure(c"FilmJuicerLoad", &failure);
+            status
+        })?;
         let loaded = Loaded {
             binding,
             suites,
@@ -119,7 +124,12 @@ fn load() -> Result<(), Status> {
         result => {
             // Local owners have finished unwinding/dropping. Only this action
             // can release Loading/InvalidLoading, so no later lifecycle exists.
-            *state() = Module::Invalid(Some(binding));
+            let mut state = state();
+            *state = if matches!(*state, Module::InvalidLoading(_)) {
+                Module::Invalid(Some(binding))
+            } else {
+                Module::Bound(binding)
+            };
             match result {
                 Ok(Err(error)) => Err(error),
                 _ => Err(Status::FAILED),
@@ -152,7 +162,7 @@ fn admit_action(terminal: bool) -> Result<Admission, Status> {
 }
 
 fn unload() -> Result<(), Status> {
-    let (loaded, invalid) = {
+    let loaded = {
         let mut state = state();
         match &*state {
             Module::Loaded(loaded) | Module::InvalidLoaded(loaded)
@@ -179,15 +189,22 @@ fn unload() -> Result<(), Status> {
             Module::Unbound | Module::Invalid(None) => return Ok(()),
             _ => unreachable!("transitional unload rejected before taking ownership"),
         };
-        *state = Module::Closing(loaded.binding);
-        (loaded, invalid)
+        *state = if invalid {
+            Module::InvalidClosing(loaded.binding)
+        } else {
+            Module::Closing(loaded.binding)
+        };
+        loaded
     };
-    if !matches!(
-        catch_unwind(AssertUnwindSafe(|| loaded.runtime.check_close().is_ok())),
-        Ok(true)
-    ) {
+    let preflight_failure = catch_unwind(AssertUnwindSafe(|| loaded.runtime.check_close().err()));
+    if !matches!(preflight_failure, Ok(None)) {
+        if let Ok(Some(failure)) = preflight_failure {
+            loaded
+                .suites
+                .log_lifecycle_failure(c"FilmJuicerClosePreflight", &failure);
+        }
         let mut state = state();
-        *state = if invalid || matches!(*state, Module::InvalidClosing(_)) {
+        *state = if matches!(*state, Module::InvalidClosing(_)) {
             Module::InvalidLoaded(loaded)
         } else {
             Module::Loaded(loaded)
@@ -203,11 +220,16 @@ fn unload() -> Result<(), Status> {
             return Err(Status::FATAL);
         }
     };
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        runtime.close().map_err(|_| Status::FATAL)
-    }))
-    .map_err(|_| Status::FATAL)
-    .and_then(|result| result);
+    let result = match catch_unwind(AssertUnwindSafe(|| runtime.close().err())) {
+        Ok(None) => Ok(()),
+        Ok(Some(failure)) => {
+            loaded
+                .suites
+                .log_lifecycle_failure(c"FilmJuicerClose", &failure);
+            Err(Status::FATAL)
+        }
+        Err(_) => Err(Status::FATAL),
+    };
     let mut state = state();
     *state = if matches!(*state, Module::InvalidClosing(_)) {
         Module::Invalid(Some(loaded.binding))

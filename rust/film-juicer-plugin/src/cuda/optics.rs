@@ -1,7 +1,7 @@
 //! Checked optics values and call-local host preparation.
 
 use super::sys::{FjGaussianKernelInput, FjGaussianKernelView, FjGaussianKernelFailure};
-use std::fmt::{self, Write};
+use super::edge::Diagnostic;
 use std::mem::{align_of, size_of};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use film_juicer_core::optics;
@@ -23,64 +23,6 @@ fn valid_extent<T>(pointer: *const T, count: usize) -> bool {
         && count.checked_mul(size_of::<T>()).is_some_and(|bytes| {
             bytes <= isize::MAX as usize && (pointer as usize).checked_add(bytes).is_some()
         })
-}
-struct Diagnostic {
-    record: *mut FjErrorBuffer,
-    data: *mut u8,
-    capacity: usize,
-    length: usize,
-}
-impl Diagnostic {
-    /// # Safety
-    /// Optional initialized live record and positive backing are exclusive and disjoint.
-    unsafe fn admit(record: *mut FjErrorBuffer) -> Result<Self, ()> {
-        let mut writer = Self {
-            record,
-            data: std::ptr::null_mut(),
-            capacity: 0,
-            length: 0,
-        };
-        if record.is_null() {
-            return Ok(writer);
-        }
-        if !valid_extent(record, 1) {
-            return Err(());
-        }
-        // SAFETY: The admitted record is live; zero capacity never reads backing.
-        unsafe {
-            (*record).length = 0;
-            writer.capacity = (*record).capacity;
-            if writer.capacity != 0 {
-                let data = (*record).data.cast::<u8>();
-                if !valid_extent(data, writer.capacity) {
-                    return Err(());
-                }
-                writer.data = data;
-                data.write(0);
-            }
-        }
-        Ok(writer)
-    }
-}
-impl Write for Diagnostic {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        if self.capacity != 0 {
-            let count = text.len().min(self.capacity - 1 - self.length);
-            // SAFETY: Admission and the bounded length maintain the exclusive backing extent.
-            unsafe {
-                std::ptr::copy_nonoverlapping(text.as_ptr(), self.data.add(self.length), count);
-                self.length += count;
-                self.data.add(self.length).write(0);
-            }
-        }
-        if !self.record.is_null() {
-            // SAFETY: The independently admitted record remains exclusively live.
-            unsafe {
-                (*self.record).length = self.length;
-            }
-        }
-        Ok(())
-    }
 }
 
 // Gaussian input and borrowed coefficients for call-local host preparation.
@@ -214,7 +156,7 @@ unsafe fn gaussian_call<T: Copy>(
                 }
             }
             if let Ok(writer) = &mut diagnostic {
-                let _ = writer.write_str(text);
+                writer.write(text);
             }
             status(category)
         }
