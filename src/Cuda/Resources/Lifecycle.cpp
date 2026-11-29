@@ -48,6 +48,7 @@ namespace JuicerTest {
     void removed_frame_registration(const JuicerCuda::Resources& resources);
     cudaError_t free_frame_device(void* pointer, cudaError_t (*freeDevice)(void*));
     void before_frame_use_wait();
+    void observe_gaussian_frame_use(JuicerCuda::Resources& resources);
 } // namespace JuicerTest
 #endif
 
@@ -568,7 +569,7 @@ namespace JuicerCuda {
         return true;
     }
 
-    static bool free_owned_device(Resources& resources, void* ptr, Failure& outError) noexcept {
+    bool free_owned_device(Resources& resources, void* ptr, Failure& outError) noexcept {
         outError = {};
         if (!ptr) {
             return true;
@@ -794,7 +795,7 @@ namespace JuicerCuda {
         return true;
     }
 
-    static void reap_frame_use_events_locked(Resources& resources) noexcept {
+    void reap_frame_use_events_locked(Resources& resources) noexcept {
         std::vector<Resources::PendingFrameUseEvent>& pending = resources.pendingFrameUseEvents;
         for (std::size_t i = 0; i < pending.size();) {
             Resources::PendingFrameUseEvent& entry = pending[i];
@@ -1003,6 +1004,19 @@ namespace JuicerCuda {
         }
     }
 
+    // Explicit retirement excludes new uploads before waiting on the owner stream.
+    static bool drain_gaussian_upload(Resources& resources, Failure& outError) noexcept {
+        if (resources.gaussianUploadUnfenced) {
+            const auto result = ResourceOperations::synchronize_stream(nullptr);
+            if (result != cudaSuccess) {
+                set_failure(outError, runtime_failure_status(result), "unpublished Gaussian upload drain failed");
+                return false;
+            }
+            resources.gaussianUploadUnfenced = false;
+        }
+        return true;
+    }
+
     static bool drain_all_resource_allocations(Resources& resources, Failure& outError) noexcept {
         outError = {{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
         for (Resources::PendingFrameUseEvent& entry : resources.pendingFrameUseEvents) {
@@ -1050,8 +1064,7 @@ namespace JuicerCuda {
         free_curve(resources, resources.sensG);
         free_curve(resources, resources.sensR);
         free_tables(resources);
-        clear_gaussian_kernel_views(resources);
-        free_gaussian_cache(resources);
+        clear_gaussian_cache(resources);
         for (auto& boundary : resources.spatialDirBoundaries) {
             free_owned_device_noexcept(resources, boundary.weights);
             boundary = Resources::DeviceSpatialDirBoundary{};
@@ -1136,7 +1149,9 @@ namespace JuicerCuda {
                 return;
             }
             Failure ignored;
-            (void)drain_all_resource_allocations(*this, ignored);
+            if (drain_gaussian_upload(*this, ignored)) {
+                (void)drain_all_resource_allocations(*this, ignored);
+            }
         } catch (...) {
             JuicerLogging::discard_current_exception();
         }
@@ -1151,6 +1166,9 @@ namespace JuicerCuda {
         // The explicit lifecycle owner has excluded new use. Destruction never
         // reenters Root policy; uncertainty stays in native retirement ownership.
         if (!validate_resource_context_locked(resources, outError)) {
+            return false;
+        }
+        if (!drain_gaussian_upload(resources, outError)) {
             return false;
         }
         bool frameUseFenceQuarantined = false;
@@ -1218,11 +1236,10 @@ namespace JuicerCuda {
             resources.contextInvalidatedByProvenLoss = true;
             Diffusion::invalidate_diffusion_resources_after_proven_context_loss(
                 resources.diffusion);
-            clear_gaussian_kernel_views(resources);
+            clear_gaussian_cache(resources);
             for (auto& boundary : resources.spatialDirBoundaries) {
                 boundary = Resources::DeviceSpatialDirBoundary{};
             }
-            resources.gaussianKernelCache.clear();
             resources.grainV2Banks.clear();
             resources.deviceAllocationRecords.clear();
             resources.contextLossOnlyDeviceAllocationRecords.clear();
@@ -1265,6 +1282,7 @@ namespace JuicerCuda {
                 slot.leased = false;
             }
             resources.frameUseFenceQuarantined = false;
+            resources.gaussianUploadUnfenced = false;
         } catch (...) {
             JuicerLogging::discard_current_exception();
         }
@@ -1520,8 +1538,9 @@ namespace JuicerCuda {
     }
 
     bool reap_retired_allocations(Resources& resources, std::size_t& reclaimedBytes, Failure& outError) {
-        reclaimedBytes = 0;
-        outError = {};
+        if (!reap_gaussian_allocations(resources, reclaimedBytes, outError)) {
+            return false;
+        }
         std::lock_guard<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
@@ -1529,7 +1548,7 @@ namespace JuicerCuda {
         const std::size_t beforeBytes = resources.retireBytes;
         reap_retire_queue_locked(resources);
         const std::size_t afterBytes = resources.retireBytes;
-        reclaimedBytes = (beforeBytes >= afterBytes) ? (beforeBytes - afterBytes) : 0;
+        reclaimedBytes += (beforeBytes >= afterBytes) ? (beforeBytes - afterBytes) : 0;
         return true;
     }
 
@@ -1537,7 +1556,8 @@ namespace JuicerCuda {
         Resources& resources,
         void* cudaStreamOpaque,
         const char* label,
-        Failure& outError) noexcept try {
+        Failure& outError,
+        const Resources::GaussianFrameUses* gaussianUses) noexcept try {
         outError = {};
         std::lock_guard<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
@@ -1560,6 +1580,13 @@ namespace JuicerCuda {
         const auto recordError = ResourceOperations::record_event(entry.event.get(), stream);
         if (recordError == cudaSuccess) {
             entry.recorded = true;
+            if (gaussianUses) {
+                // The frame keeps its own leases until finish or abort.
+                entry.gaussianUses = *gaussianUses;
+#if defined(JUICER_TEST_SEAMS)
+                JuicerTest::observe_gaussian_frame_use(resources);
+#endif
+            }
             return true;
         }
         const auto destroyResult = entry.event.destroy();

@@ -709,7 +709,7 @@ namespace JuicerProcess {
             _state->spatialDirDescriptor.hash != descriptorHash) {
             return view;
         }
-        const auto& kernels = _state->resources->spatialDirKernels;
+        const auto& kernels = _state->spatialDirKernels;
         const auto& boundaries = _state->resources->spatialDirBoundaries;
         const Spektrafilm::DirFilterPlan& filterPlan =
             _state->spatialDirDescriptor.filterPlan;
@@ -882,25 +882,12 @@ namespace JuicerProcess {
                 workspace.layout().allocation().spatialDirDescriptorHash);
         }
 #endif
-        const JuicerCuda::Resources& resources = *_state->resources;
-        if (descriptor.lensBlurSigmaPx > 0.0f) {
-            view.lensBlur = {
-                resources.scannerLensBlurKernel.weights,
-                resources.scannerLensBlurKernel.radius,
-                resources.scannerLensBlurKernel.sigma};
-        }
-        if (descriptor.unsharpSigmaPx > 0.0f) {
-            view.unsharp = {
-                resources.scannerUnsharpKernel.weights,
-                resources.scannerUnsharpKernel.radius,
-                resources.scannerUnsharpKernel.sigma};
-        }
-        if (descriptor.glareActive && descriptor.glareBlurSigmaPx > 0.0f) {
-            view.glare = {
-                resources.scannerGlareKernel.weights,
-                resources.scannerGlareKernel.radius,
-                resources.scannerGlareKernel.sigma};
-        }
+        const auto& lens = _state->scannerLensBlur;
+        const auto& unsharp = _state->scannerUnsharp;
+        const auto& glare = _state->scannerGlare;
+        view.lensBlur = {lens.weights, lens.radius, lens.sigma};
+        view.unsharp = {unsharp.weights, unsharp.radius, unsharp.sigma};
+        view.glare = {glare.weights, glare.radius, glare.sigma};
         view.descriptorHash = descriptor.hash;
         const bool sharedTmpReady = view.scratch.tmp != nullptr;
         const bool glareScratchReady =

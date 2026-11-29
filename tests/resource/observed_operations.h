@@ -19,6 +19,8 @@ namespace JuicerTest {
         std::size_t uploadAllocations = 0;
         std::size_t copies = 0;
         std::size_t copyBytes = 0;
+        void (*afterGaussianCopy)(void*, std::size_t, void*) = nullptr;
+        void* gaussianCopyUser = nullptr;
         cudaError_t nextCreateUploadEvent = cudaSuccess;
         cudaError_t nextFreeHost = cudaSuccess;
         cudaError_t nextDestroyEvent = cudaSuccess;
@@ -44,6 +46,7 @@ namespace JuicerTest {
         std::array<cudaError_t, 2> deviceFreeFaults{};
         std::size_t deviceFreeFaultIndex = 0;
         void (*beforeLastDeviceFreeFault)() noexcept = nullptr;
+        void (*afterDeviceFree)(void*) = nullptr;
         std::size_t synchronizations = 0;
         std::size_t eventRecords = 0;
         cudaEvent_t lastEvent = nullptr;

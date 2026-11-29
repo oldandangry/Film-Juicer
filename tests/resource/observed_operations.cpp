@@ -58,6 +58,14 @@ namespace JuicerCuda::ResourceOperations {
         return result;
     }
 
+    cudaError_t copy_gaussian_weights(void* destination, const void* source, std::size_t bytes) {
+        const auto result = cudaMemcpy(destination, source, bytes, cudaMemcpyHostToDevice);
+        if (result == cudaSuccess && calls.afterGaussianCopy) {
+            calls.afterGaussianCopy(destination, bytes, calls.gaussianCopyUser);
+        }
+        return result;
+    }
+
     cudaError_t read_scan_error(int* host, const int* device, cudaStream_t stream) {
         // The production event and pinned lease still fence the injected readback.
         const auto result = std::exchange(calls.nextScanDirFailure, false)
@@ -125,7 +133,11 @@ namespace JuicerCuda::ResourceOperations {
                 return fault;
             }
         }
-        return cudaFree(pointer);
+        const auto result = cudaFree(pointer);
+        if (result == cudaSuccess && calls.afterDeviceFree) {
+            calls.afterDeviceFree(pointer);
+        }
+        return result;
     }
 
     cudaError_t free_host(void* pointer) noexcept {

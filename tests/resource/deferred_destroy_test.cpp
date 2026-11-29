@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -8,6 +9,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include <cuda.h>
@@ -17,6 +19,7 @@
 #include "Cuda/JuicerCudaResourceOperations.h"
 #include "Cuda/Resources/ResourceInternals.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceCore.h"
+#include "juicer_host_preparation.h"
 
 namespace {
     bool failFree = false;
@@ -36,6 +39,30 @@ namespace {
     cudaError_t contextWaitFault = cudaSuccess;
     void* contextLossBuffer = nullptr;
     cufftResult transformFault = CUFFT_SUCCESS;
+
+    struct GaussianUploadProbe {
+        std::array<void*, 2> candidates{};
+        std::size_t copies = 0;
+        std::size_t completions = 0;
+        std::size_t frees = 0;
+        cudaError_t copyFault = cudaSuccess;
+        cudaError_t completionFault = cudaSuccess;
+        void (*beforeCompletion)(void*) = nullptr;
+        void* completionUser = nullptr;
+        cudaHostFn_t hold = nullptr;
+        void* holdUser = nullptr;
+    };
+
+    thread_local GaussianUploadProbe* gaussianProbe = nullptr;
+
+    struct ObserveGaussianUpload {
+        explicit ObserveGaussianUpload(GaussianUploadProbe& probe) {
+            gaussianProbe = &probe;
+        }
+        ~ObserveGaussianUpload() {
+            gaussianProbe = nullptr;
+        }
+    };
 
     void require(bool condition, const char* message) {
         if (!condition) {
@@ -519,12 +546,257 @@ namespace {
         }
     }
 
+    constexpr std::array kGaussianWeights{0.25F, 0.5F, 0.25F};
+
+    FjStatus prepare_gaussian(void*, const FjGaussianKernelInput* input, FjGaussianKernelView* view, FjGaussianKernelFailure* failure, FjErrorBuffer*) {
+        *failure = {};
+        *view = {input->radius, input->sigma_px, {kGaussianWeights.data(), kGaussianWeights.size()}};
+        return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
+    }
+
+    struct GaussianFrame {
+        JuicerCuda::Resources::DeviceGaussianKernel view{};
+        JuicerCuda::Resources::GaussianFrameUses uses{};
+
+        bool bind(JuicerCuda::Resources& resources, JuicerCuda::Resources::DeviceGaussianKernel& slot, JuicerCuda::Failure& failure) {
+            const FjHostPreparation host{this, prepare_gaussian, nullptr};
+            return JuicerCuda::ensure_gaussian_kernel(resources, {slot, view, uses}, 0.5F, 1, failure, &host);
+        }
+    };
+
+    struct PublicationGate {
+        std::mutex mutex;
+        std::condition_variable wake;
+        bool completionEntered = false;
+        bool streamEntered = false;
+        bool released = false;
+        bool watchdog = false;
+
+        static void CUDART_CB hold(void* user) {
+            auto& gate = *static_cast<PublicationGate*>(user);
+            std::unique_lock lock(gate.mutex);
+            gate.streamEntered = true;
+            gate.wake.notify_all();
+            gate.watchdog = !gate.wake.wait_for(lock, std::chrono::seconds(5), [&] {
+                return gate.released;
+            });
+        }
+
+        static void before_completion(void* user) {
+            auto& gate = *static_cast<PublicationGate*>(user);
+            {
+                const std::lock_guard lock(gate.mutex);
+                gate.completionEntered = true;
+            }
+            gate.wake.notify_all();
+        }
+    };
+
+    void check_gaussian_publication(const JuicerCuda::ResourceManager::DeviceContextKey& key,
+                                    const std::shared_ptr<JuicerCuda::DeviceAllocationLedger>& ledger) {
+        using namespace JuicerCuda;
+        Resources resources(key, 1, ledger);
+        Failure failure;
+        GaussianFrame frame;
+        cudaStream_t consumer = nullptr;
+        require(cudaStreamCreateWithFlags(&consumer, cudaStreamNonBlocking) == cudaSuccess, "create independent Gaussian consumer");
+        float* observed = nullptr;
+        require(cudaMallocHost(reinterpret_cast<void**>(&observed), sizeof(kGaussianWeights)) == cudaSuccess, "pin Gaussian consumer output");
+        PublicationGate gate;
+        GaussianUploadProbe probe;
+        probe.hold = PublicationGate::hold;
+        probe.holdUser = &gate;
+        probe.beforeCompletion = PublicationGate::before_completion;
+        probe.completionUser = &gate;
+        const ObserveGaussianUpload observe(probe);
+        bool unpublished = false;
+        bool completionBlocked = false;
+        std::atomic<bool> returned = false;
+        std::jthread releaser([&] {
+            std::unique_lock lock(gate.mutex);
+            const bool entered = gate.wake.wait_for(lock, std::chrono::seconds(2), [&] {
+                return gate.completionEntered && gate.streamEntered;
+            });
+            if (entered) {
+                {
+                    const std::lock_guard cacheLock(resources.m);
+                    unpublished = resources.gaussianKernelCache.empty() && resources.gaussianAllocations.empty() &&
+                                  !resources.scannerLensBlurKernel.weights && !frame.view.weights;
+                }
+                completionBlocked = !gate.wake.wait_for(lock, std::chrono::milliseconds(25), [&] {
+                    return returned.load();
+                });
+            }
+            gate.released = true;
+            gate.wake.notify_all();
+        });
+
+        const bool bound = frame.bind(resources, resources.scannerLensBlurKernel, failure);
+        returned.store(true);
+        gate.wake.notify_all();
+        releaser.join();
+        require(bound, failure.diagnostic.c_str());
+        require(unpublished && completionBlocked && !gate.watchdog && probe.completions == 1,
+                "Gaussian cache published without a pending product stream-zero completion");
+        require(frame.view.weights == probe.candidates[0], "cold Gaussian view did not bind the uploaded allocation");
+        require(cudaMemcpyAsync(observed, frame.view.weights, sizeof(kGaussianWeights), cudaMemcpyDeviceToHost, consumer) == cudaSuccess,
+                "read Gaussian words on independent nonblocking stream");
+        require(cudaStreamSynchronize(consumer) == cudaSuccess, "complete independent Gaussian read");
+        require(std::equal(kGaussianWeights.begin(), kGaussianWeights.end(), observed), "independent stream saw different Gaussian words");
+        require(cudaFreeHost(observed) == cudaSuccess && cudaStreamDestroy(consumer) == cudaSuccess, "dispose Gaussian consumer");
+        frame.uses = {};
+        require(drain_for_context_retire(resources, failure) && probe.frees == 1, "cold Gaussian allocation did not release exactly once");
+        std::printf("PASS Gaussian cold publication: stream zero held, key/slot/view absent, independent consumer read %.2f %.2f %.2f from %p\n",
+                    kGaussianWeights[0],
+                    kGaussianWeights[1],
+                    kGaussianWeights[2],
+                    static_cast<void*>(frame.view.weights));
+    }
+
+    void check_gaussian_upload_failures(const JuicerCuda::ResourceManager::DeviceContextKey& key,
+                                        const std::shared_ptr<JuicerCuda::DeviceAllocationLedger>& ledger) {
+        using namespace JuicerCuda;
+        for (const bool failCompletion : {false, true}) {
+            Resources resources(key, 1, ledger);
+            GaussianUploadProbe probe;
+            const ObserveGaussianUpload observe(probe);
+            (failCompletion ? probe.completionFault : probe.copyFault) = cudaErrorInvalidValue;
+            GaussianFrame frame;
+            Failure failure;
+            require(!frame.bind(resources, resources.scannerLensBlurKernel, failure), "failed Gaussian upload bound a view");
+            require(failure.status.category == FJ_STATUS_CUDA_FAILURE && failure.status.api == FJ_API_CUDA_RUNTIME &&
+                        failure.status.native_code == cudaErrorInvalidValue,
+                    "Gaussian upload lost its typed failure");
+            require(probe.completions == static_cast<unsigned>(failCompletion) && probe.frees == 0 &&
+                        resources.gaussianKernelCache.empty() && resources.gaussianAllocations.empty() &&
+                        !resources.scannerLensBlurKernel.weights && !frame.view.weights &&
+                        resources.deviceAllocationRecords.contains(probe.candidates[0]) &&
+                        ledger->snapshot().chargedBytes == sizeof(kGaussianWeights),
+                    "Gaussian failure published a view or lost the uncertain allocation");
+            require(drain_for_context_retire(resources, failure), failure.diagnostic.c_str());
+            require(probe.frees == 1 && ledger->snapshot().recordCount == 0, "Gaussian failure did not drain exactly once");
+            std::printf("PASS Gaussian %s failure: typed CUDA %d, retained %zu bytes to owner drain, one free\n",
+                        failCompletion ? "completion" : "copy",
+                        static_cast<int>(cudaErrorInvalidValue),
+                        sizeof(kGaussianWeights));
+        }
+    }
+
+    void check_gaussian_duplicates(const JuicerCuda::ResourceManager::DeviceContextKey& key,
+                                   const std::shared_ptr<JuicerCuda::DeviceAllocationLedger>& ledger) {
+        using namespace JuicerCuda;
+        for (const bool loseContext : {false, true}) {
+            Resources resources(key, 1, ledger);
+            GaussianUploadProbe probe;
+            const ObserveGaussianUpload observe(probe);
+            GaussianFrame outer;
+            GaussianFrame inner;
+            Failure failure;
+            struct Insertion {
+                Resources& resources;
+                GaussianFrame& inner;
+                GaussianUploadProbe& probe;
+                bool loseContext;
+            } insertion{resources, inner, probe, loseContext};
+            probe.completionUser = &insertion;
+            // Reenter at the unlocked lower-level completion boundary. The outer
+            // allocation is already a miss, and the inner miss publishes first.
+            probe.beforeCompletion = [](void* user) {
+                const auto& state = *static_cast<const Insertion*>(user);
+                Failure innerFailure;
+                require(state.inner.bind(state.resources, state.resources.scannerUnsharpKernel, innerFailure),
+                        innerFailure.diagnostic.c_str());
+                if (state.loseContext) {
+                    contextLossBuffer = state.probe.candidates.front();
+                }
+            };
+            const bool succeeded = outer.bind(resources, resources.scannerLensBlurKernel, failure);
+            contextLossBuffer = nullptr;
+            require(probe.copies == 2 && probe.completions == 2 && probe.candidates[0] != probe.candidates[1] &&
+                        resources.gaussianKernelCache.size() == 1 && resources.gaussianAllocations.size() == 1 &&
+                        outer.view.weights == probe.candidates[1] && inner.view.weights == outer.view.weights &&
+                        resources.gaussianAllocations.begin()->second->slots == 2,
+                    "same-key miss did not bind both slots and frames to the insertion winner");
+            if (loseContext) {
+                require(!succeeded && failure.status.category == FJ_STATUS_CONTEXT_LOSS &&
+                            failure.status.api == FJ_API_CUDA_RUNTIME && failure.status.native_code == cudaErrorContextIsDestroyed &&
+                            probe.frees == 0 && resources.deviceAllocationRecords.contains(probe.candidates[0]),
+                        "loser cleanup lost the context-loss status or discarded the record");
+                // The fault substitutes for the driver's loss report. Keep the
+                // physical context alive to verify successor-epoch accounting.
+                void* pinned = nullptr;
+                require(cudaMallocHost(&pinned, sizeof(kGaussianWeights)) == cudaSuccess, "allocate Gaussian readback");
+                PendingWork queued;
+                require(cudaLaunchHostFunc(cudaStreamPerThread, PendingWork::hold, &queued) == cudaSuccess, "gate Gaussian read");
+                require(cudaMemcpyAsync(pinned, outer.view.weights, sizeof(kGaussianWeights), cudaMemcpyDeviceToHost, cudaStreamPerThread) == cudaSuccess,
+                        "queue Gaussian read in the losing epoch");
+                require(cudaLaunchHostFunc(cudaStreamPerThread, PendingWork::complete, &queued) == cudaSuccess, "track Gaussian read");
+                require(record_frame_use_event(resources, cudaStreamPerThread, "Gaussian abort", failure, &outer.uses),
+                        "fence aborted Gaussian frame");
+                require(cudaEventQuery(resources.pendingFrameUseEvents.back().event.get()) == cudaErrorNotReady,
+                        "Gaussian loss witness has no outstanding frame use");
+                invalidate_resources_after_proven_context_loss(resources);
+                require(resources.contextInvalidatedByProvenLoss && resources.pendingFrameUseEvents.empty() &&
+                            resources.gaussianAllocations.empty() && resources.gaussianKernelCache.empty(),
+                        "proven loss left reusable Gaussian state or a pending fence");
+                std::uint64_t released = 0;
+                std::string diagnostic;
+                require(ledger->release_context_after_proven_loss(key, 1, released, diagnostic) &&
+                            released == 2 * sizeof(kGaussianWeights) && probe.frees == 0,
+                        "proven loss must invalidate both ledger records without a physical free");
+                require(ledger->release_context_after_proven_loss(key, 1, released, diagnostic) && released == 0,
+                        "loss invalidation released the same charge twice");
+                queued.release();
+                require(cudaStreamSynchronize(cudaStreamPerThread) == cudaSuccess && queued.completed.load(),
+                        "finish the physical CUDA read after simulated loss");
+                require(std::equal(kGaussianWeights.begin(), kGaussianWeights.end(), static_cast<float*>(pinned)),
+                        "outstanding read did not consume the winner's coefficient words");
+                require(cudaFreeHost(pinned) == cudaSuccess, "dispose Gaussian readback");
+                const auto savedCopies = probe.copies;
+                probe.copies = 0;
+                Resources successor(key, 2, ledger);
+                GaussianFrame next;
+                require(next.bind(successor, successor.scannerLensBlurKernel, failure), failure.diagnostic.c_str());
+                require(next.view.weights != outer.view.weights && ledger->record_count_for_context(key, 2) == 1,
+                        "successor epoch reused the invalidated Gaussian allocation");
+                std::array<float, kGaussianWeights.size()> words{};
+                require(cudaMemcpy(words.data(), next.view.weights, sizeof(words), cudaMemcpyDeviceToHost) == cudaSuccess &&
+                            words == kGaussianWeights,
+                        "successor epoch did not supply the coefficient words");
+                next.uses = {};
+                require(drain_for_context_retire(successor, failure) && probe.frees == 1 && ledger->snapshot().recordCount == 0,
+                        "successor epoch did not release exactly once");
+                std::printf("PASS Gaussian duplicate loss: %zu candidates, winner %p, one incomplete abort fence, 24 bytes invalidated, successor freed once\n",
+                            savedCopies,
+                            static_cast<void*>(outer.view.weights));
+            } else {
+                require(succeeded && probe.frees == 1 && ledger->snapshot().recordCount == 1,
+                        "duplicate insertion did not release exactly one loser");
+                require(drain_for_context_retire(resources, failure) && probe.frees == 2 && ledger->snapshot().recordCount == 0,
+                        "Gaussian winner did not release exactly once");
+                std::printf("PASS Gaussian duplicate: winner %p, loser %p, each freed once\n", probe.candidates[1], probe.candidates[0]);
+            }
+        }
+    }
+
+    void check_gaussian_cache(CUcontext context) {
+        const JuicerCuda::ResourceManager::DeviceContextKey key{0, context};
+        std::string diagnostic;
+        const auto ledger = JuicerCuda::DeviceAllocationLedger::create({0, 65536}, diagnostic);
+        require(ledger && ledger->bind_or_validate_cap(65536, diagnostic), "bind Gaussian ledger cap");
+        check_gaussian_publication(key, ledger);
+        require(ledger->snapshot().recordCount == 0, "cold publication left a ledger record");
+        check_gaussian_upload_failures(key, ledger);
+        check_gaussian_duplicates(key, ledger);
+    }
+
     void check_retirement_failures() {
         CUcontext context = nullptr;
         require(cuCtxCreate(&context, nullptr, 0, 0) == CUDA_SUCCESS, "create regression fixture context");
         check_event_and_host_retirement();
         check_frame_and_scratch_retirement(context);
         check_diffusion_retirement();
+        check_gaussian_cache(context);
         require(cuCtxDestroy(context) == CUDA_SUCCESS, "destroy regression fixture context");
     }
 } // namespace
@@ -542,6 +814,18 @@ namespace JuicerCuda::ResourceOperations {
     cudaError_t copy_upload(void* destination, const void* source, std::size_t bytes, cudaStream_t stream) {
         return cudaMemcpyAsync(destination, source, bytes, cudaMemcpyHostToDevice, stream);
     }
+    cudaError_t copy_gaussian_weights(void* destination, const void* source, std::size_t bytes) {
+        if (auto* probe = gaussianProbe) {
+            probe->candidates.at(probe->copies++) = destination;
+            if (probe->copyFault != cudaSuccess) {
+                return std::exchange(probe->copyFault, cudaSuccess);
+            }
+            const auto status = cudaMemcpy(destination, source, bytes, cudaMemcpyHostToDevice);
+            return status == cudaSuccess && probe->hold ? cudaLaunchHostFunc(nullptr, probe->hold, probe->holdUser) : status;
+        }
+        return cudaMemcpy(destination, source, bytes, cudaMemcpyHostToDevice);
+    }
+
     cudaError_t read_scan_error(int* host, const int* device, cudaStream_t stream) {
         return cudaMemcpyAsync(host, device, sizeof(*host), cudaMemcpyDeviceToHost, stream);
     }
@@ -554,6 +838,15 @@ namespace JuicerCuda::ResourceOperations {
         return fault == cudaSuccess ? cudaEventRecord(event, stream) : fault;
     }
     cudaError_t synchronize_stream(cudaStream_t stream) {
+        if (auto* probe = gaussianProbe; probe && !stream) {
+            ++probe->completions;
+            if (const auto before = std::exchange(probe->beforeCompletion, nullptr)) {
+                before(probe->completionUser);
+            }
+            if (probe->completionFault != cudaSuccess) {
+                return std::exchange(probe->completionFault, cudaSuccess);
+            }
+        }
         return stream == failWaitStream && waitFault != cudaSuccess ? waitFault : cudaStreamSynchronize(stream);
     }
 
@@ -581,7 +874,12 @@ namespace JuicerCuda::ResourceOperations {
             ++bufferFailures;
             return cudaErrorInvalidValue;
         }
-        return std::exchange(failFree, false) ? cudaErrorInvalidValue : cudaFree(pointer);
+        const auto result = std::exchange(failFree, false) ? cudaErrorInvalidValue : cudaFree(pointer);
+        if (gaussianProbe && result == cudaSuccess &&
+            (pointer == gaussianProbe->candidates[0] || pointer == gaussianProbe->candidates[1])) {
+            ++gaussianProbe->frees;
+        }
+        return result;
     }
 
     cudaError_t free_host(void* pointer) noexcept {

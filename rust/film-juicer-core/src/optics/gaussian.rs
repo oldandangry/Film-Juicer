@@ -185,15 +185,17 @@ mod tests {
                     (true, false) => "windows-clang-release",
                 };
                 let logical = manifest["presets"][preset]["native"].as_str().unwrap();
-                assert_eq!(
-                    read(manifest["contexts"][logical].as_str().unwrap())["preset"],
-                    preset
-                );
-                read(manifest["payloads"][logical].as_str().unwrap())
+                let context = manifest["contexts"][logical].as_str().unwrap();
+                let payload = manifest["payloads"][logical].as_str().unwrap();
+                assert_eq!(read(context)["preset"], preset);
+                println!("Gaussian fixture: {preset} {context} {payload}");
+                read(payload)
             };
         let mut mismatches = Vec::new();
         let mut primitive_differences = 0;
         let mut samples = 0;
+        let mut compared_cases = Vec::new();
+        let mut compared_primitives = Vec::new();
         let rows = captured["cases"].as_array().unwrap();
         let mut ids = rows
             .iter()
@@ -244,6 +246,7 @@ mod tests {
                     cases_remaining.remove(&row_case),
                     "unexpected or repeated comparison: {row_case}"
                 );
+                compared_cases.push((name, radius, sigma_bits, 0));
                 continue;
             }
             let kernel = GaussianKernel::new(radius as u32, sigma).unwrap();
@@ -260,6 +263,7 @@ mod tests {
                         "index":index,"native":word,"rust":actual.to_bits()}));
                 }
             }
+            compared_cases.push((name, radius, sigma_bits, expected.len()));
             if mismatches.len() == mismatch_count {
                 assert!(
                     cases_remaining.remove(&row_case),
@@ -287,8 +291,17 @@ mod tests {
                     cases_remaining.remove(&primitive_case),
                     "unexpected or repeated comparison: {primitive_case}"
                 );
+                compared_primitives.push(primitive_case);
             }
         }
+        println!(
+            "Gaussian compared cases: {}",
+            serde_json::to_string(&compared_cases).unwrap()
+        );
+        println!(
+            "Gaussian compared primitives: {}",
+            serde_json::to_string(&compared_primitives).unwrap()
+        );
         println!(
             "Gaussian comparison: {samples} complete sample words; {primitive_differences} f64 exp differences; {} f32 mismatches",
             mismatches.len()

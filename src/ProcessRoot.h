@@ -400,6 +400,7 @@ namespace JuicerProcess {
                 std::string& outError) const;
             bool build_gaussian_kernel_slot(
                 JuicerCuda::Resources::DeviceGaussianKernel& kernel,
+                JuicerCuda::Resources::DeviceGaussianKernel& view,
                 float sigma,
                 int radius,
                 JuicerCuda::Failure& outError,

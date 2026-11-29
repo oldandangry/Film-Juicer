@@ -23,7 +23,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <initializer_list>
 #include <limits>
 #include <new>
@@ -38,140 +37,183 @@
 
 namespace JuicerCuda {
 
-    static void clear_gaussian_kernel(
-        Resources::DeviceGaussianKernel& kernel) noexcept {
-        kernel = Resources::DeviceGaussianKernel{};
-    }
-
-    void clear_gaussian_kernel_views(Resources& resources) noexcept {
-        clear_gaussian_kernel(resources.scannerLensBlurKernel);
-        clear_gaussian_kernel(resources.scannerUnsharpKernel);
-        clear_gaussian_kernel(resources.scannerGlareKernel);
-        clear_gaussian_kernel(resources.grainBlurKernel);
-        clear_gaussian_kernel(resources.grainBlurKernelMid);
-        clear_gaussian_kernel(resources.grainBlurKernelCoarse);
+    void clear_gaussian_cache(Resources& resources) noexcept {
+        resources.scannerLensBlurKernel = {};
+        resources.scannerUnsharpKernel = {};
+        resources.scannerGlareKernel = {};
+        resources.grainBlurKernel = {};
+        resources.grainBlurKernelMid = {};
+        resources.grainBlurKernelCoarse = {};
         for (auto& kernels : resources.grainDyeKernel) {
             for (auto& kernel : kernels) {
-                clear_gaussian_kernel(kernel);
+                kernel = {};
             }
         }
-        for (auto& kernel : resources.spatialDirKernels) {
-            clear_gaussian_kernel(kernel);
-        }
+        resources.spatialDirKernels = {};
+        resources.gaussianKernelCache.clear();
+        resources.gaussianAllocations.clear();
     }
 
-    void free_gaussian_cache(Resources& resources) noexcept {
-        for (auto& entry : resources.gaussianKernelCache) {
-            free_owned_device_noexcept(resources, entry.second);
+    static void drop_gaussian_slot_locked(
+        Resources& resources, Resources::DeviceGaussianKernel& slot) {
+        if (!slot.weights) {
+            return;
         }
-        resources.gaussianKernelCache.clear();
+        auto& allocation = *resources.gaussianAllocations.at(slot.weights);
+        if (--allocation.slots == 0) {
+            resources.gaussianKernelCache.erase(allocation.key);
+        }
+        slot = {};
+    }
+
+    static bool bind_gaussian_locked(
+        Resources& resources,
+        GaussianBinding binding,
+        Resources::GaussianAllocation& allocation,
+        int radius,
+        float sigma,
+        Failure& outError) {
+        auto& uses = binding.frameUses;
+        const Resources::GaussianFrameUses::iterator use = std::ranges::find_if(uses, [&](const auto& lease) {
+            return !lease || lease.get() == &allocation;
+        });
+        if (use == uses.end()) {
+            set_failure(outError, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "Gaussian frame lease capacity exceeded");
+            return false;
+        }
+        if (!*use) {
+            *use = resources.gaussianAllocations.at(allocation.weights);
+        }
+        if (binding.slot.weights != allocation.weights) {
+            drop_gaussian_slot_locked(resources, binding.slot);
+            ++allocation.slots;
+            binding.slot = {allocation.weights, radius, sigma};
+        }
+        binding.view = binding.slot;
+        return true;
+    }
+
+    bool reap_gaussian_allocations(Resources& resources, std::size_t& reclaimedBytes, Failure& outError) {
+        reclaimedBytes = 0;
+        outError = {};
+        for (;;) {
+            decltype(Resources::gaussianAllocations)::node_type retired;
+            {
+                std::lock_guard lock(resources.m);
+                if (!validate_resource_owner_locked(resources, outError)) {
+                    return false;
+                }
+                reap_frame_use_events_locked(resources);
+                const auto ready = std::ranges::find_if(resources.gaussianAllocations, [](const auto& entry) {
+                    return entry.second->slots == 0 && entry.second.use_count() == 1;
+                });
+                if (ready == resources.gaussianAllocations.end()) {
+                    return true;
+                }
+                retired = resources.gaussianAllocations.extract(ready);
+            }
+            if (!free_owned_device(resources, retired.key(), outError)) {
+                std::lock_guard lock(resources.m);
+                resources.gaussianAllocations.insert(std::move(retired));
+                return false;
+            }
+            reclaimedBytes += retired.mapped()->bytes;
+        }
     }
 
     static bool ensure_cached_gaussian_kernel(
         Resources& resources,
-        Resources::DeviceGaussianKernel& kernel,
+        GaussianBinding binding,
         int radius,
         float sigma,
         const char* label,
         Failure& outError,
         const FjHostPreparation* hostPreparation) {
         outError = {};
-        const bool sigmaOk = std::isfinite(sigma) && sigma > 0.0f;
-        if (!sigmaOk || radius <= 0) {
-            std::lock_guard<std::mutex> lock(resources.m);
-            if (!validate_resource_owner_locked(resources, outError)) {
-                return false;
-            }
-            reap_retire_queue_locked(resources);
-            clear_gaussian_kernel(kernel);
-            return true;
-        }
-
-        std::uint32_t sigmaBits = 0;
-        std::memcpy(&sigmaBits, &sigma, sizeof(sigmaBits));
-        const std::uint64_t key =
-            (static_cast<std::uint64_t>(static_cast<std::uint32_t>(radius)) << 32u) |
-            static_cast<std::uint64_t>(sigmaBits);
+        const auto key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(radius)) << 32u) |
+                         std::bit_cast<std::uint32_t>(sigma);
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            std::lock_guard lock(resources.m);
             if (!validate_resource_owner_locked(resources, outError)) {
                 return false;
             }
-            reap_retire_queue_locked(resources);
             const auto cached = resources.gaussianKernelCache.find(key);
             if (cached != resources.gaussianKernelCache.end()) {
-                kernel = Resources::DeviceGaussianKernel{
-                    cached->second,
-                    radius,
-                    sigma};
-                return true;
+                return bind_gaussian_locked(resources, binding, *cached->second, radius, sigma, outError);
             }
         }
 
         FjGaussianKernelView view{};
         const FjHostPreparation emptyPreparation{};
         const auto& preparation = hostPreparation ? *hostPreparation : emptyPreparation;
-        if (!prepare_gaussian_kernel(preparation, {radius, sigma}, view, outError))
-            return false;
-        const std::span<const float> weights{view.weights.data, view.weights.count};
-        const std::size_t bytes = weights.size_bytes();
-        void* candidateRaw = nullptr;
-        if (!allocate_owned_device(
-                resources,
-                &candidateRaw,
-                bytes,
-                label ? label : "gaussian kernel",
-                outError)) {
+        if (!prepare_gaussian_kernel(preparation, {radius, sigma}, view, outError)) {
             return false;
         }
-        auto* candidateWeights = static_cast<float*>(candidateRaw);
-        const cudaError_t copyError = cudaMemcpy(
-            candidateWeights,
-            weights.data(),
-            bytes,
-            cudaMemcpyHostToDevice);
-        if (copyError != cudaSuccess) {
-            outError.status = runtime_failure_status(copyError);
-            outError.diagnostic = std::string("cudaMemcpy(") +
-                                  (label ? label : "gaussian kernel") + ") failed: " +
-                                  (cudaGetErrorString(copyError)
-                                       ? cudaGetErrorString(copyError)
-                                       : "(unknown)");
-            free_owned_device_noexcept(resources, candidateWeights);
+        const std::span<const float> weights{view.weights.data, view.weights.count};
+        const std::size_t bytes = weights.size_bytes();
+        void* candidate = nullptr;
+        if (!allocate_owned_device(resources, &candidate, bytes, label, outError)) {
+            return false;
+        }
+        const auto copyStatus = ResourceOperations::copy_gaussian_weights(candidate, weights.data(), bytes);
+        const auto completionStatus = copyStatus == cudaSuccess
+                                          ? ResourceOperations::synchronize_stream(nullptr)
+                                          : copyStatus;
+        if (completionStatus != cudaSuccess) {
+            // The ledger record stays with the epoch until stream zero is
+            // drained or its context is proven lost.
+            {
+                std::lock_guard lock(resources.m);
+                resources.gaussianUploadUnfenced = true;
+            }
+            set_failure(outError, runtime_failure_status(completionStatus), copyStatus == cudaSuccess ? "Gaussian stream-zero upload completion failed" : "Gaussian pageable upload failed");
             return false;
         }
 
-        bool cacheOwnsCandidate = false;
+        auto* candidateWeights = static_cast<float*>(candidate);
+        bool keepCandidate = false;
         bool success = false;
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            std::lock_guard lock(resources.m);
             if (validate_resource_owner_locked(resources, outError)) {
-                reap_retire_queue_locked(resources);
-                try {
-                    const auto inserted = resources.gaussianKernelCache.emplace(
-                        key,
-                        candidateWeights);
-                    cacheOwnsCandidate = inserted.second;
-                    kernel = Resources::DeviceGaussianKernel{
-                        inserted.first->second,
-                        radius,
-                        sigma};
-                    success = true;
-                } catch (...) {
-                    JuicerLogging::discard_current_exception();
-                    outError.diagnostic = "Gaussian cache bookkeeping failed";
+                const auto winner = resources.gaussianKernelCache.find(key);
+                if (winner != resources.gaussianKernelCache.end()) {
+                    success = bind_gaussian_locked(resources, binding, *winner->second, radius, sigma, outError);
+                } else {
+                    try {
+                        auto allocation = std::make_shared<Resources::GaussianAllocation>(
+                            Resources::GaussianAllocation{key, candidateWeights, bytes});
+                        resources.gaussianAllocations.emplace(candidateWeights, allocation);
+                        resources.gaussianKernelCache.emplace(key, allocation.get());
+                        success = bind_gaussian_locked(resources, binding, *allocation, radius, sigma, outError);
+                        keepCandidate = success;
+                    } catch (const std::bad_alloc&) {
+                        set_failure(outError, {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, "Gaussian cache bookkeeping allocation failed");
+                    }
+                    if (!keepCandidate) {
+                        resources.gaussianKernelCache.erase(key);
+                        resources.gaussianAllocations.erase(candidateWeights);
+                    }
                 }
             }
         }
-        if (!cacheOwnsCandidate) {
-            free_owned_device_noexcept(resources, candidateWeights);
+        if (!keepCandidate) {
+            Failure cleanup;
+            if (!free_owned_device(resources, candidate, cleanup)) {
+                if (success) {
+                    outError = std::move(cleanup);
+                } else {
+                    retain_first_failure(outError, std::move(cleanup));
+                }
+                return false;
+            }
         }
         return success;
     }
 
     bool ensure_spatial_dir_kernel(
         Resources& resources,
-        Resources::DeviceGaussianKernel& kernel,
+        GaussianBinding binding,
         int radius,
         float sigma,
         Failure& outError,
@@ -184,7 +226,7 @@ namespace JuicerCuda {
         }
         return ensure_cached_gaussian_kernel(
             resources,
-            kernel,
+            binding,
             radius,
             sigma,
             "spatial DIR kernel",
@@ -302,23 +344,25 @@ namespace JuicerCuda {
         return true;
     }
 
-    bool clear_spatial_dir_kernel_binding(
+    bool clear_gaussian_kernel_binding(
         Resources& resources,
         Resources::DeviceGaussianKernel& kernel,
         Failure& outError) {
         outError = {};
         std::lock_guard<std::mutex> lock(resources.m);
+        if (!kernel.weights) {
+            return true;
+        }
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
-        reap_retire_queue_locked(resources);
-        clear_gaussian_kernel(kernel);
+        drop_gaussian_slot_locked(resources, kernel);
         return true;
     }
 
     bool ensure_gaussian_kernel(
         Resources& resources,
-        Resources::DeviceGaussianKernel& kernel,
+        GaussianBinding binding,
         float sigma,
         int radius,
         Failure& outError,
@@ -332,7 +376,7 @@ namespace JuicerCuda {
         }
         return ensure_cached_gaussian_kernel(
             resources,
-            kernel,
+            binding,
             radius,
             sigma,
             "gaussian kernel",
