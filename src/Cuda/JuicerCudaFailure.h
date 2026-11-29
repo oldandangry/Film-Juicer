@@ -26,7 +26,8 @@ namespace JuicerTest {
     bool failure_point(FailurePoint point, JuicerCuda::Failure* failure = nullptr);
     void destroy_entry(FjCuda* owner) noexcept;
     void destroy_result(FjStatus result, const FjErrorBuffer* error) noexcept;
-    void terminal_precheck() noexcept;
+    void terminal_precheck(FjCuda* owner) noexcept;
+    std::optional<FjStatus> terminal_precheck_failure(FjErrorBuffer* error) noexcept;
 } // namespace JuicerTest
 #endif
 

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cstdarg>
 #include <cstring>
 #include <stdexcept>
 #include <string_view>
@@ -46,8 +47,33 @@ namespace {
     OfxStatus unused_param_set(OfxParamHandle, ...) noexcept {
         return kOfxStatFailed;
     }
-    OfxStatus unused_message(void*, const char*, const char*, const char*, ...) noexcept {
-        return kOfxStatFailed;
+    OfxStatus record_message(void* handle, const char* type, const char* id, const char* format, ...) noexcept {
+        auto& trace = ofx_test::messages;
+        try {
+            ofx_test::Message record{handle, type ? type : "", id ? id : "", format ? format : "", {}, false};
+            if (record.format == "%s") {
+                va_list arguments;
+                va_start(arguments, format);
+                const auto* text = va_arg(arguments, const char*);
+                va_end(arguments);
+                if (text) {
+                    constexpr std::size_t capacity = 1024;
+                    std::size_t length = 0;
+                    while (length < capacity && text[length] != '\0')
+                        ++length;
+                    record.terminated = length < capacity;
+                    record.text.assign(text, length);
+                }
+            }
+            trace.calls.push_back(std::move(record));
+            if (trace.reentry) {
+                auto callback = std::exchange(trace.reentry, {});
+                callback();
+            }
+        } catch (...) {
+            trace.callback_error = true;
+        }
+        return kOfxStatErrMemory;
     }
     OfxStatus unused_get_pointer(OfxPropertySetHandle, const char*, int, void**) noexcept {
         return kOfxStatFailed;
@@ -55,6 +81,8 @@ namespace {
 } // namespace
 
 namespace ofx_test {
+    thread_local MessageTrace messages;
+
     Host::Host() {
         host.host = reinterpret_cast<OfxPropertySetHandle>(&effect_token_);
         host.fetchSuite = fetch;
@@ -80,7 +108,7 @@ namespace ofx_test {
         parameter.paramGetPropertySet = unused_param_property;
         parameter.paramGetValue = unused_param_get;
         parameter.paramSetValue = unused_param_set;
-        message.message = unused_message;
+        message.message = record_message;
         property.propGetPointer = unused_get_pointer;
     }
 

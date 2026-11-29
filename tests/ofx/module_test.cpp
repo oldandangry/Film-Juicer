@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdio>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
@@ -10,6 +11,8 @@
 
 #include "juicer_ofx_api.h"
 #include "juicer_cuda_api.h"
+#include "Logging.h"
+#include "module_diagnostics.h"
 #include "ofxImageEffectExt.h"
 #include "module_host.h"
 
@@ -199,6 +202,16 @@ namespace {
 } // namespace
 
 int main(int argc, char** argv) try {
+#if JUICER_DIAGNOSTICS_COMPILED
+    if (argc == 2 && std::string_view(argv[1]) == "--log-publication") {
+        ofx_test::debug_log_publication();
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--log-rotation") {
+        ofx_test::debug_log_rotation();
+        return 0;
+    }
+#endif
     require(argc == 2, "expected descriptor manifest path");
     const DescriptorExpectation descriptor{"Juicer", argv[1]};
     const char* identifier = "com.juicer.Juicer";
@@ -325,6 +338,7 @@ int main(int argc, char** argv) try {
             plugin->setHost(missing.binding());
             require(action(plugin, kOfxActionLoad) == kOfxStatErrMissingHostFeature, "missing suite/slot row " + std::to_string(row));
             require(!missing.callback_error, "unexpected suite call");
+            require(ofx_test::messages.calls.empty() && !ofx_test::messages.callback_error, "pre-suite failure logged");
             require_native_available();
             require(action(plugin, kOfxActionUnload) == kOfxStatOK, "failed load cleanup");
         }
@@ -389,6 +403,10 @@ int main(int argc, char** argv) try {
         require(action(plugin, kOfxActionUnload) == kOfxStatOK && action(plugin, kOfxActionUnload) == kOfxStatOK, "empty unload");
         require_native_available();
     }
+    require(ofx_test::messages.calls.empty() && !ofx_test::messages.callback_error, "healthy lifecycle logged");
+    std::puts("Module discovery, suite admission, describe and healthy lifecycle passed");
+    ofx_test::lifecycle_diagnostics(plugin);
+    std::puts("4 module fixture groups passed");
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "module fixture: %s\n", error.what());

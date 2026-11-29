@@ -16,6 +16,13 @@
 #include <utility>
 
 namespace JuicerLogging {
+#if defined(JUICER_LOGGING_TEST_SEAMS)
+    namespace TestSupport {
+        void before_path_initialization();
+        void level_published(bool pathReady);
+    } // namespace TestSupport
+#endif
+
     namespace {
 
         int clamp_level(int level) {
@@ -53,6 +60,13 @@ namespace JuicerLogging {
             static std::optional<std::filesystem::path> path;
             return path;
         }
+        void publish_diagnostics_level(int level) {
+            // Fast acquire readers can bypass call_once from this point.
+            diagnostics_level_storage().store(level, std::memory_order_release);
+#if defined(JUICER_LOGGING_TEST_SEAMS)
+            TestSupport::level_published(configured_path_storage().has_value());
+#endif
+        }
         std::filesystem::path default_log_path() {
             namespace fs = std::filesystem;
             try {
@@ -75,7 +89,9 @@ namespace JuicerLogging {
             std::call_once(init_once_flag(), []() {
                 // Default: OFF
                 int level = clamp_level(parse_env_int("JUICER_DIAGNOSTICS", 0));
-                diagnostics_level_storage().store(level, std::memory_order_release);
+#if defined(JUICER_LOGGING_TEST_SEAMS)
+                TestSupport::before_path_initialization();
+#endif
                 const char* pathEnv = std::getenv("JUICER_DIAGNOSTICS_PATH");
                 if (pathEnv && *pathEnv) {
                     try {
@@ -89,6 +105,7 @@ namespace JuicerLogging {
                         configured_path_storage().reset();
                     }
                 }
+                publish_diagnostics_level(level);
             });
         }
         int diagnostics_level() {
@@ -191,7 +208,7 @@ namespace JuicerLogging {
             const std::uint64_t existingBytes = file_size_or_zero(path);
             if (existingBytes >= max_log_bytes()) {
                 rotate_logs_locked(s);
-                s.path = path;
+                s.initialized = true;
             }
             s.sizeBytes = file_size_or_zero(path);
             s.stream.open(path, std::ios::out | std::ios::app | std::ios::binary);

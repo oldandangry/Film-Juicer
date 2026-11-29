@@ -128,7 +128,11 @@ unsafe fn call(
                 }
             }
             if let Ok(writer) = &mut diagnostic {
-                writer.write(MESSAGES[rejected.reason as usize]);
+                let text = MESSAGES
+                    .get(rejected.reason as usize)
+                    .copied()
+                    .unwrap_or("unknown spatial DIR reflected-boundary failure");
+                writer.write(text);
             }
             status(rejected.reason)
         }
@@ -214,6 +218,113 @@ pub(super) unsafe extern "C" fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callback_failure_reasons_are_total() {
+        let cases = [
+            (FJ_DIR_BOUNDARY_NONE, FJ_STATUS_SUCCESS, ""),
+            (
+                FJ_DIR_BOUNDARY_RAW,
+                FJ_STATUS_UNSUPPORTED_INPUT,
+                "arguments are invalid",
+            ),
+            (
+                FJ_DIR_BOUNDARY_REQUEST,
+                FJ_STATUS_PREPARATION_FAILURE,
+                "request is invalid",
+            ),
+            (
+                FJ_DIR_BOUNDARY_AXIS_SIZE,
+                FJ_STATUS_PREPARATION_FAILURE,
+                "axis size is invalid",
+            ),
+            (
+                FJ_DIR_BOUNDARY_POLICY,
+                FJ_STATUS_PREPARATION_FAILURE,
+                "policy is invalid",
+            ),
+            (
+                FJ_DIR_BOUNDARY_CAUSAL_SINGULAR,
+                FJ_STATUS_PREPARATION_FAILURE,
+                "causal reflected-boundary solve is singular",
+            ),
+            (
+                FJ_DIR_BOUNDARY_NONFINITE_WEIGHTS,
+                FJ_STATUS_PREPARATION_FAILURE,
+                "weights are nonfinite",
+            ),
+            (
+                FJ_DIR_BOUNDARY_CAUSAL_CERTIFICATION,
+                FJ_STATUS_PREPARATION_FAILURE,
+                "causal reflected-boundary certification failed",
+            ),
+            (
+                FJ_DIR_BOUNDARY_TAIL_ESCAPE,
+                FJ_STATUS_PREPARATION_FAILURE,
+                "system escaped its tail",
+            ),
+            (
+                FJ_DIR_BOUNDARY_TERMINAL_SINGULAR,
+                FJ_STATUS_PREPARATION_FAILURE,
+                "terminal solve is singular",
+            ),
+            (
+                FJ_DIR_BOUNDARY_TERMINAL_CERTIFICATION,
+                FJ_STATUS_PREPARATION_FAILURE,
+                "terminal certification failed",
+            ),
+            (
+                FJ_DIR_BOUNDARY_STORAGE_SIZE,
+                FJ_STATUS_PREPARATION_FAILURE,
+                "storage size is invalid",
+            ),
+            (
+                FJ_DIR_BOUNDARY_ALLOCATION,
+                FJ_STATUS_ALLOCATION_FAILURE,
+                "allocation failed",
+            ),
+            (
+                FJ_DIR_BOUNDARY_PANIC,
+                FJ_STATUS_INTERNAL_FAILURE,
+                "preparation panicked",
+            ),
+            (
+                u32::MAX,
+                FJ_STATUS_PREPARATION_FAILURE,
+                "unknown spatial DIR reflected-boundary failure",
+            ),
+        ];
+        for (reason, category, message) in cases {
+            let mut view = EMPTY_VIEW;
+            let mut details = failure(u32::MAX - 1);
+            let mut bytes = [0xa5u8; 128];
+            let mut error = FjErrorBuffer {
+                data: bytes.as_mut_ptr().cast(),
+                capacity: bytes.len(),
+                length: usize::MAX,
+            };
+            // SAFETY: Outputs and diagnostic backing are initialized, live and disjoint.
+            let result = unsafe {
+                call(&mut view, &mut details, &mut error, || match reason {
+                    FJ_DIR_BOUNDARY_NONE => Ok(EMPTY_VIEW),
+                    FJ_DIR_BOUNDARY_PANIC => panic!("exercise DIR unwind containment"),
+                    _ => Err(failure(reason)),
+                })
+            };
+            assert_eq!(
+                (result.category, result.api, result.native_code),
+                (category, FJ_API_NONE, 0)
+            );
+            assert_eq!(details.reason, reason);
+            assert_eq!(bytes[error.length], 0);
+            let written = std::str::from_utf8(&bytes[..error.length]).unwrap();
+            if reason == FJ_DIR_BOUNDARY_NONE {
+                assert!(written.is_empty());
+            } else {
+                assert!(written.ends_with(message), "reason {reason}: {written}");
+            }
+        }
+    }
 
     #[test]
     fn cold_callback_keeps_first_weights_live_across_later_acquisition() {

@@ -87,6 +87,13 @@ impl Failure {
         std::str::from_utf8(&self.diagnostic[..self.length])
             .unwrap_or("native terminal diagnostic is not UTF-8")
     }
+
+    pub(crate) fn diagnostic_c_str(&self) -> &std::ffi::CStr {
+        // Native output is NUL-terminated within capacity. Rust formatting
+        // starts with zeroed storage and leaves room for the terminator.
+        std::ffi::CStr::from_bytes_until_nul(&self.diagnostic[..=self.length])
+            .unwrap_or(c"native terminal diagnostic is not terminated")
+    }
 }
 
 impl Write for Failure {

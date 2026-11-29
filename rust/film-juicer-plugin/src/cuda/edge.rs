@@ -113,7 +113,12 @@ impl Diagnostic {
         if self.capacity == 0 {
             return;
         }
-        let count = message.len().min(self.capacity - 1);
+        #[cfg(test)]
+        let message = DIAGNOSTIC_TEXT.with(|text| text.get().unwrap_or(message));
+        let mut count = message.len().min(self.capacity - 1);
+        while !message.is_char_boundary(count) {
+            count -= 1;
+        }
         // SAFETY: admit proved the exclusive backing extent; the writer is
         // call-local and retains no borrow after return.
         unsafe {
@@ -122,6 +127,14 @@ impl Diagnostic {
             std::ptr::addr_of_mut!((*self.record).length).write(count);
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    // Exercise non-ASCII through the real callbacks, whose messages are ASCII.
+    pub(super) static DIAGNOSTIC_TEXT: std::cell::Cell<Option<&'static str>> = const {
+        std::cell::Cell::new(None)
+    };
 }
 
 fn callback<T>(

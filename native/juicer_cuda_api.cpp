@@ -679,7 +679,7 @@ FjStatus fj_cuda_retire_instance(FjCuda* cuda, uint64_t instance_token, FjErrorB
 
 FjStatus fj_cuda_check_terminal(FjCuda* cuda, FjErrorBuffer* error) {
 #if defined(JUICER_FAILURE_TEST_SEAMS)
-    JuicerTest::terminal_precheck();
+    JuicerTest::terminal_precheck(cuda);
 #endif
     if (!valid_diagnostic(error)) {
         return {FJ_STATUS_UNSUPPORTED_INPUT, FJ_API_NONE, 0};
@@ -690,6 +690,11 @@ FjStatus fj_cuda_check_terminal(FjCuda* cuda, FjErrorBuffer* error) {
     if (cuda != gOwner.load(std::memory_order_acquire)) {
         return status(FJ_STATUS_PREPARATION_FAILURE, error, "CUDA terminal precheck requires the registered owner");
     }
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+    if (const auto failure = JuicerTest::terminal_precheck_failure(error)) {
+        return *failure;
+    }
+#endif
     return status(FJ_STATUS_SUCCESS, error, "");
 }
 

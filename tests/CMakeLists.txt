@@ -124,13 +124,17 @@ set_tests_properties(Ffi.Gpu.CudaInspect.MultiDevice PROPERTIES LABELS "gpu;mult
 add_library(juicer_ofx_test_discovery OBJECT "${PROJECT_SOURCE_DIR}/native/ofx_exports.cpp")
 target_link_libraries(juicer_ofx_test_discovery PRIVATE juicer_settings juicer_ofx_headers)
 
-add_executable(JuicerOfxModuleTests ofx/module_test.cpp ofx/module_host.cpp)
+add_executable(JuicerOfxModuleTests ofx/module_test.cpp ofx/module_host.cpp
+    ofx/module_diagnostics.cpp ${juicer_failure_sources} "${JUICER_TEST_ROOT}/src/Logging.cpp")
 target_compile_features(JuicerOfxModuleTests PRIVATE cxx_std_20)
-target_include_directories(JuicerOfxModuleTests PRIVATE "${JUICER_TEST_ROOT}/native" "${JUICER_TEST_ROOT}/third_party")
+target_compile_definitions(JuicerOfxModuleTests PRIVATE JUICER_FAILURE_TEST_SEAMS=1 JUICER_LOGGING_TEST_SEAMS=1)
+target_include_directories(JuicerOfxModuleTests PRIVATE "${JUICER_TEST_ROOT}/native" "${JUICER_TEST_ROOT}/third_party" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(JuicerOfxModuleTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies juicer_ofx_headers)
 set_target_properties(JuicerOfxModuleTests PROPERTIES LINKER_LANGUAGE CXX RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}")
-juicer_add_host_test(Ofx.Host.Module JuicerOfxModuleTests
-    "${CMAKE_CURRENT_SOURCE_DIR}/ofx/descriptor_manifest.json")
+add_test(NAME Ofx.Host.Module COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ofx/module_fixture.py" "$<TARGET_FILE:JuicerOfxModuleTests>"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ofx/descriptor_manifest.json" --debug "$<IF:$<CONFIG:Debug>,1,0>")
+set_tests_properties(Ofx.Host.Module PROPERTIES LABELS "host" TIMEOUT 300)
 
 add_executable(JuicerOfxContextTests ofx/context_test.cpp ofx/context_host.cpp)
 target_compile_features(JuicerOfxContextTests PRIVATE cxx_std_20)
