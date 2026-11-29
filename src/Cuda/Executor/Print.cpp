@@ -101,20 +101,10 @@ namespace JuicerCuda {
 
     void execute_print_schedule(JuicerProcess::Root& root, const ScheduleInput& input, PendingContextLossRecovery& recovery, FjAbortCallback abortCallback) {
         const auto& frame = input.frame;
-        const auto& requestedSnapshot = input.snapshot;
-        const auto& deviceContextKey = requestedSnapshot.deviceContextKey;
-        const auto& autoExposureDescriptor = frame.autoExposureDescriptor;
         const bool cameraAutoEnabled = input.cameraAutoEnabled;
         const auto cameraMeteringMethod = input.meteringMethod;
         const auto& descriptors = input.descriptors;
         const ExecutionErrors errors{recovery, frame.traceInfo, "CUDA print route blocked"};
-        JuicerProcess::Root::AutoExposureBufferRequest autoExposureBufferRequest{};
-        autoExposureBufferRequest.enabled =
-            cameraAutoEnabled &&
-            (frame.components == 3 || frame.components == 4) &&
-            autoExposureDescriptor.previewWidth > 0 &&
-            autoExposureDescriptor.previewHeight > 0;
-        autoExposureBufferRequest.descriptor = autoExposureDescriptor;
         const GrainModel grainModel = grain_model(input);
         const bool grainDebugActive =
             descriptors.grain.has_value() && input.grain.coefficients.debug_view != 0;
@@ -134,19 +124,7 @@ namespace JuicerCuda {
             cameraDiffusionActive || enlargerDiffusionActive;
         const bool captureDensityConsumerActive =
             grainModel != GrainModel::Disabled || filmEffectsActive;
-        JuicerCuda::Failure prepareError;
-        check_abort(abortCallback);
-        JuicerProcess::Root::PreparedCudaFrame preparedFrame =
-            root.prepare_cuda_frame(deviceContextKey, requestedSnapshot, input.preparation, autoExposureBufferRequest, frame.stream, recovery, prepareError, input.hostPreparation);
-        if (!preparedFrame.active()) {
-            errors.fail_submission(
-                preparedFrame.failure_stage_tag(),
-                preparedFrame.failure_prefix(),
-                prepareError);
-        }
-
-        check_abort(abortCallback);
-
+        auto preparedFrame = prepare_capture_frame(root, input, abortCallback, errors);
         const auto& snapshot = preparedFrame.admitted_snapshot();
 
         JuicerCuda::ScatterHalationPreparedView printHalation =
@@ -207,52 +185,15 @@ namespace JuicerCuda {
         run.printExpose = printPayloads.expose;
         run.printDevelop = printPayloads.develop;
         auto printCameraFilmLinear = expose_camera(CaptureRoute::Print, run, preparedFrame, input.identity, frame, snapshot, cameraDiffusionActive, printCameraDiffusion, printHalation, errors);
-        const CaptureExecution execution = (!routeDiffusionActive && !halationExecutable && descriptors.dir.hash != 0 && descriptors.post.active() && !captureDensityConsumerActive)
-                                               ? CaptureExecution::FusedDirScanner
-                                           : (routeDiffusionActive || halationExecutable || descriptors.post.active() || captureDensityConsumerActive || gateOutputActive)
-                                               ? CaptureExecution::MaterializedDensity
-                                               : CaptureExecution::Monolithic;
-        const JuicerProcess::Root::PreparedCudaFrame::WorkspaceLeaseMarker focusedWorkspace =
-            preparedFrame.workspace_lease();
-        if (focusedWorkspace.active()) {
-            JuicerCuda::Failure transitionError;
-            if (!preparedFrame.checkpoint_large_scratch_transition(
-                    focusedWorkspace,
-                    frame.stream,
-                    "print_large_scratch_transition",
-                    transitionError)) {
-                errors.fail_submission(
-                    "print_large_scratch_transition",
-                    "print large scratch transition checkpoint failed",
-                    transitionError);
-            }
-        }
+        const auto execution = select_capture_execution(routeDiffusionActive || halationExecutable, descriptors, captureDensityConsumerActive, gateOutputActive);
+        auto focusedWorkspace = prepare_capture_workspace(CaptureRoute::Print, preparedFrame, input, errors);
         std::optional<DirBuildResult> dirBuild;
-        if (descriptors.dir.hash != 0) {
-            JuicerCuda::Failure spatialError;
-            if (!preparedFrame.prepare_spatial_dir_resources(
-                    descriptors.dir,
-                    focusedWorkspace,
-                    frame.stream,
-                    spatialError,
-                    input.hostPreparation)) {
-                errors.fail_submission(
-                    "print_spatial_dir_prepare",
-                    "print spatial DIR preparation failed",
-                    spatialError);
-            }
-        }
         const EffectsPayloads effects = pack_effects_payloads(preparedFrame, descriptors.effects, errors);
         OpticalWorkspace optical;
         if (execution != CaptureExecution::Monolithic) {
             optical = bind_optical_workspace(CaptureRoute::Print, preparedFrame, focusedWorkspace, frame.stream, descriptors.effects, errors);
         }
-        GrainBinding grain;
-        if (grainModel == GrainModel::GrainV2) {
-            bind_grain_v2(preparedFrame, *input.preparation.grainV2, frame.renderWindow, CaptureRoute::Print, grain, errors);
-        } else if (grainModel == GrainModel::Legacy) {
-            bind_legacy_grain(preparedFrame, focusedWorkspace, input.grain, grain, errors);
-        }
+        const auto grain = bind_capture_grain(CaptureRoute::Print, grainModel, preparedFrame, focusedWorkspace, input, errors);
         if (descriptors.dir.hash != 0) {
             dirBuild = build_spatial_dir(CaptureRoute::Print, run, preparedFrame, focusedWorkspace, descriptors.dir, printCameraFilmLinear, cameraFilmLinearActive, frame.stream, execution, errors);
         }

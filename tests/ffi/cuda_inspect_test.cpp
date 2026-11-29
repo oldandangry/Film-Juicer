@@ -1,5 +1,7 @@
 #include <array>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <utility>
@@ -14,6 +16,12 @@
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
 #include "ProcessRoot.h"
 #include "failure_points.h"
+
+#if defined(JUICER_DRIVER_BOOTSTRAP_TEST)
+namespace JuicerTest {
+    thread_local bool (*allow_driver_lookup)(const char* name) = nullptr;
+}
+#endif
 
 namespace JuicerProcess::TestSupport {
     class RootLifetimeObserver {
@@ -110,15 +118,20 @@ namespace {
             ASSERT_EQ(fj_cuda_create(&owner, nullptr).category, FJ_STATUS_SUCCESS);
         }
         void oversized_retirement(const FjCudaContext* inspected = nullptr) {
-            auto& root = JuicerCuda::borrow_root(owner);
             using Observer = JuicerProcess::TestSupport::RootLifetimeObserver;
-            Observer::add_instance(root);
+            {
+                const JuicerCuda::NativeCall call(owner);
+                Observer::add_instance(call.root());
+            }
             std::array<char, 3> sentinel{'x', 'y', 'z'};
             FjErrorBuffer error{sentinel.data() + 1, static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) + 1, 73};
             EXPECT_EQ(fj_cuda_retire_instance(owner, 71, &error).category, FJ_STATUS_UNSUPPORTED_INPUT);
             EXPECT_EQ(error.length, 0U);
             EXPECT_EQ(sentinel, (std::array<char, 3>{'x', 'y', 'z'}));
-            EXPECT_TRUE(Observer::has_instance(root));
+            {
+                const JuicerCuda::NativeCall call(owner);
+                EXPECT_TRUE(Observer::has_instance(call.root()));
+            }
             EXPECT_EQ(fj_cuda_check_terminal(owner, nullptr).category, FJ_STATUS_SUCCESS);
             if (inspected) {
                 const JuicerCuda::ResourceManager::DeviceContextKey key{inspected->device_id, reinterpret_cast<void*>(inspected->context)};
@@ -126,8 +139,9 @@ namespace {
                 EXPECT_EQ(JuicerCuda::ResourceManager::registry_inspect_context(key), inspected->epoch);
             }
             EXPECT_EQ(fj_cuda_retire_instance(owner, 71, nullptr).category, FJ_STATUS_SUCCESS);
-            EXPECT_FALSE(Observer::has_instance(root));
-            Observer::remove_fixture(root);
+            const JuicerCuda::NativeCall call(owner);
+            EXPECT_FALSE(Observer::has_instance(call.root()));
+            Observer::remove_fixture(call.root());
         }
         void reject(const FjFrame& frame) {
             FjCudaContext context{73, 91, 17};
@@ -304,6 +318,55 @@ namespace {
         void* source = nullptr;
         void* destination = nullptr;
     };
+
+    TEST_F(InspectGpu, BootstrapReportsOpenAndMissingSymbolFailures) {
+#if defined(_WIN32)
+        constexpr const char* library = "nvcuda.dll";
+#else
+        constexpr const char* library = "libcuda.so.1";
+#endif
+        static thread_local const char* rejectedName = nullptr;
+        static thread_local std::array<const char*, 5> attempted{};
+        static thread_local std::size_t attempts = 0;
+        const auto input = frame();
+        for (const bool failOpen : {true, false}) {
+            rejectedName = failOpen ? library : "cuCtxGetCurrent";
+            attempts = 0;
+            JuicerTest::allow_driver_lookup = [](const char* name) {
+                if (attempts < attempted.size()) {
+                    attempted[attempts] = name;
+                }
+                ++attempts;
+                return std::strcmp(name, rejectedName) != 0;
+            };
+            FjCudaContext context{73, 91, 17};
+            std::array<char, 128> text{};
+            FjErrorBuffer error{text.data(), text.size(), 0};
+            const auto result = fj_cuda_inspect(owner, &input, &context, &error);
+            JuicerTest::allow_driver_lookup = nullptr;
+
+            EXPECT_EQ(result.category, FJ_STATUS_PREPARATION_FAILURE);
+            EXPECT_EQ(result.api, FJ_API_NONE);
+            EXPECT_EQ(result.native_code, 0);
+            const auto expected = failOpen ? std::string(library) + " not available" : "cuCtxGetCurrent symbol not found";
+            EXPECT_EQ(std::string(text.data(), error.length), expected);
+            EXPECT_EQ(context.context, 91U);
+            EXPECT_EQ(attempts, failOpen ? 1U : 5U);
+            EXPECT_STREQ(attempted[0], library);
+            if (!failOpen) {
+                EXPECT_STREQ(attempted[1], "cuCtxGetCurrent");
+                EXPECT_STREQ(attempted[2], "cuStreamGetCtx");
+                EXPECT_STREQ(attempted[3], "cuPointerGetAttribute");
+                EXPECT_STREQ(attempted[4], "cuMemGetAddressRange_v2");
+            }
+            std::printf("Bootstrap: %s (%u/%u/%d; %zu open/symbol requests)\n",
+                        text.data(),
+                        result.category,
+                        result.api,
+                        result.native_code,
+                        attempts);
+        }
+    }
 
     TEST_F(InspectGpu, ExactIdentityAndDistinctOrigins) {
         const auto input = frame();

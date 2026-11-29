@@ -2323,19 +2323,11 @@ namespace JuicerProcess {
         // Publish the staging dependency before the copy. After an API error,
         // retirement still needs a completion witness for that stream.
         stage.copyPending = true;
-        cudaError_t copyStatus = cudaSuccess;
-        if (copyStatus == cudaSuccess) {
-            copyStatus = cudaMemcpyAsync(stage.hostStatus, &stage.workspace->disposition, sizeof(*stage.hostStatus), cudaMemcpyDeviceToHost, stream);
-        }
-        if (copyStatus != cudaSuccess) {
+        if (const auto copyStatus = cudaMemcpyAsync(stage.hostStatus, &stage.workspace->disposition, sizeof(*stage.hostStatus), cudaMemcpyDeviceToHost, stream); copyStatus != cudaSuccess) {
             JuicerCuda::set_failure(outError, JuicerCuda::runtime_failure_status(copyStatus), "highlight boost status readback failed");
             return false;
         }
-        cudaError_t eventStatus = cudaSuccess;
-        if (eventStatus == cudaSuccess) {
-            eventStatus = cudaEventRecord(stage.event, stream);
-        }
-        if (eventStatus != cudaSuccess) {
+        if (const auto eventStatus = cudaEventRecord(stage.event, stream); eventStatus != cudaSuccess) {
             JuicerCuda::set_failure(outError, JuicerCuda::runtime_failure_status(eventStatus), "highlight boost status event record failed");
             return false;
         }

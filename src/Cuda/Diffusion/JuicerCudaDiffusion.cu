@@ -9,6 +9,13 @@
 #include <limits>
 #include <utility>
 
+#if defined(JUICER_TEST_SEAMS)
+namespace JuicerTest {
+    void observe_diffusion_tile_load(const float* input, std::size_t stride, cudaStream_t stream) noexcept;
+    void observe_diffusion_tile_crop(const float* input, const float* output, std::size_t stride, cudaStream_t stream) noexcept;
+} // namespace JuicerTest
+#endif
+
 namespace JuicerCuda::Diffusion::Detail {
 
     constexpr int kThreadsPerBlock = 256;
@@ -526,6 +533,21 @@ namespace JuicerCuda::Diffusion::Detail {
             1.0f /
             static_cast<float>(request.layout.width * request.layout.height);
 
+        const cudaStream_t stream = request.stream;
+        const auto submitLoad = [&](const StageKernelLayout& layout) {
+#if defined(JUICER_TEST_SEAMS)
+            JuicerTest::observe_diffusion_tile_load(input, layout.frameRowStride, stream);
+#endif
+            load_reflect_tile_kernel<<<physicalBlocks, kThreadsPerBlock, 0, stream>>>(
+                request.execution.transformBuffer, input, layout);
+        };
+        const auto submitCrop = [&](const StageKernelLayout& layout, unsigned int blocks) {
+#if defined(JUICER_TEST_SEAMS)
+            JuicerTest::observe_diffusion_tile_crop(input, output, layout.frameRowStride, stream);
+#endif
+            crop_mix_tile_kernel<<<blocks, kThreadsPerBlock, 0, stream>>>(
+                input, output, request.execution.transformBuffer, layout);
+        };
         for (int tileY = 0; tileY < request.geometry.tileCountY; ++tileY) {
             const int originY = tileY * request.geometry.validTileHeight;
             const int remainingHeight = request.fullFrame.height - originY;
@@ -554,14 +576,7 @@ namespace JuicerCuda::Diffusion::Detail {
                     outputHeight,
                     static_cast<float>(request.geometry.scatterFraction)};
 
-                load_reflect_tile_kernel<<<
-                    physicalBlocks,
-                    kThreadsPerBlock,
-                    0,
-                    request.stream>>>(
-                    request.execution.transformBuffer,
-                    input,
-                    kernelLayout);
+                submitLoad(kernelLayout);
                 auto launch = check_kernel_launch("launch_load_reflect_tile");
                 if (!launch.ok()) {
                     return launch;
@@ -606,15 +621,7 @@ namespace JuicerCuda::Diffusion::Detail {
                 if (!kernel_block_count(outputCount, outputBlocks)) {
                     return validation_failure("validate_stage_output_extent", 26);
                 }
-                crop_mix_tile_kernel<<<
-                    outputBlocks,
-                    kThreadsPerBlock,
-                    0,
-                    request.stream>>>(
-                    input,
-                    output,
-                    request.execution.transformBuffer,
-                    kernelLayout);
+                submitCrop(kernelLayout, outputBlocks);
                 launch = check_kernel_launch("launch_crop_mix_tile");
                 if (!launch.ok()) {
                     return launch;

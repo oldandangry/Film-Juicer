@@ -2,7 +2,6 @@
 
 #include <mutex>
 #include <string>
-#include <string_view>
 
 #include "juicer_cuda_api.h"
 
@@ -26,9 +25,6 @@ namespace JuicerCuda {
 #endif
 
     struct PendingContextLossRecovery;
-
-    // Callback-local binding from the supplied registered handle; never creates.
-    JuicerProcess::Root& borrow_root(FjCuda* cuda);
 
     // Registration/reentry precheck only: no lock, reservation or lifecycle admission.
     void check_native_call_admission(FjCuda* cuda);
