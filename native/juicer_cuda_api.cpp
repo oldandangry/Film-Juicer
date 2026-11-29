@@ -547,6 +547,11 @@ FjRenderOutcome JuicerCuda::NativeCall::render(
             {submission->instance_token}, {submission->frame_token}, submission->submission_id, key, {submission->upload_core_hash, submission->dir_hash, submission->scanner_hash, submission->auto_exposure_hash}, context->epoch};
         const auto complete = [&]() {
             Failure completion{{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
+#if defined(JUICER_TEST_SEAMS)
+            if (recovery.submissionAdmitted) {
+                JuicerTest::after_render_work(*frame, execution.stream);
+            }
+#endif
             if (recovery.submissionAdmitted && (frame->flags & FJ_FRAME_STREAM_PRESENT) == 0) {
                 const auto code = ResourceOperations::synchronize_stream(reinterpret_cast<cudaStream_t>(frame->stream));
                 if (code != cudaSuccess) {
@@ -763,6 +768,9 @@ namespace JuicerCuda {
     }
 
     NativeCall::~NativeCall() {
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::before_native_gate_release(_cuda, _lock.owns_lock());
+#endif
         gNativeCallActive = false;
     }
 

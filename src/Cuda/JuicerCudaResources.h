@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <condition_variable>
 #include <limits>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -54,6 +55,13 @@ struct JuicerCudaAutoExposureDeviceState {
 };
 
 namespace JuicerCuda {
+
+    struct FrameDeviceAllocations {
+        // A key may be reused while an older ledger-only record still owns its
+        // reservation. Keep both nodes even if a destination map rejects one.
+        std::multimap<void*, TrackedDeviceBuffer> records;
+        bool active = true;
+    };
 
     struct FocusedRouteResourceInput;
     struct PrintResourceInput;
@@ -122,8 +130,8 @@ namespace JuicerCuda {
 
 // Enqueues auto-exposure metering and writes the exposure scale to device output. This
 // function does not synchronize; it only enqueues work on the given stream.
-// Returns 0 on success, non-zero on failure; on failure outErrorMsg points to a stable message.
-extern "C" int juicer_cuda_auto_exposure_meter_to_device(
+// Reports rejected inputs and CUDA failures at their origin.
+bool juicer_cuda_auto_exposure_meter_to_device(
     const void* srcDeviceBase,
     std::size_t srcRowBytes,
     JuicerCuda::AutoExposurePreviewDescriptor descriptor,
@@ -131,17 +139,17 @@ extern "C" int juicer_cuda_auto_exposure_meter_to_device(
     JuicerCudaAutoExposureScratch scratch,
     JuicerCudaAutoExposureDeviceState outState,
     void* cudaStreamOpaque,
-    const char** outErrorMsg);
+    JuicerCuda::Failure& failure);
 
 // Builds separable center-weighted metering weights (wX/wY) on the GPU. This function does not
 // synchronize; it only enqueues work on the given stream.
-extern "C" int juicer_cuda_auto_exposure_build_center_weight_tables(
+bool juicer_cuda_auto_exposure_build_center_weight_tables(
     int meterWidth,
     int meterHeight,
     float* weightsX,
     float* weightsY,
     void* cudaStreamOpaque,
-    const char** outErrorMsg);
+    JuicerCuda::Failure& failure);
 
 namespace JuicerCuda {
 
@@ -292,6 +300,7 @@ namespace JuicerCuda {
         TrackedDeviceAllocations deviceAllocationRecords;
         TrackedDeviceAllocations
             contextLossOnlyDeviceAllocationRecords;
+        std::list<FrameDeviceAllocations> frameDeviceAllocations;
         // Owns immutable Gaussian weights for this exact context/epoch. Named
         // Gaussian slots below are non-owning views into this cache.
         std::map<std::uint64_t, float*> gaussianKernelCache;
@@ -589,6 +598,7 @@ namespace JuicerCuda {
         TrackedDeviceAllocations::node_type& allocationRecord,
         bool completionCertain,
         Failure& outError) noexcept;
+    bool synchronize_frame_allocations(Resources& resources, void* stream, Failure& failure);
     struct ScanErrorReadbackResult {
         int status = 0;
         ScanErrorReadbackIdentity identity;

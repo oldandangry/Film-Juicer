@@ -95,6 +95,7 @@ namespace ofx_test {
         int null_remaining = 1;
         std::function<void()> reentry;
         std::function<int()> abort_callback;
+        std::function<void(std::string_view)> image_release_observer;
         std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> message_callback;
         bool error = false;
         bool fail_after_store = false;
@@ -538,8 +539,11 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             auto& b = bag(raw);
             return guarded(*b.owner, [&] {
+                const auto separator = b.name.find(".image.");
+                if (b.owner->image_release_observer && separator != std::string::npos) {
+                    b.owner->image_release_observer(std::string_view(b.name).substr(0, separator));
+                }
                 const auto injected = b.owner->record({"clip_release_image", b.name, {}, 0, {}, b.scope});
-                auto separator = b.name.find(".image.");
                 if (separator != std::string::npos) {
                     const auto clip_name = b.name.substr(0, separator);
                     for (auto& e : b.owner->effects) {
@@ -957,6 +961,10 @@ namespace ofx_test {
     void InstanceHost::set_abort(bool abort) noexcept {
         impl_->abort_requested = abort;
     }
+    void InstanceHost::observe_image_release(std::function<void(std::string_view)> observer) {
+        impl_->image_release_observer = std::move(observer);
+    }
+
     std::function<int()> InstanceHost::set_abort_callback(std::function<int()> callback) {
         return std::exchange(impl_->abort_callback, std::move(callback));
     }

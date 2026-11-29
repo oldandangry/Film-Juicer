@@ -13,6 +13,9 @@ namespace JuicerTest {
     };
 
     struct Calls {
+        std::array<cudaError_t, 2> meterLaunchFaults{};
+        std::array<std::size_t, 2> meterLaunches{};
+        cudaError_t meterCleanupWaitFault = cudaSuccess;
         std::size_t uploadAllocations = 0;
         std::size_t copies = 0;
         std::size_t copyBytes = 0;
@@ -29,7 +32,7 @@ namespace JuicerTest {
         std::size_t scanErrorReadbacks = 0;
         cudaError_t nextRecord = cudaSuccess;
         cudaError_t nextSynchronization = cudaSuccess;
-        void (*beforeSynchronization)(void*) = nullptr;
+        void (*beforeSynchronization)(cudaStream_t, void*) = nullptr;
         void* beforeSynchronizationUser = nullptr;
         std::optional<SynchronizationFault> scheduledSynchronization;
         cudaStream_t failedStream = nullptr;

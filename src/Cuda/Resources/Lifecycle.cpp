@@ -38,6 +38,19 @@
 #include <unordered_map>
 #include <utility>
 
+#if defined(JUICER_TEST_SEAMS)
+namespace JuicerTest {
+    cudaError_t frame_retire_record_fault(void* pointer, const JuicerCuda::TrackedDeviceBuffer& allocation);
+    bool reject_frame_adoption() noexcept;
+    bool reject_frame_ledger_release(const JuicerCuda::TrackedDeviceBuffer& allocation) noexcept;
+    void frame_ledger_released(const JuicerCuda::TrackedDeviceBuffer& allocation) noexcept;
+    void visit_detached_frame_allocation(const JuicerCuda::Resources& resources, void* pointer, const JuicerCuda::TrackedDeviceBuffer& allocation, bool invalidating);
+    void removed_frame_registration(const JuicerCuda::Resources& resources);
+    cudaError_t free_frame_device(void* pointer, cudaError_t (*freeDevice)(void*));
+    void before_frame_use_wait();
+} // namespace JuicerTest
+#endif
+
 namespace JuicerCuda {
 
     static bool drain_invalidated_host_allocations(Resources& resources, Failure& outError) noexcept;
@@ -92,6 +105,18 @@ namespace JuicerCuda {
             return false;
         }
         return true;
+    }
+
+    bool synchronize_frame_allocations(Resources& resources, void* stream, Failure& failure) {
+        if (!validate_resource_context_locked(resources, failure)) {
+            return false;
+        }
+        const auto code = ResourceOperations::synchronize_stream(reinterpret_cast<cudaStream_t>(stream));
+        if (code == cudaSuccess) {
+            return true;
+        }
+        set_failure(failure, runtime_failure_status(code), "frame allocation producer wait failed");
+        return false;
     }
 
     struct DeferredDestroyQueue {
@@ -363,12 +388,14 @@ namespace JuicerCuda {
     }
 
     TrackedDeviceBuffer::TrackedDeviceBuffer(TrackedDeviceBuffer&& other) noexcept
-        : _pointer(std::exchange(other._pointer, nullptr)), _reservation(std::move(other._reservation)) {
+        : frameCompletion(std::exchange(other.frameCompletion, FrameAllocationCompletion::Pending)),
+          _pointer(std::exchange(other._pointer, nullptr)), _reservation(std::move(other._reservation)) {
     }
 
     TrackedDeviceBuffer& TrackedDeviceBuffer::operator=(TrackedDeviceBuffer&& other) noexcept {
         if (this != &other) {
             assert(!_pointer && !_reservation.active());
+            frameCompletion = std::exchange(other.frameCompletion, FrameAllocationCompletion::Pending);
             _pointer = std::exchange(other._pointer, nullptr);
             _reservation = std::move(other._reservation);
         }
@@ -402,14 +429,31 @@ namespace JuicerCuda {
             return false;
         }
         if (_pointer) {
-            const auto status = freeDevice(_pointer);
+            const auto status =
+#if defined(JUICER_TEST_SEAMS)
+                JuicerTest::free_frame_device(_pointer, freeDevice);
+#else
+                freeDevice(_pointer);
+#endif
             if (status != cudaSuccess) {
                 set_failure(failure, runtime_failure_status(status), "CUDA device buffer free failed");
                 return false;
             }
             _pointer = nullptr;
         }
-        return _reservation.release_after_physical_free(true, failure.diagnostic);
+#if defined(JUICER_TEST_SEAMS)
+        if (JuicerTest::reject_frame_ledger_release(*this)) {
+            set_failure(failure, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "injected frame ledger release failure");
+            return false;
+        }
+#endif
+        const bool released = _reservation.release_after_physical_free(true, failure.diagnostic);
+#if defined(JUICER_TEST_SEAMS)
+        if (released) {
+            JuicerTest::frame_ledger_released(*this);
+        }
+#endif
+        return released;
     } catch (...) {
         set_failure(failure, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "CUDA device buffer release bookkeeping failed");
         return false;
@@ -801,6 +845,9 @@ namespace JuicerCuda {
         cudaEvent_t event = nullptr;
         void* cudaStreamOpaque = nullptr;
         const char* label = nullptr;
+#if defined(JUICER_TEST_SEAMS)
+        TrackedDeviceBuffer* frameAllocation = nullptr;
+#endif
     };
 
     static bool record_retire_fence_locked(
@@ -819,7 +866,15 @@ namespace JuicerCuda {
         if (!wait_for_frame_use_events_locked(resources, record.cudaStreamOpaque, record.label, outError)) {
             return false;
         }
-        const cudaError_t recErr = cudaEventRecord(retireEv, stream);
+        cudaError_t recErr = cudaSuccess;
+#if defined(JUICER_TEST_SEAMS)
+        if (record.frameAllocation) {
+            recErr = JuicerTest::frame_retire_record_fault(record.frameAllocation->get(), *record.frameAllocation);
+        }
+#endif
+        if (recErr == cudaSuccess) {
+            recErr = cudaEventRecord(retireEv, stream);
+        }
         if (recErr != cudaSuccess) {
             std::array<char, 320> diagnostic{};
             std::snprintf(diagnostic.data(), diagnostic.size(), "cudaEventRecord for %s retire failed", record.label ? record.label : "resource");
@@ -866,7 +921,10 @@ namespace JuicerCuda {
         if (!acquire_retire_event_locked(resources, entry.completion, outError)) {
             return discardFence();
         }
-        const RetireFenceRecord fenceRecord{entry.completion.get(), cudaStreamOpaque, label};
+        RetireFenceRecord fenceRecord{entry.completion.get(), cudaStreamOpaque, label};
+#if defined(JUICER_TEST_SEAMS)
+        fenceRecord.frameAllocation = externalAllocation;
+#endif
         if (!record_retire_fence_locked(resources, fenceRecord, outError)) {
             return discardFence();
         }
@@ -908,10 +966,50 @@ namespace JuicerCuda {
     }
 
 
+    static void drain_detached_frame_allocations(Resources& resources, Failure& failure) noexcept {
+        for (auto registration = resources.frameDeviceAllocations.begin();
+             registration != resources.frameDeviceAllocations.end();) {
+            if (registration->active) {
+                ++registration;
+                Failure activeError;
+                set_failure(activeError, activeError.status, "CUDA context retains active frame allocations");
+                retain_first_failure(failure, std::move(activeError));
+                continue;
+            }
+
+            auto& records = registration->records;
+            for (auto it = records.begin(); it != records.end();) {
+#if defined(JUICER_TEST_SEAMS)
+                JuicerTest::visit_detached_frame_allocation(resources, it->first, it->second, false);
+#endif
+                Failure releaseError;
+                if (it->second.frameCompletion != FrameAllocationCompletion::Proven) {
+                    set_failure(releaseError, releaseError.status, "CUDA context retains loss-only frame allocation");
+                } else if (it->second.free_after_completion(releaseError)) {
+                    it = records.erase(it);
+                    continue;
+                }
+                retain_first_failure(failure, std::move(releaseError));
+                ++it;
+            }
+            if (records.empty()) {
+                registration = resources.frameDeviceAllocations.erase(registration);
+#if defined(JUICER_TEST_SEAMS)
+                JuicerTest::removed_frame_registration(resources);
+#endif
+            } else {
+                ++registration;
+            }
+        }
+    }
+
     static bool drain_all_resource_allocations(Resources& resources, Failure& outError) noexcept {
         outError = {{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
         for (Resources::PendingFrameUseEvent& entry : resources.pendingFrameUseEvents) {
             if (entry.recorded) {
+#if defined(JUICER_TEST_SEAMS)
+                JuicerTest::before_frame_use_wait();
+#endif
                 const auto result = cudaEventSynchronize(entry.event.get());
                 if (result != cudaSuccess) {
                     Failure failure;
@@ -1016,9 +1114,12 @@ namespace JuicerCuda {
             }
         }
 
+        drain_detached_frame_allocations(resources, outError);
         std::lock_guard<std::mutex> allocationLock(
             resources.deviceAllocationRecordsMutex);
-        if (resources.deviceAllocationRecords.empty() &&
+        if (outError.status.category == FJ_STATUS_SUCCESS &&
+            resources.deviceAllocationRecords.empty() &&
+            resources.frameDeviceAllocations.empty() &&
             resources.contextLossOnlyDeviceAllocationRecords.empty() &&
             resources.retireQueue.empty()) {
             return true;
@@ -1125,6 +1226,20 @@ namespace JuicerCuda {
             resources.grainV2Banks.clear();
             resources.deviceAllocationRecords.clear();
             resources.contextLossOnlyDeviceAllocationRecords.clear();
+#if defined(JUICER_TEST_SEAMS)
+            for (const auto& registration : resources.frameDeviceAllocations) {
+                for (const auto& [pointer, allocation] : registration.records) {
+                    JuicerTest::visit_detached_frame_allocation(resources, pointer, allocation, true);
+                }
+            }
+            const auto removedRegistrations = resources.frameDeviceAllocations.size();
+#endif
+            resources.frameDeviceAllocations.clear();
+#if defined(JUICER_TEST_SEAMS)
+            for (std::size_t index = 0; index < removedRegistrations; ++index) {
+                JuicerTest::removed_frame_registration(resources);
+            }
+#endif
             for (std::size_t index = 0; index < resources.retireQueue.size();) {
                 auto& entry = resources.retireQueue[index];
                 entry.deviceBuffer.forget_after_context_loss();
@@ -1694,6 +1809,12 @@ namespace JuicerCuda {
         Failure& outError) noexcept {
         try {
             outError = {};
+#if defined(JUICER_TEST_SEAMS)
+            if (JuicerTest::reject_frame_adoption()) {
+                set_failure(outError, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "injected frame allocation adoption failure");
+                return false;
+            }
+#endif
             if (allocationRecord.empty() || !allocationRecord.key() ||
                 !allocationRecord.mapped().active()) {
                 outError.diagnostic = "invalid failed frame allocation record";

@@ -9,9 +9,9 @@
 #include <cuda_runtime.h>
 
 #include <cmath>
-#include <string>
 
 #include "Cuda/JuicerCudaDeviceHelpers.cuh"
+#include "Cuda/JuicerCudaResourceOperations.h"
 
 namespace {
 
@@ -216,19 +216,9 @@ namespace {
         }
     }
 
-    const char* set_error(std::string& storage, const char* msg) {
-        storage = msg ? msg : "(unknown)";
-        return storage.c_str();
-    }
-
-    const char* set_error_cuda(std::string& storage, const char* prefix, cudaError_t err) {
-        const char* cudaMsg = cudaGetErrorString(err);
-        storage.clear();
-        if (prefix) {
-            storage += prefix;
-        }
-        storage += (cudaMsg ? cudaMsg : "(unknown)");
-        return storage.c_str();
+    bool launch_failed(JuicerCuda::Failure& failure, const char* operation, cudaError_t code) noexcept {
+        JuicerCuda::set_failure(failure, JuicerCuda::runtime_failure_status(code), operation);
+        return false;
     }
 
     bool reconstruction_source_format_ready(
@@ -664,7 +654,7 @@ namespace {
 
 } // namespace
 
-extern "C" int juicer_cuda_auto_exposure_meter_to_device(
+bool juicer_cuda_auto_exposure_meter_to_device(
     const void* srcDeviceBase,
     std::size_t srcRowBytes,
     JuicerCuda::AutoExposurePreviewDescriptor descriptor,
@@ -672,31 +662,24 @@ extern "C" int juicer_cuda_auto_exposure_meter_to_device(
     JuicerCudaAutoExposureScratch scratch,
     JuicerCudaAutoExposureDeviceState outState,
     void* cudaStreamOpaque,
-    const char** outErrorMsg) {
-    thread_local std::string sError;
-    if (outErrorMsg) {
-        *outErrorMsg = nullptr;
-    }
+    JuicerCuda::Failure& failure) {
+    failure = {};
 
     if (!srcDeviceBase || srcRowBytes == 0) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error(sError, "invalid arguments");
-        return 1;
+        JuicerCuda::set_failure(failure, failure.status, "invalid arguments");
+        return false;
     }
     if (!(sourceFormat.componentCount == 3 || sourceFormat.componentCount == 4)) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error(sError, "unsupported component count");
-        return 2;
+        JuicerCuda::set_failure(failure, failure.status, "unsupported component count");
+        return false;
     }
     if (!reconstruction_source_format_ready(sourceFormat)) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error(sError, "invalid film reconstruction view");
-        return 19;
+        JuicerCuda::set_failure(failure, failure.status, "invalid film reconstruction view");
+        return false;
     }
     if (!outState.exposureScale) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error(sError, "invalid output device state");
-        return 3;
+        JuicerCuda::set_failure(failure, failure.status, "invalid output device state");
+        return false;
     }
 
     const int width = descriptor.previewWidth;
@@ -709,25 +692,21 @@ extern "C" int juicer_cuda_auto_exposure_meter_to_device(
         reset_auto_exposure_state_kernel<<<1, 1, 0, stream>>>(outState.exposureScale);
         const cudaError_t err = cudaGetLastError();
         if (err != cudaSuccess) {
-            if (outErrorMsg)
-                *outErrorMsg = set_error_cuda(sError, "reset auto-exposure state failed: ", err);
-            return 4;
+            return launch_failed(failure, "reset auto-exposure state failed", err);
         }
-        return 0;
+        return true;
     }
 
     if (descriptor.sourceX2 < descriptor.sourceX1 ||
         descriptor.sourceY2 < descriptor.sourceY1 ||
         sourceWidth <= 0 ||
         sourceHeight <= 0) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error(sError, "invalid source bounds");
-        return 5;
+        JuicerCuda::set_failure(failure, failure.status, "invalid source bounds");
+        return false;
     }
     if (meteringMethod < kMethodCenterWeighted || meteringMethod > kMethodHighlightWeighted) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error(sError, "unsupported auto-exposure method");
-        return 18;
+        JuicerCuda::set_failure(failure, failure.status, "unsupported auto-exposure method");
+        return false;
     }
 
     AutoExposureKernelInput kernelInput{};
@@ -742,16 +721,13 @@ extern "C" int juicer_cuda_auto_exposure_meter_to_device(
 
     if (meteringMethod == kMethodMedian) {
         if (!scratch.maxYBits || !scratch.histogram) {
-            if (outErrorMsg)
-                *outErrorMsg = set_error(sError, "median metering scratch buffers missing");
-            return 6;
+            JuicerCuda::set_failure(failure, failure.status, "median metering scratch buffers missing");
+            return false;
         }
 
         cudaError_t err = cudaMemsetAsync(scratch.maxYBits, 0, sizeof(unsigned int), stream);
         if (err != cudaSuccess) {
-            if (outErrorMsg)
-                *outErrorMsg = set_error_cuda(sError, "cudaMemsetAsync(maxYBits) failed: ", err);
-            return 7;
+            return launch_failed(failure, "cudaMemsetAsync(maxYBits) failed", err);
         }
 
         dim3 block(16, 16);
@@ -759,16 +735,12 @@ extern "C" int juicer_cuda_auto_exposure_meter_to_device(
         meter_max_Y_kernel<<<grid, block, 0, stream>>>(kernelInput, scratch.maxYBits);
         err = cudaGetLastError();
         if (err != cudaSuccess) {
-            if (outErrorMsg)
-                *outErrorMsg = set_error_cuda(sError, "meter_max_Y_kernel launch failed: ", err);
-            return 8;
+            return launch_failed(failure, "meter_max_Y_kernel launch failed", err);
         }
 
         err = cudaMemsetAsync(scratch.histogram, 0, sizeof(unsigned int) * kMedianHistogramBins, stream);
         if (err != cudaSuccess) {
-            if (outErrorMsg)
-                *outErrorMsg = set_error_cuda(sError, "cudaMemsetAsync(histogram) failed: ", err);
-            return 9;
+            return launch_failed(failure, "cudaMemsetAsync(histogram) failed", err);
         }
 
         HistogramBuffers histogramBuffers{};
@@ -777,9 +749,7 @@ extern "C" int juicer_cuda_auto_exposure_meter_to_device(
         meter_histogram_Y_bits_kernel<<<grid, block, 0, stream>>>(kernelInput, histogramBuffers);
         err = cudaGetLastError();
         if (err != cudaSuccess) {
-            if (outErrorMsg)
-                *outErrorMsg = set_error_cuda(sError, "meter_histogram kernel launch failed: ", err);
-            return 10;
+            return launch_failed(failure, "meter_histogram kernel launch failed", err);
         }
 
         finalize_auto_exposure_from_histogram_kernel<<<1, 1, 0, stream>>>(
@@ -787,31 +757,26 @@ extern "C" int juicer_cuda_auto_exposure_meter_to_device(
             outState.exposureScale);
         err = cudaGetLastError();
         if (err != cudaSuccess) {
-            if (outErrorMsg)
-                *outErrorMsg = set_error_cuda(sError, "finalize histogram kernel launch failed: ", err);
-            return 11;
+            return launch_failed(failure, "finalize histogram kernel launch failed", err);
         }
-        return 0;
+        return true;
     }
 
     if (!scratch.partialsA || !scratch.partialsB || scratch.partialCapacity <= 0) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error(sError, "center-weighted metering partial buffers missing");
-        return 12;
+        JuicerCuda::set_failure(failure, failure.status, "center-weighted metering partial buffers missing");
+        return false;
     }
     if (meteringMethod == kMethodCenterWeighted && (!scratch.weightsX || !scratch.weightsY)) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error(sError, "center-weighted metering weights missing");
-        return 17;
+        JuicerCuda::set_failure(failure, failure.status, "center-weighted metering weights missing");
+        return false;
     }
 
     dim3 block(16, 16);
     dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
     const std::size_t blocksCount = static_cast<std::size_t>(grid.x) * static_cast<std::size_t>(grid.y);
     if (blocksCount > static_cast<std::size_t>(scratch.partialCapacity)) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error(sError, "center-weighted metering partial buffer capacity too small");
-        return 13;
+        JuicerCuda::set_failure(failure, failure.status, "center-weighted metering partial buffer capacity too small");
+        return false;
     }
 
     MeteringWeightTables weightTables{};
@@ -821,11 +786,9 @@ extern "C" int juicer_cuda_auto_exposure_meter_to_device(
         kernelInput,
         weightTables,
         scratch.partialsA);
-    cudaError_t err = cudaGetLastError();
+    cudaError_t err = JuicerCuda::ResourceOperations::meter_launch_status(JuicerCuda::ResourceOperations::MeterLaunch::Meter);
     if (err != cudaSuccess) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error_cuda(sError, "meter_center_weighted partials kernel launch failed: ", err);
-        return 14;
+        return launch_failed(failure, "meter_center_weighted partials kernel launch failed", err);
     }
 
     const int reduceThreads = 256;
@@ -837,9 +800,7 @@ extern "C" int juicer_cuda_auto_exposure_meter_to_device(
         reduce_auto_exposure_partials_kernel<<<blocks, reduceThreads, 0, stream>>>(in, n, out);
         err = cudaGetLastError();
         if (err != cudaSuccess) {
-            if (outErrorMsg)
-                *outErrorMsg = set_error_cuda(sError, "reduce partials kernel launch failed: ", err);
-            return 15;
+            return launch_failed(failure, "reduce partials kernel launch failed", err);
         }
         n = blocks;
         const JuicerCudaAutoExposurePartial* nextIn = out;
@@ -853,56 +814,45 @@ extern "C" int juicer_cuda_auto_exposure_meter_to_device(
         outState.exposureScale);
     err = cudaGetLastError();
     if (err != cudaSuccess) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error_cuda(sError, "finalize sums kernel launch failed: ", err);
-        return 16;
+        return launch_failed(failure, "finalize sums kernel launch failed", err);
     }
 
-    return 0;
+    return true;
 }
 
-extern "C" int juicer_cuda_auto_exposure_build_center_weight_tables(
+bool juicer_cuda_auto_exposure_build_center_weight_tables(
     int meterWidth,
     int meterHeight,
     float* weightsX,
     float* weightsY,
     void* cudaStreamOpaque,
-    const char** outErrorMsg) {
-    thread_local std::string sError;
-    if (outErrorMsg) {
-        *outErrorMsg = nullptr;
-    }
+    JuicerCuda::Failure& failure) {
+    failure = {};
 
     if (meterWidth <= 0 || meterHeight <= 0) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error(sError, "invalid meter dimensions");
-        return 1;
+        JuicerCuda::set_failure(failure, failure.status, "invalid meter dimensions");
+        return false;
     }
     if (!weightsX || !weightsY) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error(sError, "invalid weights buffers");
-        return 2;
+        JuicerCuda::set_failure(failure, failure.status, "invalid weights buffers");
+        return false;
     }
 
     const cudaStream_t stream = cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
     const int threads = 256;
     const int blocksX = (meterWidth + threads - 1) / threads;
     build_center_weight_x_kernel<<<blocksX, threads, 0, stream>>>(meterWidth, meterHeight, weightsX);
-    cudaError_t err = cudaGetLastError();
+    cudaError_t err = JuicerCuda::ResourceOperations::meter_launch_status(JuicerCuda::ResourceOperations::MeterLaunch::Weights);
     if (err != cudaSuccess) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error_cuda(sError, "build_center_weight_x kernel launch failed: ", err);
-        return 3;
+        return launch_failed(failure, "build_center_weight_x kernel launch failed", err);
     }
 
     const int blocksY = (meterHeight + threads - 1) / threads;
     build_center_weight_y_kernel<<<blocksY, threads, 0, stream>>>(meterWidth, meterHeight, weightsY);
     err = cudaGetLastError();
     if (err != cudaSuccess) {
-        if (outErrorMsg)
-            *outErrorMsg = set_error_cuda(sError, "build_center_weight_y kernel launch failed: ", err);
-        return 4;
+        return launch_failed(failure, "build_center_weight_y kernel launch failed", err);
     }
 
-    return 0;
+    return true;
 }

@@ -365,7 +365,7 @@ namespace JuicerProcess {
         JuicerCuda::Failure& outError) {
         outError = {};
         if (!outPtr || *outPtr || bytes == 0 || !label || !label[0] ||
-            !resources || !resources->deviceLedger) {
+            !resources || !deviceAllocations || !resources->deviceLedger) {
             outError.diagnostic = "invalid prepared-frame CUDA allocation request";
             return false;
         }
@@ -375,10 +375,10 @@ namespace JuicerProcess {
             return false;
         }
         void* const allocated = node.key();
-        auto insertion = deviceAllocationRecords.insert(std::move(node));
-        if (!insertion.inserted) {
-            JuicerCuda::Failure ignored;
-            (void)insertion.node.mapped().free_after_completion(ignored);
+        auto& records = (*deviceAllocations)->records;
+        const bool collision = records.contains(allocated);
+        records.insert(std::move(node));
+        if (collision) {
             JuicerCuda::set_failure(outError, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "prepared-frame allocation pointer collision");
             return false;
         }
@@ -386,135 +386,102 @@ namespace JuicerProcess {
         return true;
     }
 
-    bool Root::PreparedCudaFrame::State::retire_device_bytes(
-        void* ptr,
-        void* cudaStreamOpaque,
-        const char* label,
-        JuicerCuda::Failure& outError) {
-        outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
-        if (!ptr) {
-            return true;
+    void Root::PreparedCudaFrame::State::detach_device_allocations() noexcept {
+        if (!deviceAllocations) {
+            return;
         }
-        const auto allocation = deviceAllocationRecords.find(ptr);
-        if (allocation == deviceAllocationRecords.end()) {
-            outError.diagnostic = "unregistered prepared-frame CUDA retirement";
-            return false;
-        }
-        const std::size_t recordedBytes = static_cast<std::size_t>(
-            allocation->second.bytes());
-        if (recordedBytes == 0) {
-            outError.diagnostic = "invalid prepared-frame CUDA retirement record";
-            return false;
-        }
-        if (!JuicerCuda::retire_frame_scratch_allocation(
-                *resources,
-                ptr,
-                recordedBytes,
-                allocation->second,
-                cudaStreamOpaque,
-                label,
-                outError)) {
-            return false;
-        }
-        deviceAllocationRecords.erase(allocation);
-        return true;
-    }
-
-    bool Root::PreparedCudaFrame::State::free_device_bytes_now(
-        void* ptr,
-        JuicerCuda::Failure& outError) noexcept {
-        outError = {};
-        if (!ptr) {
-            return true;
-        }
-        try {
-            const auto allocation = deviceAllocationRecords.find(ptr);
-            if (allocation == deviceAllocationRecords.end()) {
-                outError.diagnostic = "unregistered prepared-frame CUDA free";
-                return false;
+        const auto registration = *deviceAllocations;
+        {
+            std::lock_guard lock(resources->m);
+            if (registration->records.empty()) {
+                resources->frameDeviceAllocations.erase(registration);
+            } else {
+                registration->active = false;
             }
-            if (!allocation->second.free_after_completion(outError)) {
-                return false;
-            }
-            deviceAllocationRecords.erase(allocation);
-            return true;
-        } catch (...) {
-            JuicerLogging::discard_current_exception();
-            try {
-                outError.diagnostic = "prepared-frame CUDA free bookkeeping failed";
-            } catch (...) {
-                JuicerLogging::discard_current_exception();
-            }
-            return false;
         }
+        deviceAllocations.reset();
     }
 
     bool Root::PreparedCudaFrame::State::transfer_remaining_device_allocations(
         JuicerCuda::Failure& outError) noexcept {
-        try {
-            outError = {};
-            if (deviceAllocationRecords.empty()) {
-                return true;
-            }
-            if (!resources) {
-                outError.diagnostic =
-                    "CUDA resources unavailable for remaining frame allocation transfer";
-                return false;
-            }
-            while (!deviceAllocationRecords.empty()) {
-                const auto allocation = deviceAllocationRecords.begin();
-                void* ptr = allocation->first;
-                JuicerCuda::Failure retireError;
-                if (retire_device_bytes(
-                        ptr,
-                        lastCudaStreamOpaque,
-                        "remaining frame allocation",
-                        retireError)) {
-                    continue;
-                }
+        using namespace JuicerCuda;
+        outError = {{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
+        if (!deviceAllocations) {
+            return true;
+        }
 
-                const cudaStream_t stream = lastCudaStreamOpaque
-                                                ? reinterpret_cast<cudaStream_t>(
-                                                      lastCudaStreamOpaque)
-                                                : nullptr;
-                const bool completionCertain =
-                    cudaStreamSynchronize(stream) == cudaSuccess;
-                if (completionCertain) {
-                    JuicerCuda::Failure freeError;
-                    if (free_device_bytes_now(ptr, freeError)) {
+        auto& records = (*deviceAllocations)->records;
+        std::optional<bool> producerCompleted;
+        std::optional<FjStatus> waitLoss;
+        const bool producerThreadMatches =
+            producerStream != reinterpret_cast<void*>(cudaStreamPerThread) ||
+            producerThread == std::this_thread::get_id();
+        const bool producerMatches = producerThreadMatches &&
+                                     resources->contextEpoch == transaction.contextEpoch;
+        try {
+            for (auto it = records.begin(); it != records.end();) {
+                const auto record = it++;
+                auto& allocation = record->second;
+                Failure retireError;
+                if (allocation.frameCompletion == FrameAllocationCompletion::Pending) {
+                    if (producerMatches &&
+                        retire_frame_scratch_allocation(
+                            *resources, record->first, static_cast<std::size_t>(allocation.bytes()), allocation, producerStream, "frame allocation", retireError)) {
+                        records.erase(record);
                         continue;
                     }
+                    if (!producerCompleted.has_value()) {
+                        Failure waitError;
+                        if (producerMatches) {
+                            producerCompleted = synchronize_frame_allocations(*resources, producerStream, waitError);
+                            waitLoss = context_loss_status(waitError);
+                        } else {
+                            producerCompleted = false;
+                        }
+                    }
+                    // An abort retry may retry adoption of an uncertain record.
+                    // It cannot replace the failed producer wait with a new one.
+                    allocation.frameCompletion = *producerCompleted
+                                                     ? FrameAllocationCompletion::Proven
+                                                     : FrameAllocationCompletion::LossOnly;
+                    if (waitLoss) {
+                        record_cleanup_context_loss(retireError, *waitLoss);
+                    }
+                    if (!producerMatches) {
+                        JuicerCuda::set_failure(retireError, retireError.status, "frame allocation producer identity differs");
+                    }
                 }
 
-                auto allocationRecord = deviceAllocationRecords.extract(ptr);
-                JuicerCuda::Failure adoptionError;
-                if (!JuicerCuda::adopt_failed_frame_allocation_record(
-                        *resources,
-                        allocationRecord,
-                        completionCertain,
-                        adoptionError)) {
-                    if (!allocationRecord.empty()) {
-                        deviceAllocationRecords.insert(
-                            std::move(allocationRecord));
+                const bool completionProven = allocation.frameCompletion == FrameAllocationCompletion::Proven;
+                Failure releaseError;
+                if (completionProven && allocation.free_after_completion(releaseError)) {
+                    records.erase(record);
+                    if (context_loss(retireError)) {
+                        retain_first_failure(outError, std::move(retireError));
                     }
-                    outError.status = adoptionError.status;
-                    outError.diagnostic = adoptionError.diagnostic.empty()
-                                              ? "remaining frame allocation adoption failed"
-                                              : adoptionError.diagnostic;
-                    return false;
+                    continue;
                 }
+                if (completionProven) {
+                    retain_first_failure(retireError, std::move(releaseError));
+                }
+                if (retireError.diagnostic.empty()) {
+                    JuicerCuda::set_failure(retireError, retireError.status, "frame allocation remains unreleased");
+                }
+                auto node = records.extract(record);
+                Failure adoptionError;
+                if (!adopt_failed_frame_allocation_record(*resources, node, completionProven, adoptionError)) {
+                    records.insert(std::move(node));
+                    retain_first_failure(retireError, std::move(adoptionError));
+                }
+                retain_first_failure(outError, std::move(retireError));
             }
-            return true;
         } catch (...) {
             JuicerLogging::discard_current_exception();
-            try {
-                outError.diagnostic =
-                    "remaining frame allocation transfer bookkeeping failed";
-            } catch (...) {
-                JuicerLogging::discard_current_exception();
-            }
-            return false;
+            Failure bookkeepingError;
+            JuicerCuda::set_failure(bookkeepingError, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "frame allocation transfer bookkeeping failed");
+            retain_first_failure(outError, std::move(bookkeepingError));
         }
+        return outError.status.category == FJ_STATUS_SUCCESS;
     }
 
     bool Root::PreparedCudaFrame::State::prepare_diffusion_resources(
@@ -767,78 +734,35 @@ namespace JuicerProcess {
         return true;
     }
 
-    bool Root::PreparedCudaFrame::State::release_scatter_halation_resources(
+    bool Root::PreparedCudaFrame::State::release_highlight_status(
         void* cudaStreamOpaque,
         JuicerCuda::Failure& outError) {
         outError = {};
         auto& boost = highlightBoostStage;
-        if (!scatterHalationDescriptor && !scatterHalationFilterBlock &&
-            !scatterHalationCarrierBlock && !boost.workspace) {
+        if (!boost.hostStatus) {
             return true;
         }
         if (!resources) {
-            outError.diagnostic =
-                "CUDA resources unavailable for scatter-halation release";
+            outError.diagnostic = "CUDA resources unavailable for highlight status release";
             return false;
         }
 
-        remember_stream(cudaStreamOpaque);
-        void* retireStreamOpaque =
-            cudaStreamOpaque ? cudaStreamOpaque : lastCudaStreamOpaque;
-        if (boost.hostStatus) {
-            // Move the status event to the end of this frame's use before
-            // transferring it. Freeing pinned memory can wait on later work.
-            auto* const retireStream = reinterpret_cast<cudaStream_t>(retireStreamOpaque);
-            const bool needsFence = boost.eventRecorded || boost.copyPending;
-            const auto recordStatus = needsFence ? cudaEventRecord(boost.event, retireStream) : cudaSuccess;
-            const bool released = JuicerCuda::retire_frame_status_staging(
-                *resources, boost.hostStatus, needsFence && recordStatus == cudaSuccess, recordStatus != cudaSuccess, outError);
-            boost.hostStatus = nullptr;
-            boost.event = nullptr;
-            if (!released) {
-                return false;
-            }
-            if (recordStatus != cudaSuccess) {
-                JuicerCuda::set_failure(outError, JuicerCuda::runtime_failure_status(recordStatus), "highlight boost retirement event record failed");
-                return false;
-            }
+        // Move the status event to the end of this frame's use before
+        // transferring it. Freeing pinned memory can wait on later work.
+        auto* const retireStream = reinterpret_cast<cudaStream_t>(cudaStreamOpaque);
+        const bool needsFence = boost.eventRecorded || boost.copyPending;
+        const auto recordStatus = needsFence ? cudaEventRecord(boost.event, retireStream) : cudaSuccess;
+        const bool released = JuicerCuda::retire_frame_status_staging(
+            *resources, boost.hostStatus, needsFence && recordStatus == cudaSuccess, recordStatus != cudaSuccess, outError);
+        boost.hostStatus = nullptr;
+        boost.event = nullptr;
+        if (!released) {
+            return false;
         }
-        if (boost.workspace) {
-            if (!retire_device_bytes(boost.workspace, retireStreamOpaque, "highlight boost reduction and status", outError)) {
-                return false;
-            }
-            boost = {};
+        if (recordStatus != cudaSuccess) {
+            JuicerCuda::set_failure(outError, JuicerCuda::runtime_failure_status(recordStatus), "highlight boost retirement event record failed");
+            return false;
         }
-        if (scatterHalationCarrierBlock) {
-            void* carrierBlock = scatterHalationCarrierBlock;
-            if (!retire_device_bytes(
-                    carrierBlock,
-                    retireStreamOpaque,
-                    scatterHalationDescriptor ? "scatter halation dedicated carrier" : "highlight boost dedicated carrier",
-                    outError)) {
-                return false;
-            }
-            scatterHalationCarrierBlock = nullptr;
-            scatterHalationCarrier = {};
-        }
-        if (scatterHalationFilterBlock) {
-            void* filterBlock = scatterHalationFilterBlock;
-            if (!retire_device_bytes(
-                    filterBlock,
-                    retireStreamOpaque,
-                    "scatter halation filter scratch",
-                    outError)) {
-                return false;
-            }
-            scatterHalationFilterBlock = nullptr;
-            scatterHalationFilterTemp = nullptr;
-            scatterHalationWeightedAccumulation = nullptr;
-        }
-        scatterHalationDescriptor.reset();
-        scatterHalationFrameWidth = 0;
-        scatterHalationFrameHeight = 0;
-        scatterHalationCarrierSource =
-            JuicerCuda::ScatterHalationCarrierSource::DedicatedPreparedPlanes;
         return true;
     }
 
@@ -896,7 +820,6 @@ namespace JuicerProcess {
         const JuicerCuda::AutoExposurePreviewDescriptor& descriptor,
         JuicerCuda::Failure& outError) {
         outError = {};
-        free_auto_exposure_workspace_now();
         const int meterWidth = descriptor.previewWidth;
         const int meterHeight = descriptor.previewHeight;
         if (meterWidth <= 0 || meterHeight <= 0) {
@@ -927,22 +850,16 @@ namespace JuicerProcess {
 
         AutoExposureFrameWorkspace next{};
         if (!alloc_device(next.deviceState.exposureScale, sizeof(float), "frame auto-exposure scale")) {
-            autoExposureWorkspace = next;
-            free_auto_exposure_workspace_now();
             return false;
         }
         if (needsHistogram &&
             (!alloc_device(next.scratch.maxYBits, sizeof(unsigned int), "frame auto-exposure maxYBits") ||
              !alloc_device(next.scratch.histogram, sizeof(unsigned int) * 2048u, "frame auto-exposure histogram"))) {
-            autoExposureWorkspace = next;
-            free_auto_exposure_workspace_now();
             return false;
         }
         if (needsWeights &&
             (!alloc_device(next.scratch.weightsX, static_cast<std::size_t>(meterWidth) * sizeof(float), "frame auto-exposure weightsX") ||
              !alloc_device(next.scratch.weightsY, static_cast<std::size_t>(meterHeight) * sizeof(float), "frame auto-exposure weightsY"))) {
-            autoExposureWorkspace = next;
-            free_auto_exposure_workspace_now();
             return false;
         }
         if (needsPartials &&
@@ -954,8 +871,6 @@ namespace JuicerProcess {
                  next.scratch.partialsB,
                  static_cast<std::size_t>(neededPartials) * sizeof(JuicerCudaAutoExposurePartial),
                  "frame auto-exposure partialsB"))) {
-            autoExposureWorkspace = next;
-            free_auto_exposure_workspace_now();
             return false;
         }
 
@@ -969,106 +884,6 @@ namespace JuicerProcess {
         next.active = true;
         autoExposureWorkspace = next;
         return true;
-    }
-
-    bool Root::PreparedCudaFrame::State::release_auto_exposure_workspace_after_use(
-        void* cudaStreamOpaque,
-        JuicerCuda::Failure& outError) {
-        outError = {};
-        AutoExposureFrameWorkspace& workspace = autoExposureWorkspace;
-        if (!workspace.active) {
-            return true;
-        }
-
-        try {
-            if (!resources) {
-                outError.diagnostic = "CUDA resources unavailable for frame auto-exposure retire";
-                return false;
-            }
-
-            remember_stream(cudaStreamOpaque);
-            void* retireStreamOpaque = cudaStreamOpaque ? cudaStreamOpaque : lastCudaStreamOpaque;
-            bool retiredAll = true;
-            auto retire_ptr = [&](auto*& ptr, const char* label) {
-                if (!ptr || !retiredAll) {
-                    return;
-                }
-                void* raw = ptr;
-                JuicerCuda::Failure localError;
-                if (retire_device_bytes(
-                        raw,
-                        retireStreamOpaque,
-                        label,
-                        localError)) {
-                    ptr = nullptr;
-                    return;
-                }
-                retiredAll = false;
-                outError.status = localError.status;
-                if (localError.diagnostic.empty()) {
-                    outError.diagnostic = std::string(label ? label : "frame auto-exposure buffer") +
-                                          " retire failed";
-                } else {
-                    outError.diagnostic = localError.diagnostic;
-                }
-            };
-
-            retire_ptr(workspace.deviceState.exposureScale, "frame auto-exposure scale");
-            retire_ptr(workspace.scratch.maxYBits, "frame auto-exposure maxYBits");
-            retire_ptr(workspace.scratch.histogram, "frame auto-exposure histogram");
-            retire_ptr(
-                workspace.scratch.weightsX,
-                "frame auto-exposure weightsX");
-            retire_ptr(
-                workspace.scratch.weightsY,
-                "frame auto-exposure weightsY");
-            retire_ptr(
-                workspace.scratch.partialsA,
-                "frame auto-exposure partialsA");
-            retire_ptr(
-                workspace.scratch.partialsB,
-                "frame auto-exposure partialsB");
-
-            if (retiredAll) {
-                workspace = AutoExposureFrameWorkspace{};
-                return true;
-            }
-        } catch (...) {
-            outError.diagnostic = "frame auto-exposure retire threw";
-        }
-        if (outError.diagnostic.empty()) {
-            outError.diagnostic = "frame auto-exposure retire failed";
-        }
-        return false;
-    }
-
-    void Root::PreparedCudaFrame::State::free_auto_exposure_workspace_now() noexcept {
-        AutoExposureFrameWorkspace& workspace = autoExposureWorkspace;
-        JuicerCuda::Failure freeError;
-        if (workspace.scratch.partialsA) {
-            (void)free_device_bytes_now(workspace.scratch.partialsA, freeError);
-        }
-        if (workspace.scratch.partialsB) {
-            (void)free_device_bytes_now(workspace.scratch.partialsB, freeError);
-        }
-        if (workspace.scratch.maxYBits) {
-            (void)free_device_bytes_now(workspace.scratch.maxYBits, freeError);
-        }
-        if (workspace.scratch.histogram) {
-            (void)free_device_bytes_now(workspace.scratch.histogram, freeError);
-        }
-        if (workspace.scratch.weightsX) {
-            (void)free_device_bytes_now(workspace.scratch.weightsX, freeError);
-        }
-        if (workspace.scratch.weightsY) {
-            (void)free_device_bytes_now(workspace.scratch.weightsY, freeError);
-        }
-        if (workspace.deviceState.exposureScale) {
-            (void)free_device_bytes_now(
-                workspace.deviceState.exposureScale,
-                freeError);
-        }
-        workspace = AutoExposureFrameWorkspace{};
     }
 
     bool Root::PreparedCudaFrame::State::submit_frame_use_event(
@@ -1331,12 +1146,12 @@ namespace JuicerProcess {
         }
         const auto postFrameScratchRequest = _state->post_frame_scratch_request_descriptor();
         JuicerCuda::Failure releaseError;
-        if (!_state->release_scatter_halation_resources(
+        if (!_state->release_highlight_status(
                 cudaStreamOpaque,
                 releaseError)) {
             outError = std::move(releaseError);
             if (outError.diagnostic.empty()) {
-                JuicerCuda::set_failure(outError, outError.status, "scatter-halation resource release failed");
+                JuicerCuda::set_failure(outError, outError.status, "highlight status release failed");
             }
             return false;
         }
@@ -1364,18 +1179,6 @@ namespace JuicerProcess {
             outError = std::move(releaseError);
             if (outError.diagnostic.empty()) {
                 JuicerCuda::set_failure(outError, outError.status, "frame scratch workspace release failed");
-            }
-            return false;
-        }
-        if (!_state->release_auto_exposure_workspace_after_use(cudaStreamOpaque, releaseError)) {
-            outError = std::move(releaseError);
-            if (outError.diagnostic.empty()) {
-                JuicerCuda::set_failure(outError, outError.status, "frame auto-exposure retire failed");
-            }
-            if (JTRACE_ENABLED(1)) {
-                std::string msg = "frame_auto_exposure_retire_failed finish=1 error=";
-                msg += outError.diagnostic;
-                JTRACE("CUDA", msg);
             }
             return false;
         }
@@ -1410,6 +1213,7 @@ namespace JuicerProcess {
             JTRACE("GRAINLIFE", message);
         }
 #endif
+        _state->detach_device_allocations();
         _state->resources = nullptr;
         _state->grainStaticResources = nullptr;
         _state->resourceOwner.reset();
@@ -1446,8 +1250,8 @@ namespace JuicerProcess {
                 });
             }
             const auto postFrameScratchRequest = _state->post_frame_scratch_request_descriptor();
-            cleanup("scatter_halation_resource_release_failed", [&](auto& error) {
-                return _state->release_scatter_halation_resources(stream, error);
+            cleanup("highlight_status_release_failed", [&](auto& error) {
+                return _state->release_highlight_status(stream, error);
             });
             if (_state->resources && _state->diffusionLease.active()) {
                 cleanup("diffusion_resource_release_failed", [&](auto& error) {
@@ -1460,9 +1264,6 @@ namespace JuicerProcess {
             });
             cleanup("frame_scratch_workspace_release_failed", [&](auto& error) {
                 return _state->release_scratch_workspace_after_use(stream, error);
-            });
-            cleanup("frame_auto_exposure_retire_failed", [&](auto& error) {
-                return _state->release_auto_exposure_workspace_after_use(stream, error);
             });
             cleanup("frame_remaining_allocation_transfer_failed", [&](auto& error) {
                 return _state->transfer_remaining_device_allocations(error);
@@ -1503,6 +1304,7 @@ namespace JuicerProcess {
                 JuicerLogging::discard_current_exception();
             }
 #endif
+            _state->detach_device_allocations();
             _state->resources = nullptr;
             _state->grainStaticResources = nullptr;
             _state->resourceOwner.reset();
@@ -2659,6 +2461,10 @@ namespace JuicerProcess {
         PreparedCudaFrame frame(std::move(state));
         frame._state->root = this;
         frame._state->remember_stream(cudaStreamOpaque);
+        frame._state->producerStream = cudaStreamOpaque;
+        if (cudaStreamOpaque == reinterpret_cast<void*>(cudaStreamPerThread)) {
+            frame._state->producerThread = std::this_thread::get_id();
+        }
         frame._state->set_failure(
             PreparedCudaFailureStage{"prepare_cuda_frame"},
             "CUDA prepared frame failed");
@@ -2817,6 +2623,17 @@ namespace JuicerProcess {
             recordFailure(
                 "resolve_cuda_resources",
                 "CUDA frame resource acquisition failed");
+            frame.abort();
+            return frame;
+        }
+        try {
+            auto& resources = *frame._state->resources;
+            std::lock_guard lock(resources.m);
+            frame._state->deviceAllocations = resources.frameDeviceAllocations.emplace(resources.frameDeviceAllocations.end());
+        } catch (...) {
+            JuicerLogging::discard_current_exception();
+            JuicerCuda::set_failure(outError, {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, "failed to register frame device allocations");
+            recordFailure("register_frame_device_allocations", "CUDA prepared-frame allocation registration failed");
             frame.abort();
             return frame;
         }

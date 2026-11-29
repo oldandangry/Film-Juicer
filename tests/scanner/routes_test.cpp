@@ -10,6 +10,7 @@
 #include <fstream>
 #include <future>
 #include <numbers>
+#include <optional>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -18,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <cuda.h>
@@ -29,10 +31,279 @@
 #include "../resource/observed_operations.h"
 
 #include "Cuda/JuicerCudaExecutor.h"
+#include "Cuda/JuicerCudaResourceOperations.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
 #include "Hash.h"
 #include "juicer_cuda_api.h"
+#include "juicer_cuda_owner.h"
 #include "juicer_cuda_prepared.h"
+
+namespace JuicerProcess::TestSupport {
+    class RootLifetimeObserver {
+    public:
+        static bool retire_context(Root& root, const JuicerCuda::ResourceManager::DeviceContextKey& key, JuicerCuda::Failure& failure) {
+            return root.retire_cuda_context(key, false, failure, nullptr);
+        }
+    };
+} // namespace JuicerProcess::TestSupport
+
+namespace {
+    struct StreamWork {
+        std::mutex mutex;
+        std::condition_variable wake;
+        bool allowed = false;
+        std::atomic<bool> finished{false};
+        unsigned queries = 0;
+        cudaStream_t stream = nullptr;
+        bool cancel = false;
+        bool implicit = false;
+
+        void release() {
+            {
+                const std::lock_guard lock(mutex);
+                allowed = true;
+            }
+            wake.notify_all();
+        }
+
+        ~StreamWork() {
+            release();
+            (void)cudaStreamSynchronize(stream);
+        }
+
+        static void CUDART_CB finish(void* user) {
+            auto& work = *static_cast<StreamWork*>(user);
+            std::unique_lock lock(work.mutex);
+            work.finished.store(work.wake.wait_for(lock, std::chrono::seconds(10), [&] {
+                return work.allowed;
+            }));
+        }
+
+        static std::uint32_t after_scan(void* user) {
+            auto& work = *static_cast<StreamWork*>(user);
+            if (++work.queries != 3) {
+                return FJ_ABORT_CONTINUE;
+            }
+            EXPECT_EQ(cudaLaunchHostFunc(work.stream, finish, &work), cudaSuccess);
+            if (work.implicit) {
+                JuicerTest::calls.beforeSynchronization = [](cudaStream_t, void* user) {
+                    static_cast<StreamWork*>(user)->release();
+                };
+                JuicerTest::calls.beforeSynchronizationUser = &work;
+            }
+            return work.cancel ? FJ_ABORT_REQUESTED : FJ_ABORT_CONTINUE;
+        }
+    };
+
+    enum class AllocationFault : std::uint8_t {
+        Recovered,
+        Detached,
+        ProducerLoss,
+        SecondaryLoss
+    };
+
+    struct AllocationRetirement {
+        struct Record {
+            void* pointer;
+            const JuicerCuda::TrackedDeviceBuffer* buffer;
+            std::uint64_t chargedBytes;
+            unsigned physicalAttempts = 0;
+            unsigned physicalFrees = 0;
+            unsigned ledgerAttempts = 0;
+            unsigned ledgerReleases = 0;
+            unsigned drainVisits = 0;
+            unsigned invalidations = 0;
+        };
+        struct GateRelease {
+            const FjCuda* owner;
+            FjCudaContext context;
+            unsigned observations = 0;
+            bool gateHeld = false;
+            bool retryReleased = false;
+            std::optional<bool> epochAccepted = std::nullopt;
+        };
+
+        AllocationFault fault;
+        bool armed = true;
+        std::vector<Record> records;
+        unsigned adoptionRejections = 0;
+        unsigned removedRegistrations = 0;
+        std::shared_ptr<JuicerCuda::DeviceAllocationLedger> ledger;
+        std::uint64_t chargesAtRemoval = 0;
+        std::uint64_t recordsAtRemoval = 0;
+        std::promise<void>* barrier = nullptr;
+        StreamWork* producer = nullptr;
+        unsigned producerWaits = 0;
+        std::optional<GateRelease> gateRelease;
+
+        explicit AllocationRetirement(AllocationFault selected) : fault(selected) {
+            records.reserve(5);
+        }
+    };
+
+    thread_local AllocationRetirement* observedAllocations = nullptr;
+
+    struct ObserveAllocations {
+        explicit ObserveAllocations(AllocationRetirement& retirement) {
+            observedAllocations = &retirement;
+        }
+        ~ObserveAllocations() {
+            observedAllocations = nullptr;
+        }
+    };
+} // namespace
+
+namespace JuicerTest {
+    cudaError_t frame_retire_record_fault(void* pointer, const JuicerCuda::TrackedDeviceBuffer& allocation) {
+        if (!observedAllocations || !observedAllocations->armed) {
+            return cudaSuccess;
+        }
+        auto& observed = *observedAllocations;
+        if (observed.fault != AllocationFault::Detached && !observed.records.empty()) {
+            return cudaSuccess;
+        }
+        observed.records.push_back({pointer, &allocation, allocation.bytes()});
+        if (observed.producer) {
+            calls.beforeSynchronization = [](cudaStream_t stream, void* user) {
+                auto& retirement = *static_cast<AllocationRetirement*>(user);
+                auto& producer = *retirement.producer;
+                ++retirement.producerWaits;
+                EXPECT_EQ(stream, producer.stream);
+                EXPECT_FALSE(producer.finished.load());
+                if (retirement.fault == AllocationFault::Recovered && stream == producer.stream) {
+                    producer.release();
+                }
+            };
+            calls.beforeSynchronizationUser = &observed;
+        }
+        if (observed.fault == AllocationFault::ProducerLoss) {
+            // These operations are local to the thread that submitted the work.
+            calls.failedStream = cudaStreamPerThread;
+            calls.streamWaitFault = cudaErrorContextIsDestroyed;
+        }
+        if (observed.fault == AllocationFault::SecondaryLoss) {
+            calls.nextDestroyEvent = cudaErrorContextIsDestroyed;
+        }
+        return cudaErrorInvalidResourceHandle;
+    }
+
+    bool reject_frame_adoption() noexcept {
+        if (!observedAllocations || !observedAllocations->armed || observedAllocations->fault == AllocationFault::Recovered) {
+            return false;
+        }
+        ++observedAllocations->adoptionRejections;
+        return true;
+    }
+
+    bool reject_frame_ledger_release(const JuicerCuda::TrackedDeviceBuffer& allocation) noexcept {
+        if (!observedAllocations) {
+            return false;
+        }
+        auto& observed = *observedAllocations;
+        const auto found = std::ranges::find(observed.records, &allocation, &AllocationRetirement::Record::buffer);
+        if (found == observed.records.end()) {
+            return false;
+        }
+        ++found->ledgerAttempts;
+        return observed.armed && observed.fault == AllocationFault::Detached && found == observed.records.begin() + 1;
+    }
+
+    void frame_ledger_released(const JuicerCuda::TrackedDeviceBuffer& allocation) noexcept {
+        if (observedAllocations) {
+            auto& records = observedAllocations->records;
+            const auto record = std::ranges::find(records, &allocation, &AllocationRetirement::Record::buffer);
+            if (record != records.end()) {
+                ++record->ledgerReleases;
+            }
+        }
+    }
+
+    cudaError_t free_frame_device(void* pointer, cudaError_t (*freeDevice)(void*)) {
+        if (!observedAllocations) {
+            return freeDevice(pointer);
+        }
+        auto& observed = *observedAllocations;
+        const auto found = std::ranges::find(observed.records, pointer, &AllocationRetirement::Record::pointer);
+        if (found == observed.records.end()) {
+            return freeDevice(pointer);
+        }
+        ++found->physicalAttempts;
+        if (observed.fault == AllocationFault::Recovered && observed.producer) {
+            // Sample before cudaFree can synchronize outstanding producer work.
+            const bool completed = observed.producer->finished.load();
+            EXPECT_TRUE(completed) << "producer must complete before the first physical free";
+            if (!completed) {
+                observed.producer->release();
+            }
+        }
+        if (observed.armed && found == observed.records.begin() &&
+            (observed.fault == AllocationFault::Detached ||
+             (observed.fault == AllocationFault::SecondaryLoss && found->physicalAttempts == 1))) {
+            return cudaErrorInvalidValue;
+        }
+        const auto status = freeDevice(pointer);
+        found->physicalFrees += status == cudaSuccess;
+        return status;
+    }
+
+    void visit_detached_frame_allocation(const JuicerCuda::Resources& resources, void* pointer, const JuicerCuda::TrackedDeviceBuffer& allocation, bool invalidating) {
+        if (!observedAllocations) {
+            return;
+        }
+        auto& observed = *observedAllocations;
+        const auto found = std::ranges::find(observed.records, pointer, &AllocationRetirement::Record::pointer);
+        if (found == observed.records.end()) {
+            ADD_FAILURE() << "unexpected detached frame allocation";
+            return;
+        }
+        observed.ledger = resources.deviceLedger;
+        EXPECT_EQ(&allocation, found->buffer);
+        EXPECT_EQ(allocation.bytes(), invalidating ? 0U : found->chargedBytes);
+        if (invalidating) {
+            ++found->invalidations;
+        } else {
+            ++found->drainVisits;
+        }
+    }
+
+    void removed_frame_registration(const JuicerCuda::Resources& resources) {
+        if (observedAllocations) {
+            auto& observed = *observedAllocations;
+            ++observed.removedRegistrations;
+            observed.chargesAtRemoval = resources.deviceLedger->snapshot().chargedBytes;
+            observed.recordsAtRemoval = resources.deviceLedger->record_count_for_context(resources.ownerContextKey, resources.contextEpoch);
+            EXPECT_TRUE(resources.frameDeviceAllocations.empty());
+        }
+    }
+
+    void before_native_gate_release(const FjCuda* owner, bool gateHeld) noexcept {
+        if (!observedAllocations || !observedAllocations->armed ||
+            !observedAllocations->gateRelease || observedAllocations->records.empty()) {
+            return;
+        }
+        auto& release = *observedAllocations->gateRelease;
+        if (owner != release.owner) {
+            return;
+        }
+        ++release.observations;
+        release.gateHeld = gateHeld;
+        const auto& record = observedAllocations->records.front();
+        release.retryReleased = record.physicalAttempts == 2 && record.physicalFrees == 1 && record.ledgerReleases == 1;
+        try {
+            const auto& context = release.context;
+            release.epochAccepted = JuicerCuda::ResourceManager::registry_accepts_epoch(
+                {context.device_id, reinterpret_cast<void*>(context.context)}, context.epoch);
+        } catch (...) {
+            release.epochAccepted.reset();
+        }
+    }
+
+    void before_frame_use_wait() {
+        if (observedAllocations && observedAllocations->barrier) {
+            std::exchange(observedAllocations->barrier, nullptr)->set_value();
+        }
+    }
+} // namespace JuicerTest
 
 namespace {
     constexpr int kWidth = 8;
@@ -827,52 +1098,297 @@ namespace {
         compare({kFilmDensity, kD50, 0.F});
     }
 
-    struct StreamWork {
-        std::mutex mutex;
-        std::condition_variable wake;
-        bool allowed = false;
-        std::atomic<bool> finished{false};
+    class DetachedFrameRetirement : public ProductionScan, public testing::WithParamInterface<bool> {};
+
+    TEST_P(DetachedFrameRetirement, PublicShutdownReleasesEachDetachedAllocationOnce) {
+        const bool abortAfterScan = GetParam();
+        const Input backing;
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
+        input.film_exposure.flags |= FJ_FILM_AUTO_EXPOSURE;
+        AllocationRetirement retirement(AllocationFault::Detached);
+        const ObserveAllocations observe(retirement);
         unsigned queries = 0;
-        cudaStream_t stream = nullptr;
-        bool cancel = false;
-        bool implicit = false;
+        const FjAbortCallback abort{[](void* user) -> std::uint32_t {
+                                        return ++*static_cast<unsigned*>(user) == 3 ? FJ_ABORT_REQUESTED : FJ_ABORT_CONTINUE;
+                                    },
+                                    &queries};
+        FjCudaContext context{};
+        ASSERT_EQ(fj_cuda_inspect(owner, &frame, &context, nullptr).category, FJ_STATUS_SUCCESS);
+        const auto outcome = render(input, 1, abortAfterScan ? abort : FjAbortCallback{});
+        EXPECT_EQ(outcome.status.category, abortAfterScan ? FJ_STATUS_CANCELLED : FJ_STATUS_CUDA_FAILURE) << diagnostic;
+        EXPECT_EQ(outcome.flags, FJ_RENDER_ADMITTED);
+        if (abortAfterScan) {
+            EXPECT_EQ(queries, 3U);
+        } else {
+            EXPECT_EQ(outcome.status.api, FJ_API_CUDA_RUNTIME);
+            EXPECT_EQ(outcome.status.native_code, cudaErrorInvalidResourceHandle);
+        }
+        ASSERT_EQ(retirement.records.size(), 5U);
+        EXPECT_EQ(retirement.adoptionRejections, abortAfterScan ? 2U : 4U);
+        EXPECT_EQ(retirement.records[0].physicalFrees, 0U);
+        EXPECT_EQ(retirement.records[0].ledgerAttempts, 0U);
+        EXPECT_EQ(retirement.records[1].physicalAttempts, 1U);
+        EXPECT_EQ(retirement.records[1].physicalFrees, 1U);
+        EXPECT_EQ(retirement.records[1].ledgerReleases, 0U);
+        EXPECT_EQ(retirement.removedRegistrations, 0U);
+        const auto physicalAttempts = retirement.records.front().physicalAttempts;
+        retirement.armed = false;
+        std::array<char, 512> message{};
+        FjErrorBuffer error{message.data(), message.size(), 0};
+        ASSERT_EQ(fj_cuda_shutdown(owner, &error).category, FJ_STATUS_SUCCESS) << message.data();
+        EXPECT_EQ(retirement.removedRegistrations, 1U);
+        EXPECT_EQ(retirement.recordsAtRemoval, 0U);
+        EXPECT_EQ(retirement.chargesAtRemoval, 0U);
+        EXPECT_EQ(retirement.records[0].physicalAttempts, physicalAttempts + 1);
+        EXPECT_EQ(retirement.records[1].physicalAttempts, 1U);
+        for (std::size_t i = 0; i < retirement.records.size(); ++i) {
+            SCOPED_TRACE(i);
+            const auto& record = retirement.records[i];
+            EXPECT_EQ(record.drainVisits, i < 2 ? 1U : 0U);
+            EXPECT_EQ(record.physicalFrees, 1U);
+            EXPECT_EQ(record.ledgerReleases, 1U);
+            EXPECT_EQ(record.invalidations, 0U);
+        }
+        ASSERT_NE(retirement.ledger, nullptr);
+        const JuicerCuda::ResourceManager::DeviceContextKey key{context.device_id, reinterpret_cast<void*>(context.context)};
+        EXPECT_EQ(retirement.ledger->record_count_for_context(key, context.epoch), 0U);
+        EXPECT_EQ(fj_cuda_destroy(owner, nullptr).category, FJ_STATUS_SUCCESS);
+        owner = nullptr;
+    }
 
-        void release() {
-            {
-                const std::lock_guard lock(mutex);
-                allowed = true;
+    INSTANTIATE_TEST_SUITE_P(FinishAndAbort, DetachedFrameRetirement, testing::Bool(), [](const auto& info) {
+        return info.param ? "Abort" : "Finish";
+    });
+
+    TEST_F(ProductionScan, FrameAllocationRecoveryRequiresImmediateReleaseWithoutLoss) {
+        const Input backing;
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
+        input.film_exposure.flags |= FJ_FILM_AUTO_EXPOSURE;
+        FjCudaContext context{};
+        ASSERT_EQ(fj_cuda_inspect(owner, &frame, &context, nullptr).category, FJ_STATUS_SUCCESS);
+        const JuicerCuda::ResourceManager::DeviceContextKey key{context.device_id, reinterpret_cast<void*>(context.context)};
+        std::uint64_t id = 1;
+        for (const auto fault : {AllocationFault::Recovered, AllocationFault::SecondaryLoss}) {
+            StreamWork producer;
+            producer.stream = stream;
+            AllocationRetirement retirement(fault);
+            const ObserveAllocations observe(retirement);
+            FjAbortCallback abort{};
+            if (fault == AllocationFault::Recovered) {
+                retirement.producer = &producer;
+                abort = {StreamWork::after_scan, &producer};
+            } else {
+                ASSERT_TRUE(JuicerCuda::ResourceManager::registry_accepts_epoch(key, context.epoch));
+                retirement.gateRelease = AllocationRetirement::GateRelease{owner, context};
             }
-            wake.notify_all();
-        }
-
-        ~StreamWork() {
-            release();
-            (void)cudaStreamSynchronize(stream);
-        }
-
-        static void CUDART_CB finish(void* user) {
-            auto& work = *static_cast<StreamWork*>(user);
-            std::unique_lock lock(work.mutex);
-            work.finished.store(work.wake.wait_for(lock, std::chrono::seconds(10), [&] {
-                return work.allowed;
-            }));
-        }
-
-        static std::uint32_t after_scan(void* user) {
-            auto& work = *static_cast<StreamWork*>(user);
-            if (++work.queries != 3) {
-                return FJ_ABORT_CONTINUE;
+            const auto waits = JuicerTest::calls.synchronizations;
+            const auto outcome = render(input, id++, abort);
+            EXPECT_EQ(std::exchange(JuicerTest::calls.beforeSynchronization, nullptr), nullptr);
+            JuicerTest::calls.beforeSynchronizationUser = nullptr;
+            ASSERT_EQ(retirement.records.size(), 1U);
+            EXPECT_EQ(JuicerTest::calls.synchronizations - waits, 1U);
+            EXPECT_EQ(retirement.records[0].physicalFrees, 1U);
+            EXPECT_EQ(retirement.records[0].ledgerReleases, 1U);
+            if (fault == AllocationFault::Recovered) {
+                EXPECT_EQ(producer.queries, 3U);
+                EXPECT_EQ(retirement.producerWaits, 1U);
+                EXPECT_TRUE(producer.finished.load());
+                EXPECT_EQ(outcome.status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                EXPECT_EQ(outcome.flags, FJ_RENDER_ADMITTED);
+                EXPECT_EQ(retirement.records[0].physicalAttempts, 1U);
+                continue;
             }
-            EXPECT_EQ(cudaLaunchHostFunc(work.stream, finish, &work), cudaSuccess);
-            if (work.implicit) {
-                JuicerTest::calls.beforeSynchronization = [](void* user) {
-                    static_cast<StreamWork*>(user)->release();
-                };
-                JuicerTest::calls.beforeSynchronizationUser = &work;
-            }
-            return work.cancel ? FJ_ABORT_REQUESTED : FJ_ABORT_CONTINUE;
+            EXPECT_EQ(outcome.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+            EXPECT_EQ(outcome.status.api, FJ_API_CUDA_RUNTIME);
+            EXPECT_EQ(outcome.status.native_code, cudaErrorInvalidResourceHandle);
+            EXPECT_EQ(outcome.flags, FJ_RENDER_ADMITTED | FJ_RENDER_CONTEXT_LOSS_PENDING);
+            EXPECT_EQ(outcome.retirement.context.context, context.context);
+            EXPECT_EQ(outcome.retirement.context.epoch, context.epoch);
+            EXPECT_EQ(outcome.retirement.instance_token, 1U);
+            EXPECT_EQ(outcome.retirement.submission_id, id - 1);
+            EXPECT_EQ(retirement.adoptionRejections, 1U);
+            EXPECT_EQ(retirement.records[0].physicalAttempts, 2U);
+            EXPECT_EQ(JuicerTest::calls.nextDestroyEvent, cudaSuccess);
+            const auto& release = *retirement.gateRelease;
+            EXPECT_EQ(release.observations, 1U);
+            EXPECT_TRUE(release.gateHeld);
+            EXPECT_TRUE(release.retryReleased);
+            EXPECT_EQ(release.epochAccepted, std::optional{false})
+                << "producing epoch must reject admission before the native gate releases";
+            retirement.armed = false;
+            EXPECT_EQ(render(input, id++).status.category, FJ_STATUS_PREPARATION_FAILURE);
+            ASSERT_EQ(fj_cuda_retire_context(owner, &outcome.retirement, nullptr).category, FJ_STATUS_SUCCESS);
         }
-    };
+        EXPECT_EQ(render(input, id).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+    }
+
+    TEST_F(ProductionScan, ProducerLossQuarantineSurvivesOrdinaryDrainOnTheSameOwner) {
+        const Input backing;
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
+        input.film_exposure.flags |= FJ_FILM_AUTO_EXPOSURE;
+        frame.stream = reinterpret_cast<std::uintptr_t>(cudaStreamPerThread);
+        FjCudaContext context{};
+        ASSERT_EQ(fj_cuda_inspect(owner, &frame, &context, nullptr).category, FJ_STATUS_SUCCESS);
+        StreamWork work;
+        work.stream = cudaStreamPerThread;
+        AllocationRetirement retirement(AllocationFault::ProducerLoss);
+        retirement.producer = &work;
+        const ObserveAllocations observe(retirement);
+        const auto outcome = render(input, 1, {StreamWork::after_scan, &work});
+        JuicerTest::calls.streamWaitFault = cudaSuccess;
+        JuicerTest::calls.failedStream = nullptr;
+        EXPECT_EQ(std::exchange(JuicerTest::calls.beforeSynchronization, nullptr), nullptr);
+        JuicerTest::calls.beforeSynchronizationUser = nullptr;
+        EXPECT_EQ(work.queries, 3U);
+        EXPECT_EQ(retirement.producerWaits, 1U);
+        EXPECT_EQ(outcome.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+        EXPECT_EQ(outcome.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(outcome.status.native_code, cudaErrorInvalidResourceHandle);
+        ASSERT_EQ(outcome.flags, FJ_RENDER_ADMITTED | FJ_RENDER_CONTEXT_LOSS_PENDING);
+        ASSERT_EQ(retirement.records.size(), 1U);
+        auto& quarantined = retirement.records.front();
+        EXPECT_EQ(quarantined.physicalAttempts, 0U);
+        EXPECT_EQ(quarantined.ledgerAttempts, 0U);
+        EXPECT_EQ(retirement.adoptionRejections, 2U);
+        EXPECT_EQ(outcome.retirement.context.device_id, context.device_id);
+        EXPECT_EQ(outcome.retirement.context.context, context.context);
+        EXPECT_EQ(outcome.retirement.context.epoch, context.epoch);
+        EXPECT_EQ(outcome.retirement.instance_token, 1U);
+        EXPECT_EQ(outcome.retirement.submission_id, 1U);
+        EXPECT_FALSE(work.finished.load());
+
+        retirement.armed = false;
+        auto* const producingContext = reinterpret_cast<CUcontext>(context.context);
+        const JuicerCuda::ResourceManager::DeviceContextKey key{context.device_id, producingContext};
+        std::promise<void> barrier;
+        auto entered = barrier.get_future();
+        retirement.barrier = &barrier;
+        auto worker = std::async(std::launch::async, [&] {
+            EXPECT_EQ(cuCtxSetCurrent(producingContext), CUDA_SUCCESS);
+            EXPECT_EQ(cudaStreamSynchronize(cudaStreamPerThread), cudaSuccess);
+            EXPECT_FALSE(work.finished.load());
+            const ObserveAllocations observeOnWorker(retirement);
+            JuicerCuda::NativeCall call(owner);
+            JuicerCuda::Failure failure;
+            EXPECT_FALSE(JuicerProcess::TestSupport::RootLifetimeObserver::retire_context(call.root(), key, failure));
+            return failure;
+        });
+        const bool reachedBarrier = entered.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+        EXPECT_TRUE(reachedBarrier);
+        EXPECT_FALSE(work.finished.load());
+        work.release();
+        const auto failure = worker.get();
+        retirement.barrier = nullptr;
+        EXPECT_TRUE(work.finished.load());
+        EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
+        EXPECT_EQ(failure.diagnostic, "CUDA context retains loss-only frame allocation");
+        ASSERT_EQ(quarantined.drainVisits, 1U);
+        EXPECT_EQ(quarantined.physicalAttempts, 0U);
+        EXPECT_EQ(retirement.removedRegistrations, 0U);
+        ASSERT_NE(retirement.ledger, nullptr);
+        EXPECT_EQ(retirement.ledger->record_count_for_context(key, context.epoch), 1U);
+        EXPECT_EQ(retirement.ledger->snapshot().chargedBytes, quarantined.chargedBytes);
+        ASSERT_EQ(fj_cuda_retire_context(owner, &outcome.retirement, nullptr).category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(quarantined.physicalAttempts, 0U);
+        EXPECT_EQ(quarantined.ledgerReleases, 0U);
+        EXPECT_EQ(quarantined.invalidations, 1U);
+        EXPECT_EQ(retirement.removedRegistrations, 1U);
+        EXPECT_EQ(retirement.chargesAtRemoval, 0U);
+        EXPECT_EQ(retirement.recordsAtRemoval, 0U);
+        // The injected loss leaves the real context alive. The fixture owns
+        // disposal of the allocation after the product forgets the handle.
+        EXPECT_EQ(cudaFree(quarantined.pointer), cudaSuccess);
+        FjCudaContext successor{};
+        ASSERT_EQ(fj_cuda_inspect(owner, &frame, &successor, nullptr).category, FJ_STATUS_SUCCESS);
+        EXPECT_NE(successor.epoch, context.epoch);
+        EXPECT_EQ(render(input, 2).flags, FJ_RENDER_ADMITTED) << diagnostic;
+        EXPECT_EQ(cudaStreamSynchronize(cudaStreamPerThread), cudaSuccess);
+    }
+
+    TEST_F(ProductionScan, MeterLaunchFailuresRetireTheirProducingEpoch) {
+        using Launch = JuicerCuda::ResourceOperations::MeterLaunch;
+        const Input backing;
+        std::uint64_t id = 1;
+        for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
+            auto input = backing.prepared(route, Schedule::Source);
+            input.film_exposure.flags |= FJ_FILM_AUTO_EXPOSURE;
+            input.auto_exposure = meter;
+            for (const bool supplied : {false, true}) {
+                frame.stream = supplied ? reinterpret_cast<std::uintptr_t>(stream) : 0;
+                frame.flags = supplied ? FJ_FRAME_STREAM_PRESENT : 0U;
+                for (const auto launch : {Launch::Weights, Launch::Meter}) {
+                    SCOPED_TRACE(testing::Message() << "route=" << route << " supplied=" << supplied << " launch=" << static_cast<int>(launch));
+                    FjCudaContext context{};
+                    ASSERT_EQ(fj_cuda_inspect(owner, &frame, &context, nullptr).category, FJ_STATUS_SUCCESS);
+                    JuicerTest::calls.meterLaunches = {};
+                    JuicerTest::calls.meterLaunchFaults[static_cast<std::size_t>(launch)] = cudaErrorContextIsDestroyed;
+                    const auto failedId = id++;
+                    const auto outcome = render(input, failedId);
+                    EXPECT_EQ(JuicerTest::calls.meterLaunches[0], 1U);
+                    EXPECT_EQ(JuicerTest::calls.meterLaunches[1], launch == Launch::Meter ? 1U : 0U);
+                    EXPECT_EQ(outcome.status.category, FJ_STATUS_CONTEXT_LOSS) << diagnostic;
+                    EXPECT_EQ(outcome.status.api, FJ_API_CUDA_RUNTIME);
+                    EXPECT_EQ(outcome.status.native_code, cudaErrorContextIsDestroyed);
+                    ASSERT_EQ(outcome.flags, FJ_RENDER_ADMITTED | FJ_RENDER_CONTEXT_LOSS_PENDING);
+                    EXPECT_EQ(outcome.retirement.context.device_id, context.device_id);
+                    EXPECT_EQ(outcome.retirement.context.context, context.context);
+                    EXPECT_EQ(outcome.retirement.context.epoch, context.epoch);
+                    EXPECT_EQ(outcome.retirement.instance_token, 1U);
+                    EXPECT_EQ(outcome.retirement.submission_id, failedId);
+                    EXPECT_EQ(render(input, id++).status.category, FJ_STATUS_PREPARATION_FAILURE);
+                    ASSERT_EQ(fj_cuda_retire_context(owner, &outcome.retirement, nullptr).category, FJ_STATUS_SUCCESS);
+                    const auto selected = submission(input, id++);
+                    const auto stale = fj_cuda_render(owner, &context, &frame, &selected, &input, nullptr, {}, nullptr);
+                    EXPECT_EQ(stale.status.category, FJ_STATUS_PREPARATION_FAILURE);
+                    EXPECT_EQ(stale.flags, 0U);
+                    FjCudaContext successor{};
+                    ASSERT_EQ(fj_cuda_inspect(owner, &frame, &successor, nullptr).category, FJ_STATUS_SUCCESS);
+                    EXPECT_EQ(successor.context, context.context);
+                    EXPECT_NE(successor.epoch, context.epoch);
+                    const auto admitted = render(input, id++);
+                    EXPECT_EQ(admitted.status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                    EXPECT_EQ(admitted.flags, FJ_RENDER_ADMITTED);
+                    ASSERT_EQ(cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(frame.stream)), cudaSuccess);
+                }
+            }
+        }
+    }
+
+    TEST_F(ProductionScan, MeterRejectionAndSecondaryFenceLossPreservePrimaryStatus) {
+        const Input backing;
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
+        input.film_exposure.flags |= FJ_FILM_AUTO_EXPOSURE;
+        const FjAutoExposure centerWeighted = meter;
+        ASSERT_EQ(fj_cuda_metering(&frame.source.bounds, static_cast<std::uint32_t>(Spektrafilm::AutoExposureMethod::Median), &meter, nullptr).category, FJ_STATUS_SUCCESS);
+        JuicerTest::calls.meterLaunches = {};
+        const auto rejected = render(input, 1);
+        EXPECT_EQ(rejected.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+        EXPECT_EQ(rejected.status.api, FJ_API_NONE);
+        EXPECT_EQ(rejected.status.native_code, 0);
+        EXPECT_EQ(rejected.flags, 0U);
+        EXPECT_EQ(JuicerTest::calls.meterLaunches[0], 0U);
+        EXPECT_EQ(JuicerTest::calls.meterLaunches[1], 0U);
+        meter = centerWeighted;
+
+        FjCudaContext context{};
+        ASSERT_EQ(fj_cuda_inspect(owner, &frame, &context, nullptr).category, FJ_STATUS_SUCCESS);
+        JuicerTest::calls.meterLaunchFaults[1] = cudaErrorInvalidValue;
+        JuicerTest::calls.meterCleanupWaitFault = cudaErrorContextIsDestroyed;
+        const auto outcome = render(input, 2);
+        EXPECT_EQ(JuicerTest::calls.meterLaunches[0], 1U);
+        EXPECT_EQ(JuicerTest::calls.meterLaunches[1], 1U);
+        EXPECT_EQ(JuicerTest::calls.nextSynchronization, cudaSuccess);
+        EXPECT_EQ(outcome.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+        EXPECT_EQ(outcome.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(outcome.status.native_code, cudaErrorInvalidValue);
+        ASSERT_EQ(outcome.flags, FJ_RENDER_ADMITTED | FJ_RENDER_CONTEXT_LOSS_PENDING);
+        EXPECT_EQ(outcome.retirement.context.context, context.context);
+        EXPECT_EQ(outcome.retirement.context.epoch, context.epoch);
+        EXPECT_EQ(outcome.retirement.instance_token, 1U);
+        EXPECT_EQ(outcome.retirement.submission_id, 2U);
+        ASSERT_EQ(fj_cuda_retire_context(owner, &outcome.retirement, nullptr).category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(render(input, 3).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+    }
 
     TEST_F(ProductionScan, StreamPresenceControlsWhetherEnqueuedWorkMayRemainPending) {
         const Input backing;

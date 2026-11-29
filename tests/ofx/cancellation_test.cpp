@@ -1,8 +1,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <future>
+#include <mutex>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -19,6 +23,13 @@
 
 namespace {
     thread_local std::function<void(FjCuda*, const FjCudaContext&, const FjSubmission&)> beforeRenderAdmission;
+    thread_local std::function<void(const FjFrame&, cudaStream_t)> afterRenderWork;
+} // namespace
+
+void JuicerTest::after_render_work(const FjFrame& frame, void* stream) {
+    if (afterRenderWork) {
+        afterRenderWork(frame, reinterpret_cast<cudaStream_t>(stream));
+    }
 }
 
 void JuicerTest::before_render_admission(FjCuda* owner, const FjCudaContext* context, const FjSubmission* submission) {
@@ -93,6 +104,128 @@ namespace {
         const std::vector<float> canaries = std::vector<float>(source.size(), kDestinationCanary);
         bool loaded = false;
     };
+
+    struct ImageUseGate {
+        std::mutex mutex;
+        std::condition_variable wake;
+        bool released = false;
+        std::atomic<bool> complete{false};
+        std::atomic<bool> timedOut{false};
+        std::promise<void> waitEntered;
+
+        void release() {
+            {
+                const std::lock_guard lock(mutex);
+                released = true;
+            }
+            wake.notify_all();
+        }
+
+        static void CUDART_CB complete_after_release(void* user) {
+            auto& gate = *static_cast<ImageUseGate*>(user);
+            std::unique_lock lock(gate.mutex);
+            if (!gate.wake.wait_for(lock, std::chrono::seconds(10), [&] {
+                    return gate.released;
+                })) {
+                gate.timedOut.store(true);
+            }
+            gate.complete.store(true);
+        }
+    };
+
+    TEST_F(ImplicitStreamOfx, StreamPropertyControlsImageLeaseCompletion) {
+        cudaStream_t nonblocking = nullptr;
+        ASSERT_EQ(cudaStreamCreateWithFlags(&nonblocking, cudaStreamNonBlocking), cudaSuccess);
+        enum class Property : std::uint8_t {
+            ErrUnknown,
+            ReplyDefault,
+            Absent,
+            Null,
+            Nonblocking
+        };
+        for (const auto property : {Property::ErrUnknown, Property::ReplyDefault, Property::Absent, Property::Null, Property::Nonblocking}) {
+            SCOPED_TRACE(static_cast<int>(property));
+            const bool absent = property == Property::Absent;
+            const bool rejected = property == Property::ErrUnknown || property == Property::ReplyDefault;
+            const auto expected = property == Property::ErrUnknown     ? kOfxStatErrUnknown
+                                  : property == Property::ReplyDefault ? kOfxStatReplyDefault
+                                                                       : kOfxStatOK;
+            auto* const selected = property == Property::Nonblocking || rejected ? nonblocking : nullptr;
+            host.set_property(host.action_args(), kOfxImageEffectPropCudaStream, absent ? std::vector<ofx_test::InstanceValue>{} : std::vector<ofx_test::InstanceValue>{static_cast<void*>(selected)});
+            if (rejected) {
+                host.fail_next("get_pointer/OfxImageEffectPropCudaStream", expected);
+            }
+            host.clear_calls();
+            ImageUseGate gate;
+            std::future<void> releaser;
+            if (absent) {
+                releaser = std::async(std::launch::async, [&gate, waitEntered = gate.waitEntered.get_future()] {
+                    if (waitEntered.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+                        gate.timedOut.store(true);
+                    }
+                    gate.release();
+                });
+            }
+            unsigned admissions = 0;
+            unsigned enqueues = 0;
+            std::vector<std::pair<std::string, bool>> releases;
+            beforeRenderAdmission = [&](FjCuda*, const FjCudaContext&, const FjSubmission&) {
+                ++admissions;
+            };
+            afterRenderWork = [&](const FjFrame& frame, cudaStream_t stream) {
+                EXPECT_EQ((frame.flags & FJ_FRAME_STREAM_PRESENT) != 0, !absent);
+                EXPECT_EQ(stream, selected);
+                EXPECT_EQ(frame.stream, reinterpret_cast<std::uintptr_t>(selected));
+                if (cudaLaunchHostFunc(stream, ImageUseGate::complete_after_release, &gate) == cudaSuccess) {
+                    ++enqueues;
+                }
+                if (absent) {
+                    JuicerTest::calls.beforeSynchronization = [](cudaStream_t, void* user) {
+                        static_cast<ImageUseGate*>(user)->waitEntered.set_value();
+                    };
+                    JuicerTest::calls.beforeSynchronizationUser = &gate;
+                }
+            };
+            host.observe_image_release([&](std::string_view clip) {
+                releases.emplace_back(clip, gate.complete.load());
+            });
+            const auto waits = JuicerTest::calls.synchronizations;
+            const auto status = plugin->mainEntry(kOfxImageEffectActionRender, effect, host.action_args(), nullptr);
+            const bool completeAtReturn = gate.complete.load();
+            host.observe_image_release({});
+            beforeRenderAdmission = {};
+            afterRenderWork = {};
+            if (absent) {
+                releaser.get();
+            }
+            gate.release();
+            EXPECT_EQ(cudaStreamSynchronize(selected), cudaSuccess);
+            EXPECT_FALSE(gate.timedOut.load());
+            EXPECT_FALSE(host.callback_error());
+            EXPECT_EQ(status, expected);
+            EXPECT_EQ(admissions, rejected ? 0U : 1U);
+            EXPECT_EQ(enqueues, rejected ? 0U : 1U);
+            EXPECT_EQ(JuicerTest::calls.synchronizations - waits, absent ? 1U : 0U);
+            EXPECT_EQ(completeAtReturn, absent);
+            EXPECT_EQ(std::ranges::count_if(host.calls(), [](const auto& call) {
+                          return call.operation == "clip_get_image";
+                      }),
+                      rejected ? 0 : 2);
+            EXPECT_EQ(std::ranges::count_if(host.calls(), [](const auto& call) {
+                          return call.operation == "get_pointer" && call.property == kOfxImageEffectPropCudaStream;
+                      }),
+                      1);
+            if (rejected) {
+                EXPECT_TRUE(releases.empty());
+                EXPECT_FALSE(gate.complete.load());
+            } else {
+                const std::vector<std::pair<std::string, bool>> expectedReleases{{"Output", absent}, {"Source", absent}};
+                EXPECT_EQ(releases, expectedReleases);
+                EXPECT_TRUE(gate.complete.load());
+            }
+        }
+        EXPECT_EQ(cudaStreamDestroy(nonblocking), cudaSuccess);
+    }
 
     TEST_F(ImplicitStreamOfx, CancellationBeforeNativeAdmissionPreservesThePublishedId) {
         std::vector<FjSubmission> selections;

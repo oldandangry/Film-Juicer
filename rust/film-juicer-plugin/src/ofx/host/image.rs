@@ -155,7 +155,20 @@ impl Callback<'_> {
             )
         } == sys::kOfxStatOK
             && dimension > 0;
-        let stream = self.optional_pointer(c"OfxImageEffectPropCudaStream") as usize;
+        let mut stream = std::ptr::null_mut();
+        // SAFETY: The callback retains the input and suite. The local output
+        // is unique and the opaque stream is forwarded without dereferencing.
+        let status = unsafe {
+            (self.loaded.suites.get_pointer)(
+                self.input,
+                c"OfxImageEffectPropCudaStream".as_ptr(),
+                0,
+                &mut stream,
+            )
+        };
+        if stream_present && status != sys::kOfxStatOK {
+            return Err(Status(status));
+        }
         let _ = self.optional_pointer(c"OfxImageEffectPropMetalCommandQueue");
         for name in [
             c"OfxImageEffectPropSequentialRenderStatus",
@@ -170,7 +183,7 @@ impl Callback<'_> {
             window,
             scale,
             cuda,
-            stream,
+            stream: if stream_present { stream as usize } else { 0 },
             stream_present,
         })
     }
