@@ -17,6 +17,10 @@ namespace JuicerCuda::ResourceOperations {
         return cudaMemcpyAsync(destination, source, bytes, cudaMemcpyHostToDevice, stream);
     }
 
+    cudaError_t copy_gaussian_weights(void* destination, const void* source, std::size_t bytes) {
+        return cudaMemcpy(destination, source, bytes, cudaMemcpyHostToDevice);
+    }
+
     cudaError_t read_scan_error(int* host, const int* device, cudaStream_t stream) {
         return cudaMemcpyAsync(host, device, sizeof(*host), cudaMemcpyDeviceToHost, stream);
     }

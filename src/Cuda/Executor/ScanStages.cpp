@@ -3,6 +3,12 @@
 #include "Cuda/Scan/SpectralScan.h"
 #include "Cuda/Scan/PostEffects.h"
 
+#if defined(JUICER_TEST_SEAMS)
+namespace JuicerTest {
+    void observe_scanner_lens_weights(void* stream, const float* weights);
+}
+#endif
+
 namespace JuicerCuda {
 
     void pack_scan_stage(
@@ -92,13 +98,17 @@ namespace JuicerCuda {
                 run.filmDevelop.spatialDir.logRawG = nullptr;
                 run.filmDevelop.spatialDir.logRawR = nullptr;
             }
+            const float* lensWeights = post.active ? post.lensBlur.weights : nullptr;
+#if defined(JUICER_TEST_SEAMS)
+            JuicerTest::observe_scanner_lens_weights(frame.stream, lensWeights);
+#endif
             launchError = juicer_cuda_direct_focused_scanner_post_output(
                 &run,
                 optical.rgb.r,
                 optical.rgb.g,
                 optical.rgb.b,
                 post.active ? post.scratch.tmp : nullptr,
-                post.active ? post.lensBlur.weights : nullptr,
+                lensWeights,
                 post.active ? post.lensBlur.radius : 0,
                 post.active ? post.unsharp.weights : nullptr,
                 post.active ? post.unsharp.radius : 0,

@@ -905,7 +905,8 @@ namespace JuicerProcess {
                 return;
             }
             JuicerCuda::Failure recordError;
-            if (JuicerCuda::record_frame_use_event(target, cudaStreamOpaque, label, recordError)) {
+            const auto* uses = &target == resources ? &gaussianUses : nullptr;
+            if (JuicerCuda::record_frame_use_event(target, cudaStreamOpaque, label, recordError, uses)) {
                 fenced = true;
                 return;
             }
@@ -1189,6 +1190,10 @@ namespace JuicerProcess {
             }
             return false;
         }
+        std::size_t reclaimedGaussianBytes = 0;
+        if (!JuicerCuda::reap_gaussian_allocations(*_state->resources, reclaimedGaussianBytes, outError)) {
+            return false;
+        }
         if (!JuicerCuda::ResourceManager::command_shed_post_frame_scratch(
                 _state->transaction,
                 *_state->resources,
@@ -1214,6 +1219,7 @@ namespace JuicerProcess {
         }
 #endif
         _state->detach_device_allocations();
+        _state->gaussianUses = {};
         _state->resources = nullptr;
         _state->grainStaticResources = nullptr;
         _state->resourceOwner.reset();
@@ -1269,6 +1275,10 @@ namespace JuicerProcess {
                 return _state->transfer_remaining_device_allocations(error);
             });
             if (_state->root && _state->resources && _state->transaction.active && !_state->transaction.committed) {
+                cleanup("reap_gaussian_allocations_failed", [&](auto& error) {
+                    std::size_t reclaimedBytes = 0;
+                    return JuicerCuda::reap_gaussian_allocations(*_state->resources, reclaimedBytes, error);
+                });
                 cleanup("frame_post_frame_scratch_shed_failed", [&](auto& error) {
                     return JuicerCuda::ResourceManager::command_shed_post_frame_scratch(
                         _state->transaction, *_state->resources, postFrameScratchRequest, stream, "command_shed_post_frame_scratch_abort", error);
@@ -1660,7 +1670,7 @@ namespace JuicerProcess {
                 component.referenceOperator ==
                     Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect;
             if (!activeFir) {
-                if (!JuicerCuda::clear_spatial_dir_kernel_binding(
+                if (!JuicerCuda::clear_gaussian_kernel_binding(
                         *_state->resources,
                         _state->resources
                             ->spatialDirKernels[static_cast<std::size_t>(slot)],
@@ -1674,7 +1684,9 @@ namespace JuicerProcess {
             } else {
                 if (!JuicerCuda::ensure_spatial_dir_kernel(
                         *_state->resources,
-                        _state->resources->spatialDirKernels[static_cast<std::size_t>(slot)],
+                        {_state->resources->spatialDirKernels[static_cast<std::size_t>(slot)],
+                         _state->spatialDirKernels[static_cast<std::size_t>(slot)],
+                         _state->gaussianUses},
                         component.radius,
                         component.sigmaPixels,
                         outError,
@@ -1797,34 +1809,29 @@ namespace JuicerProcess {
         JuicerCuda::Failure& outError,
         const FjHostPreparation* hostPreparation) {
         outError = {};
-        if (!descriptor.active()) {
-            return true;
-        }
-        if (descriptor.lensBlurSigmaPx > 0.0f &&
-            !build_gaussian_kernel_slot(
+        const auto prepare = [&](JuicerCuda::Resources::DeviceGaussianKernel& slot,
+                                 JuicerCuda::Resources::DeviceGaussianKernel& view,
+                                 float sigma,
+                                 int radius) {
+            return descriptor.active() && sigma > 0.0f
+                       ? build_gaussian_kernel_slot(slot, view, sigma, radius, outError, hostPreparation)
+                       : JuicerCuda::clear_gaussian_kernel_binding(*_state->resources, slot, outError);
+        };
+        if (!prepare(
                 _state->resources->scannerLensBlurKernel,
+                _state->scannerLensBlur,
                 descriptor.lensBlurSigmaPx,
-                descriptor.lensBlurRadius,
-                outError,
-                hostPreparation)) {
-            return false;
-        }
-        if (descriptor.unsharpSigmaPx > 0.0f &&
-            !build_gaussian_kernel_slot(
+                descriptor.lensBlurRadius) ||
+            !prepare(
                 _state->resources->scannerUnsharpKernel,
+                _state->scannerUnsharp,
                 descriptor.unsharpSigmaPx,
-                descriptor.unsharpRadius,
-                outError,
-                hostPreparation)) {
-            return false;
-        }
-        if (descriptor.glareActive && descriptor.glareBlurSigmaPx > 0.0f &&
-            !build_gaussian_kernel_slot(
+                descriptor.unsharpRadius) ||
+            !prepare(
                 _state->resources->scannerGlareKernel,
-                descriptor.glareBlurSigmaPx,
-                descriptor.glareBlurRadius,
-                outError,
-                hostPreparation)) {
+                _state->scannerGlare,
+                descriptor.glareActive ? descriptor.glareBlurSigmaPx : 0.0f,
+                descriptor.glareBlurRadius)) {
             return false;
         }
         _state->scannerPostEffectsDescriptor = descriptor;
@@ -2006,6 +2013,7 @@ namespace JuicerProcess {
 
     bool Root::PreparedCudaFrame::build_gaussian_kernel_slot(
         JuicerCuda::Resources::DeviceGaussianKernel& kernel,
+        JuicerCuda::Resources::DeviceGaussianKernel& view,
         float sigma,
         int radius,
         JuicerCuda::Failure& outError,
@@ -2018,7 +2026,7 @@ namespace JuicerProcess {
 
         if (!JuicerCuda::ensure_gaussian_kernel(
                 *_state->resources,
-                kernel,
+                {kernel, view, _state->gaussianUses},
                 sigma,
                 radius,
                 outError,
@@ -2045,6 +2053,10 @@ namespace JuicerProcess {
             return false;
         }
 
+        std::array<JuicerCuda::Resources::DeviceGaussianKernel*, 3> correlationSlots{
+            &_state->resources->grainBlurKernel,
+            &_state->resources->grainBlurKernelMid,
+            &_state->resources->grainBlurKernelCoarse};
         const bool active = _state->legacyGrainDescriptor.has_value();
         if (active && !noise) {
             outError.diagnostic = "MissingRequiredResource phase=grain_static field=noise";
@@ -2067,6 +2079,21 @@ namespace JuicerProcess {
             return false;
         }
         if (!active) {
+            const auto clear = [&](JuicerCuda::Resources::DeviceGaussianKernel& slot) {
+                return JuicerCuda::clear_gaussian_kernel_binding(*_state->resources, slot, outError);
+            };
+            for (auto* slot : correlationSlots) {
+                if (!clear(*slot)) {
+                    return false;
+                }
+            }
+            for (auto& layer : _state->resources->grainDyeKernel) {
+                for (auto& slot : layer) {
+                    if (!clear(slot)) {
+                        return false;
+                    }
+                }
+            }
             return true;
         }
 
@@ -2111,63 +2138,32 @@ namespace JuicerProcess {
                 "CUDA grain-static identity validation failed");
         }
 
-        std::array<JuicerCuda::LegacyGrainPreparedGaussianView, 12>
-            preparedByIdentity{};
-        std::array<std::uint64_t, 12> preparedIdentityHashes{};
-        std::size_t preparedIdentityCount = 0;
-        auto prepare_gaussian =
+        const auto prepare_gaussian =
             [&](const Spektrafilm::LegacyGrainGaussian& gaussian,
-                JuicerCuda::Resources::DeviceGaussianKernel& kernel,
+                JuicerCuda::Resources::DeviceGaussianKernel& slot,
                 JuicerCuda::LegacyGrainPreparedGaussianView& outView) {
-                outView =
-                    JuicerCuda::LegacyGrainPreparedGaussianView{};
                 if (gaussian.radius <= 0) {
-                    return gaussian.hash == 0;
+                    return gaussian.hash == 0 &&
+                           JuicerCuda::clear_gaussian_kernel_binding(*_state->resources, slot, outError);
                 }
                 if (gaussian.hash == 0) {
                     outError.diagnostic =
                         "ResourceDescriptorMismatch phase=grain_gaussian field=descriptor";
                     return false;
                 }
-                for (std::size_t index = 0;
-                     index < preparedIdentityCount;
-                     ++index) {
-                    if (preparedIdentityHashes[index] == gaussian.hash) {
-                        outView = preparedByIdentity[index];
-                        return true;
-                    }
-                }
+                JuicerCuda::Resources::DeviceGaussianKernel view;
                 if (!build_gaussian_kernel_slot(
-                        kernel,
-                        gaussian.sigmaPx,
-                        gaussian.radius,
-                        outError,
-                        hostPreparation) ||
-                    !kernel.weights || kernel.radius != gaussian.radius ||
-                    kernel.sigma != gaussian.sigmaPx) {
-                    if (outError.diagnostic.empty()) {
-                        outError.diagnostic =
-                            "ResourceDescriptorMismatch phase=grain_gaussian field=prepared_identity";
-                    }
+                        slot, view, gaussian.sigmaPx, gaussian.radius, outError, hostPreparation)) {
                     return false;
                 }
-                outView.weights = kernel.weights;
-                outView.radius = kernel.radius;
-                outView.sigma = kernel.sigma;
+                outView.weights = view.weights;
+                outView.radius = view.radius;
+                outView.sigma = view.sigma;
                 outView.descriptorHash = gaussian.hash;
                 outView.active = true;
-                preparedIdentityHashes[preparedIdentityCount] =
-                    gaussian.hash;
-                preparedByIdentity[preparedIdentityCount] = outView;
-                ++preparedIdentityCount;
                 return true;
             };
 
-        std::array<JuicerCuda::Resources::DeviceGaussianKernel*, 3>
-            correlationSlots{
-                &_state->resources->grainBlurKernel,
-                &_state->resources->grainBlurKernelMid,
-                &_state->resources->grainBlurKernelCoarse};
         for (std::size_t index = 0;
              index < correlationSlots.size();
              ++index) {
@@ -2725,16 +2721,22 @@ namespace JuicerProcess {
         frame._state->focusedScannerSpectra = JuicerCuda::bind_scanner_spectra(request.focused.scannerTables);
         frame._state->focusedOutputGamutTransform =
             outputGamut.enabled ? std::optional{outputGamut.transform} : std::nullopt;
-        if (request.scannerPostEffects) {
-            if (!frame.prepare_scanner_post_effects(
-                    *request.scannerPostEffects,
-                    outError,
-                    hostPreparation)) {
-                recordFailure(
-                    "prepare_scanner_post_effects",
-                    "CUDA scanner post-effect preparation failed");
-                frame.abort();
-                return frame;
+        const Scanner::ScannerPostEffectsDescriptor inactivePost{};
+        if (!frame.prepare_scanner_post_effects(
+                request.scannerPostEffects ? *request.scannerPostEffects : inactivePost,
+                outError,
+                hostPreparation)) {
+            recordFailure("prepare_scanner_post_effects", "CUDA scanner post-effect preparation failed");
+            frame.abort();
+            return frame;
+        }
+        if (!request.spatialDirDescriptor || request.spatialDirDescriptor->hash == 0) {
+            for (auto& slot : frame._state->resources->spatialDirKernels) {
+                if (!JuicerCuda::clear_gaussian_kernel_binding(*frame._state->resources, slot, outError)) {
+                    recordFailure("clear_spatial_dir_kernel", "CUDA spatial DIR kernel binding clear failed");
+                    frame.abort();
+                    return frame;
+                }
             }
         }
         if (!frame._state->allocate_scan_error_stage(outError)) {

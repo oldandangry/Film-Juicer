@@ -55,7 +55,9 @@ namespace JuicerCuda {
         const char* label,
         Failure& outError);
     void free_owned_device_noexcept(Resources& resources, void* ptr) noexcept;
+    bool free_owned_device(Resources& resources, void* ptr, Failure& outError) noexcept;
     void reap_retire_queue_locked(Resources& resources) noexcept;
+    void reap_frame_use_events_locked(Resources& resources) noexcept;
     bool wait_for_frame_use_events_locked(
         Resources& resources,
         void* cudaStreamOpaque,
@@ -134,7 +136,6 @@ namespace JuicerCuda {
     void free_optics_scratch(Resources& resources, Resources::DeviceOpticsScratch& s, void* cudaStreamOpaque = nullptr) noexcept;
     void free_spatial_dir_scratch(Resources& resources, Resources::DeviceSpatialDirScratch& s, void* cudaStreamOpaque = nullptr) noexcept;
     void free_shared_tmp_plane(Resources& resources) noexcept;
-    void clear_gaussian_kernel_views(Resources& resources) noexcept;
-    void free_gaussian_cache(Resources& resources) noexcept;
+    void clear_gaussian_cache(Resources& resources) noexcept;
 
 } // namespace JuicerCuda

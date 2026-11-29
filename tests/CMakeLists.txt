@@ -269,6 +269,7 @@ set_tests_properties(Scanner.Gpu.PreGlareXyz PROPERTIES LABELS "gpu" TIMEOUT 300
 # extract the uninstrumented entry from juicer_core. The module always uses the archive.
 add_executable(JuicerScannerRouteTests
     "${JUICER_TEST_ROOT}/native/juicer_cuda_api.cpp"
+    "${JUICER_TEST_ROOT}/src/Cuda/Executor/ScanStages.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Resources/Lifecycle.cpp"
     scanner/routes_test.cpp resource/allocation_fault.cpp resource/observed_operations.cpp
     ofx/cancellation_test.cpp ofx/instance_host.cpp ofx/production_images.cpp)

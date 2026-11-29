@@ -13,7 +13,9 @@
 #include <optional>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
@@ -53,6 +55,9 @@ namespace {
         std::condition_variable wake;
         bool allowed = false;
         std::atomic<bool> finished{false};
+        std::atomic<bool> entered{false};
+        std::atomic<bool> timedOut{false};
+        bool queued = false;
         unsigned queries = 0;
         cudaStream_t stream = nullptr;
         bool cancel = false;
@@ -74,9 +79,29 @@ namespace {
         static void CUDART_CB finish(void* user) {
             auto& work = *static_cast<StreamWork*>(user);
             std::unique_lock lock(work.mutex);
-            work.finished.store(work.wake.wait_for(lock, std::chrono::seconds(10), [&] {
+            work.entered.store(true);
+            work.wake.notify_all();
+            const bool released = work.wake.wait_for(lock, std::chrono::seconds(10), [&] {
                 return work.allowed;
-            }));
+            });
+            work.timedOut.store(!released);
+            work.finished.store(released);
+        }
+
+        static std::uint32_t before_scan(void* user) {
+            auto& work = *static_cast<StreamWork*>(user);
+            if (++work.queries == 2) {
+                work.queued = cudaLaunchHostFunc(work.stream, finish, &work) == cudaSuccess;
+                EXPECT_TRUE(work.queued);
+            }
+            return work.cancel && work.queries == 3 ? FJ_ABORT_REQUESTED : FJ_ABORT_CONTINUE;
+        }
+
+        bool wait_until_entered() {
+            std::unique_lock lock(mutex);
+            return wake.wait_for(lock, std::chrono::seconds(2), [&] {
+                return entered.load();
+            });
         }
 
         static std::uint32_t after_scan(void* user) {
@@ -92,6 +117,59 @@ namespace {
                 JuicerTest::calls.beforeSynchronizationUser = &work;
             }
             return work.cancel ? FJ_ABORT_REQUESTED : FJ_ABORT_CONTINUE;
+        }
+    };
+
+    constexpr std::array kGaussianA{0.25F, 0.5F, 0.25F};
+    constexpr std::array kGaussianB{0.125F, 0.75F, 0.125F};
+
+    struct GaussianObservations {
+        struct Launch {
+            void* stream = nullptr;
+            const float* weights = nullptr;
+        };
+        JuicerCuda::Resources* resources = nullptr;
+        std::array<void*, 3> candidates{};
+        std::array<unsigned, 3> frees{};
+        std::map<void*, std::size_t> liveWeights;
+        std::vector<Launch> launches;
+        std::size_t uploads = 0;
+        bool observeOverlap = false;
+
+        static void copied(void* pointer, std::size_t bytes, void* user) {
+            auto& probe = *static_cast<GaussianObservations*>(user);
+            EXPECT_TRUE(probe.liveWeights.emplace(pointer, bytes).second);
+            if (probe.observeOverlap) {
+                probe.candidates.at(probe.uploads++) = pointer;
+            }
+        }
+
+        void freed(void* pointer) {
+            liveWeights.erase(pointer);
+            for (std::size_t index = 0; index < candidates.size(); ++index) {
+                if (candidates[index] == pointer) {
+                    ++frees[index];
+                }
+            }
+        }
+    };
+
+    thread_local GaussianObservations* gaussianObservations = nullptr;
+
+    struct ObserveGaussians {
+        explicit ObserveGaussians(GaussianObservations& probe) {
+            gaussianObservations = &probe;
+            JuicerTest::calls.afterDeviceFree = [](void* pointer) {
+                gaussianObservations->freed(pointer);
+            };
+            JuicerTest::calls.afterGaussianCopy = GaussianObservations::copied;
+            JuicerTest::calls.gaussianCopyUser = &probe;
+        }
+        ~ObserveGaussians() {
+            gaussianObservations = nullptr;
+            JuicerTest::calls.afterDeviceFree = nullptr;
+            JuicerTest::calls.afterGaussianCopy = nullptr;
+            JuicerTest::calls.gaussianCopyUser = nullptr;
         }
     };
 
@@ -154,6 +232,18 @@ namespace {
 } // namespace
 
 namespace JuicerTest {
+    void observe_gaussian_frame_use(JuicerCuda::Resources& resources) {
+        if (gaussianObservations) {
+            gaussianObservations->resources = &resources;
+        }
+    }
+
+    void observe_scanner_lens_weights(void* stream, const float* weights) {
+        if (gaussianObservations && weights) {
+            gaussianObservations->launches.push_back({stream, weights});
+        }
+    }
+
     cudaError_t frame_retire_record_fault(void* pointer, const JuicerCuda::TrackedDeviceBuffer& allocation) {
         if (!observedAllocations || !observedAllocations->armed) {
             return cudaSuccess;
@@ -347,7 +437,10 @@ namespace {
             return {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         }
         *failure = {};
-        *output = {input->radius, input->sigma_px, span(weights)};
+        const auto& taps = gaussianObservations && gaussianObservations->observeOverlap
+                               ? (input->sigma_px == 0.75F ? kGaussianB : kGaussianA)
+                               : weights;
+        *output = {input->radius, input->sigma_px, span(taps)};
         return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
     }
 
@@ -812,6 +905,380 @@ namespace {
                 EXPECT_EQ(guard, kCanary);
             }
         }
+    }
+
+    TEST_F(ProductionScan, ScannerGaussianAllocationsSurvivePendingReadsAcrossABA) {
+        const Input backing(true);
+        auto a = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Planes);
+        a.dir_couplers = {};
+        a.spatial_dir = {};
+        a.scanner_correction = {0, 1.F, 0.F, 1.F};
+        auto b = a;
+        b.scanner_post.hash = 21;
+        b.scanner_post.lens_blur_sigma_px = 0.75F;
+        const auto exposure = [](int x) {
+            return x == 2 || x == 3 ? 0.65F : 0.02F;
+        };
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                const auto index = static_cast<std::size_t>(y) * kPitch + static_cast<std::size_t>(x) * 4;
+                std::fill_n(pixels.data() + index, 3, exposure(x));
+            }
+        }
+        ASSERT_EQ(cudaMemcpy(source, pixels.data(), sizeof(pixels), cudaMemcpyHostToDevice), cudaSuccess);
+
+        struct Destinations {
+            std::array<cudaStream_t, 2> streams{};
+            std::array<float*, 3> outputs{};
+            ~Destinations() noexcept {
+                for (auto* selected : streams) {
+                    if (selected) {
+                        (void)cudaStreamDestroy(selected);
+                    }
+                }
+                for (auto* pointer : outputs) {
+                    if (pointer) {
+                        (void)cudaFree(pointer);
+                    }
+                }
+            }
+        } additional;
+        for (auto& additionalStream : additional.streams) {
+            ASSERT_EQ(cudaStreamCreateWithFlags(&additionalStream, cudaStreamNonBlocking), cudaSuccess);
+        }
+        for (auto& destination : additional.outputs) {
+            ASSERT_EQ(cudaMalloc(&destination, sizeof(pixels)), cudaSuccess);
+        }
+
+        GaussianObservations probe;
+        probe.observeOverlap = true;
+        const ObserveGaussians observe(probe);
+        auto disabled = a;
+        disabled.scanner_post = {};
+        float* const spareOutput = additional.outputs.back();
+        frame.destination.address = reinterpret_cast<std::uintptr_t>(spareOutput);
+        ASSERT_EQ(render(disabled, 1).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        ASSERT_NE(probe.resources, nullptr);
+        auto& resources = *probe.resources;
+        const auto aKey = (static_cast<std::uint64_t>(a.scanner_post.lens_blur_radius) << 32u) |
+                          std::bit_cast<std::uint32_t>(a.scanner_post.lens_blur_sigma_px);
+        ASSERT_FALSE(resources.gaussianKernelCache.contains(aKey));
+        ASSERT_EQ(resources.scannerLensBlurKernel.weights, nullptr);
+        ASSERT_EQ(probe.uploads, 0U);
+        ASSERT_TRUE(probe.launches.empty());
+
+        const std::array streams{stream, additional.streams[0], additional.streams[1]};
+        const std::array outputs{output, additional.outputs[0], additional.outputs[1]};
+        std::array<StreamWork, 2> holds;
+        holds[0].stream = streams[0];
+        holds[1].stream = streams[1];
+        // Release both before either StreamWork destructor can wait on a
+        // stream with a dependency on the other one, even on assertion failure.
+        struct ReleaseHolds {
+            std::array<StreamWork, 2>& holds;
+            ~ReleaseHolds() {
+                for (auto& hold : holds) {
+                    hold.release();
+                }
+            }
+        } releaseHolds{holds};
+
+        std::array<cudaEvent_t, 3> fences{};
+        const auto check_frame_use = [&](std::size_t index, cudaEvent_t& fence, std::size_t recordsBefore) {
+            ASSERT_GT(JuicerTest::calls.eventRecords, recordsBefore);
+            EXPECT_EQ(probe.launches.back().stream, streams[index]);
+            EXPECT_EQ(probe.launches.back().weights, probe.candidates[index]);
+            auto* const weights = static_cast<float*>(probe.candidates[index]);
+            const auto allocation = resources.gaussianAllocations.find(weights);
+            ASSERT_NE(allocation, resources.gaussianAllocations.end());
+            fence = JuicerTest::calls.lastEvent;
+            const auto& events = resources.pendingFrameUseEvents;
+            const auto use = std::ranges::find_if(events, [&](const auto& pending) {
+                return pending.event.get() == fence;
+            });
+            ASSERT_NE(use, events.end());
+            EXPECT_TRUE(use->recorded);
+            ASSERT_TRUE(std::ranges::any_of(use->gaussianUses, [&](const auto& lease) {
+                return lease.get() == allocation->second.get();
+            }));
+        };
+        const auto bind_and_queue = [&](std::size_t index, const auto& input, FjAbortCallback abort) {
+            frame.stream = reinterpret_cast<std::uintptr_t>(streams[index]);
+            frame.destination.address = reinterpret_cast<std::uintptr_t>(outputs[index]);
+            const auto recordsBefore = JuicerTest::calls.eventRecords;
+            ASSERT_EQ(render(input, index + 2, abort).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_EQ(probe.uploads, index + 1);
+            ASSERT_EQ(probe.launches.size(), index + 1);
+            ASSERT_NO_FATAL_FAILURE(check_frame_use(index, fences[index], recordsBefore));
+            EXPECT_EQ(resources.scannerLensBlurKernel.weights, probe.candidates[index]);
+        };
+        const auto check_pending = [&](const StreamWork& hold, std::size_t index, cudaEvent_t fence) {
+            ASSERT_TRUE(hold.queued);
+            ASSERT_FALSE(hold.finished.load());
+            ASSERT_FALSE(hold.timedOut.load());
+            ASSERT_EQ(hold.queries, 3U);
+            ASSERT_EQ(cudaEventQuery(fence), cudaErrorNotReady);
+            EXPECT_EQ(probe.frees[index], 0U);
+        };
+
+        ASSERT_NO_FATAL_FAILURE(bind_and_queue(0, a, {StreamWork::before_scan, &holds[0]}));
+        ASSERT_TRUE(holds[0].wait_until_entered());
+        std::puts("Gaussian A1: A key absent before submit, one cold upload in the held frame, fresh output");
+        ASSERT_NO_FATAL_FAILURE(bind_and_queue(1, b, {StreamWork::before_scan, &holds[1]}));
+        ASSERT_NO_FATAL_FAILURE(check_pending(holds[0], 0, fences[0]));
+        ASSERT_NO_FATAL_FAILURE(check_pending(holds[1], 1, fences[1]));
+        ASSERT_NO_FATAL_FAILURE(bind_and_queue(2, a, {}));
+        ASSERT_NO_FATAL_FAILURE(check_pending(holds[0], 0, fences[0]));
+        ASSERT_NO_FATAL_FAILURE(check_pending(holds[1], 1, fences[1]));
+        EXPECT_EQ(cudaEventQuery(fences[2]), cudaErrorNotReady);
+        EXPECT_EQ(probe.uploads, 3U);
+        EXPECT_EQ(probe.resources->gaussianKernelCache.size(), 1U);
+        EXPECT_EQ(probe.resources->gaussianAllocations.size(), 3U);
+        EXPECT_EQ(probe.liveWeights.size(), 3U);
+        for (std::size_t index = 0; index < fences.size(); ++index) {
+            ASSERT_NE(fences[index], nullptr);
+            for (std::size_t previous = 0; previous < index; ++previous) {
+                EXPECT_NE(probe.candidates[index], probe.candidates[previous]);
+                EXPECT_NE(fences[index], fences[previous]);
+            }
+            std::printf("Gaussian %s: scanner weights %p, last-use fence %p pending, output %p\n",
+                        std::array{"A1", "B", "A2"}[index],
+                        probe.candidates[index],
+                        static_cast<void*>(fences[index]),
+                        static_cast<void*>(outputs[index]));
+        }
+
+        const auto compare_output = [&](float* destination, const std::array<float, 3>& taps) {
+            std::array<float, kFrameWords> actual{};
+            ASSERT_EQ(cudaMemcpy(actual.data(), destination, sizeof(actual), cudaMemcpyDeviceToHost), cudaSuccess);
+            for (int y = 0; y < kHeight; ++y) {
+                for (int x = 0; x < kWidth; ++x) {
+                    const auto pixel = static_cast<std::size_t>(y) * kPitch + static_cast<std::size_t>(x) * 4;
+                    for (std::size_t channel = 0; channel < 3; ++channel) {
+                        double filtered = 0.0;
+                        for (std::size_t tap = 0; tap < taps.size(); ++tap) {
+                            const auto density = kFilmDensity[channel] +
+                                                 kFilmSlope * std::log10(243. * exposure(std::clamp(x + static_cast<int>(tap) - 1, 0, kWidth - 1)));
+                            filtered += taps[tap] * (std::pow(10., -density) + 1e-10);
+                        }
+                        EXPECT_NEAR(actual[pixel + channel], filtered * filtered, 5e-5) << x << ' ' << y << ' ' << channel;
+                    }
+                    EXPECT_EQ(actual[pixel + 3], 0.18F);
+                }
+            }
+        };
+        double aEdge = 0.0;
+        double bEdge = 0.0;
+        for (std::size_t tap = 0; tap < kGaussianA.size(); ++tap) {
+            const auto transmission = std::pow(10., -kFilmSlope * std::log10(243. * exposure(1 + static_cast<int>(tap))));
+            aEdge += kGaussianA[tap] * transmission;
+            bEdge += kGaussianB[tap] * transmission;
+        }
+        EXPECT_GT(std::abs(aEdge * aEdge - bEdge * bEdge) * std::pow(10., -2 * kFilmDensity[0]), 1e-3);
+
+        for (auto& hold : holds) {
+            hold.release();
+        }
+        for (std::size_t index = 0; index < streams.size(); ++index) {
+            ASSERT_EQ(cudaStreamSynchronize(streams[index]), cudaSuccess);
+            EXPECT_EQ(cudaEventQuery(fences[index]), cudaSuccess);
+        }
+        for (const auto& hold : holds) {
+            ASSERT_TRUE(hold.finished.load());
+            ASSERT_FALSE(hold.timedOut.load());
+        }
+        ASSERT_NO_FATAL_FAILURE(compare_output(outputs[0], kGaussianA));
+        ASSERT_NO_FATAL_FAILURE(compare_output(outputs[1], kGaussianB));
+        ASSERT_NO_FATAL_FAILURE(compare_output(outputs[2], kGaussianA));
+        JuicerCuda::Failure failure;
+        std::size_t reclaimed = 0;
+        ASSERT_TRUE(JuicerCuda::reap_retired_allocations(*probe.resources, reclaimed, failure)) << failure.diagnostic;
+        EXPECT_EQ(probe.frees, (std::array<unsigned, 3>{1, 1, 0}));
+        EXPECT_EQ(probe.liveWeights.size(), 1U);
+        EXPECT_EQ(reclaimed, 2 * sizeof(kGaussianA));
+        auto* const a2 = static_cast<float*>(probe.candidates[2]);
+        frame.destination.address = reinterpret_cast<std::uintptr_t>(spareOutput);
+        ASSERT_EQ(cudaMemsetAsync(spareOutput, 0xff, sizeof(pixels), streams[2]), cudaSuccess);
+        ASSERT_EQ(render(a, 5).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(cudaStreamSynchronize(streams[2]), cudaSuccess);
+        ASSERT_EQ(probe.launches.size(), 4U);
+        ASSERT_EQ(probe.uploads, 3U);
+        EXPECT_EQ(probe.launches.back().stream, streams[2]);
+        EXPECT_EQ(probe.launches.back().weights, a2);
+        ASSERT_NO_FATAL_FAILURE(compare_output(spareOutput, kGaussianA));
+        std::printf("Gaussian A2 fresh write: same scanner weights %p, poisoned output %p matched A after A1 and B retired\n",
+                    static_cast<void*>(a2),
+                    static_cast<void*>(spareOutput));
+
+        StreamWork abortHold;
+        abortHold.stream = streams[2];
+        abortHold.cancel = true;
+        const auto recordsBeforeAbort = JuicerTest::calls.eventRecords;
+        const FjAbortCallback cancel{StreamWork::before_scan, &abortHold};
+        ASSERT_EQ(render(a, 6, cancel).status.category, FJ_STATUS_CANCELLED) << diagnostic;
+        ASSERT_TRUE(abortHold.wait_until_entered());
+        ASSERT_EQ(probe.launches.size(), 5U);
+        ASSERT_EQ(probe.uploads, 3U);
+        cudaEvent_t abortFence = nullptr;
+        ASSERT_NO_FATAL_FAILURE(check_frame_use(2, abortFence, recordsBeforeAbort));
+        ASSERT_NO_FATAL_FAILURE(check_pending(abortHold, 2, abortFence));
+
+        ASSERT_EQ(render(disabled, 7).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(probe.launches.size(), 5U);
+        ASSERT_EQ(resources.scannerLensBlurKernel.weights, nullptr);
+        ASSERT_FALSE(resources.gaussianKernelCache.contains(aKey));
+        ASSERT_TRUE(JuicerCuda::reap_retired_allocations(resources, reclaimed, failure)) << failure.diagnostic;
+        ASSERT_NO_FATAL_FAILURE(check_pending(abortHold, 2, abortFence));
+        ASSERT_TRUE(resources.gaussianAllocations.contains(a2));
+        EXPECT_EQ(resources.gaussianAllocations.at(a2)->slots, 0U);
+        ASSERT_TRUE(probe.liveWeights.contains(a2));
+        EXPECT_EQ(probe.liveWeights.at(a2), sizeof(kGaussianA));
+        std::printf("Gaussian A2 abort: weights %p retained without a slot by pending frame fence %p, %zu bytes after reap\n",
+                    static_cast<void*>(a2),
+                    static_cast<void*>(abortFence),
+                    probe.liveWeights.at(a2));
+
+        abortHold.release();
+        ASSERT_EQ(cudaStreamSynchronize(streams[2]), cudaSuccess);
+        ASSERT_TRUE(abortHold.finished.load());
+        ASSERT_FALSE(abortHold.timedOut.load());
+        ASSERT_EQ(cudaEventQuery(abortFence), cudaSuccess);
+        ASSERT_TRUE(JuicerCuda::reap_retired_allocations(resources, reclaimed, failure)) << failure.diagnostic;
+        EXPECT_EQ(probe.frees, (std::array<unsigned, 3>{1, 1, 1}));
+        EXPECT_TRUE(resources.gaussianAllocations.empty());
+        EXPECT_TRUE(probe.liveWeights.empty());
+        std::puts("Gaussian A1 and B fenced and freed once; A2 freed once after deliberate abort fence completion");
+    }
+
+    TEST_F(ProductionScan, GaussianResidencyFollowsAuthoredScannerDirAndGrainSlots) {
+        const Input backing;
+        const std::array<std::uint8_t, 1> noise{0};
+        GaussianObservations probe;
+        const ObserveGaussians observe(probe);
+        std::uint64_t id = 0;
+        float* sharedGrain = nullptr;
+        // Columns describe the enabled radius-one slots in the prepared host
+        // input. Zero means disabled. Two grain slots intentionally share a key.
+        const auto check = [&](float lens, float dirSigma, float fine, float mid, bool legacy) {
+            auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Planes);
+            if (lens == 0.F) {
+                input.scanner_post = {};
+            } else {
+                input.scanner_post.lens_blur_sigma_px = lens;
+                input.scanner_post.hash = 100 + id;
+            }
+            if (dirSigma == 0.F) {
+                input.dir_couplers = {};
+                input.spatial_dir = {};
+            } else {
+                input.spatial_dir.components[0].sigma_px = dirSigma;
+            }
+            if (legacy) {
+                input.noise = {{noise.data(), noise.size()}, 1, 1, 1, {noise.data(), noise.size()}, {noise.data(), noise.size()}, 1, 1, 1, 1};
+                auto& grain = input.grain;
+                grain.flags = FJ_GRAIN_ACTIVE | ((fine > 0.F || mid > 0.F) ? FJ_GRAIN_FULL_FRAME : 0U);
+                grain.recipe_hash = 200 + id;
+                grain.render_extent = grain.full_frame_extent = {0, 0, kWidth, kHeight};
+                grain.pixel_size_um = frame.pixel_size_um;
+                grain.pitch_px = kHeight;
+                grain.sublayer_count = 1;
+                grain.debug_scale = grain.size_mix_gain = grain.size_mix_scale = grain.amplitude = 1.F;
+                grain.chroma_mix = grain.chroma_independent_weight = 1.F;
+                grain.size_mix_weights[1] = mid > 0.F ? 0.5F : 0.F;
+                grain.size_mix_weights[0] = 1.F - grain.size_mix_weights[1];
+                grain.wang_cell_mm = 1.F;
+                std::ranges::fill(grain.density_max_cmy, 1.F);
+                std::ranges::fill(grain.n_particles_cmy, 1.F);
+                std::ranges::fill(grain.od_particle_cmy, 0.1F);
+                grain.correlation[0] = fine > 0.F ? FjGrainGaussian{fine, 1, 95} : FjGrainGaussian{};
+                grain.correlation[1] = mid > 0.F ? FjGrainGaussian{mid, 1, 95} : FjGrainGaussian{};
+            }
+            const std::array expectedSlots{lens, dirSigma, fine, mid};
+            const auto key = [](float sigma) {
+                return (std::uint64_t{1} << 32u) | std::bit_cast<std::uint32_t>(sigma);
+            };
+            std::map<std::uint64_t, std::size_t> expectedKeys;
+            for (const auto sigma : expectedSlots) {
+                if (sigma > 0.F) {
+                    ++expectedKeys[key(sigma)];
+                }
+            }
+            const auto expectedBytes = expectedKeys.size() * sizeof(kGaussianA);
+
+            ASSERT_EQ(render(input, ++id).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            ASSERT_NE(probe.resources, nullptr);
+            auto& resources = *probe.resources;
+            JuicerCuda::Failure failure;
+            std::size_t reclaimed = 0;
+            ASSERT_TRUE(JuicerCuda::reap_retired_allocations(resources, reclaimed, failure)) << failure.diagnostic;
+            CUcontext context = nullptr;
+            ASSERT_EQ(cuCtxGetCurrent(&context), CUDA_SUCCESS);
+            EXPECT_EQ(resources.ownerContextKey.contextOpaque, context);
+            EXPECT_FALSE(resources.contextInvalidatedByProvenLoss);
+            EXPECT_TRUE(resources.pendingFrameUseEvents.empty());
+            const std::array slots{resources.scannerLensBlurKernel, resources.spatialDirKernels[0], resources.grainBlurKernel, resources.grainBlurKernelMid};
+            for (std::size_t index = 0; index < slots.size(); ++index) {
+                EXPECT_EQ(slots[index].sigma, expectedSlots[index]);
+                EXPECT_EQ(slots[index].radius, expectedSlots[index] > 0.F ? 1 : 0);
+                EXPECT_EQ(slots[index].weights != nullptr, expectedSlots[index] > 0.F);
+                if (slots[index].weights) {
+                    ASSERT_TRUE(resources.gaussianKernelCache.contains(key(expectedSlots[index])));
+                    EXPECT_EQ(slots[index].weights, resources.gaussianKernelCache.at(key(expectedSlots[index]))->weights);
+                }
+            }
+            EXPECT_FALSE(resources.scannerUnsharpKernel.weights || resources.scannerGlareKernel.weights || resources.grainBlurKernelCoarse.weights);
+            for (std::size_t index = 1; index < resources.spatialDirKernels.size(); ++index) {
+                EXPECT_EQ(resources.spatialDirKernels[index].weights, nullptr);
+            }
+            for (const auto& layer : resources.grainDyeKernel) {
+                for (const auto& slot : layer) {
+                    EXPECT_EQ(slot.weights, nullptr);
+                }
+            }
+
+            std::map<std::uint64_t, std::size_t> actualKeys;
+            for (const auto& [identity, allocation] : resources.gaussianKernelCache) {
+                actualKeys.emplace(identity, allocation->slots);
+            }
+            EXPECT_EQ(actualKeys, expectedKeys);
+            EXPECT_EQ(resources.gaussianAllocations.size(), expectedKeys.size());
+            EXPECT_EQ(probe.liveWeights.size(), expectedKeys.size());
+            std::size_t bytes = 0;
+            for (const auto& [pointer, count] : probe.liveWeights) {
+                ASSERT_TRUE(resources.deviceAllocationRecords.contains(pointer));
+                EXPECT_EQ(resources.deviceAllocationRecords.at(pointer).bytes(), count);
+                bytes += count;
+            }
+            EXPECT_EQ(bytes, expectedBytes);
+            if (id == 1) {
+                sharedGrain = resources.grainBlurKernel.weights;
+                EXPECT_EQ(resources.grainBlurKernelMid.weights, sharedGrain);
+            } else if (id == 2) {
+                EXPECT_EQ(resources.grainBlurKernelMid.weights, sharedGrain);
+            } else if (id == 3) {
+                EXPECT_FALSE(probe.liveWeights.contains(sharedGrain));
+            }
+            std::printf("Gaussian residency row %llu: lens %.4f DIR %.4f grain %.4f/%.4f, %zu keys, %zu live coefficient bytes\n",
+                        static_cast<unsigned long long>(id),
+                        lens,
+                        dirSigma,
+                        fine,
+                        mid,
+                        actualKeys.size(),
+                        bytes);
+        };
+
+        ASSERT_NO_FATAL_FAILURE(check(0.5F, 0.625F, 0.75F, 0.75F, true));
+        ASSERT_NO_FATAL_FAILURE(check(0.5F, 0.625F, 0.F, 0.75F, true));
+        ASSERT_NO_FATAL_FAILURE(check(0.5F, 0.625F, 0.F, 0.F, true));
+        ASSERT_NO_FATAL_FAILURE(check(0.5F, 0.6875F, 0.75F, 0.75F, true));
+        for (int index = 0; index < 16; ++index) {
+            ASSERT_NO_FATAL_FAILURE(check(1.F + static_cast<float>(index) / 16.F, 0.6875F, 0.F, 0.F, false));
+        }
+        ASSERT_NO_FATAL_FAILURE(check(0.F, 0.6875F, 0.F, 0.F, false));
+        ASSERT_NO_FATAL_FAILURE(check(0.F, 0.F, 0.F, 0.F, false));
     }
 
     void set_camera_diffusion(FjPreparedHostData& input, FjFrame& frame) {

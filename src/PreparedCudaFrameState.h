@@ -81,6 +81,11 @@ namespace JuicerProcess {
         void* producerStream = nullptr;
         JuicerCuda::CameraFilmLinearExposurePlanes scatterHalationCarrier{};
         Scanner::ScannerPostEffectsDescriptor scannerPostEffectsDescriptor{};
+        JuicerCuda::Resources::GaussianFrameUses gaussianUses{};
+        JuicerCuda::Resources::DeviceGaussianKernel scannerLensBlur{};
+        JuicerCuda::Resources::DeviceGaussianKernel scannerUnsharp{};
+        JuicerCuda::Resources::DeviceGaussianKernel scannerGlare{};
+        std::array<JuicerCuda::Resources::DeviceGaussianKernel, 4> spatialDirKernels{};
         WorkspaceDerivation requestedWorkspace;
         ScanErrorFrameStage scanErrorStage{};
         HighlightBoostFrameStage highlightBoostStage{};

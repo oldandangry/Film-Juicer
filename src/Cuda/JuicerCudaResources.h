@@ -183,9 +183,20 @@ namespace JuicerCuda {
     };
 
     struct Resources {
+        struct GaussianAllocation {
+            const std::uint64_t key = 0;
+            float* const weights = nullptr;
+            const std::size_t bytes = 0;
+            std::size_t slots = 0;
+        };
+
+        // One lease per distinct allocation used by any of the 19 Gaussian slots.
+        using GaussianFrameUses = std::array<std::shared_ptr<const GaussianAllocation>, 19>;
+
         struct PendingFrameUseEvent {
             RetiredEvent event;
             bool recorded = false;
+            GaussianFrameUses gaussianUses{};
         };
 
         enum class RetireKind : std::uint8_t {
@@ -301,9 +312,10 @@ namespace JuicerCuda {
         TrackedDeviceAllocations
             contextLossOnlyDeviceAllocationRecords;
         std::list<FrameDeviceAllocations> frameDeviceAllocations;
-        // Owns immutable Gaussian weights for this exact context/epoch. Named
-        // Gaussian slots below are non-owning views into this cache.
-        std::map<std::uint64_t, float*> gaussianKernelCache;
+        // Reusable keys have at least one active slot. Allocations removed from
+        // this index remain resident until the last frame and its event release them.
+        std::map<std::uint64_t, GaussianAllocation*> gaussianKernelCache;
+        std::map<float*, std::shared_ptr<GaussianAllocation>> gaussianAllocations;
         Diffusion::DiffusionContextResources diffusion;
         std::uint64_t filmFinalSensitivityHash = 0;
         std::uint64_t filmDensityCurvesHash = 0;
@@ -429,6 +441,7 @@ namespace JuicerCuda {
 
         Spektrafilm::RgbToRawMethod filmRgbToRawMethod = Spektrafilm::RgbToRawMethod::Hanatos2025;
         bool frameUseFenceQuarantined = false;
+        bool gaussianUploadUnfenced = false;
         bool contextInvalidatedByProvenLoss = false;
 
         Resources(
@@ -500,14 +513,20 @@ namespace JuicerCuda {
     // Resource acquisition/rebuild calls with admission or retry policy remain
     // manager-owned. Prepared-frame Gaussian serving calls enter here after
     // their active frame or workspace lease has already been validated.
+    struct GaussianBinding {
+        Resources::DeviceGaussianKernel& slot;
+        Resources::DeviceGaussianKernel& view;
+        Resources::GaussianFrameUses& frameUses;
+    };
+
     bool ensure_spatial_dir_kernel(
         Resources& resources,
-        Resources::DeviceGaussianKernel& kernel,
+        GaussianBinding binding,
         int radius,
         float sigma,
         Failure& outError,
         const FjHostPreparation* hostPreparation = nullptr);
-    bool clear_spatial_dir_kernel_binding(
+    bool clear_gaussian_kernel_binding(
         Resources& resources,
         Resources::DeviceGaussianKernel& kernel,
         Failure& outError);
@@ -527,11 +546,12 @@ namespace JuicerCuda {
         Failure& outError);
     bool ensure_gaussian_kernel(
         Resources& resources,
-        Resources::DeviceGaussianKernel& kernel,
+        GaussianBinding binding,
         float sigma,
         int radius,
         Failure& outError,
         const FjHostPreparation* hostPreparation = nullptr);
+    bool reap_gaussian_allocations(Resources& resources, std::size_t& reclaimedBytes, Failure& outError);
 
     // Reaps deferred retire entries that are ready and returns reclaimed bytes.
     bool reap_retired_allocations(Resources& resources, std::size_t& reclaimedBytes, Failure& outError);
@@ -621,7 +641,8 @@ namespace JuicerCuda {
         Resources& resources,
         void* cudaStreamOpaque,
         const char* label,
-        Failure& outError) noexcept;
+        Failure& outError,
+        const Resources::GaussianFrameUses* gaussianUses = nullptr) noexcept;
 
     bool allocate_frame_status_staging(Resources& resources, std::size_t bytes, void*& host, cudaEvent_t& event, Failure& outError);
     bool retire_frame_status_staging(
