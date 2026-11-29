@@ -176,10 +176,12 @@ typedef struct FjSubmission {
 
 #define FJ_ABORT_CONTINUE 0U
 #define FJ_ABORT_REQUESTED 1U
+#define FJ_ABORT_CALLBACK_FAILURE 2U
 /* Nullable query; non-null is invoked synchronously on the calling thread only.
  * user is solely callback-local abort access, never a model or resource pointer.
  * Both expire at native-call return. No reentry, retention, exception or unwind.
- * A Rust panic must be caught in the callback and recorded locally as failure. */
+ * A Rust panic must be caught in the callback, recorded locally as failure,
+ * and returned as FJ_ABORT_CALLBACK_FAILURE. */
 typedef uint32_t (*FjAbortQuery)(void* user);
 typedef struct FjAbortCallback {
     FjAbortQuery query;

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -32,6 +33,38 @@ namespace {
     constexpr std::string_view kArchivedScannerGrid = "ScannerLutResolution";
     constexpr std::string_view kArchivedScannerGridGetter = "param_get/ScannerLutResolution";
     constexpr std::string_view kIntegerControl = "HalationBounceCount";
+    constexpr std::array<std::string_view, 4> kGrainMasters{
+        "GrainParticleScaleMaster", "GrainParticleScaleLayersMaster", "GrainDensityMinMaster", "GrainUniformityMaster"};
+
+    void project_archived_control_reads(std::vector<InstanceCall>& calls) {
+        const auto reads = [](const InstanceCall& call, std::string_view name) {
+            return call.operation == "param_get" && call.target == name;
+        };
+        for (std::size_t i = 0; i + 3 < calls.size(); ++i) {
+            if (reads(calls[i], "FilmProfileKey") && reads(calls[i + 1], "ScanRoute") &&
+                reads(calls[i + 2], "FilmProfileKey") && reads(calls[i + 3], "ScanRoute") &&
+                calls[i].scope == calls[i + 2].scope && calls[i + 1].scope == calls[i + 3].scope) {
+                require(calls[i + 2].status == kOfxStatOK && calls[i + 3].status == kOfxStatOK &&
+                            calls[i].values == calls[i + 2].values && calls[i + 1].values == calls[i + 3].values,
+                        "archived route refresh repeats the same reads");
+                calls.erase(calls.begin() + static_cast<std::ptrdiff_t>(i + 2),
+                            calls.begin() + static_cast<std::ptrdiff_t>(i + 4));
+            }
+        }
+    }
+
+    void project_archived_creation_reads(std::vector<InstanceCall>& calls) {
+        if (calls.size() >= 5 && calls[0].operation == "effect_properties" && calls[2] == calls[0] &&
+            calls[1].property == kOfxImageEffectPropContext && calls[4] == calls[1] &&
+            calls[3].operation == "set_pointer" && calls[3].property == kOfxPropInstanceData) {
+            calls.erase(calls.begin() + 4);
+            calls.erase(calls.begin() + 2);
+        }
+        std::erase_if(calls, [](const auto& call) {
+            return call.operation == "param_get" && std::ranges::find(kGrainMasters, call.target) != kGrainMasters.end();
+        });
+        project_archived_control_reads(calls);
+    }
     std::vector<InstanceCall> historical_instance_calls(std::vector<InstanceCall> calls, bool create = false) {
         std::erase_if(calls, [&](const InstanceCall& c) {
             if (c.operation == "param_handle")
@@ -91,41 +124,125 @@ namespace {
         }
         return i == params.size() && std::equal(clips.begin(), clips.end(), ofx_test::kInstanceClips.begin());
     }
-    bool create_equivalent(std::vector<InstanceCall> actual, std::vector<InstanceCall> expected, bool full_grain = false) {
-        actual = historical_instance_calls(std::move(actual), true);
-        if (!full_grain)
-            project_legacy_grain_calls(actual);
-        const auto publication = [](const InstanceCall& call) {
-            return call.operation == "set_pointer" && call.property == kOfxPropInstanceData &&
-                   call.values.size() == 1 && std::holds_alternative<void*>(call.values[0]) &&
-                   std::get<void*>(call.values[0]) != nullptr;
-        };
-        if (std::count_if(actual.begin(), actual.end(), publication) != 1 ||
-            std::count_if(expected.begin(), expected.end(), publication) != 1)
-            return false;
-        const auto actual_write = std::find_if(actual.begin(), actual.end(), publication);
-        const auto expected_write = std::find_if(expected.begin(), expected.end(), publication);
-        const auto actual_position = static_cast<std::size_t>(actual_write - actual.begin());
-        const auto expected_position = static_cast<std::size_t>(expected_write - expected.begin());
-        if (expected_position >= actual_position)
-            return false;
-        actual.erase(actual_write);
-        expected.erase(expected_write);
-        if (ofx_test::reference::calls(actual) == ofx_test::reference::calls(expected))
-            return true;
-        // Candidate checks the existing instance pointer before creating an owner.
-        const auto is_read = [](const InstanceCall& call) {
-            return call.operation == "get_pointer" && call.property == kOfxPropInstanceData;
-        };
-        if (actual.size() != expected.size() + 1 || std::count_if(actual.begin(), actual.end(), is_read) != 1 ||
-            std::any_of(expected.begin(), expected.end(), is_read))
-            return false;
-        const auto read = std::find_if(actual.begin(), actual.end(), is_read);
-        if (static_cast<std::size_t>(read - actual.begin()) >= actual_position)
-            return false;
-        actual.erase(read);
-        return ofx_test::reference::calls(actual) == ofx_test::reference::calls(expected);
+    bool grain_hint_read(const InstanceCall& call) {
+        return call.operation == "get_string" && call.target == "GrainChroma.presentation" && call.property == kOfxParamPropHint;
     }
+
+    void insert_constructor_parameters(std::vector<InstanceCall>& calls, std::string_view before, std::span<const std::string_view> names) {
+        const auto next = std::ranges::find_if(calls, [before](const auto& call) {
+            return call.operation == "param_handle" && call.property == before;
+        });
+        require(next != calls.end(), "archived parameter insertion boundary");
+        const auto& scope = calls.front().target;
+        std::vector<InstanceCall> admissions;
+        for (const auto name : names) {
+            admissions.push_back({"param_handle", next->target, std::string(name), 0, {}, {}});
+            admissions.push_back({"get_string", std::string(name), kOfxParamPropType, 0, {}, scope});
+            admissions.push_back({"param_properties", std::string(name), {}, 0, {}, scope});
+        }
+        calls.insert(next, admissions.begin(), admissions.end());
+    }
+
+    std::vector<InstanceCall> expected_constructor(std::vector<InstanceCall> calls) {
+        require(calls.size() > 4 && calls[0].operation == "effect_properties" &&
+                    calls[1].operation == "get_string" && calls[1].property == kOfxImageEffectPropContext &&
+                    calls[3].operation == "param_set",
+                "archived constructor acquisition prefix after read projection");
+        const auto scope = calls.front().target;
+        const auto publication = calls[2];
+        require(publication.operation == "set_pointer" && publication.property == kOfxPropInstanceData &&
+                    publication.values.size() == 1 && std::holds_alternative<void*>(publication.values.front()) &&
+                    std::get<void*>(publication.values.front()),
+                "archived constructor publication");
+        calls[2] = {"get_pointer", scope, kOfxPropInstanceData, 0, {}, {}};
+        const auto hint = std::ranges::find_if(calls, grain_hint_read);
+        require(hint != calls.end() && std::next(hint) != calls.end() &&
+                    std::next(hint)->operation == "param_get" && std::next(hint)->target == "FilmProfileKey",
+                "archive presentation and initialization boundary");
+        calls.insert(std::next(hint), publication);
+
+        // The archive predates the advanced Halation and Film Grain admissions.
+        // The harness's saved parameter table supplies the Halation group order.
+        std::vector<std::string_view> halation;
+        for (const auto& parameter : ofx_test::kInstanceParameters)
+            if (advanced_halation_parameter(parameter.name))
+                halation.push_back(parameter.name);
+        require(halation.size() == 12, "baseline halation admission count");
+        insert_constructor_parameters(calls, "GrainActive", halation);
+        insert_constructor_parameters(calls, "GrainSublayersActive", kFilmParameters);
+
+        require(calls.back() == InstanceCall{"effect_properties", scope, {}, 0, {}, {}},
+                "archived final instance check");
+        // Baseline descriptor defaults select active profile halation, zero
+        // highlight boost and the Legacy grain model.
+        std::vector<InstanceCall> initialization{
+            {"param_get", "HalationActive", {}, 0, {1}, scope},
+            {"param_get", "HalationReflectionSource", {}, 0, {0}, scope},
+        };
+        const auto set_ui = [&](std::string_view name, const char* property, int value) {
+            initialization.push_back({"set_int", std::string(name) + ".presentation", property, 0, {value}, scope});
+        };
+        for (const auto* name : {"HalationScatterCoreSigmaUm", "HalationScatterTailScaleUm", "HalationScatterTailWeight", "HalationReflectionSource", "HalationBounceCount", "HalationBounceDecay", "HalationRenormalize"})
+            set_ui(name, kOfxParamPropEnabled, 1);
+        set_ui("HalationStrengthRgb", kOfxParamPropEnabled, 0);
+        set_ui("HalationFirstBounceSigmaUm", kOfxParamPropEnabled, 0);
+        initialization.push_back({"param_get", "HalationHighlightBoostEv", {}, 0, {0.0}, scope});
+        set_ui("HalationHighlightProtectionEv", kOfxParamPropEnabled, 0);
+        set_ui("HalationHighlightBoostRange", kOfxParamPropEnabled, 0);
+        initialization.push_back({"param_get", "GrainModel", {}, 0, {std::string("current")}, scope});
+        for (const auto name : std::span(kFilmParameters).subspan(1))
+            set_ui(name, kOfxParamPropSecret, 1);
+        for (const auto name : kLegacyVisibility)
+            set_ui(name, kOfxParamPropSecret, 0);
+        calls.insert(std::prev(calls.end()), initialization.begin(), initialization.end());
+        return calls;
+    }
+
+    std::vector<InstanceCall> normalize_effect_calls(std::vector<InstanceCall> calls, std::string_view scope, const std::string& archived_scope) {
+        const auto param_set = std::string(scope) + ".params";
+        for (auto& call : calls) {
+            if (call.scope == scope)
+                call.scope = archived_scope;
+            if (call.target == scope)
+                call.target = archived_scope;
+            else if (call.target == param_set)
+                call.target = archived_scope + ".params";
+        }
+        return calls;
+    }
+
+    bool complete_create_matches(const std::vector<InstanceCall>& actual, std::string_view scope, const std::vector<InstanceCall>& expected) {
+        // The reference representation records nullness in place of pointer addresses.
+        using ofx_test::reference::calls;
+        return actual.size() == expected.size() &&
+               calls(normalize_effect_calls(actual, scope, expected.front().target)) == calls(expected);
+    }
+
+    void check_constructor_rejections(const std::vector<InstanceCall>& actual, std::string_view scope, const std::vector<InstanceCall>& expected) {
+        const auto halation = std::ranges::find_if(actual, [](const auto& call) {
+            return call.operation == "param_get" && call.target == "HalationActive";
+        });
+        require(halation != actual.end() && std::next(halation) != actual.end() &&
+                    std::next(halation)->target == "HalationReflectionSource",
+                "retained halation UI call boundary");
+        const auto halation_index = halation - actual.begin();
+        auto altered = actual;
+        altered.erase(altered.begin() + halation_index);
+        require(!complete_create_matches(altered, scope, expected), "ordered trace rejects a missing retained UI call");
+
+        altered = actual;
+        std::iter_swap(altered.begin() + halation_index, altered.begin() + halation_index + 1);
+        require(!complete_create_matches(altered, scope, expected), "ordered trace rejects a reordered retained UI call");
+
+        altered = actual;
+        const auto hint = std::ranges::find_if(altered, grain_hint_read);
+        require(hint != altered.end() && std::next(hint) != altered.end() &&
+                    std::next(hint)->operation == "set_pointer" && std::next(hint)->property == kOfxPropInstanceData,
+                "publication follows the retained presentation read");
+        std::iter_swap(hint, std::next(hint));
+        require(!complete_create_matches(altered, scope, expected), "ordered trace rejects publication before the retained presentation read");
+    }
+
     bool failed_create_equivalent(std::vector<InstanceCall> actual, std::vector<InstanceCall> expected) {
         actual = historical_instance_calls(std::move(actual), true);
         project_legacy_grain_calls(actual);
@@ -174,7 +291,7 @@ namespace {
     };
     std::vector<HandleFault> handle_faults(OfxPlugin* plugin, InstanceHost& host, bool include_null, const std::vector<HandleFault>* expected = nullptr) {
         std::vector<HandleFault> results;
-        auto append = [&](HandleFault value) {
+        auto append = [&](HandleFault value, std::string_view scope) {
             if (expected) {
                 const auto& r = expected->at(results.size());
                 if (value.name == kIntegerControl) {
@@ -191,14 +308,19 @@ namespace {
                     return advanced_halation_parameter(name) || grain_v2_parameter(name);
                 });
                 require(value.name == r.name && value.injected == r.injected && value.status == r.status && legacy_params == r.params, "handle fault membership");
-                require(value.status == kOfxStatOK ? create_equivalent(value.calls, r.calls) : failed_create_equivalent(value.calls, r.calls), "handle fault full continuation");
+                const bool success = value.status == kOfxStatOK;
+                const auto expected_calls = success ? expected_constructor(r.calls) : r.calls;
+                const auto matches = [&](const auto& trace) {
+                    return success ? complete_create_matches(trace, scope, expected_calls) : failed_create_equivalent(trace, expected_calls);
+                };
+                require(matches(value.calls), "handle fault full continuation");
                 auto shortened = value.calls;
                 require(!shortened.empty(), "handle continuation boundary");
                 shortened.pop_back();
-                require(!(value.status == kOfxStatOK ? create_equivalent(shortened, r.calls) : failed_create_equivalent(shortened, r.calls)), "handle premature success negative control");
+                require(!matches(shortened), "handle premature success negative control");
                 auto extended = value.calls;
                 extended.push_back(value.calls.back());
-                require(!(value.status == kOfxStatOK ? create_equivalent(extended, r.calls) : failed_create_equivalent(extended, r.calls)), "handle late stop negative control");
+                require(!matches(extended), "handle late stop negative control");
             }
             results.push_back(std::move(value));
         };
@@ -218,7 +340,7 @@ namespace {
                         require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "fault success cleanup");
                     else
                         require(host.instance_data(effect) == nullptr, "fault rollback");
-                    append({name, status, actual, std::move(seen), std::move(calls)});
+                    append({name, status, actual, std::move(seen), std::move(calls)}, host.effect_scope(effect));
                 }
             })();
         const std::array acquisition_ids{"source", "output", "parameter_properties", "parameter_type"};
@@ -243,7 +365,7 @@ namespace {
                         require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "acquisition fault cleanup");
                     else
                         require(host.instance_data(effect) == nullptr, "acquisition fault rollback");
-                    append({operation, status, actual, std::move(seen), std::move(calls)});
+                    append({operation, status, actual, std::move(seen), std::move(calls)}, host.effect_scope(effect));
                 }
             })();
         const std::array typed_names{"Exposure", "CameraAutoExposure", "CameraFilmFormatPreset", "FilmProfileKey", "HalationBounceCount", "ScannerUnsharpMask", "CouplersLangmuirDonorKRgb", "GrainResetAdvanced"};
@@ -258,7 +380,7 @@ namespace {
                     auto seen = handles(host.calls(), "param_handle");
                     auto calls = host.calls();
                     require(actual != kOfxStatOK && host.instance_data(effect) == nullptr, "type mismatch rollback");
-                    append({name, -1, actual, std::move(seen), std::move(calls)});
+                    append({name, -1, actual, std::move(seen), std::move(calls)}, host.effect_scope(effect));
                 })();
         })();
         if (include_null)
@@ -557,16 +679,9 @@ namespace {
                 require(status == (unknown ? kOfxStatFailed : kOfxStatOK), "context create status");
                 if (expected) {
                     const auto& ref = expected->at(observations.size());
-                    auto calls = actual.calls;
-                    for (auto& c : calls) {
-                        if (c.scope == actual.scope)
-                            c.scope = ref.scope;
-                        if (c.target == actual.scope)
-                            c.target = ref.scope;
-                        else if (c.target == actual.scope + ".params")
-                            c.target = ref.scope + ".params";
-                    }
-                    require(actual.status == ref.status && (unknown ? ofx_test::reference::calls(calls) == ofx_test::reference::calls(ref.calls) : create_equivalent(calls, ref.calls)), "context full continuation");
+                    const auto trace = unknown ? ref.calls : expected_constructor(ref.calls);
+                    require(actual.status == ref.status && complete_create_matches(actual.calls, actual.scope, trace),
+                            "context full continuation");
                 }
                 if (unknown)
                     require(host.instance_data(effect) == nullptr && actual.calls.size() == 2 && actual.calls.back().operation == "get_string" && actual.calls.back().property == kOfxImageEffectPropContext, "unknown context stop");
@@ -585,57 +700,40 @@ namespace {
         return observations;
     }
     struct AcquisitionScenario {
-        const char* id;
-        const char* operation;
-        int occurrence;
+        const char* id{};
+        const char* operation{};
+        bool property = false;
+        bool null_rejected = true;
     };
     const std::array kAcquisitionScenarios{
-        AcquisitionScenario{"effect_first", "effect_properties", 1},
-        AcquisitionScenario{"effect_second", "effect_properties", 2},
-        AcquisitionScenario{"param_set", "param_set", 1},
-        AcquisitionScenario{"param_set_properties", "param_set_properties", 1}};
-    std::vector<InstanceCall> expected_prepublication(const std::vector<InstanceCall>& native) {
-        auto expected = native;
-        const auto publication = [](const InstanceCall& c) {
-            return c.operation == "set_pointer" && c.property == kOfxPropInstanceData;
-        };
-        require(std::count_if(expected.begin(), expected.end(), publication) == 1, "native publication membership");
-        auto write = std::find_if(expected.begin(), expected.end(), publication);
-        require(write->values.size() == 1 && std::holds_alternative<void*>(write->values[0]) && std::get<void*>(write->values[0]), "native publication value");
-        expected.erase(write);
-        require(expected.size() >= 4 && expected[0].operation == "effect_properties" && expected[1].operation == "get_string" && expected[1].property == kOfxImageEffectPropContext && expected[2].operation == "effect_properties" && expected[3].operation == "get_string" && expected[3].property == kOfxImageEffectPropContext, "native constructor acquisition prefix");
-        expected.insert(expected.begin() + 2, InstanceCall{"get_pointer", expected[0].target, kOfxPropInstanceData, 0, {}, {}});
-        return expected;
-    }
+        AcquisitionScenario{"initial_effect", "effect_properties"},
+        AcquisitionScenario{"initial_context", "get_string/OfxImageEffectPropContext", true},
+        AcquisitionScenario{"existing_owner", "get_pointer/OfxPropInstanceData", true, false},
+        AcquisitionScenario{"param_set", "param_set"},
+        AcquisitionScenario{"param_set_properties", "param_set_properties"},
+        AcquisitionScenario{"source_clip", "clip_handle/Source"},
+        AcquisitionScenario{"output_clip", "clip_handle/Output"},
+        AcquisitionScenario{"exposure_handle", "param_handle/Exposure"},
+        AcquisitionScenario{"exposure_type", "get_string/OfxParamPropType", true},
+        AcquisitionScenario{"exposure_properties", "param_properties/Exposure"}};
     std::size_t acquisition_index(const std::vector<InstanceCall>& calls, const AcquisitionScenario& scenario) {
-        int remaining = scenario.occurrence;
+        const std::string_view operation = scenario.operation;
+        const auto slash = operation.find('/');
+        const auto target = slash == std::string_view::npos ? std::string_view{} : operation.substr(slash + 1);
         for (std::size_t i = 0; i < calls.size(); ++i)
-            if (calls[i].operation == scenario.operation && --remaining == 0)
+            if (calls[i].operation == operation.substr(0, slash) &&
+                (target.empty() || calls[i].property == target || calls[i].target == target))
                 return i;
         throw std::runtime_error("missing acquisition in native constructor");
     }
-    void acquisition_diagnostic(const AcquisitionScenario& scenario, int injected, OfxStatus result, std::vector<InstanceCall> actual, std::vector<InstanceCall> expected, bool successful) {
-        if (successful) {
-            const auto publication = [](const auto& c) {
-                return c.operation == "set_pointer" && c.property == kOfxPropInstanceData;
-            };
-            const auto duplicate_read = [](const auto& c) {
-                return c.operation == "get_pointer" && c.property == kOfxPropInstanceData;
-            };
-            auto a = std::find_if(actual.begin(), actual.end(), publication);
-            if (a != actual.end())
-                actual.erase(a);
-            auto e = std::find_if(expected.begin(), expected.end(), publication);
-            if (e != expected.end())
-                expected.erase(e);
-            a = std::find_if(actual.begin(), actual.end(), duplicate_read);
-            if (a != actual.end())
-                actual.erase(a);
-        }
+    void acquisition_diagnostic(const AcquisitionScenario& scenario, int injected, OfxStatus result, const std::vector<InstanceCall>& actual, const std::vector<InstanceCall>& expected) {
+        using ofx_test::reference::calls;
+        const auto actual_trace = calls(actual);
+        const auto expected_trace = calls(expected);
         std::size_t i = 0;
-        while (i < actual.size() && i < expected.size() && actual[i] == expected[i])
+        while (i < actual.size() && i < expected.size() && actual_trace[i] == expected_trace[i])
             ++i;
-        std::fprintf(stderr, "acquisition %s operation=%s occurrence=%d injected=%d result=%d first_difference=%zu actual_count=%zu expected_count=%zu\n", scenario.id, scenario.operation, scenario.occurrence, injected, result, i, actual.size(), expected.size());
+        std::fprintf(stderr, "acquisition %s operation=%s injected=%d result=%d first_difference=%zu actual_count=%zu expected_count=%zu\n", scenario.id, scenario.operation, injected, result, i, actual.size(), expected.size());
         const auto print = [](const char* side, const InstanceCall& c) {
             std::fprintf(stderr, "%s operation=%s target=%s property=%s index=%d status=%d scope=%s values=%zu\n", side, c.operation.c_str(), c.target.c_str(), c.property.c_str(), c.index, c.status, c.scope.c_str(), c.values.size());
         };
@@ -645,67 +743,65 @@ namespace {
             print("expected", expected[i]);
     }
     void acquisition_cases(OfxPlugin* plugin, InstanceHost& host, const std::vector<InstanceCall>& native) {
-        const auto prefix = expected_prepublication(native);
-        const std::string native_scope = native.front().target;
+        const auto expected = expected_constructor(native);
+        const auto& archived_scope = expected.front().target;
         for (const auto& scenario : kAcquisitionScenarios) {
             for (int status = kOfxStatOK; status <= kOfxStatReplyDefault; ++status) {
                 auto* effect = host.create_effect();
                 const auto scope = host.effect_scope(effect);
                 host.clear_calls();
-                host.fail_on_nth(scenario.occurrence, scenario.operation, status);
+                host.fail_next(scenario.operation, status);
                 const auto result = call(plugin, kOfxActionCreateInstance, effect);
-                auto actual = host.calls();
-                for (auto& c : actual) {
-                    if (c.scope == scope)
-                        c.scope = native_scope;
-                    if (c.target == scope)
-                        c.target = native_scope;
-                    else if (c.target == scope + ".params")
-                        c.target = native_scope + ".params";
-                }
                 const bool accepted = status == kOfxStatOK || status == kOfxStatReplyYes || status == kOfxStatReplyNo || status == kOfxStatReplyDefault;
                 if (accepted) {
-                    auto full = native;
+                    auto full = expected;
                     full[acquisition_index(full, scenario)].status = status;
-                    const bool equal = result == kOfxStatOK && create_equivalent(actual, full);
+                    const auto& actual = host.calls();
+                    const bool equal = result == kOfxStatOK && complete_create_matches(actual, scope, full);
                     if (!equal)
-                        acquisition_diagnostic(scenario, status, result, actual, full, true);
+                        acquisition_diagnostic(scenario, status, result, normalize_effect_calls(actual, scope, archived_scope), full);
                     require(equal, "accepted acquisition full continuation");
+                    if (scenario.operation == std::string_view("effect_properties") && status == kOfxStatOK)
+                        check_constructor_rejections(actual, scope, full);
                     require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "accepted acquisition destroy");
                 } else {
-                    auto stopped = prefix;
+                    auto stopped = expected;
                     const auto index = acquisition_index(stopped, scenario);
                     stopped[index].status = status;
                     stopped.resize(index + 1);
-                    const bool equal = result == status && host.instance_data(effect) == nullptr && actual == stopped;
+                    const auto actual = normalize_effect_calls(host.calls(), scope, archived_scope);
+                    auto expected_status = status;
+                    if (scenario.property) {
+                        if (status == kOfxStatErrUnknown || status == kOfxStatErrUnsupported)
+                            expected_status = kOfxStatErrMissingHostFeature;
+                        else if (status == kOfxStatErrValue)
+                            expected_status = kOfxStatFailed;
+                    }
+                    const bool equal = result == expected_status && host.instance_data(effect) == nullptr && actual == stopped;
                     if (!equal)
-                        acquisition_diagnostic(scenario, status, result, actual, stopped, false);
+                        acquisition_diagnostic(scenario, status, result, actual, stopped);
                     require(equal, "failed acquisition exact prefix");
                 }
             }
         }
         for (const auto& scenario : kAcquisitionScenarios) {
+            if (!scenario.null_rejected)
+                continue; // Empty instance data is the ordinary constructor input.
             auto* effect = host.create_effect();
             const auto scope = host.effect_scope(effect);
             host.clear_calls();
-            host.null_on_nth(scenario.operation, scenario.occurrence);
+            host.null_next(scenario.operation);
             const auto status = call(plugin, kOfxActionCreateInstance, effect);
-            auto actual = host.calls();
-            for (auto& c : actual) {
-                if (c.scope == scope)
-                    c.scope = native_scope;
-                if (c.target == scope)
-                    c.target = native_scope;
-                else if (c.target == scope + ".params")
-                    c.target = native_scope + ".params";
-            }
-            auto stopped = prefix;
+            const auto actual = normalize_effect_calls(host.calls(), scope, archived_scope);
+            auto stopped = expected;
             stopped.resize(acquisition_index(stopped, scenario) + 1);
             const bool equal = status == kOfxStatErrBadHandle && host.instance_data(effect) == nullptr && actual == stopped;
             if (!equal)
-                acquisition_diagnostic(scenario, -1, status, actual, stopped, false);
+                acquisition_diagnostic(scenario, -1, status, actual, stopped);
             require(equal, "null acquisition exact prefix");
         }
+        std::puts("PASS 10 retained acquisition sites with all 15 statuses and 9 null-output prefixes");
+        std::puts("PASS accepted acquisition rejects missing/reordered UI calls and misplaced publication");
     }
     struct Reference {
         std::vector<HandleFault> faults;
@@ -817,19 +913,32 @@ namespace {
         for (auto& fault : r.faults) {
             std::erase(fault.params, kArchivedScannerGrid);
             retire_grid_calls(fault.calls);
+            project_archived_creation_reads(fault.calls);
         }
-        for (auto* calls : {&r.begin, &r.change, &r.end, &r.edit, &r.reentry, &r.destroy})
+        project_archived_creation_reads(r.create);
+        project_archived_creation_reads(r.ordinary_create);
+        for (auto* calls : {&r.begin, &r.change, &r.end, &r.edit, &r.reentry, &r.destroy}) {
             retire_grid_calls(*calls);
+            project_archived_control_reads(*calls);
+        }
         for (auto* group : {&r.controls, &r.typed})
-            for (auto& observation : *group)
+            for (auto& observation : *group) {
                 retire_grid_calls(observation.calls);
-        for (auto& context : r.contexts)
+                project_archived_control_reads(observation.calls);
+            }
+        for (auto& context : r.contexts) {
             retire_grid_calls(context.calls);
-        for (auto& edit : r.edits)
+            project_archived_creation_reads(context.calls);
+        }
+        for (auto& edit : r.edits) {
             retire_grid_calls(edit.calls);
+            project_archived_control_reads(edit.calls);
+        }
         for (auto* group : {&r.actions, &r.nested_changes})
-            for (auto& observation : *group)
+            for (auto& observation : *group) {
                 retire_grid_calls(observation.calls);
+                project_archived_control_reads(observation.calls);
+            }
         return r;
     }
     void reference_record_case(const Reference& r) {
@@ -936,6 +1045,52 @@ namespace {
         require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "release recovered instance");
     }
 
+    void final_instance_check_rollback(OfxPlugin* plugin, InstanceHost& host, const Reference& reference) {
+        for (bool detach_fails : {false, true}) {
+            require(call(plugin, kOfxActionLoad) == kOfxStatOK, "rollback load");
+            auto* effect = host.create_effect();
+            const auto scope = host.effect_scope(effect);
+            auto expected = expected_constructor(reference.ordinary_create);
+            host.clear_calls();
+            // effect_second formerly targeted a redundant prepublication read.
+            // The second retained effect acquisition is now final_instance_check.
+            if (detach_fails) {
+                host.null_on_nth("effect_properties", 2);
+                host.fail_on_nth(2, "set_pointer/OfxPropInstanceData", kOfxStatErrMemory);
+            } else {
+                host.fail_on_nth(2, "effect_properties", kOfxStatErrMemory);
+            }
+            const auto result = call(plugin, kOfxActionCreateInstance, effect);
+            require(result == (detach_fails ? kOfxStatErrFatal : kOfxStatErrMemory), "rollback reports original error or fatal detach failure");
+            expected.back().status = detach_fails ? kOfxStatOK : kOfxStatErrMemory;
+            expected.push_back({"set_pointer", expected.front().target, kOfxPropInstanceData, 0, {static_cast<void*>(nullptr)}, {}, detach_fails ? kOfxStatErrMemory : kOfxStatOK});
+            const auto& trace = host.calls();
+            require(complete_create_matches(trace, scope, expected),
+                    "rollback full trace includes publication, complete UI initialization, final check and null detach");
+            check_constructor_rejections(trace, scope, expected);
+            const auto publication = std::ranges::find_if(trace, [](const auto& entry) {
+                return entry.operation == "set_pointer" && entry.property == kOfxPropInstanceData;
+            });
+            require(publication != trace.end(), "rollback publication");
+            auto* const published = std::get<void*>(publication->values.front());
+            require(published != nullptr, "published the live owner");
+            if (detach_fails) {
+                require(host.instance_data(effect) == published, "failed detach keeps the published owner");
+                require(change(plugin, host, effect, kOfxChangeUserEdited, "Exposure") == kOfxStatErrFatal,
+                        "retained owner rejects ordinary actions");
+                require(call(plugin, kOfxActionUnload) == kOfxStatErrFatal, "retained owner still holds the Runtime");
+                require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "terminal destroy disposes retained owner");
+            }
+            require(host.instance_data(effect) == nullptr &&
+                        call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatErrBadHandle,
+                    "detached owner cannot be disposed a second time");
+            // Unload requires the module to hold the last Runtime reference.
+            require(call(plugin, kOfxActionUnload) == kOfxStatOK && !host.callback_error(), "rollback owner released exactly once");
+        }
+        std::puts("PASS both rollback traces reject missing/reordered UI calls and misplaced publication");
+        std::puts("PASS final-instance rollback: original error, null detach and disposal; fatal detach failure, safe retention and terminal disposal");
+    }
+
     void candidate_cohort(OfxPlugin* plugin, InstanceHost& host, const Reference& reference) {
         plugin->setHost(host.binding());
         require(call(plugin, kOfxActionLoad) == kOfxStatOK, "candidate load");
@@ -947,12 +1102,14 @@ namespace {
             host.clear_calls();
             require(call(plugin, kOfxActionCreateInstance, effect) == kOfxStatOK, "candidate create");
             require(host.instance_data(effect) != nullptr, "candidate publication");
-            require(create_equivalent(host.calls(), reference.create), "constructor continuation");
-            auto changed = reference.create;
+            const auto scope = host.effect_scope(effect);
+            const auto expected = expected_constructor(reference.create);
+            require(complete_create_matches(host.calls(), scope, expected), "constructor continuation");
+            auto changed = expected;
             require(!changed.empty(), "reference constructor trace boundary");
             changed.front().operation = "altered";
-            require(!create_equivalent(host.calls(), changed), "candidate accepted altered constructor reference");
-            auto reordered = reference.create;
+            require(!complete_create_matches(host.calls(), scope, changed), "candidate accepted altered constructor reference");
+            auto reordered = expected;
             const auto first = std::find_if(reordered.begin(), reordered.end(), [](const auto& c) {
                 return c.operation == "param_handle";
             });
@@ -962,18 +1119,30 @@ namespace {
             });
             require(second != reordered.end(), "reference constructor second parameter");
             std::iter_swap(first, second);
-            require(!create_equivalent(host.calls(), reordered), "candidate accepted reordered constructor reference");
+            require(!complete_create_matches(host.calls(), scope, reordered), "candidate accepted reordered constructor reference");
             auto shortened = host.calls();
             require(!shortened.empty(), "constructor trace boundary");
             shortened.pop_back();
-            require(!create_equivalent(shortened, reference.create), "constructor premature success negative control");
+            require(!complete_create_matches(shortened, scope, expected), "constructor premature success negative control");
             auto extended = host.calls();
             extended.push_back(host.calls().back());
-            require(!create_equivalent(extended, reference.create), "constructor late stop negative control");
+            require(!complete_create_matches(extended, scope, expected), "constructor late stop negative control");
             require(std::count_if(host.calls().begin(), host.calls().end(), [](const auto& c) {
                         return c.operation == "param_properties";
                     }) == static_cast<std::ptrdiff_t>(ofx_test::kInstanceParameters.size() + kFilmParameters.size()),
                     "second parameter properties acquired");
+            for (const auto name : kGrainMasters) {
+                require(std::ranges::count_if(host.calls(), [&](const auto& c) {
+                            return c.operation == "param_handle" && c.property == name;
+                        }) == 1 &&
+                            std::ranges::count_if(host.calls(), [&](const auto& c) {
+                                return c.operation == "get_string" && c.target == name && c.property == kOfxParamPropType;
+                            }) == 1 &&
+                            std::ranges::none_of(host.calls(), [&](const auto& c) {
+                                return c.operation == "param_get" && c.target == name;
+                            }),
+                        "master handle and type admitted without reading its value");
+            }
             require(std::any_of(host.calls().begin(), host.calls().end(), [](const auto& c) {
                         return c.operation == "get_string" && c.target == "GrainChroma" && c.property == kOfxParamPropType;
                     }),
@@ -1060,12 +1229,22 @@ namespace {
             host.clear_calls();
             require(change(plugin, host, effect, kOfxChangeUserEdited, scenario.name) == expected.status, "edit status");
             require(ofx_test::reference::calls(historical_instance_calls(host.calls())) == ofx_test::reference::calls(expected.calls) && ofx_test::reference::values(host.value(effect, scenario.observed)) == ofx_test::reference::values(expected.value), "edit continuation");
+            if (std::ranges::find(kGrainMasters, scenario.name) != kGrainMasters.end())
+                require(std::ranges::count_if(host.calls(), [&](const auto& c) {
+                            return c.operation == "param_get" && c.target == scenario.name;
+                        }) == 1,
+                        "master edit reads its current value");
         }
         require(reference.actions.size() == kActionScenarios.size(), "action membership");
         for (std::size_t i = 0; i < kActionScenarios.size(); ++i) {
             const auto& scenario = kActionScenarios[i];
             const auto actual = run_action(plugin, host, effect, scenario);
             require(same_action(actual, reference.actions[i]), "action continuation");
+            if (std::string_view(scenario.id) == "name")
+                require(std::ranges::any_of(actual.calls, [](const auto& c) {
+                            return c.operation == "set_int" && c.target == "PrintGammaFactor.presentation" && c.property == kOfxParamPropEnabled;
+                        }),
+                        "unknown saved name refreshes route UI");
         }
         require(reference.nested_changes.size() == 2, "nested change membership");
         for (std::size_t i = 0; i < reference.nested_changes.size(); ++i) {
@@ -1128,6 +1307,7 @@ namespace {
         acquisition_cases(plugin, host, reference.ordinary_create);
         saved_control_getters(plugin, host);
         require(call(plugin, kOfxActionUnload) == kOfxStatOK && !host.callback_error(), "candidate unload");
+        final_instance_check_rollback(plugin, host, reference);
     }
 
     void grain_v2_constructor(OfxPlugin* plugin, InstanceHost& host, const Reference& reference) {
@@ -1137,29 +1317,8 @@ namespace {
             std::pair{"FilmGrainTexelPitchUm", kOfxParamTypeDouble},
             std::pair{"FilmGrainChromaFraction", kOfxParamTypeDouble},
         };
-        auto expected = reference.create;
-        require(!expected.empty() && expected.back().operation == "effect_properties", "Grain v2 initialization boundary");
-        const auto scope = expected.back().target;
-        const auto next = std::find_if(expected.begin(), expected.end(), [](const auto& entry) {
-            return entry.operation == "param_handle" && entry.property == "GrainSublayersActive";
-        });
-        require(next != expected.end(), "Grain v2 constructor insertion boundary");
-        const auto param_set = next->target;
-        std::vector<InstanceCall> grain_v2_calls;
-        for (const auto& parameter : parameters) {
-            const auto* name = parameter.first;
-            grain_v2_calls.push_back({"param_handle", param_set, name, 0, {}, {}});
-            grain_v2_calls.push_back({"get_string", name, kOfxParamPropType, 0, {}, scope});
-            grain_v2_calls.push_back({"param_properties", name, {}, 0, {}, scope});
-        }
-        expected.insert(next, grain_v2_calls.begin(), grain_v2_calls.end());
-        // Initialize the Legacy model before the final instance check.
-        std::vector<InstanceCall> visibility{{"param_get", "GrainModel", {}, 0, {std::string("current")}, scope}};
-        for (const char* name : {"FilmGrainAmountEv", "FilmGrainTexelPitchUm", "FilmGrainChromaFraction"})
-            visibility.push_back({"set_int", std::string(name) + ".presentation", kOfxParamPropSecret, 0, {1}, scope});
-        for (const auto name : kLegacyVisibility)
-            visibility.push_back({"set_int", std::string(name) + ".presentation", kOfxParamPropSecret, 0, {0}, scope});
-        expected.insert(std::prev(expected.end()), visibility.begin(), visibility.end());
+        const auto expected = expected_constructor(reference.create);
+        const auto& scope = expected.front().target;
 
         plugin->setHost(host.binding());
         require(call(plugin, kOfxActionLoad) == kOfxStatOK, "Grain v2 load");
@@ -1200,19 +1359,21 @@ namespace {
             host.return_string_on_failure_next("get_string/OfxParamPropHint", kOfxStatFailed);
             host.clear_calls();
             require(call(plugin, kOfxActionCreateInstance, effect) == kOfxStatOK && host.instance_data(effect), "Grain v2 create and publish");
-            require(create_equivalent(host.calls(), expected, true), "Grain v2 constructor continuation");
+            require(complete_create_matches(host.calls(), host.effect_scope(effect), expected), "Grain v2 constructor continuation");
             auto altered = host.calls();
-            const auto first = std::find(altered.begin(), altered.end(), grain_v2_calls.front());
+            const auto first = std::ranges::find_if(altered, [](const auto& call) {
+                return call.operation == "param_handle" && call.property == kFilmParameters.front();
+            });
             require(first != altered.end() && first != altered.begin(), "Grain v2 constructor call boundary");
             const auto index = first - altered.begin();
             altered.erase(first);
-            require(!create_equivalent(altered, expected, true), "constructor accepted a missing Grain v2 call");
+            require(!complete_create_matches(altered, host.effect_scope(effect), expected), "constructor accepted a missing Grain v2 call");
             altered = host.calls();
             std::iter_swap(altered.begin() + index, altered.begin() + index - 1);
-            require(!create_equivalent(altered, expected, true), "constructor accepted a misplaced Grain v2 call");
+            require(!complete_create_matches(altered, host.effect_scope(effect), expected), "constructor accepted a misplaced Grain v2 call");
             altered = host.calls();
             altered.front().operation = "altered";
-            require(!create_equivalent(altered, expected, true), "constructor accepted a changed ordinary call");
+            require(!complete_create_matches(altered, host.effect_scope(effect), expected), "constructor accepted a changed ordinary call");
         }
         {
             host.clear_calls();

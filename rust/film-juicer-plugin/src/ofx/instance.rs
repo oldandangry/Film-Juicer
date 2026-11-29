@@ -321,14 +321,6 @@ impl Owner {
         let access = callback.parameter_access(&handles);
         let label = access.label(ParamId::GrainPreset)?;
         let hint = access.hint(ParamId::GrainChroma)?;
-        for name in [
-            ParamId::GrainParticleScaleMaster,
-            ParamId::GrainParticleScaleLayersMaster,
-            ParamId::GrainDensityMinMaster,
-            ParamId::GrainUniformityMaster,
-        ] {
-            let _ = access.double(name)?;
-        }
         let grain_label = if label.is_empty() {
             super::host::copy_bytes(b"Grain Preset")?
         } else {
@@ -399,6 +391,7 @@ impl Owner {
         if plugin && HOST_CALL.get() == Some(std::ptr::from_ref(self) as usize) {
             return Ok(());
         }
+        let id = ParamId::from_bytes(name);
         let capture = Capture::new(self, CaptureMode::Change, true)?;
         let refresh;
         {
@@ -411,12 +404,14 @@ impl Owner {
                 // Preserve host-call/failure order where defaults can still
                 // write values after UI. Other changes seal before the UI tail.
                 let read_before_ui = !capture.initial
-                    && name != b"FilmProfileKey"
-                    && name != b"CouplersGammaUseStock";
-                let _early = controls::change(&controls, name, user, read_before_ui)?;
+                    && !matches!(
+                        id,
+                        Some(ParamId::FilmProfileKey | ParamId::CouplersGammaUseStock)
+                    );
+                let _early = controls::change(&controls, id, user, read_before_ui)?;
                 if capture.initial
-                    || name == b"FilmProfileKey"
-                    || (name == b"CouplersGammaUseStock"
+                    || id == Some(ParamId::FilmProfileKey)
+                    || (id == Some(ParamId::CouplersGammaUseStock)
                         && controls.integer(ParamId::CouplersGammaUseStock)? != 0)
                 {
                     controls::apply_dir_defaults(&controls)?;

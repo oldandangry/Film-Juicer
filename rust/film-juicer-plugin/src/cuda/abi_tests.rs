@@ -543,6 +543,7 @@ static FACTS: &[usize] = &[
     FJ_FRAME_TRACE_VERBOSE as usize,
     FJ_ABORT_CONTINUE as usize,
     FJ_ABORT_REQUESTED as usize,
+    FJ_ABORT_CALLBACK_FAILURE as usize,
     FJ_ROUTE_NEGATIVE_DIRECT as usize,
     FJ_ROUTE_NEGATIVE_PRINT as usize,
     FJ_ROUTE_POSITIVE_DIRECT as usize,
@@ -730,7 +731,7 @@ mod tests {
             })
             .map(|value| value.trim().parse().unwrap())
             .collect();
-        assert_eq!(expected.len(), 678);
+        assert_eq!(expected.len(), 679);
         assert_eq!(FACTS, expected);
     }
 

@@ -34,11 +34,15 @@ impl Kind {
 
 macro_rules! parameters {
     ($($id:ident: $kind:ident => $name:literal),+ $(,)?) => {
-        #[derive(Clone, Copy)]
+        #[derive(Clone, Copy, PartialEq)]
         pub(crate) enum ParamId { $($id),+ }
 
         impl ParamId {
             pub(super) const ALL: &[Self] = &[$(Self::$id),+];
+
+            pub(super) fn from_bytes(name: &[u8]) -> Option<Self> {
+                Self::ALL.iter().copied().find(|id| id.name().to_bytes() == name)
+            }
 
             pub(super) const fn name(self) -> &'static CStr {
                 match self { $(Self::$id => $name),+ }

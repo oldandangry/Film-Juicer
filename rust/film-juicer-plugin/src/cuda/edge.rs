@@ -285,6 +285,10 @@ impl Abort<'_> {
         match unsafe { query(self.raw.user) } {
             sys::FJ_ABORT_CONTINUE => Ok(false),
             sys::FJ_ABORT_REQUESTED => Ok(true),
+            sys::FJ_ABORT_CALLBACK_FAILURE => Err(Failure::new(
+                sys::FJ_STATUS_INTERNAL_FAILURE,
+                "abort callback failed",
+            )),
             _ => Err(Failure::new(
                 sys::FJ_STATUS_INTERNAL_FAILURE,
                 "abort callback returned an invalid result",
@@ -337,5 +341,70 @@ fn abort<'a>(raw: sys::FjAbortCallback) -> Abort<'a> {
         raw,
         scope: PhantomData,
         thread: PhantomData,
+    }
+}
+
+#[cfg(test)]
+mod abort_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    struct Queries {
+        target: usize,
+        value: u32,
+        completed: Cell<usize>,
+    }
+
+    /// # Safety
+    /// `user` points to the live Queries record on the invoking test thread.
+    unsafe extern "C" fn query(user: *mut std::ffi::c_void) -> u32 {
+        // SAFETY: The test retains this Queries record for the entire call.
+        let queries = unsafe { &*user.cast::<Queries>() };
+        let count = queries.completed.get() + 1;
+        queries.completed.set(count);
+        if count == queries.target {
+            queries.value
+        } else {
+            sys::FJ_ABORT_CONTINUE
+        }
+    }
+
+    #[test]
+    fn each_preflight_abort_query_returns_its_typed_outcome() {
+        for target in [1, 2] {
+            for (value, expected) in [
+                (sys::FJ_ABORT_CONTINUE, Ok(None)),
+                (sys::FJ_ABORT_REQUESTED, Ok(Some(sys::FJ_STATUS_CANCELLED))),
+                (sys::FJ_ABORT_CALLBACK_FAILURE, Err("abort callback failed")),
+                (49, Err("abort callback returned an invalid result")),
+            ] {
+                let queries = Queries {
+                    target,
+                    value,
+                    completed: Cell::new(0),
+                };
+                let abort = abort(sys::FjAbortCallback {
+                    query: Some(query),
+                    user: std::ptr::from_ref(&queries).cast_mut().cast(),
+                });
+                let mut preflights = 0;
+                let result = super::super::render::preflight_with_abort(&abort, || {
+                    assert_eq!(queries.completed.get(), 1);
+                    preflights += 1;
+                    Ok(())
+                });
+                let result = result
+                    .as_ref()
+                    .map(|outcome| outcome.map(|outcome| outcome.status.category))
+                    .map_err(|failure| {
+                        assert_eq!(failure.status.category, sys::FJ_STATUS_INTERNAL_FAILURE);
+                        failure.diagnostic.as_str()
+                    });
+                assert_eq!(result, expected, "query {target}, result {value}");
+                let continued = value == sys::FJ_ABORT_CONTINUE;
+                assert_eq!(queries.completed.get(), if continued { 2 } else { target });
+                assert_eq!(preflights, usize::from(continued || target == 2));
+            }
+        }
     }
 }
