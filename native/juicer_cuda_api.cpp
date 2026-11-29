@@ -13,6 +13,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <cuda_runtime.h>
@@ -804,13 +805,6 @@ namespace JuicerCuda {
         }
     }
 
-
-    JuicerProcess::Root& borrow_root(FjCuda* cuda) {
-        if (!cuda || cuda != gOwner.load(std::memory_order_acquire)) {
-            reject_native_call(FJ_STATUS_PREPARATION_FAILURE, "Root borrow requires the supplied registered owner");
-        }
-        return cuda->root;
-    }
 
     JuicerProcess::Root& NativeCall::root() const noexcept {
         return _cuda->root;

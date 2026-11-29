@@ -102,11 +102,9 @@ namespace JuicerCuda {
 #if defined(JUICER_TEST_SEAMS)
             JuicerTest::observe_scanner_lens_weights(frame.stream, lensWeights);
 #endif
-            launchError = juicer_cuda_direct_focused_scanner_post_output(
+            launchError = juicer_cuda_focused_scanner_post_output(
                 &run,
-                optical.rgb.r,
-                optical.rgb.g,
-                optical.rgb.b,
+                {optical.rgb.r, optical.rgb.g, optical.rgb.b},
                 post.active ? post.scratch.tmp : nullptr,
                 lensWeights,
                 post.active ? post.lensBlur.radius : 0,
@@ -247,11 +245,9 @@ namespace JuicerCuda {
                 run.filmDevelop.spatialDir.logRawG = nullptr;
                 run.filmDevelop.spatialDir.logRawR = nullptr;
             }
-            launchError = juicer_cuda_print_focused_scanner_post_output(
+            launchError = juicer_cuda_focused_scanner_post_output(
                 &run,
-                optical.rgb.r,
-                optical.rgb.g,
-                optical.rgb.b,
+                {optical.rgb.r, optical.rgb.g, optical.rgb.b},
                 post.active ? post.scratch.tmp : nullptr,
                 post.active ? post.lensBlur.weights : nullptr,
                 post.active ? post.lensBlur.radius : 0,

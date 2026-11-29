@@ -10,6 +10,14 @@
 
 #include "Cuda/JuicerCudaDeviceHelpers.cuh"
 
+#if defined(JUICER_TEST_SEAMS)
+namespace JuicerTest {
+    void observe_print_continuation(cudaStream_t stream) noexcept;
+    void observe_enlarger_exposure(JuicerCuda::EnlargerPrintLinearExposurePlanes planes, cudaStream_t stream) noexcept;
+    void observe_paper_development(JuicerCuda::EnlargerPrintLinearExposurePlanes planes, cudaStream_t stream) noexcept;
+} // namespace JuicerTest
+#endif
+
 __global__ void develop_print_density_kernel(
     int width,
     int height,
@@ -175,6 +183,9 @@ cudaError_t launch_focused_print_continuation_from_capture_density(
     dim3 blocks(
         (hParams->width + threads.x - 1) / threads.x,
         (hParams->height + threads.y - 1) / threads.y);
+#if defined(JUICER_TEST_SEAMS)
+    JuicerTest::observe_print_continuation(stream);
+#endif
     develop_print_density_kernel<<<blocks, threads, 0, stream>>>(
         hParams->width,
         hParams->height,
@@ -237,6 +248,9 @@ cudaError_t launch_focused_enlarger_print_linear_exposure(
     dim3 blocks(
         (hParams->width + threads.x - 1) / threads.x,
         (hParams->height + threads.y - 1) / threads.y);
+#if defined(JUICER_TEST_SEAMS)
+    JuicerTest::observe_enlarger_exposure(planes, stream);
+#endif
     build_enlarger_print_linear_exposure_kernel<<<blocks, threads, 0, stream>>>(
         hParams->width,
         hParams->height,
@@ -276,6 +290,9 @@ cudaError_t launch_focused_print_develop_from_enlarger_linear(
     dim3 blocks(
         (hParams->width + threads.x - 1) / threads.x,
         (hParams->height + threads.y - 1) / threads.y);
+#if defined(JUICER_TEST_SEAMS)
+    JuicerTest::observe_paper_development(planes, stream);
+#endif
     develop_print_density_from_enlarger_linear_kernel<<<blocks, threads, 0, stream>>>(
         hParams->width,
         hParams->height,

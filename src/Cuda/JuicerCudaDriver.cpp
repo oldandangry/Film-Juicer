@@ -8,6 +8,12 @@
 #include <dlfcn.h>
 #endif
 
+#if defined(JUICER_DRIVER_BOOTSTRAP_TEST)
+namespace JuicerTest {
+    extern thread_local bool (*allow_driver_lookup)(const char* name);
+}
+#endif
+
 namespace JuicerCuda {
 
     namespace {
@@ -25,42 +31,70 @@ namespace JuicerCuda {
             const char* loadError = nullptr;
         };
 
-        const CudaDriverDispatch& cuda_driver_dispatch() {
-            static const CudaDriverDispatch dispatch = []() {
-                CudaDriverDispatch result;
-                // Retain the loader reference for process lifetime: deferred cleanup
-                // can query the driver after individual instances have been destroyed.
+        CudaDriverDispatch load_cuda_driver_dispatch() {
+            CudaDriverDispatch result;
+            // Retain the loader reference for process lifetime: deferred cleanup
+            // can query the driver after individual instances have been destroyed.
 #if defined(_WIN32)
-                HMODULE module = LoadLibraryA("nvcuda.dll");
-                if (!module) {
-                    result.loadError = "nvcuda.dll not available";
-                    return result;
-                }
-                result.cuCtxGetCurrent =
-                    reinterpret_cast<CuCtxGetCurrentFn>(GetProcAddress(module, "cuCtxGetCurrent"));
-                result.cuStreamGetCtx = reinterpret_cast<CuStreamGetCtxFn>(GetProcAddress(module, "cuStreamGetCtx"));
-                result.cuPointerGetAttribute = reinterpret_cast<CuPointerGetAttributeFn>(GetProcAddress(module, "cuPointerGetAttribute"));
-                result.cuMemGetAddressRange = reinterpret_cast<CuMemGetAddressRangeFn>(GetProcAddress(module, "cuMemGetAddressRange_v2"));
+            constexpr auto libraryName = "nvcuda.dll";
+            constexpr auto unavailable = "nvcuda.dll not available";
+            const auto open = [](const char* name) {
+                return LoadLibraryA(name);
+            };
+            const auto find = [](HMODULE module, const char* name) {
+                return GetProcAddress(module, name);
+            };
 #elif defined(__linux__)
-                void* module = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
-                if (!module) {
-                    result.loadError = "libcuda.so.1 not available";
-                    return result;
-                }
-                result.cuCtxGetCurrent =
-                    reinterpret_cast<CuCtxGetCurrentFn>(dlsym(module, "cuCtxGetCurrent"));
-                result.cuStreamGetCtx = reinterpret_cast<CuStreamGetCtxFn>(dlsym(module, "cuStreamGetCtx"));
-                result.cuPointerGetAttribute = reinterpret_cast<CuPointerGetAttributeFn>(dlsym(module, "cuPointerGetAttribute"));
-                result.cuMemGetAddressRange = reinterpret_cast<CuMemGetAddressRangeFn>(dlsym(module, "cuMemGetAddressRange_v2"));
+            constexpr auto libraryName = "libcuda.so.1";
+            constexpr auto unavailable = "libcuda.so.1 not available";
+            const auto open = [](const char* name) {
+                return dlopen(name, RTLD_NOW | RTLD_LOCAL);
+            };
+            const auto find = [](void* module, const char* name) {
+                return dlsym(module, name);
+            };
 #else
-                result.loadError = "cuCtxGetCurrent loader unsupported on this platform";
-                return result;
+            result.loadError = "cuCtxGetCurrent loader unsupported on this platform";
+            return result;
 #endif
-                if (!result.cuCtxGetCurrent) {
-                    result.loadError = "cuCtxGetCurrent symbol not found";
-                }
+#if defined(_WIN32) || defined(__linux__)
+            auto* const module =
+#if defined(JUICER_DRIVER_BOOTSTRAP_TEST)
+                JuicerTest::allow_driver_lookup && !JuicerTest::allow_driver_lookup(libraryName) ? nullptr :
+#endif
+                                                                                                 open(libraryName);
+            if (!module) {
+                result.loadError = unavailable;
                 return result;
-            }();
+            }
+            const auto symbol = [&](const char* name) {
+#if defined(JUICER_DRIVER_BOOTSTRAP_TEST)
+                if (JuicerTest::allow_driver_lookup && !JuicerTest::allow_driver_lookup(name)) {
+                    return decltype(find(module, name)){};
+                }
+#endif
+                return find(module, name);
+            };
+            result.cuCtxGetCurrent = reinterpret_cast<CuCtxGetCurrentFn>(symbol("cuCtxGetCurrent"));
+            result.cuStreamGetCtx = reinterpret_cast<CuStreamGetCtxFn>(symbol("cuStreamGetCtx"));
+            result.cuPointerGetAttribute = reinterpret_cast<CuPointerGetAttributeFn>(symbol("cuPointerGetAttribute"));
+            result.cuMemGetAddressRange = reinterpret_cast<CuMemGetAddressRangeFn>(symbol("cuMemGetAddressRange_v2"));
+            if (!result.cuCtxGetCurrent) {
+                result.loadError = "cuCtxGetCurrent symbol not found";
+            }
+            return result;
+#endif
+        }
+
+        const CudaDriverDispatch& cuda_driver_dispatch() {
+#if defined(JUICER_DRIVER_BOOTSTRAP_TEST)
+            if (JuicerTest::allow_driver_lookup) {
+                thread_local CudaDriverDispatch injected;
+                injected = load_cuda_driver_dispatch();
+                return injected;
+            }
+#endif
+            static const CudaDriverDispatch dispatch = load_cuda_driver_dispatch();
             return dispatch;
         }
 

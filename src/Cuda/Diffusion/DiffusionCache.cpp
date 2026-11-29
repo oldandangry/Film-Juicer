@@ -15,6 +15,12 @@
 #include "Cuda/Diffusion/DiffusionInternals.h"
 #include "Cuda/JuicerCudaResourceOperations.h"
 
+#if defined(JUICER_TEST_SEAMS)
+namespace JuicerTest {
+    extern thread_local decltype(&cudaGetDriverEntryPointByVersion) diffusion_context_lookup;
+}
+#endif
+
 namespace JuicerCuda::Diffusion {
 
     namespace {
@@ -32,20 +38,23 @@ namespace JuicerCuda::Diffusion {
             cudaDriverEntryPointSymbolNotFound;
     };
 
+    static CurrentContextDispatch lookup_current_context(decltype(&cudaGetDriverEntryPointByVersion) lookup) {
+        CurrentContextDispatch result{};
+        void* functionPointer = nullptr;
+        result.lookupResult = lookup("cuCtxGetCurrent", &functionPointer, 4000, cudaEnableDefault, &result.queryResult);
+        result.function = reinterpret_cast<PFN_cuCtxGetCurrent_v4000>(functionPointer);
+        return result;
+    }
+
     static const CurrentContextDispatch& current_context_dispatch() {
-        static const CurrentContextDispatch dispatch = [] {
-            CurrentContextDispatch result{};
-            void* functionPointer = nullptr;
-            result.lookupResult = cudaGetDriverEntryPointByVersion(
-                "cuCtxGetCurrent",
-                &functionPointer,
-                4000,
-                cudaEnableDefault,
-                &result.queryResult);
-            result.function = reinterpret_cast<PFN_cuCtxGetCurrent_v4000>(
-                functionPointer);
-            return result;
-        }();
+#if defined(JUICER_TEST_SEAMS)
+        if (JuicerTest::diffusion_context_lookup) {
+            thread_local CurrentContextDispatch injected;
+            injected = lookup_current_context(JuicerTest::diffusion_context_lookup);
+            return injected;
+        }
+#endif
+        static const CurrentContextDispatch dispatch = lookup_current_context(cudaGetDriverEntryPointByVersion);
         return dispatch;
     }
 

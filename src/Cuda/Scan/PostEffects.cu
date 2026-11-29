@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <type_traits>
 
 #include "Cuda/JuicerCudaDeviceHelpers.cuh"
 
@@ -301,16 +300,9 @@ namespace {
 
 } // namespace
 
-struct FocusedRgbPlanes {
-    float* r = nullptr;
-    float* g = nullptr;
-    float* b = nullptr;
-};
-
-template <typename Params>
-cudaError_t launch_focused_scanner_post_output(
-    const Params* hParams,
-    FocusedRgbPlanes rgb,
+extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
+    const JuicerCuda::FilmScanRunParams* hParams,
+    JuicerCuda::FocusedRgbPlanes rgb,
     float* dTmp,
     const float* dLensBlurKernel,
     int lensBlurRadius,
@@ -326,7 +318,7 @@ cudaError_t launch_focused_scanner_post_output(
     if (!hParams || !hParams->src || !hParams->dst || !rgb.r || !rgb.g || !rgb.b) {
         return cudaErrorInvalidValue;
     }
-    Params params = *hParams;
+    const auto& params = *hParams;
     if (params.width <= 0 || params.height <= 0) {
         return cudaSuccess;
     }
@@ -343,8 +335,8 @@ cudaError_t launch_focused_scanner_post_output(
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
     dim3 threads(32, 8);
     dim3 blocks(
-        static_cast<unsigned int>((params.width + threads.x - 1) / threads.x),
-        static_cast<unsigned int>((params.height + threads.y - 1) / threads.y));
+        (static_cast<unsigned int>(params.width) + threads.x - 1) / threads.x,
+        (static_cast<unsigned int>(params.height) + threads.y - 1) / threads.y);
 
     auto blur_plane = [&](float* plane, const float* kernel, int radius) {
         return JuicerCuda::blur_plane_in_place(
@@ -440,72 +432,4 @@ cudaError_t launch_focused_scanner_post_output(
         gateTransmittanceWidth,
         gateTransmittanceHeight);
     return cudaGetLastError();
-}
-
-extern "C" cudaError_t juicer_cuda_direct_focused_scanner_post_output(
-    const JuicerCuda::FilmScanRunParams* hParams,
-    float* dRgbR,
-    float* dRgbG,
-    float* dRgbB,
-    float* dTmp,
-    const float* dLensBlurKernel,
-    int lensBlurRadius,
-    const float* dUnsharpKernel,
-    int unsharpRadius,
-    float unsharpAmount,
-    const JuicerCuda::FilmDefectsPayload* gateDefects,
-    const JuicerCuda::GateWeavePayload* weave,
-    const float* gateTransmittance,
-    int gateTransmittanceWidth,
-    int gateTransmittanceHeight,
-    void* cudaStreamOpaque) {
-    return launch_focused_scanner_post_output(
-        hParams,
-        FocusedRgbPlanes{dRgbR, dRgbG, dRgbB},
-        dTmp,
-        dLensBlurKernel,
-        lensBlurRadius,
-        dUnsharpKernel,
-        unsharpRadius,
-        unsharpAmount,
-        gateDefects,
-        weave,
-        gateTransmittance,
-        gateTransmittanceWidth,
-        gateTransmittanceHeight,
-        cudaStreamOpaque);
-}
-
-extern "C" cudaError_t juicer_cuda_print_focused_scanner_post_output(
-    const JuicerCuda::PrintPipelineRunParams* hParams,
-    float* dRgbR,
-    float* dRgbG,
-    float* dRgbB,
-    float* dTmp,
-    const float* dLensBlurKernel,
-    int lensBlurRadius,
-    const float* dUnsharpKernel,
-    int unsharpRadius,
-    float unsharpAmount,
-    const JuicerCuda::FilmDefectsPayload* gateDefects,
-    const JuicerCuda::GateWeavePayload* weave,
-    const float* gateTransmittance,
-    int gateTransmittanceWidth,
-    int gateTransmittanceHeight,
-    void* cudaStreamOpaque) {
-    return launch_focused_scanner_post_output(
-        hParams,
-        FocusedRgbPlanes{dRgbR, dRgbG, dRgbB},
-        dTmp,
-        dLensBlurKernel,
-        lensBlurRadius,
-        dUnsharpKernel,
-        unsharpRadius,
-        unsharpAmount,
-        gateDefects,
-        weave,
-        gateTransmittance,
-        gateTransmittanceWidth,
-        gateTransmittanceHeight,
-        cudaStreamOpaque);
 }

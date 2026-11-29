@@ -246,6 +246,28 @@ namespace JuicerCuda {
         }
     }
 
+    JuicerProcess::Root::PreparedCudaFrame prepare_capture_frame(
+        JuicerProcess::Root& root,
+        const ScheduleInput& input,
+        FjAbortCallback abortCallback,
+        const ExecutionErrors& errors) {
+        const auto& frame = input.frame;
+        const auto& descriptor = frame.autoExposureDescriptor;
+        const JuicerProcess::Root::AutoExposureBufferRequest request{
+            input.cameraAutoEnabled && (frame.components == 3 || frame.components == 4) &&
+                descriptor.previewWidth > 0 && descriptor.previewHeight > 0,
+            descriptor};
+        Failure failure;
+        check_abort(abortCallback);
+        auto preparedFrame = root.prepare_cuda_frame(
+            input.snapshot.deviceContextKey, input.snapshot, input.preparation, request, frame.stream, errors.pendingContextLossRecovery, failure, input.hostPreparation);
+        if (!preparedFrame.active()) {
+            errors.fail_submission(preparedFrame.failure_stage_tag(), preparedFrame.failure_prefix(), failure);
+        }
+        check_abort(abortCallback);
+        return preparedFrame;
+    }
+
     void finish_frame(
         CaptureRoute route,
         JuicerProcess::Root::PreparedCudaFrame& prepared,

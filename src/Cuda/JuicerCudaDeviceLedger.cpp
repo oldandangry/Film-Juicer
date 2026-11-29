@@ -1,7 +1,6 @@
 // Cuda/JuicerCudaDeviceLedger.cpp
 
 #include "Cuda/JuicerCudaDeviceLedger.h"
-#define FJ_OBSERVE_LEDGER() ((void)0)
 
 #include <exception>
 #include <limits>
@@ -254,7 +253,6 @@ namespace JuicerCuda {
         }
         _nextRecordId += 1;
         _reservedBytes += request.bytes;
-        FJ_OBSERVE_LEDGER();
         outReservation = DeviceByteReservation(std::move(self), recordId);
         return true;
     }
@@ -301,7 +299,6 @@ namespace JuicerCuda {
         }
         _nextRecordId += 1;
         parent.bytes -= request.childBytes;
-        FJ_OBSERVE_LEDGER();
         outResult.childRecordId = childRecordId;
         return true;
     }
@@ -327,7 +324,6 @@ namespace JuicerCuda {
         _committedBytes += request.actualBytes;
         record.bytes = request.actualBytes;
         record.state = DeviceReservationState::Committed;
-        FJ_OBSERVE_LEDGER();
         return true;
     }
 
@@ -345,7 +341,6 @@ namespace JuicerCuda {
         _committedBytes -= record.bytes;
         _retiringBytes += record.bytes;
         record.state = DeviceReservationState::Retiring;
-        FJ_OBSERVE_LEDGER();
         return true;
     }
 
@@ -369,7 +364,6 @@ namespace JuicerCuda {
             _retiringBytes -= it->second.bytes;
         }
         _records.erase(it);
-        FJ_OBSERVE_LEDGER();
         return true;
     }
 
@@ -387,10 +381,8 @@ namespace JuicerCuda {
             if (it->second.state == DeviceReservationState::Reserved) {
                 _reservedBytes -= it->second.bytes;
                 _records.erase(it);
-                FJ_OBSERVE_LEDGER();
             } else {
                 it->second.abandoned = true;
-                FJ_OBSERVE_LEDGER();
             }
         } catch (...) {
             // Failure to acquire the ledger leaves the record charged. Its
@@ -500,7 +492,6 @@ namespace JuicerCuda {
                 }
                 outReleasedBytes += record.bytes;
                 it = _records.erase(it);
-                FJ_OBSERVE_LEDGER();
             }
             return true;
         } catch (...) {

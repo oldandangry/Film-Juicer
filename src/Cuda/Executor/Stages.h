@@ -157,6 +157,24 @@ namespace JuicerCuda {
 
     void check_abort(FjAbortCallback callback);
 
+    JuicerProcess::Root::PreparedCudaFrame prepare_capture_frame(
+        JuicerProcess::Root& root,
+        const ScheduleInput& input,
+        FjAbortCallback abortCallback,
+        const ExecutionErrors& errors);
+
+    CaptureExecution select_capture_execution(
+        bool spatialOpticsActive,
+        const RouteDescriptors& descriptors,
+        bool captureDensityConsumerActive,
+        bool gateOutputActive);
+
+    JuicerProcess::Root::PreparedCudaFrame::WorkspaceLeaseMarker prepare_capture_workspace(
+        CaptureRoute route,
+        JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
+        const ScheduleInput& input,
+        const ExecutionErrors& errors);
+
     void finish_frame(
         CaptureRoute route,
         JuicerProcess::Root::PreparedCudaFrame& prepared,
@@ -220,18 +238,12 @@ namespace JuicerCuda {
         const std::optional<Spektrafilm::FilmJuicerEffectsFrameDescriptor>& descriptor,
         const ExecutionErrors& errors);
 
-    void bind_grain_v2(JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
-                       const FjFilmGrain& input,
-                       const JuicerCuda::FrameRect& window,
-                       CaptureRoute route,
-                       GrainBinding& grain,
-                       const ExecutionErrors& errors);
-
-    void bind_legacy_grain(
+    GrainBinding bind_capture_grain(
+        CaptureRoute route,
+        GrainModel model,
         JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
         const JuicerProcess::Root::PreparedCudaFrame::WorkspaceLeaseMarker& focusedWorkspace,
-        const JuicerCuda::LegacyGrainPayloadInput& input,
-        GrainBinding& grain,
+        const ScheduleInput& input,
         const ExecutionErrors& errors);
 
     DirBuildResult build_spatial_dir(

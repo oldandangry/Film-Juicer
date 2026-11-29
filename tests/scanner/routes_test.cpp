@@ -34,13 +34,91 @@
 #include "../resource/observed_operations.h"
 #include "../ffi/failure_points.h"
 
+#include "Cuda/Diffusion/DiffusionInternals.h"
 #include "Cuda/JuicerCudaExecutor.h"
+#include "Cuda/JuicerCudaFilmPayloads.h"
 #include "Cuda/JuicerCudaResourceOperations.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
 #include "Hash.h"
 #include "juicer_cuda_api.h"
 #include "juicer_cuda_owner.h"
 #include "juicer_cuda_prepared.h"
+
+namespace JuicerTest {
+    constinit thread_local decltype(&cudaGetDriverEntryPointByVersion) diffusion_context_lookup = nullptr;
+
+    enum class PrintSubmission : std::uint8_t {
+        Exposure,
+        DiffusionLoad,
+        DiffusionCrop,
+        Paper,
+        Continuation
+    };
+
+    struct PrintLaunch {
+        PrintSubmission stage{};
+        cudaStream_t stream{};
+        std::array<const float*, 3> planes{};
+        std::size_t stride{};
+    };
+
+    struct PrintLaunches {
+        std::array<PrintLaunch, 8> entries{};
+        std::size_t count{};
+        float* exposureSamples = nullptr;
+        std::size_t width{};
+        std::size_t height{};
+        cudaError_t sampleStatus = cudaSuccess;
+
+        void append(PrintLaunch launch) noexcept {
+            if (count < entries.size()) {
+                entries[count] = launch;
+            }
+            ++count;
+        }
+    };
+
+    constinit thread_local PrintLaunches* printLaunches = nullptr;
+
+    void observe_print_continuation(cudaStream_t stream) noexcept {
+        if (printLaunches) {
+            printLaunches->append({PrintSubmission::Continuation, stream});
+        }
+    }
+
+    void observe_enlarger_exposure(JuicerCuda::EnlargerPrintLinearExposurePlanes planes, cudaStream_t stream) noexcept {
+        if (printLaunches) {
+            printLaunches->append({PrintSubmission::Exposure, stream, {planes.redSensitiveCForming, planes.greenSensitiveMForming, planes.blueSensitiveYForming}, planes.rowStrideFloats});
+        }
+    }
+
+    void observe_diffusion_tile_load(const float* input, std::size_t stride, cudaStream_t stream) noexcept {
+        if (printLaunches) {
+            auto& launches = *printLaunches;
+            // This fixture submits one load/crop pair per channel after exposure.
+            const auto channel = launches.count / 2;
+            launches.append({PrintSubmission::DiffusionLoad, stream, {input}, stride});
+            if (launches.exposureSamples && channel < 3 && stride >= launches.width && launches.sampleStatus == cudaSuccess) {
+                // Queue a read of the actual input before diffusion can recycle its plane.
+                const auto rowBytes = launches.width * sizeof(float);
+                auto* const samples = launches.exposureSamples + channel * launches.width * launches.height;
+                launches.sampleStatus = cudaMemcpy2DAsync(samples, rowBytes, input, stride * sizeof(float), rowBytes, launches.height, cudaMemcpyDeviceToHost, stream);
+            }
+        }
+    }
+
+    void observe_diffusion_tile_crop(const float* input, const float* output, std::size_t stride, cudaStream_t stream) noexcept {
+        if (printLaunches) {
+            printLaunches->append({PrintSubmission::DiffusionCrop, stream, {input, output}, stride});
+        }
+    }
+
+    void observe_paper_development(JuicerCuda::EnlargerPrintLinearExposurePlanes planes, cudaStream_t stream) noexcept {
+        if (printLaunches) {
+            printLaunches->append({PrintSubmission::Paper, stream, {planes.redSensitiveCForming, planes.greenSensitiveMForming, planes.blueSensitiveYForming}, planes.rowStrideFloats});
+        }
+    }
+} // namespace JuicerTest
 
 namespace JuicerProcess::TestSupport {
     class RootLifetimeObserver {
@@ -1283,35 +1361,311 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(check(0.F, 0.F, 0.F, 0.F, false));
     }
 
-    void set_camera_diffusion(FjPreparedHostData& input, FjFrame& frame) {
+    nlohmann::json diffusion_product(std::string_view name) {
         const auto fixture = nlohmann::json::parse(std::ifstream(JUICER_DIFFUSION_FRAME_FIXTURE));
         const auto& cases = fixture.at("products");
-        const auto row = std::ranges::find_if(cases, [](const nlohmann::json& value) {
-            return value.at("input").at("name") == "product/0/family/3";
+        const auto row = std::ranges::find_if(cases, [name](const nlohmann::json& value) {
+            return value.at("input").at("name").get_ref<const std::string&>() == name;
         });
-        ASSERT_NE(row, cases.end());
-        const auto scalar = [](const nlohmann::json& word) {
-            return std::bit_cast<double>(word.get<std::uint64_t>());
-        };
-        const auto& camera = row->at("frame").at("camera");
-        const auto& lanes = row->at("samples").at(0).at("components");
+        if (row == cases.end()) {
+            throw std::runtime_error("missing diffusion product " + std::string(name));
+        }
+        return *row;
+    }
+
+    double fixture_double(const nlohmann::json& word) {
+        return std::bit_cast<double>(word.get<std::uint64_t>());
+    }
+
+    void read_diffusion_stage(FjDiffusion& wire, const nlohmann::json& row, const char* stageName) {
+        const auto& stage = row.at("frame").at(stageName);
+        const auto& components = row.at("samples").at(0).at("components");
         const auto readLanes = [&](const char* name, std::span<double, 9> out) {
-            std::ranges::transform(lanes.at(name), out.begin(), scalar);
+            ASSERT_EQ(components.at(name).size(), out.size());
+            std::ranges::transform(components.at(name), out.begin(), fixture_double);
         };
-        input.optics.flags = FJ_OPTICS_CAMERA_DIFFUSION;
-        input.optics.full_frame = {0, 0, kWidth, kHeight};
-        input.optics.diffusion_hash = row->at("frame").at("hash").get<std::uint64_t>();
-        auto& wire = input.optics.camera;
-        wire.scatter_fraction = scalar(camera.at("scatter"));
-        wire.radius_px = camera.at("sample").at("radius").get<int>();
+        wire.scatter_fraction = fixture_double(stage.at("scatter"));
+        wire.radius_px = stage.at("sample").at("radius").get<int>();
         ASSERT_EQ(wire.radius_px, 1);
-        wire.sample_hash = camera.at("sample").at("hash").get<std::uint64_t>();
-        wire.hash = camera.at("hash").get<std::uint64_t>();
+        wire.sample_hash = stage.at("sample").at("hash").get<std::uint64_t>();
+        wire.hash = stage.at("hash").get<std::uint64_t>();
         readLanes("lambda", wire.lambda_px);
         readLanes("red", wire.red_weights);
         readLanes("green", wire.green_weights);
         readLanes("blue", wire.blue_weights);
-        frame.pixel_size_um = static_cast<float>(scalar(camera.at("sample").at("pixel")));
+    }
+
+    void set_camera_diffusion(FjPreparedHostData& input, FjFrame& frame) {
+        const auto row = diffusion_product("product/0/family/3");
+        const auto& camera = row.at("frame").at("camera");
+        input.optics.flags = FJ_OPTICS_CAMERA_DIFFUSION;
+        input.optics.full_frame = {0, 0, kWidth, kHeight};
+        input.optics.diffusion_hash = row.at("frame").at("hash").get<std::uint64_t>();
+        ASSERT_NO_FATAL_FAILURE(read_diffusion_stage(input.optics.camera, row, "camera"));
+        frame.pixel_size_um = static_cast<float>(fixture_double(camera.at("sample").at("pixel")));
+    }
+
+    TEST_F(ProductionScan, PrintEnlargerDiffusionFeedsRotatedPlanesToPaperDevelopment) {
+        const auto row = diffusion_product("product/1/2/landscape");
+        const auto& descriptor = row.at("frame");
+        ASSERT_TRUE(descriptor.at("camera").is_null());
+        ASSERT_EQ(descriptor.at("route").get<unsigned>(), FJ_ROUTE_NEGATIVE_PRINT);
+        const auto extent = descriptor.at("extent").get<std::array<int, 4>>();
+        ASSERT_EQ(extent, (std::array{0, 0, 7, 5}));
+        const auto [x0, y0, width, height] = extent;
+        frame.source.bounds = frame.destination.bounds = frame.render_window = frame.full_frame_extent = {x0, y0, width, height};
+        frame.effects_geometry.pixel_definition = {x0, y0, width, height};
+        const auto preview = JuicerCuda::make_auto_exposure_preview_descriptor({x0, y0, width, height}, {x0, y0, width, height}, {});
+        meter = {frame.source.bounds, frame.source.bounds, preview.previewWidth, preview.previewHeight, 0, preview.hash};
+        const auto& enlarger = descriptor.at("enlarger");
+        frame.pixel_size_um = static_cast<float>(fixture_double(enlarger.at("sample").at("pixel")));
+        Input backing(true);
+        for (std::size_t k = 0; k < kSpectralSamples; ++k) {
+            backing.spectralRgb[3 * k] = 0.25F;
+            backing.spectralRgb[3 * k + 1] = k % 2 == 0 ? 0.5F : 0.75F;
+        }
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::Planes);
+        input.dir_couplers = {};
+        input.spatial_dir = {};
+        input.effects = {};
+        input.optics.flags = FJ_OPTICS_ENLARGER_DIFFUSION;
+        input.optics.full_frame = {x0, y0, width, height};
+        input.optics.diffusion_hash = descriptor.at("hash").get<std::uint64_t>();
+        ASSERT_NO_FATAL_FAILURE(read_diffusion_stage(input.optics.enlarger, row, "enlarger"));
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const auto offset = static_cast<std::size_t>(y) * kPitch + static_cast<std::size_t>(x) * 4;
+                pixels[offset] = x == 3 && y == 2 ? 0.85F : 0.03F;
+                pixels[offset + 1] = 0.04F * static_cast<float>(y + 1);
+                pixels[offset + 2] = 0.06F * static_cast<float>(x + 1);
+                pixels[offset + 3] = 0.11F * static_cast<float>(x + y);
+            }
+        }
+        ASSERT_EQ(cudaMemcpy(source, pixels.data(), sizeof(pixels), cudaMemcpyHostToDevice), cudaSuccess);
+
+        using JuicerTest::PrintSubmission;
+        const auto area = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+        float* hostExposure = nullptr;
+        ASSERT_EQ(cudaMallocHost(&hostExposure, 3 * area * sizeof(float)), cudaSuccess);
+        const auto freeExposure = [this](float* host) {
+            EXPECT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            EXPECT_EQ(cudaFreeHost(host), cudaSuccess);
+        };
+        const std::unique_ptr<float, decltype(freeExposure)> samples(hostExposure, freeExposure);
+        std::fill_n(samples.get(), 3 * area, std::numeric_limits<float>::quiet_NaN());
+        JuicerTest::PrintLaunches active;
+        active.exposureSamples = samples.get();
+        active.width = static_cast<std::size_t>(width);
+        active.height = static_cast<std::size_t>(height);
+        JuicerTest::printLaunches = &active;
+        const auto activeResult = render(input, 1);
+        JuicerTest::printLaunches = nullptr;
+        ASSERT_EQ(activeResult.status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(active.count, active.entries.size());
+        const auto& [expose, redLoad, redCrop, greenLoad, greenCrop, blueLoad, blueCrop, develop] = active.entries;
+        ASSERT_EQ(expose.stage, PrintSubmission::Exposure);
+        ASSERT_EQ(develop.stage, PrintSubmission::Paper);
+        ASSERT_EQ(expose.stride, static_cast<std::size_t>(width));
+        EXPECT_EQ(develop.stride, expose.stride);
+        const std::array loads{&redLoad, &greenLoad, &blueLoad};
+        const std::array crops{&redCrop, &greenCrop, &blueCrop};
+        for (std::size_t index = 0; index < loads.size(); ++index) {
+            SCOPED_TRACE(index);
+            const auto& load = *loads[index];
+            const auto& crop = *crops[index];
+            ASSERT_EQ(load.stage, PrintSubmission::DiffusionLoad);
+            ASSERT_EQ(crop.stage, PrintSubmission::DiffusionCrop);
+            std::printf("Diffusion channel %zu: load %p stride=%zu, crop %p -> %p stride=%zu\n",
+                        index,
+                        static_cast<const void*>(load.planes[0]),
+                        load.stride,
+                        static_cast<const void*>(crop.planes[0]),
+                        static_cast<const void*>(crop.planes[1]),
+                        crop.stride);
+            ASSERT_EQ(load.stride, expose.stride) << "tile load stride (floats)";
+            ASSERT_EQ(crop.stride, expose.stride) << "tile crop stride (floats)";
+            EXPECT_EQ(load.planes[0], expose.planes[index]);
+            EXPECT_EQ(crop.planes[0], load.planes[0]);
+            EXPECT_EQ(crop.planes[1], develop.planes[index]);
+            EXPECT_NE(crop.planes[0], crop.planes[1]);
+            EXPECT_NE(expose.planes[index], nullptr);
+        }
+        EXPECT_NE(redCrop.planes[1], nullptr);
+        EXPECT_TRUE(std::ranges::find(expose.planes, redCrop.planes[1]) == expose.planes.end());
+        EXPECT_EQ(develop.planes, (std::array{redCrop.planes[1], expose.planes[0], expose.planes[1]}));
+        for (const auto& submission : active.entries) {
+            EXPECT_EQ(submission.stream, stream);
+        }
+        for (const auto& label : {std::pair{"Exposure RGB", expose}, std::pair{"Paper RGB", develop}}) {
+            std::printf("%s: %p %p %p stride=%zu stream=%p\n", label.first, static_cast<const void*>(label.second.planes[0]), static_cast<const void*>(label.second.planes[1]), static_cast<const void*>(label.second.planes[2]), label.second.stride, static_cast<void*>(label.second.stream));
+        }
+        ASSERT_EQ(active.sampleStatus, cudaSuccess);
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        const std::span exposureSamples(samples.get(), 3 * area);
+        for (std::size_t index = 0; index < loads.size(); ++index) {
+            const auto plane = exposureSamples.subspan(index * area, area);
+            EXPECT_TRUE(std::ranges::all_of(plane, [](float sample) {
+                return std::isfinite(sample) && sample > 0.F;
+            }));
+            const auto [minimum, maximum] = std::ranges::minmax_element(plane);
+            EXPECT_GT(*maximum, *minimum);
+            const auto nextPlane = exposureSamples.subspan(((index + 1) % loads.size()) * area, area);
+            EXPECT_FALSE(std::ranges::equal(plane, nextPlane));
+            std::printf("Exposure channel %zu: %zu samples, range %.9g to %.9g\n",
+                        index,
+                        area,
+                        static_cast<double>(*minimum),
+                        static_cast<double>(*maximum));
+        }
+        std::array<float, kFrameWords> diffused{};
+        ASSERT_EQ(cudaMemcpy(diffused.data(), output, sizeof(diffused), cudaMemcpyDeviceToHost), cudaSuccess);
+
+        reset();
+        input.optics = {};
+        JuicerTest::PrintLaunches control;
+        JuicerTest::printLaunches = &control;
+        const auto controlResult = render(input, 2);
+        JuicerTest::printLaunches = nullptr;
+        ASSERT_EQ(controlResult.status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(control.count, 1U);
+        EXPECT_EQ(control.entries.front().stage, PrintSubmission::Continuation);
+        EXPECT_EQ(control.entries.front().stream, stream);
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        std::array<float, kFrameWords> undiffused{};
+        ASSERT_EQ(cudaMemcpy(undiffused.data(), output, sizeof(undiffused), cudaMemcpyDeviceToHost), cudaSuccess);
+        float maxRgbChange = 0.F;
+        std::size_t differentRgbWords = 0;
+        for (int y = 0; y < kHeight; ++y) {
+            for (int lane = 0; lane < kPitch; ++lane) {
+                const auto index = static_cast<std::size_t>(y) * kPitch + static_cast<std::size_t>(lane);
+                if (y >= height || lane >= 4 * width || lane % 4 == 3) {
+                    const float expected = y >= height || lane >= 4 * width ? kCanary : pixels[index];
+                    EXPECT_EQ(std::bit_cast<std::uint32_t>(diffused[index]), std::bit_cast<std::uint32_t>(expected));
+                    EXPECT_EQ(std::bit_cast<std::uint32_t>(undiffused[index]), std::bit_cast<std::uint32_t>(expected));
+                } else {
+                    EXPECT_TRUE(std::isfinite(diffused[index]));
+                    EXPECT_TRUE(std::isfinite(undiffused[index]));
+                    maxRgbChange = std::max(maxRgbChange, std::abs(diffused[index] - undiffused[index]));
+                    if (std::bit_cast<std::uint32_t>(diffused[index]) != std::bit_cast<std::uint32_t>(undiffused[index])) {
+                        ++differentRgbWords;
+                    }
+                }
+            }
+        }
+        std::printf("Enlarger off: ordinary continuation; %zu different RGB words, maximum absolute delta %.9g\n",
+                    differentRgbWords,
+                    static_cast<double>(maxRgbChange));
+    }
+
+    TEST_F(ProductionScan, DiffusionVersionedContextLookupPreservesFailureAndQuerySemantics) {
+        struct LookupCase {
+            cudaError_t runtimeResult;
+            cudaDriverEntryPointQueryResult queryResult;
+            bool suppliesEntry;
+            CUresult entryResult;
+            FjStatus status;
+            unsigned entryCalls;
+            bool matches;
+        };
+        const std::array<LookupCase, 4> rows{{
+            {cudaErrorInvalidValue, cudaDriverEntryPointVersionNotSufficent, true, CUDA_SUCCESS, {FJ_STATUS_CUDA_FAILURE, FJ_API_CUDA_RUNTIME, cudaErrorInvalidValue}, 0, false},
+            {cudaSuccess, cudaDriverEntryPointSymbolNotFound, false, CUDA_SUCCESS, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, 0, false},
+            {cudaSuccess, cudaDriverEntryPointSuccess, true, CUDA_ERROR_INVALID_VALUE, {FJ_STATUS_CUDA_FAILURE, FJ_API_CUDA_DRIVER, CUDA_ERROR_INVALID_VALUE}, 1, false},
+            {cudaSuccess, cudaDriverEntryPointVersionNotSufficent, true, CUDA_SUCCESS, {FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, 1, true},
+        }};
+        static thread_local const LookupCase* selected = nullptr;
+        static thread_local CUcontext context = nullptr;
+        static thread_local unsigned lookupCalls = 0;
+        static thread_local unsigned entryCalls = 0;
+        int device = -1;
+        ASSERT_EQ(cudaGetDevice(&device), cudaSuccess);
+        ASSERT_EQ(cuCtxGetCurrent(&context), CUDA_SUCCESS);
+        ASSERT_NE(context, nullptr);
+        for (const auto& row : rows) {
+            selected = &row;
+            lookupCalls = entryCalls = 0;
+            // CUDA's versioned lookup supplies the positional version and flags.
+            // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+            JuicerTest::diffusion_context_lookup = [](const char* symbol, void** function, unsigned int version, unsigned long long flags, cudaDriverEntryPointQueryResult* query) -> cudaError_t {
+                ++lookupCalls;
+                EXPECT_STREQ(symbol, "cuCtxGetCurrent");
+                EXPECT_EQ(version, 4000U);
+                EXPECT_EQ(flags, cudaEnableDefault);
+                *query = selected->queryResult;
+                const auto entry = +[](CUcontext* current) -> CUresult {
+                    ++entryCalls;
+                    *current = context;
+                    return selected->entryResult;
+                };
+                *function = selected->suppliesEntry ? reinterpret_cast<void*>(entry) : nullptr;
+                return selected->runtimeResult;
+            };
+            JuicerCuda::Failure failure;
+            const bool matches = JuicerCuda::Diffusion::current_owner_matches({device, context}, failure);
+            JuicerTest::diffusion_context_lookup = nullptr;
+            EXPECT_EQ(matches, row.matches);
+            EXPECT_EQ(lookupCalls, 1U);
+            EXPECT_EQ(entryCalls, row.entryCalls);
+            if (!matches) {
+                const auto status = failure.status;
+                EXPECT_EQ(status.category, row.status.category);
+                EXPECT_EQ(status.api, row.status.api);
+                EXPECT_EQ(status.native_code, row.status.native_code);
+            }
+            std::string expected;
+            if (row.runtimeResult != cudaSuccess || !row.suppliesEntry) {
+                expected = "cudaGetDriverEntryPointByVersion(cuCtxGetCurrent) failed runtime_code=" +
+                           std::to_string(row.runtimeResult) + " query_status=" + std::to_string(row.queryResult);
+            } else if (row.entryResult != CUDA_SUCCESS) {
+                expected = "cuCtxGetCurrent(diffusion owner) failed";
+            }
+            EXPECT_EQ(failure.diagnostic, expected);
+            std::printf("Versioned lookup: query_status=%d match=%d lookups=%u entry_calls=%u",
+                        static_cast<int>(row.queryResult),
+                        static_cast<int>(matches),
+                        lookupCalls,
+                        entryCalls);
+            if (!matches) {
+                std::printf(" status=%u/%u/%d", failure.status.category, failure.status.api, failure.status.native_code);
+            }
+            std::printf(" diagnostic='%s'\n", failure.diagnostic.c_str());
+        }
+    }
+
+    TEST(FilmEffectsPayload, PreservesDustAndScratchWordsForFilmAndGate) {
+        const auto words = []<std::size_t N>(std::array<std::uint32_t, N> values, std::uint32_t first) {
+            for (std::size_t index = 0; index < values.size(); ++index) {
+                values[index] = first + static_cast<std::uint32_t>(index) * 0x00010000U;
+            }
+            values.back() = 0x80000000U;
+            return values;
+        };
+        const auto filmDust = words(std::array<std::uint32_t, 42>{}, 0x3a000000U);
+        const auto filmScratch = words(std::array<std::uint32_t, 36>{}, 0x3b000000U);
+        const auto gateDust = words(std::array<std::uint32_t, 42>{}, 0x3c000000U);
+        const auto gateScratch = words(std::array<std::uint32_t, 36>{}, 0x3d000000U);
+        Spektrafilm::FilmJuicerEffectsFrameDescriptor descriptor{};
+        descriptor.filmActive = true;
+        descriptor.gateOutputActive = true;
+        descriptor.filmDust = std::bit_cast<DefectDustRecipe>(filmDust);
+        descriptor.filmScratch = std::bit_cast<DefectScratchRecipe>(filmScratch);
+        descriptor.gateDust = std::bit_cast<DefectDustRecipe>(gateDust);
+        descriptor.gateScratch = std::bit_cast<DefectScratchRecipe>(gateScratch);
+        JuicerCuda::FilmDefectsPayload payload{};
+        JuicerCuda::GateWeavePayload weave{};
+        std::string error;
+        ASSERT_TRUE(JuicerCuda::pack_film_juicer_effects_payload(descriptor, payload, weave, error)) << error;
+        const auto check = [](const char* label, const auto& actual, const auto& expected) {
+            using Words = std::remove_cvref_t<decltype(expected)>;
+            EXPECT_EQ(std::bit_cast<Words>(actual), expected) << label;
+            const auto hash = Hash::hash_bytes(&actual, sizeof(actual));
+            EXPECT_EQ(hash, Hash::hash_bytes(expected.data(), sizeof(expected))) << label;
+            std::printf("%s: %zu payload words, byte hash %016llx\n", label, expected.size(), static_cast<unsigned long long>(hash));
+        };
+        check("Film dust", payload.filmDust, filmDust);
+        check("Film scratch", payload.filmScratch, filmScratch);
+        check("Gate dust", payload.gateDust, gateDust);
+        check("Gate scratch", payload.gateScratch, gateScratch);
     }
 
     TEST_F(ProductionScan, CameraDiffusionMatchesConvolutionOfTaggedComponentWords) {
@@ -1436,28 +1790,31 @@ namespace {
 
     TEST_F(ProductionScan, CancelsBeforeAdmissionAndLeavesAnIdleEpoch) {
         const Input backing;
-        const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         frame.flags = 0;
         frame.stream = 0;
         FjCudaContext context{};
         ASSERT_EQ(fj_cuda_inspect(owner, &frame, &context, nullptr).category, FJ_STATUS_SUCCESS);
-        unsigned queries = 0;
-        const FjAbortCallback abort{
-            [](void* user) -> std::uint32_t {
-                ++*static_cast<unsigned*>(user);
-                return FJ_ABORT_REQUESTED;
-            },
-            &queries};
-        const auto copies = JuicerTest::calls.copies;
-        const auto records = JuicerTest::calls.eventRecords;
-        const auto syncs = JuicerTest::calls.synchronizations;
-        const auto outcome = render(input, 1, abort);
-        EXPECT_EQ(outcome.status.category, FJ_STATUS_CANCELLED) << diagnostic;
-        EXPECT_EQ(outcome.flags, 0U);
-        EXPECT_EQ(queries, 1U);
-        EXPECT_EQ(JuicerTest::calls.copies, copies);
-        EXPECT_EQ(JuicerTest::calls.eventRecords, records);
-        EXPECT_EQ(JuicerTest::calls.synchronizations, syncs);
+        for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
+            SCOPED_TRACE(route);
+            const auto input = backing.prepared(route, Schedule::Source);
+            unsigned queries = 0;
+            const FjAbortCallback abort{
+                [](void* user) -> std::uint32_t {
+                    ++*static_cast<unsigned*>(user);
+                    return FJ_ABORT_REQUESTED;
+                },
+                &queries};
+            const auto copies = JuicerTest::calls.copies;
+            const auto records = JuicerTest::calls.eventRecords;
+            const auto syncs = JuicerTest::calls.synchronizations;
+            const auto outcome = render(input, 1, abort);
+            EXPECT_EQ(outcome.status.category, FJ_STATUS_CANCELLED) << diagnostic;
+            EXPECT_EQ(outcome.flags, 0U);
+            EXPECT_EQ(queries, 1U);
+            EXPECT_EQ(JuicerTest::calls.copies, copies);
+            EXPECT_EQ(JuicerTest::calls.eventRecords, records);
+            EXPECT_EQ(JuicerTest::calls.synchronizations, syncs);
+        }
         const FjCudaRetirement idle{context, 0, 0};
         EXPECT_EQ(fj_cuda_retire_context(owner, &idle, nullptr).category, FJ_STATUS_SUCCESS);
     }

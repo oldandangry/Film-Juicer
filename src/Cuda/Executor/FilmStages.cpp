@@ -374,6 +374,46 @@ namespace JuicerCuda {
         const char* detail = nullptr;
     };
 
+    CaptureExecution select_capture_execution(
+        bool spatialOpticsActive,
+        const RouteDescriptors& descriptors,
+        bool captureDensityConsumerActive,
+        bool gateOutputActive) {
+        if (!spatialOpticsActive && descriptors.dir.hash != 0 && descriptors.post.active() && !captureDensityConsumerActive) {
+            return CaptureExecution::FusedDirScanner;
+        }
+        if (spatialOpticsActive || descriptors.post.active() || captureDensityConsumerActive || gateOutputActive) {
+            return CaptureExecution::MaterializedDensity;
+        }
+        return CaptureExecution::Monolithic;
+    }
+
+    JuicerProcess::Root::PreparedCudaFrame::WorkspaceLeaseMarker prepare_capture_workspace(
+        CaptureRoute route,
+        JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
+        const ScheduleInput& input,
+        const ExecutionErrors& errors) {
+        const bool print = route == CaptureRoute::Print;
+        const auto workspace = preparedFrame.workspace_lease();
+        if (workspace.active()) {
+            const char* stage = print ? "print_large_scratch_transition" : "direct_large_scratch_transition";
+            Failure failure;
+            if (!preparedFrame.checkpoint_large_scratch_transition(workspace, input.frame.stream, stage, failure)) {
+                errors.fail_submission(stage, print ? "print large scratch transition checkpoint failed" : "direct large scratch transition checkpoint failed", failure);
+            }
+        }
+        if (input.descriptors.dir.hash != 0) {
+            Failure failure;
+            if (!preparedFrame.prepare_spatial_dir_resources(input.descriptors.dir, workspace, input.frame.stream, failure, input.hostPreparation)) {
+                errors.fail_submission(
+                    print ? "print_spatial_dir_prepare" : "direct_spatial_dir_prepare",
+                    print ? "print spatial DIR preparation failed" : "direct spatial DIR preparation failed",
+                    failure);
+            }
+        }
+        return workspace;
+    }
+
     GrainModel grain_model(const ScheduleInput& input) {
         // The raw boundary has already rejected simultaneous descriptors.
         if (input.preparation.grainV2)
@@ -735,12 +775,12 @@ namespace JuicerCuda {
         return optical;
     }
 
-    void bind_grain_v2(JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
-                       const FjFilmGrain& input,
-                       const JuicerCuda::FrameRect& window,
-                       CaptureRoute route,
-                       GrainBinding& grain,
-                       const ExecutionErrors& errors) {
+    static void bind_grain_v2(JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
+                              const FjFilmGrain& input,
+                              const JuicerCuda::FrameRect& window,
+                              CaptureRoute route,
+                              GrainBinding& grain,
+                              const ExecutionErrors& errors) {
         grain.grainV2Bank = preparedFrame.grain_v2_bank();
         const bool direct = route == CaptureRoute::Direct;
         const char* stage = direct ? (route == CaptureRoute::Print ? "print_grain_v2_binding" : "direct_grain_v2_binding") : "print_grain_v2_binding";
@@ -751,7 +791,7 @@ namespace JuicerCuda {
             input, {window.x1, window.y1, window.x2 - window.x1, window.y2 - window.y1}, input.sample_step[0] > 0.0 ? preparedFrame.grain_v2_proxy_workspace() : nullptr, grain.grainV2Tables, grain.grainV2Frame);
     }
 
-    void bind_legacy_grain(
+    static void bind_legacy_grain(
         JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
         const JuicerProcess::Root::PreparedCudaFrame::WorkspaceLeaseMarker& focusedWorkspace,
         const JuicerCuda::LegacyGrainPayloadInput& input,
@@ -776,6 +816,22 @@ namespace JuicerCuda {
         }
         grain.payload.frameUniforms =
             grain.workspace.frameUniforms;
+    }
+
+    GrainBinding bind_capture_grain(
+        CaptureRoute route,
+        GrainModel model,
+        JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
+        const JuicerProcess::Root::PreparedCudaFrame::WorkspaceLeaseMarker& focusedWorkspace,
+        const ScheduleInput& input,
+        const ExecutionErrors& errors) {
+        GrainBinding grain;
+        if (model == GrainModel::GrainV2) {
+            bind_grain_v2(preparedFrame, *input.preparation.grainV2, input.frame.renderWindow, route, grain, errors);
+        } else if (model == GrainModel::Legacy) {
+            bind_legacy_grain(preparedFrame, focusedWorkspace, input.grain, grain, errors);
+        }
+        return grain;
     }
 
     DirBuildResult build_spatial_dir(
