@@ -18,9 +18,17 @@ registered binaries, generated headers, runtime resources and the staged
 module used by the production render probe.
 
 ```sh
-cmake --preset linux-debug -DBUILD_TESTING=ON
-cmake --build --preset linux-debug
+cmake --preset linux-debug -DBUILD_TESTING=ON &&
+cmake --build --preset linux-debug &&
+python3.13 scripts/check.py bundle --stage out/stage/linux-debug --build-dir out/build/linux-debug &&
 ctest --preset linux-debug -L '^host$' --no-tests=error --output-on-failure
+```
+
+Require the build and its same-preset audit to pass before staged CTest. If
+either fails, correct the cause, rebuild and audit before continuing. After
+both pass, run the Rust and GPU selections for that profile.
+
+```sh
 cargo nextest run --workspace --locked --test-threads 1
 cargo test --workspace --doc --locked
 ctest --preset linux-debug -L '^gpu$' -LE '^multi-gpu$' --no-tests=error --output-on-failure
@@ -58,14 +66,16 @@ cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF
 cmake --build --preset linux-release --target bundle-archive JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
 CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionOfxProbe out/stage/linux-release/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
 CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionCudaAbiProbe
-python3.13 scripts/check.py bundle --stage out/stage/linux-release
+python3.13 scripts/check.py bundle --stage out/stage/linux-release --build-dir out/build/linux-release
 ```
 
 On Windows use `windows-clang-release`, both `.exe` probes and the staged
 `Contents/Win64/juicer.ofx`. Set `$env:CUDA_VISIBLE_DEVICES = '-1'` for the
 probe processes. Keep the CUDA toolkit's `bin/x64` and `bin` directories on
 PATH for linked executables. Run the bundle check from the VS x64 developer
-shell with `dumpbin` available.
+shell with `dumpbin` available. The audit requires the originating build
+directory. Rebuild and audit with testing enabled before reusing the preset
+for staged CTest.
 
 ### Suite map
 

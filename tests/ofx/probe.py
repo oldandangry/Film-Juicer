@@ -6,11 +6,8 @@ import faulthandler
 import hashlib
 import json
 import os
-import sys
 import unittest
 from pathlib import Path
-
-faulthandler.enable()
 
 
 def parse_args():
@@ -28,9 +25,6 @@ def parse_args():
     return parser.parse_args()
 
 
-args = parse_args()
-module_path = args.module.resolve()
-preload_paths = [path.resolve() for path in args.preload]
 pointer_type = c.c_void_p
 string_type = c.c_char_p
 int_type = c.c_int
@@ -219,12 +213,13 @@ class Plugin(c.Structure):
     ]
 
 
-OPTIONS = None
-
-
 class SyntheticHostLifecycleTests(unittest.TestCase):
+    def __init__(self, options):
+        super().__init__("test_plugin_actions_and_descriptor")
+        self.options = options
+
     def test_plugin_actions_and_descriptor(self):
-        args = OPTIONS
+        args = self.options
         module_path = args.module.resolve()
         preload_paths = [path.resolve() for path in args.preload]
 
@@ -292,11 +287,13 @@ class SyntheticHostLifecycleTests(unittest.TestCase):
                 "OfxActionUnload": 0,
             },
         )
+        with module_path.open("rb") as stream:
+            module_digest = hashlib.file_digest(stream, "sha256").hexdigest()
         print(
             json.dumps(
                 {
                     "module": str(module_path),
-                    "sha256": hashlib.file_digest(module_path.open("rb"), "sha256").hexdigest(),
+                    "sha256": module_digest,
                     "preloaded": [str(path) for path in preload_paths],
                     "identifier": identifier,
                     "actions": results,
@@ -311,10 +308,11 @@ class SyntheticHostLifecycleTests(unittest.TestCase):
 
 
 def main() -> int:
-    global OPTIONS
-    OPTIONS = parse_args()
-    return unittest.main(argv=[sys.argv[0]], exit=False).result.wasSuccessful()
+    options = parse_args()
+    faulthandler.enable()
+    suite = unittest.TestSuite([SyntheticHostLifecycleTests(options)])
+    return 0 if unittest.TextTestRunner().run(suite).wasSuccessful() else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(0 if main() else 1)
+    raise SystemExit(main())

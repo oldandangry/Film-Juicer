@@ -4,8 +4,7 @@ from pathlib import Path
 import numpy as np
 import colour
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPT_DIR.parent
+REPO_ROOT = Path(__file__).resolve().parents[2]
 AGX_ROOT = REPO_ROOT / "external" / "agx-emulsion"
 if AGX_ROOT.exists():
     sys.path.insert(0, str(AGX_ROOT))
