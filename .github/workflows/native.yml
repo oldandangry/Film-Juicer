@@ -239,7 +239,7 @@ jobs:
       - name: Check package exports, dependencies, resources and notices
         if: matrix.suite == 'package'
         shell: bash
-        run: python scripts/check.py bundle --stage "out/stage/$PRESET"
+        run: python scripts/check.py bundle --stage "out/stage/$PRESET" --build-dir "out/build/$PRESET"
 
       - name: Build default test closure and run host CTest
         if: matrix.suite == 'host'
@@ -249,6 +249,8 @@ jobs:
           cmake --preset $env:PRESET -DBUILD_TESTING=ON -DJUICER_BUILD_BENCHMARKS=OFF "-DPython3_EXECUTABLE=$python" -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build --preset $env:PRESET
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python scripts/check.py bundle --stage "out/stage/$env:PRESET" --build-dir "out/build/$env:PRESET"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ctest --preset $env:PRESET -L '^host$' --no-tests=error --output-on-failure
 

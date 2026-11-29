@@ -68,10 +68,11 @@ cmake --build --preset linux-release --target bundle-archive
 
 Replace the preset name for Windows. Configure caches live in `out/build`,
 staged bundles and archives in `out/stage/<preset>` (the configured install prefix).
-Install stages locally; it does not write to a system OFX directory. The archive
-target rebuilds and stages into a clean bundle tree before packaging resources
-and notices. Windows packaging includes the required CUDA and MSVC runtime
-files; the existing installer may consume the staged bundle.
+Install stages locally under the configured prefix. The archive target restages
+into a clean bundle tree when an install input or membership changes, or a staged
+file or the archive is missing. An unchanged build skips install and tar. The
+build directory records success after both steps complete. Windows packaging
+includes the required CUDA and MSVC runtime files for the installer.
 
 Linux presets use `/usr/bin/g++-13` for C++ and NVCC host compilation. They do
 not encode a CUDA installation path. If CUDA 13.2 is not the system default,
@@ -150,9 +151,18 @@ registered binaries, generated headers, runtime resources and the staged
 module used by the production render probe.
 
 ```sh
-cmake --preset linux-debug -DBUILD_TESTING=ON
-cmake --build --preset linux-debug
+cmake --preset linux-debug -DBUILD_TESTING=ON &&
+cmake --build --preset linux-debug &&
+python3.13 scripts/check.py bundle --stage out/stage/linux-debug --build-dir out/build/linux-debug &&
 ctest --preset linux-debug -L '^host$' --no-tests=error --output-on-failure
+```
+
+Require a successful build and same-preset audit before running any staged
+CTest selection. After a build or audit failure, correct the cause and repeat
+both steps before continuing. Run the Rust workspace checks and GPU selection
+with the matching tools and preset once the build and audit pass.
+
+```sh
 cargo nextest run --workspace --locked --test-threads 1
 cargo test --workspace --doc --locked
 ctest --preset linux-debug -L '^gpu$' -LE '^multi-gpu$' --no-tests=error --output-on-failure
@@ -178,14 +188,17 @@ cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF
 cmake --build --preset linux-release --target bundle-archive JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
 CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionOfxProbe out/stage/linux-release/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
 CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionCudaAbiProbe
-python3.13 scripts/check.py bundle --stage out/stage/linux-release
+python3.13 scripts/check.py bundle --stage out/stage/linux-release --build-dir out/build/linux-release
 ```
 
 On Windows use `windows-clang-release`, both `.exe` probes and the staged
 `Contents/Win64/juicer.ofx`. Set `$env:CUDA_VISIBLE_DEVICES = '-1'` for the
 probe processes. Keep the CUDA toolkit's `bin/x64` and `bin` directories on
 PATH for linked executables. Run the bundle check from the VS x64 developer
-shell with `dumpbin` available.
+shell with `dumpbin` available. Supply the build directory that produced the
+stage. The audit reads its configured module, runtime and SDK license paths,
+checks the staged files against those paths and the repository inputs, then
+checks the archive against the verified stage.
 
 When qualifying a native Linux Resolve environment, run the focused OFX
 host-compatibility probe both normally and with Resolve's `libProResRAW.so`

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import gzip
 import hashlib
 import json
 import os
@@ -15,9 +16,10 @@ import sys
 import tarfile
 import tomllib
 import unittest
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -423,99 +425,220 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def check_bundle(args):
-    stage = args.stage.resolve()
-    platform = "Win64" if os.name == "nt" else "Linux-x86-64"
-    bundle = stage / "juicer.ofx.bundle"
-    contents = bundle / "Contents"
-    module = contents / platform / "juicer.ofx"
-    expected_exports = {"OfxGetNumberOfPlugins", "OfxGetPlugin"}
-    if os.name == "nt":
-        dumpbin = args.dumpbin
-        raw_exports = run([dumpbin, "/nologo", "/exports", module], capture=True)
-        exports = re.findall(
-            r"^[ \t]+\d+[ \t]+[A-F0-9]+[ \t]+[A-F0-9]+[ \t]+(\w+)(?:[ \t]+=[ \t]+\w+)?[ \t]*$",
-            raw_exports,
-            re.MULTILINE,
+def runtime_resources():
+    path = ROOT / "cmake/JuicerResources.cmake"
+    config = path.read_text(encoding="utf-8", newline="").replace("\r\n", "\n")
+    # Leave bracket-comment openers intact so the literal grammar rejects them.
+    config = re.sub(r"(?m)^[ \t]*#(?!\[=*\[)[^\n]*", "", config)
+    match = re.fullmatch(r"[ \t\n]*set\(JUICER_RUNTIME_RESOURCES[ \t\n]+([^()]+)\)[ \t\n]*", config)
+    if not match:
+        raise ValueError(f"{path}: expected one literal resource list in set(JUICER_RUNTIME_RESOURCES ...)")
+    resources = re.findall(r"[^ \t\n]+", match[1])
+    component = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
+    for resource in resources:
+        if not re.fullmatch(rf"{component}(?:/{component})*", resource):
+            raise ValueError(f"invalid runtime resource path: {resource}")
+    if not resources or len(resources) != len(set(resources)):
+        raise ValueError("runtime resource list is empty or contains duplicates")
+    return resources
+
+
+def bundle_notices(platform):
+    notices = {
+        "LICENSE": "LICENSE",
+        "fotufilm/NOTICE.md": "Resources/grain/portra-400/NOTICE.md",
+        "fotufilm/GOLD-200-NOTICE.md": "Resources/grain/gold-200/NOTICE.md",
+        **{f"ofxs/{name}": f"third_party/ofxs/Legal/{name}" for name in ("OpenFX-LICENSE.txt", "OFXS-LICENSE.txt")},
+    }
+    vendor_notices = [
+        "fotufilm/LICENSE.Fotufilm",
+        "fotufilm/ENGINE-NOTICE.md",
+        "ofxs/PROVENANCE.json",
+        "openrand/LICENSE.MIT",
+        "spektrafilm/SPEKTRAFILM_LICENSE.txt",
+        "spektrafilm/README.md",
+        *(f"rust/{name}" for name in rust_notices()),
+    ]
+    if platform == "Win64":
+        vendor_notices.append("msvc-runtime/PROVENANCE.md")
+    else:
+        vendor_notices.extend(
+            [
+                "gcc-runtime/PROVENANCE.md",
+                "gcc-runtime/GPL-3.0-only.txt",
+                "gcc-runtime/GCC-RUNTIME-LIBRARY-EXCEPTION-3.1.txt",
+            ]
         )
+    notices.update({name: f"third_party/{name}" for name in vendor_notices})
+    return {f"Contents/Legal/{name}": ROOT / source for name, source in notices.items()}
+
+
+OFX_EXPORTS = {"OfxGetNumberOfPlugins", "OfxGetPlugin"}
+WINDOWS_RUNTIME_DLLS = {"cudart64_13.dll", "cufft64_12.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
+
+
+def bundle_build_inputs(build, platform):
+    module = f"Contents/{platform}/juicer.ofx"
+    required = {module, "Contents/Legal/CUDA/CUDA-LICENSE.txt", "Contents/Legal/CUDA/cuFFT-LICENSE.txt"}
+    if platform == "Win64":
+        required.update(f"Contents/Win64/{name}" for name in WINDOWS_RUNTIME_DLLS)
+    mapping = build / "bundle-inputs.tsv"
+    source_root, *rows = mapping.read_text(encoding="utf-8").splitlines()
+    if not Path(source_root).is_absolute() or Path(source_root).resolve() != ROOT:
+        raise ValueError(f"{mapping} belongs to source tree {source_root}, expected {ROOT}")
+    inputs = {}
+    for row in rows:
+        member, sep, source = row.partition("\t")
+        name = member.removeprefix("juicer.ofx.bundle/")
+        extra_msvc = platform == "Win64" and re.fullmatch(r"Contents/Win64/(?:msvcp140_|concrt140)[\w.]*\.dll", name)
+        if (
+            not sep
+            or "\t" in source
+            or not member.startswith("juicer.ofx.bundle/")
+            or name in inputs
+            or (name not in required and not extra_msvc)
+            or not Path(source).is_absolute()
+        ):
+            raise ValueError(f"invalid bundle input mapping in {mapping}: {row}")
+        inputs[name] = Path(source)
+    if missing := required - inputs.keys():
+        raise ValueError(f"missing bundle input mappings in {mapping}: {sorted(missing)}")
+    if not inputs[module].resolve().is_relative_to(build):
+        raise ValueError(f"built module for {module} is outside originating build directory {build}: {inputs[module]}")
+    return inputs
+
+
+def windows_export_rows(output):
+    in_table = False
+    rows = []
+    for line in output.splitlines():
+        line = line.strip()
+        if not in_table:
+            in_table = re.fullmatch(r"ordinal\s+hint\s+RVA\s+name", line) is not None
+            continue
+        if line == "Summary":
+            return rows
+        if not line:
+            continue
+        if match := re.fullmatch(r"\d+\s+(?:[0-9A-Fa-f]{8}\s+)?\[NONAME\](?:\s+(.+))?", line):
+            rows.append((None, "ordinal-only", match[1]))
+        elif match := re.fullmatch(r"\d+\s+[0-9A-Fa-f]+\s+(?:[0-9A-Fa-f]{8}\s+)?(\S+) \(forwarded to (.+)\)", line):
+            rows.append((match[1], "forwarder", match[2]))
+        elif match := re.fullmatch(r"\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]{8}\s+(\S+)(?:\s+=\s+(\S+))?", line):
+            rows.append((match[1], "alias" if match[2] else "direct", match[2]))
+        else:
+            raise ValueError(f"unparseable Windows export row: {line}")
+    raise ValueError("missing or incomplete Windows export table")
+
+
+def check_windows_exports(output):
+    names = set()
+    for public, form, target in windows_export_rows(output):
+        if public not in OFX_EXPORTS or form == "forwarder" or (form == "alias" and target != public):
+            detail = f" to {target}" if target else ""
+            raise ValueError(f"unexpected Windows export {public or '<ordinal-only>'} ({form}{detail})")
+        if public in names:
+            raise ValueError(f"duplicate Windows export: {public}")
+        names.add(public)
+    if missing := OFX_EXPORTS - names:
+        raise ValueError(f"missing Windows exports: {sorted(missing)}")
+    return names
+
+
+def check_bundle_module(module, dumpbin):
+    if os.name == "nt":
+        exports = check_windows_exports(run([dumpbin, "/nologo", "/exports", module], capture=True))
         raw_dependencies = run([dumpbin, "/nologo", "/dependents", module], capture=True)
         dependencies = set(re.findall(r"^\s+([\w.-]+\.dll)\s*$", raw_dependencies.lower(), re.MULTILINE))
         files = {path.name.lower() for path in module.parent.iterdir() if path.is_file()}
-        required = {"cudart64_13.dll", "cufft64_12.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
         platform_libraries = {"kernel32.dll", "ntdll.dll", "bcryptprimitives.dll", "ucrtbase.dll"}
         unresolved = {name for name in dependencies - files - platform_libraries if not name.startswith("api-ms-win-")}
-        if unresolved or not required <= files or "cufft64_12.dll" not in dependencies:
-            raise ValueError(f"incorrect Win64 dependencies or runtime DLLs: {dependencies}; staged: {files}")
-        for library in files - {module.name}:
-            if library not in required and not library.startswith(("msvcp140_", "concrt140")):
-                raise ValueError(f"unexpected Win64 runtime DLL: {library}")
-        runtime_notice = "msvc-runtime/PROVENANCE.md"
+        if unresolved or "cufft64_12.dll" not in dependencies:
+            raise ValueError(f"incorrect Win64 dependencies: {dependencies}; staged: {files}")
     else:
         raw_exports = run(["nm", "-D", "--defined-only", "--format=posix", module], capture=True)
         exports = [line.split()[0] for line in raw_exports.splitlines()]
+        if len(exports) != len(OFX_EXPORTS) or set(exports) != OFX_EXPORTS:
+            raise ValueError(f"unexpected OFX exports: {exports}")
         raw_dependencies = run(["readelf", "-d", module], capture=True)
         dependencies = set(re.findall(r"\(NEEDED\).*\[([^]]+)\]", raw_dependencies))
         allowed = {"libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux-x86-64.so.2"}
         if not {"libm.so.6", "libc.so.6"} <= dependencies <= allowed:
             raise ValueError(f"incorrect Linux runtime dependencies: {dependencies}")
-        if {path.name for path in module.parent.iterdir()} != {module.name}:
-            raise ValueError("Linux module directory contains unexpected runtime files")
-        runtime_notice = "gcc-runtime/PROVENANCE.md"
-    if len(exports) != len(expected_exports) or set(exports) != expected_exports:
-        raise ValueError(f"unexpected OFX exports: {exports}")
+    return exports, dependencies
 
-    resource_config = (ROOT / "cmake/JuicerResources.cmake").read_text(encoding="utf-8")
-    resources = set(resource_config.split("set(JUICER_RUNTIME_RESOURCES", 1)[1].split(")", 1)[0].split())
-    resource_root = contents / "Resources"
-    staged_resources = {p.relative_to(resource_root).as_posix() for p in resource_root.rglob("*") if p.is_file()}
-    if staged_resources != resources:
-        raise ValueError(f"unexpected bundle resource membership: {resources ^ staged_resources}")
-    for resource in resources:
-        if digest(resource_root / resource) != digest(ROOT / "Resources" / resource):
-            raise ValueError(f"bundle resource bytes differ: {resource}")
 
-    legal = contents / "Legal"
-    notices = {p.relative_to(legal).as_posix() for p in legal.rglob("*") if p.is_file()}
-    required_notices = {
-        "LICENSE",
-        "CUDA/CUDA-LICENSE.txt",
-        "CUDA/cuFFT-LICENSE.txt",
-        "fotufilm/LICENSE.Fotufilm",
-        "fotufilm/NOTICE.md",
-        "fotufilm/GOLD-200-NOTICE.md",
-        "fotufilm/ENGINE-NOTICE.md",
-        "ofxs/OpenFX-LICENSE.txt",
-        "openrand/LICENSE.MIT",
-        "spektrafilm/SPEKTRAFILM_LICENSE.txt",
-        runtime_notice,
-        *(f"rust/{name}" for name in rust_notices()),
-    }
-    if not required_notices <= notices or any(name.startswith("nlohmann/") for name in notices):
-        raise ValueError(f"unexpected license inventory: {sorted(notices)}")
-    for stock, notice in (("portra-400", "NOTICE.md"), ("gold-200", "GOLD-200-NOTICE.md")):
-        if digest(legal / "fotufilm" / notice) != digest(ROOT / "Resources/grain" / stock / "NOTICE.md"):
-            raise ValueError(f"bundled grain notice differs from source: {notice}")
-    for name in notices:
-        if re.search(rb"(?:[A-Za-z]:[/\\]Users[/\\]|/(?:home|mnt/[a-z]/Users)/)", (legal / name).read_bytes()):
-            raise ValueError(f"personal path in legal notice: {name}")
-        if name.startswith(("rust/", "openrand/")) and digest(legal / name) != digest(ROOT / "third_party" / name):
-            raise ValueError(f"bundled notice differs from source: {name}")
+def check_stage(bundle, sources):
+    directories = {parent.as_posix() for member in sources for parent in PurePosixPath(member).parents if parent.name}
+    files = {}
+    if bundle.is_symlink() or not bundle.is_dir():
+        raise ValueError(f"missing or invalid staged bundle directory: {bundle}")
+    for path in sorted(bundle.rglob("*")):
+        member = path.relative_to(bundle).as_posix()
+        if path.is_symlink() or (not path.is_dir() and not path.is_file()):
+            raise ValueError(f"unexpected staged member type: {member}")
+        if path.is_dir():
+            if member not in directories:
+                raise ValueError(f"unexpected staged directory: {member}")
+        elif member in sources:
+            files[member] = path
+        else:
+            raise ValueError(f"unexpected staged member: {member}")
+    if missing := sources.keys() - files.keys():
+        raise ValueError(f"missing staged members: {sorted(missing)}")
 
-    archive = stage / f"juicer-{platform}.tar.gz"
-    files = {p.relative_to(stage).as_posix(): digest(p) for p in bundle.rglob("*") if p.is_file()}
-    with tarfile.open(archive, mode="r:gz") as packaged:
-        for member in packaged:
-            if member.isdir():
-                continue
-            expected = files.pop(member.name, None)
-            if not member.isfile() or expected is None:
-                raise ValueError(f"unexpected archive member: {member.name}")
-            with packaged.extractfile(member) as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-                    raise ValueError(f"archive bytes differ from stage: {member.name}")
-    if files:
-        raise ValueError(f"archive misses staged files: {sorted(files)}")
-    print(f"{module.name}: {len(exports)} exports, {len(dependencies)} dependencies, {len(resources)} resources")
+    hashes = {}
+    for member, path in files.items():
+        source = sources[member]
+        hashes[member] = digest(path)
+        if hashes[member] != digest(source):
+            raise ValueError(f"staged bytes differ for {member} from input {source}")
+        if member.startswith("Contents/Legal/") and re.search(
+            rb"(?:[A-Za-z]:[/\\]Users[/\\]|/(?:home|mnt/[a-z]/Users)/)", path.read_bytes()
+        ):
+            raise ValueError(f"personal path in legal notice: {member}")
+    return hashes, directories
+
+
+def check_archive(archive, bundle_name, hashes, directories):
+    remaining = {f"{bundle_name}/{name}": sha256 for name, sha256 in hashes.items()}
+    remaining_dirs = {bundle_name, *(f"{bundle_name}/{name}" for name in directories)}
+    try:
+        with gzip.open(archive, "rb") as compressed, tarfile.open(fileobj=compressed, mode="r:") as packaged:
+            for member in packaged:
+                if member.isdir() and member.name in remaining_dirs:
+                    remaining_dirs.remove(member.name)
+                    continue
+                expected = remaining.pop(member.name, None)
+                if not member.isfile() or expected is None:
+                    raise ValueError(f"unexpected archive member: {member.name}")
+                with packaged.extractfile(member) as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                        raise ValueError(f"archive bytes differ from stage: {member.name}")
+            # The tar terminator can precede the gzip footer. Read through gzip EOF.
+            while compressed.read(1024 * 1024):
+                pass
+    except (EOFError, gzip.BadGzipFile, tarfile.TarError, zlib.error) as error:
+        raise ValueError(f"invalid bundle archive {archive}: {error}") from error
+    if remaining or remaining_dirs:
+        raise ValueError(f"archive misses staged members: {sorted(remaining.keys() | remaining_dirs)}")
+
+
+def check_bundle(args):
+    stage = args.stage.resolve()
+    platform = "Win64" if os.name == "nt" else "Linux-x86-64"
+    bundle = stage / "juicer.ofx.bundle"
+    resources = runtime_resources()
+    sources = bundle_build_inputs(args.build_dir.resolve(), platform) | bundle_notices(platform)
+    sources.update({f"Contents/Resources/{name}": ROOT / "Resources" / name for name in resources})
+    hashes, directories = check_stage(bundle, sources)
+    check_archive(stage / f"juicer-{platform}.tar.gz", bundle.name, hashes, directories)
+    module = bundle / "Contents" / platform / "juicer.ofx"
+    exports, dependencies = check_bundle_module(module, args.dumpbin)
+    notices = sum(name.startswith("Contents/Legal/") for name in hashes)
+    print(
+        f"{module.name}: {len(exports)} exports, {len(dependencies)} dependencies, {len(resources)} resources, {notices} notices"
+    )
 
 
 def main():
@@ -553,13 +676,14 @@ def main():
 
     bundle = commands.add_parser("bundle", help="inspect a completed native stage and archive")
     bundle.add_argument("--stage", required=True, type=Path)
+    bundle.add_argument("--build-dir", required=True, type=Path)
     bundle.add_argument("--dumpbin", default="dumpbin")
     bundle.set_defaults(check=check_bundle)
 
     args = parser.parse_args()
     try:
         args.check(args)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
         print(error, file=sys.stderr)
         return 1
     return 0
