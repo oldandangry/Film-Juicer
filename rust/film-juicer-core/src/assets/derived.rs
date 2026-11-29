@@ -40,6 +40,7 @@ impl std::error::Error for DerivedError {
         match self {
             Self::Hull(error) => Some(error),
             Self::Boundary(error) => Some(error),
+            Self::Illuminant { error, .. } => Some(error),
             _ => None,
         }
     }
@@ -165,9 +166,6 @@ fn available_curve(
 
 impl Assets {
     pub fn illuminants(&self) -> Result<Arc<Illuminants>, AssetError> {
-        self.illuminants_observed_inner()
-    }
-    fn illuminants_observed_inner(&self) -> Result<Arc<Illuminants>, AssetError> {
         self.illuminants_with(|| {
             let mut curves = Vec::new();
             curves
@@ -252,9 +250,6 @@ impl Assets {
     }
 
     pub fn input_hull(&self) -> Result<Arc<InputHull>, AssetError> {
-        self.input_hull_observed_inner()
-    }
-    fn input_hull_observed_inner(&self) -> Result<Arc<InputHull>, AssetError> {
         self.input_hull_with(|| {
             let curves = self.illuminants()?;
             let d65 = curves.d65().ok_or(DerivedError::Resource("MalformedRequiredResource component=input_gamut_hull requirement=cie1931_380_700_and_d65"))?;
@@ -411,6 +406,39 @@ mod tests {
 
     fn assets() -> Assets {
         Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"))
+    }
+
+    #[test]
+    fn illuminant_construction_error_preserves_coverage_and_source() {
+        use std::error::Error as _;
+
+        let assets = assets();
+        illuminant::FAIL_NEXT_RESAMPLE_SCRATCH.set(true);
+        let Err(error) = assets.illuminants() else {
+            panic!("expected KG3 construction to fail");
+        };
+        let derived = error.source().unwrap();
+        assert!(matches!(
+            derived.downcast_ref::<DerivedError>(),
+            Some(DerivedError::Illuminant { label: "KG3", .. })
+        ));
+        let leaf = derived.source().unwrap();
+        let cause = leaf.downcast_ref::<illuminant::Error>().unwrap();
+        assert_eq!(cause.kind, illuminant::ErrorKind::Capacity);
+        assert_eq!(
+            cause.coverage,
+            illuminant::Coverage {
+                warnings: 0,
+                min_nm: 272.767_97,
+                max_nm: 951.856_75,
+            }
+        );
+        assert!(leaf.source().is_none());
+        assert_eq!(
+            error.to_string(),
+            "Illuminant preparation (KG3): illuminant scratch capacity"
+        );
+        assert!(assets.illuminants().unwrap().tungsten_kg3().is_some());
     }
 
     fn complete() -> Illuminants {

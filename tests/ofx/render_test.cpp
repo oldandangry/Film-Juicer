@@ -3,6 +3,7 @@
 #include <bit>
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -86,6 +87,7 @@ namespace {
         std::string_view missing_action_property = "";
         Fault fault{};
         NullGetter null_getter{};
+        std::optional<std::array<double, 2>> scatter_controls = std::nullopt;
     };
     struct ExpectedProfileReads {
         std::string_view film;
@@ -153,6 +155,11 @@ namespace {
         require(action(plugin, kOfxActionCreateInstance, effect) == kOfxStatOK, "create render instance");
         host.set_value(effect, "FilmProfileKey", {std::string(input.film)});
         host.set_value(effect, "PrintProfileKey", {std::string(input.print)});
+        if (input.scatter_controls) {
+            host.set_value(effect, "HalationActive", {1});
+            host.set_value(effect, "HalationScatterAmount", {(*input.scatter_controls)[0]});
+            host.set_value(effect, "HalationScatterSpatialScale", {(*input.scatter_controls)[1]});
+        }
         host.set_effect_property(effect, kOfxImageEffectPropFrameRate, {24.0});
         host.set_clip_property(effect, "Source", kOfxImageEffectPropFrameRate, {24.0});
         host.set_clip_property(effect, "Output", kOfxImageEffectPropFrameRate, {24.0});
@@ -217,6 +224,42 @@ namespace {
             std::swap(altered.calls[0], altered.calls[1]);
             require(ofx_test::reference::calls(altered.calls) != ofx_test::reference::calls(legacy_calls),
                     "candidate accepted reordered render calls");
+        }
+    }
+    void halation_capture(OfxPlugin* plugin) {
+        const struct Case {
+            std::string_view name;
+            std::array<double, 2> values;
+            Fault fault;
+            OfxStatus status;
+            std::string_view last_halation_read;
+            std::string_view diagnostic;
+        } cases[]{
+            {"valid scalars reach shape capture", {0.0, 2.0}, {"param_get/HalationScatterCoreSigmaUm", kOfxStatErrBadIndex}, kOfxStatErrBadIndex, "HalationScatterCoreSigmaUm", ""},
+            {"host read wins over invalid scalars", {3.0, -1.0}, {"param_get/HalationScatterSpatialScale", kOfxStatErrBadHandle}, kOfxStatErrBadHandle, "HalationScatterSpatialScale", ""},
+            {"first invalid scalar wins", {3.0, -1.0}, {}, kOfxStatErrFatal, "HalationSpatialScale", "InvalidAuthoredControl component=scatter_halation field=scatter_amount reason=above_maximum"},
+            {"next invalid scalar reaches the caller", {1.0, -1.0}, {}, kOfxStatErrFatal, "HalationSpatialScale", "InvalidAuthoredControl component=scatter_halation field=scatter_spatial_scale reason=below_minimum"},
+        };
+        for (const auto& test : cases) {
+            InstanceHost host;
+            const auto result = run(plugin, host, RenderInput{.cuda = true, .fault = test.fault, .scatter_controls = test.values});
+            require(result.status == test.status, test.name);
+            require(result.source_releases == 1 && result.output_releases == 1, test.name);
+            std::string_view last_halation_read;
+            std::vector<std::string_view> diagnostics;
+            for (const auto& call : result.calls) {
+                if (call.operation == "param_get" && call.target.starts_with("Halation"))
+                    last_halation_read = call.target;
+                if (call.operation == "message" && std::get<std::string>(call.values.at(0)) == "FilmJuicerRenderAdmission")
+                    diagnostics.push_back(std::get<std::string>(call.values.at(1)));
+            }
+            require(last_halation_read == test.last_halation_read, test.name);
+            if (test.diagnostic.empty()) {
+                require(diagnostics.empty(), test.name);
+            } else {
+                require(diagnostics.size() == 1 && diagnostics.front().ends_with(test.diagnostic), test.name);
+            }
+            std::printf("halation capture: %.*s (OFX status %d)\n", static_cast<int>(test.name.size()), test.name.data(), result.status);
         }
     }
     void require_getters(const Result& result, ExpectedProfileReads expected, std::string_view id) {
@@ -578,6 +621,7 @@ int main(int argc, char** argv) try {
         time(reference_plugin, candidate_plugin);
     }
     require(reference_rows.size() == 85 && reference_cursor == reference_rows.size(), "render reference complete consumption");
+    halation_capture(candidate_plugin);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "render fixture: %s\n", error.what());

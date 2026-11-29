@@ -144,8 +144,35 @@ pub fn equal_energy() -> [f32; 81] {
     [1.0; 81]
 }
 
+pub(crate) fn normalize_label(raw: &str) -> String {
+    let mut normalized = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() {
+            normalized.push(char::from(byte.to_ascii_uppercase()));
+        } else if (byte == b'-' || byte == b'_' || byte.is_ascii_whitespace())
+            && !normalized.is_empty()
+            && !normalized.ends_with('-')
+        {
+            normalized.push('-');
+        }
+    }
+    normalized.truncate(normalized.trim_end_matches('-').len());
+    normalized
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_NEXT_RESAMPLE_SCRATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn scratch(count: usize) -> Result<Vec<f64>, Error> {
     let mut values = Vec::new();
+    #[cfg(test)]
+    let count = if FAIL_NEXT_RESAMPLE_SCRATCH.take() {
+        usize::MAX
+    } else {
+        count
+    };
     values.try_reserve_exact(count).map_err(|_| capacity())?;
     values.resize(count, 0.0);
     Ok(values)

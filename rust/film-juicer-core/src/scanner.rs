@@ -179,11 +179,27 @@ impl fmt::Display for CorrectionError {
             }
             Self::PrintLookup => "ResourceDescriptorMismatch phase=8B print density lookup",
             Self::Invalid(_) => "MalformedRequiredProfileData phase=8B scanner correction",
-            Self::Identity(_) => "",
+            Self::Identity(_) => {
+                "ResourceDescriptorMismatch phase=8B scanner correction identity is zero"
+            }
         })
     }
 }
 impl std::error::Error for CorrectionError {}
+
+#[cfg(test)]
+#[test]
+fn correction_identity_error_names_the_failure() {
+    let error = CorrectionError::Identity(Trace {
+        outcome: TraceOutcome::ZeroHash,
+        values: [0.0; 8],
+        hash: 0,
+    });
+    assert_eq!(
+        error.to_string(),
+        "ResourceDescriptorMismatch phase=8B scanner correction identity is zero"
+    );
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Storage {

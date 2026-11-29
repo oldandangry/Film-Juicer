@@ -1501,6 +1501,7 @@ mod tests {
         let words = backing_words(&held);
         publication.stage(invalid()).unwrap();
         assert_invalid(publication.admit_state(|_| panic!("invalid input built")));
+        assert_invalid(publication.admit_state(|_| panic!("cached failure built")));
         assert_eq!(backing_words(&held), words);
         publication.stage(valid(1, direct())).unwrap();
         assert!(Arc::ptr_eq(
@@ -1581,20 +1582,25 @@ mod tests {
                 .stage(valid(2, params(ScanRoute::PositivePrint, 1)))
                 .unwrap();
 
-            let result = publication.admit(|_| {
+            let result = publication.admit(|input| {
                 if scenario == "obsolete" {
                     publication
                         .stage(valid(3, params(ScanRoute::NegativePrint, 1)))
                         .unwrap();
                 }
-                Err(PrepareError::Input(film::input::Error::Panic(
-                    film::input::Operation::Sensitivity,
-                )))
+                film::input::PANIC_NEXT_SENSITIVITY.set(true);
+                recipe::prepare(&assets, input)
             });
             let Err(Error::Preparation(error)) = result else {
                 panic!("typed leaf panic must retain its producer error")
             };
             assert!(error.is_panic());
+            assert!(matches!(
+                error,
+                PrepareError::Input(film::input::Error::Panic(
+                    film::input::Operation::Sensitivity
+                ))
+            ));
             assert_eq!(error.to_string(), "asset boundary panic");
             let state = publication.state.lock().unwrap();
             assert!(matches!(state.pending, Pending::Blocked));
@@ -1611,6 +1617,7 @@ mod tests {
                 publication.begin_capture(CaptureMode::Change),
                 Err(Error::Poisoned)
             ));
+            assert!(matches!(publication.frame_input(), Err(Error::Poisoned)));
             assert!(
                 cases_remaining.remove(&case),
                 "unexpected or repeated comparison: {case}"
@@ -2310,13 +2317,22 @@ mod tests {
         publication.install(current, revision, direct(), 3).unwrap();
         let input = publication.frame_input().unwrap();
         begin(&publication, CaptureMode::Change);
+        let words = backing_words(&newer_state);
+        film::input::PANIC_NEXT_SENSITIVITY.set(true);
         assert!(matches!(
-            publication.admit_frame(input, |_| Err(PrepareError::Input(
+            publication.admit_frame(input, |params| recipe::prepare(&assets, params)),
+            Err(Error::Preparation(PrepareError::Input(
                 film::input::Error::Panic(film::input::Operation::Sensitivity)
-            ))),
-            Err(Error::Preparation(_))
+            )))
         ));
         assert!(matches!(publication.frame_input(), Err(Error::Poisoned)));
+        let state = publication.state.lock().unwrap();
+        assert_eq!(state.build, 1);
+        assert!(Arc::ptr_eq(
+            &state.published.as_ref().unwrap().state,
+            &newer_state
+        ));
+        assert_eq!(backing_words(&newer_state), words);
     }
     #[test]
     fn frame_install_preserves_checks_and_action_identity() {

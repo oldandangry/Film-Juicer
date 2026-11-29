@@ -574,7 +574,14 @@ pub enum DensitySampleError {
 
 impl fmt::Display for DensitySampleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "density sample: {self:?}")
+        match self {
+            Self::NonfiniteLayer { channel, layer } => {
+                write!(f, "nonfinite density at channel {channel}, layer {layer}")
+            }
+            Self::NonfiniteTotal { channel } => {
+                write!(f, "nonfinite total density at channel {channel}")
+            }
+        }
     }
 }
 impl std::error::Error for DensitySampleError {}
@@ -686,22 +693,6 @@ fn read_string<'a>(
     .ok_or_else(|| field_error(&format!("info.{key}"), Requirement::String))
 }
 
-fn normalize_illuminant(raw: &str) -> String {
-    let mut normalized = String::new();
-    for byte in raw.bytes() {
-        if byte.is_ascii_alphanumeric() {
-            normalized.push(char::from(byte.to_ascii_uppercase()));
-        } else if (byte == b'-' || byte == b'_' || byte.is_ascii_whitespace())
-            && !normalized.is_empty()
-            && !normalized.ends_with('-')
-        {
-            normalized.push('-');
-        }
-    }
-    normalized.truncate(normalized.trim_end_matches('-').len());
-    normalized
-}
-
 fn blackbody_temperature(raw: &str) -> Option<f64> {
     let raw = raw.trim_matches(|character: char| character.is_ascii_whitespace());
     if !raw.get(..2)?.eq_ignore_ascii_case("BB") {
@@ -715,7 +706,7 @@ fn blackbody_temperature(raw: &str) -> Option<f64> {
 }
 
 fn illuminant_kind(raw: &str) -> Option<IlluminantKind> {
-    let normalized = normalize_illuminant(raw);
+    let normalized = crate::illuminant::normalize_label(raw);
     if matches!(
         normalized.as_str(),
         "D50"
@@ -964,6 +955,11 @@ pub fn load_film_source(path: &Path) -> Result<ProfileSource, ProfileError> {
 }
 pub fn load_print_source(path: &Path) -> Result<ProfileSource, ProfileError> {
     load_source(path, Role::Print)
+}
+
+#[cfg(test)]
+pub(crate) fn test_film_source(document: &Value) -> Result<ProfileSource, (String, Requirement)> {
+    read_source(document, Role::Film).map_err(|error| (error.field, error.requirement))
 }
 
 #[cfg(test)]

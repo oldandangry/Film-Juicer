@@ -123,6 +123,11 @@ fn leaf<T>(operation: Operation, call: impl FnOnce() -> T) -> Result<T, Error> {
     catch_unwind(AssertUnwindSafe(call)).map_err(|_| Error::Panic(operation))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PANIC_NEXT_SENSITIVITY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn narrow_filter(values: [f64; 3], active: bool) -> [f32; 3] {
     [
         if active { values[0] as f32 } else { 0.0 },
@@ -234,6 +239,8 @@ impl Recipe {
             projection_white,
         );
         let sensitivity = leaf(Operation::Sensitivity, || {
+            #[cfg(test)]
+            assert!(!PANIC_NEXT_SENSITIVITY.take(), "injected sensitivity panic");
             exposure::prepare_sensitivity(exposure::Input {
                 linear_sensitivity_rgb: profile.tables().linear_sensitivity(),
                 reference_illuminant: resources.reference_illuminant,
