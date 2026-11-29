@@ -95,13 +95,20 @@ target_include_directories(JuicerRenderAssertionTests PRIVATE "${JUICER_TEST_ROO
 target_link_libraries(JuicerRenderAssertionTests PRIVATE GTest::gtest juicer_host_gtest_main)
 juicer_add_host_test(Ofx.Host.RenderAssertions JuicerRenderAssertionTests --gtest_fail_if_no_test_selected)
 
-add_executable(JuicerCudaInspectTests ffi/cuda_inspect_test.cpp)
+set(juicer_failure_sources
+    "${JUICER_TEST_ROOT}/native/juicer_cuda_api.cpp"
+    "${JUICER_TEST_ROOT}/src/ProcessRoot.cpp"
+    "${JUICER_TEST_ROOT}/src/Cuda/JuicerCudaDeviceLedger.cpp"
+    ffi/failure_points.cpp)
+add_executable(JuicerCudaInspectTests ffi/cuda_inspect_test.cpp ${juicer_failure_sources})
+target_compile_definitions(JuicerCudaInspectTests PRIVATE JUICER_FAILURE_TEST_SEAMS=1)
 target_link_libraries(JuicerCudaInspectTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies GTest::gtest juicer_host_gtest_main)
 set_target_properties(JuicerCudaInspectTests PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME Ffi.Host.CudaInspect COMMAND JuicerCudaInspectTests --gtest_fail_if_no_test_selected --gtest_filter=InspectHost.*)
 set_tests_properties(Ffi.Host.CudaInspect PROPERTIES LABELS "host" TIMEOUT 300)
 # Keep the host binary independent of the NVIDIA driver at load time.
-add_executable(JuicerCudaInspectGpuTests ffi/cuda_inspect_test.cpp)
+add_executable(JuicerCudaInspectGpuTests ffi/cuda_inspect_test.cpp ${juicer_failure_sources})
+target_compile_definitions(JuicerCudaInspectGpuTests PRIVATE JUICER_FAILURE_TEST_SEAMS=1)
 target_compile_definitions(JuicerCudaInspectGpuTests PRIVATE JUICER_CUDA_INSPECT_GPU_TEST=1)
 target_link_libraries(JuicerCudaInspectGpuTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies GTest::gtest juicer_host_gtest_main CUDA::cuda_driver)
 set_target_properties(JuicerCudaInspectGpuTests PROPERTIES LINKER_LANGUAGE CXX)
@@ -268,12 +275,13 @@ set_tests_properties(Scanner.Gpu.PreGlareXyz PROPERTIES LABELS "gpu" TIMEOUT 300
 # The scanner executable supplies the observed entry object, so it does not
 # extract the uninstrumented entry from juicer_core. The module always uses the archive.
 add_executable(JuicerScannerRouteTests
-    "${JUICER_TEST_ROOT}/native/juicer_cuda_api.cpp"
+    ${juicer_failure_sources}
     "${JUICER_TEST_ROOT}/src/Cuda/Executor/ScanStages.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Resources/Lifecycle.cpp"
     scanner/routes_test.cpp resource/allocation_fault.cpp resource/observed_operations.cpp
     ofx/cancellation_test.cpp ofx/instance_host.cpp ofx/production_images.cpp)
 target_compile_definitions(JuicerScannerRouteTests PRIVATE
+    JUICER_FAILURE_TEST_SEAMS=1
     JUICER_TEST_SEAMS=1
     JUICER_DIFFUSION_FRAME_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/diffusion/frame-fixtures/native-payload.json")
 target_link_libraries(JuicerScannerRouteTests PRIVATE
@@ -305,7 +313,10 @@ set_property(TARGET JuicerPinnedUploadTests PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS
 add_test(NAME Resource.Gpu.PinnedUpload COMMAND JuicerPinnedUploadTests --gtest_fail_if_no_test_selected)
 set_tests_properties(Resource.Gpu.PinnedUpload PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
-add_executable(JuicerDeferredDestroyTests resource/deferred_destroy_test.cpp)
+add_executable(JuicerDeferredDestroyTests resource/deferred_destroy_test.cpp
+    resource/allocation_fault.cpp ffi/failure_points.cpp
+    "${JUICER_TEST_ROOT}/src/Cuda/JuicerCudaDeviceLedger.cpp")
+target_compile_definitions(JuicerDeferredDestroyTests PRIVATE JUICER_FAILURE_TEST_SEAMS=1)
 target_link_libraries(JuicerDeferredDestroyTests PRIVATE
     juicer_core film_juicer_rust juicer_dependencies CUDA::cuda_driver)
 set_property(TARGET JuicerDeferredDestroyTests PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)

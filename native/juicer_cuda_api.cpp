@@ -49,8 +49,19 @@ namespace {
     }
 
     FjStatus write_exception(ExceptionMessages messages, FjErrorBuffer* error) noexcept {
-        const auto failure = current_exception_failure(messages);
-        return JuicerCuda::write_status(failure.status, failure.diagnostic, error);
+        // The exception still owns its text. Copy directly into caller storage
+        // so diagnostic allocation failure cannot discard available detail.
+        try {
+            throw;
+        } catch (const JuicerCuda::ExecutionFailure& detail) {
+            return JuicerCuda::write_status(detail.failure.status, detail.failure.diagnostic, error);
+        } catch (const std::bad_alloc&) {
+            return JuicerCuda::write_status({FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, messages.allocation, error);
+        } catch (const std::exception& detail) {
+            return JuicerCuda::write_status({FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, detail.what(), error);
+        } catch (...) {
+            return JuicerCuda::write_status({FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, messages.unexpected, error);
+        }
     }
 
 } // namespace
@@ -80,6 +91,9 @@ struct FjCuda final {
     FjStatus block(FjStatus result, std::string_view diagnostic) noexcept {
         auto state = lifecycle.load(std::memory_order_acquire);
         for (;;) {
+            if (state == Lifecycle::Closed) {
+                return result;
+            }
             if (state == Lifecycle::Blocked || state == Lifecycle::Retained) {
                 return terminalStatus;
             }
@@ -98,6 +112,15 @@ struct FjCuda final {
         auto state = lifecycle.load(std::memory_order_acquire);
         for (;;) {
             if (state == Lifecycle::Closed) {
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+                JuicerCuda::Failure failure;
+                if (JuicerTest::failure_point(JuicerTest::FailurePoint::ClosedShutdownResult, &failure)) {
+                    FjErrorBuffer saved{terminalDiagnostic.data(), terminalDiagnostic.size(), 0};
+                    JuicerCuda::write_status(failure.status, failure.diagnostic, &saved);
+                    terminalDiagnosticLength = saved.length;
+                    return failure.status;
+                }
+#endif
                 return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
             }
             if (state == Lifecycle::Blocked || state == Lifecycle::Retained) {
@@ -115,6 +138,9 @@ struct FjCuda final {
         // including terminal callers whose owner-mutex acquisition failed.
         JuicerCuda::Failure failure;
         try {
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+            JuicerTest::failure_point(JuicerTest::FailurePoint::Shutdown);
+#endif
             if (!root.stop_frame_preparation()) {
                 return save_failure({FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "CUDA shutdown could not close frame admission");
             }
@@ -191,8 +217,12 @@ namespace {
             return JuicerCuda::write_status(result, diagnostic, error);
         }
         result = cuda->block(result, diagnostic);
+        auto state = FjCuda::Lifecycle::Blocked;
         if (consuming) {
-            cuda->lifecycle.store(FjCuda::Lifecycle::Retained, std::memory_order_release);
+            cuda->lifecycle.compare_exchange_strong(state, FjCuda::Lifecycle::Retained, std::memory_order_acq_rel);
+        }
+        if (cuda->lifecycle.load(std::memory_order_acquire) == FjCuda::Lifecycle::Closed) {
+            return JuicerCuda::write_status(result, diagnostic, error);
         }
         return JuicerCuda::write_status(result,
                                         {cuda->terminalDiagnostic.data(), cuda->terminalDiagnosticLength},
@@ -290,8 +320,6 @@ FjStatus fj_cuda_create(FjCuda** out_cuda, FjErrorBuffer* error) {
         }
         // Rejected candidates release native metadata outside the registration lock.
         return status(published ? FJ_STATUS_SUCCESS : FJ_STATUS_PREPARATION_FAILURE, error, published ? "" : "CUDA runtime already has an owner");
-    } catch (const JuicerCuda::ExecutionFailure& failure) {
-        return JuicerCuda::write_status(failure.failure.status, failure.failure.diagnostic, error);
     } catch (...) {
         return write_exception({"CUDA owner allocation failed", "CUDA owner creation failed"}, error);
     }
@@ -307,8 +335,6 @@ FjStatus fj_cuda_inspect(FjCuda* cuda, const FjFrame* frame, FjCudaContext* out_
         }
         JuicerCuda::NativeCall call(cuda);
         return call.inspect(frame, out_context, error);
-    } catch (const JuicerCuda::ExecutionFailure& failure) {
-        return JuicerCuda::write_status(failure.failure.status, failure.failure.diagnostic, error);
     } catch (...) {
         return write_exception({"CUDA inspection allocation failed", "CUDA inspection failed"}, error);
     }
@@ -611,12 +637,8 @@ FjStatus fj_cuda_retire_context(FjCuda* cuda, const FjCudaRetirement* identity, 
             return JuicerCuda::write_status(failure.status, failure.diagnostic, error);
         }
         return status(FJ_STATUS_SUCCESS, error, "");
-    } catch (const JuicerCuda::ExecutionFailure& failure) {
-        return JuicerCuda::write_status(failure.failure.status, failure.failure.diagnostic, error);
-    } catch (const std::bad_alloc&) {
-        return status(FJ_STATUS_ALLOCATION_FAILURE, error, "CUDA context retirement allocation failed");
     } catch (...) {
-        return status(FJ_STATUS_INTERNAL_FAILURE, error, "CUDA context retirement failed");
+        return write_exception({"CUDA context retirement allocation failed", "CUDA context retirement failed"}, error);
     }
 }
 
@@ -638,8 +660,11 @@ FjStatus fj_cuda_metering(const FjRect* bounds, uint32_t method, FjAutoExposure*
 }
 
 FjStatus fj_cuda_retire_instance(FjCuda* cuda, uint64_t instance_token, FjErrorBuffer* error) {
+    if (!valid_diagnostic(error)) {
+        return {FJ_STATUS_UNSUPPORTED_INPUT, FJ_API_NONE, 0};
+    }
     try {
-        if (!cuda || instance_token == 0 || (error && error->capacity && !error->data)) {
+        if (!cuda || instance_token == 0) {
             return status(FJ_STATUS_UNSUPPORTED_INPUT, error, "invalid CUDA instance retirement arguments");
         }
         JuicerCuda::NativeCall call(cuda);
@@ -653,6 +678,9 @@ FjStatus fj_cuda_retire_instance(FjCuda* cuda, uint64_t instance_token, FjErrorB
 }
 
 FjStatus fj_cuda_check_terminal(FjCuda* cuda, FjErrorBuffer* error) {
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+    JuicerTest::terminal_precheck();
+#endif
     if (!valid_diagnostic(error)) {
         return {FJ_STATUS_UNSUPPORTED_INPUT, FJ_API_NONE, 0};
     }
@@ -674,6 +702,9 @@ FjStatus fj_cuda_shutdown(FjCuda* cuda, FjErrorBuffer* error) {
     }
     try {
         FjStatus result{};
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+        JuicerTest::failure_point(JuicerTest::FailurePoint::ShutdownAdmission);
+#endif
         {
             std::lock_guard<std::mutex> lock(gOwnerMutex);
             if (cuda != gOwner.load(std::memory_order_acquire)) {
@@ -691,6 +722,9 @@ FjStatus fj_cuda_shutdown(FjCuda* cuda, FjErrorBuffer* error) {
 }
 
 FjStatus fj_cuda_destroy(FjCuda* cuda, FjErrorBuffer* error) {
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+    JuicerTest::destroy_entry(cuda);
+#endif
     const bool diagnosticValid = valid_diagnostic(error);
     FjErrorBuffer* nativeError = diagnosticValid ? error : nullptr;
     if (!cuda) {
@@ -709,14 +743,21 @@ FjStatus fj_cuda_destroy(FjCuda* cuda, FjErrorBuffer* error) {
     FjStatus result{};
     bool closed = false;
     try {
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+        JuicerTest::failure_point(JuicerTest::FailurePoint::DestroyAdmission);
+#endif
         {
             std::lock_guard<std::mutex> lock(gOwnerMutex);
+            if (cuda != gOwner.load(std::memory_order_acquire)) {
+                return status(FJ_STATUS_PREPARATION_FAILURE, nativeError, "CUDA destroy requires the registered owner");
+            }
             result = cuda->shutdown();
             closed = result.category == FJ_STATUS_SUCCESS;
             if (closed) {
                 gOwner.store(nullptr, std::memory_order_release);
             } else {
-                cuda->lifecycle.store(FjCuda::Lifecycle::Retained, std::memory_order_release);
+                auto state = FjCuda::Lifecycle::Blocked;
+                cuda->lifecycle.compare_exchange_strong(state, FjCuda::Lifecycle::Retained, std::memory_order_acq_rel);
             }
         }
         if (!closed) {
@@ -730,13 +771,24 @@ FjStatus fj_cuda_destroy(FjCuda* cuda, FjErrorBuffer* error) {
     // retention keeps only the native graph; the Rust owner handles host cleanup.
     if (closed) {
         delete cuda;
-        return diagnosticValid ? status(FJ_STATUS_SUCCESS, nativeError, "")
-                               : FjStatus{FJ_STATUS_UNSUPPORTED_INPUT, FJ_API_NONE, 0};
+        result = diagnosticValid ? status(FJ_STATUS_SUCCESS, nativeError, "")
+                                 : FjStatus{FJ_STATUS_UNSUPPORTED_INPUT, FJ_API_NONE, 0};
     }
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+    JuicerTest::destroy_result(result, nativeError);
+#endif
     return result;
 }
 
 namespace JuicerCuda {
+
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+    bool registered_owner_closed(FjCuda* cuda) {
+        std::lock_guard<std::mutex> lock(gOwnerMutex);
+        return cuda && cuda == gOwner.load(std::memory_order_acquire) &&
+               cuda->lifecycle.load(std::memory_order_acquire) == FjCuda::Lifecycle::Closed;
+    }
+#endif
 
     void check_native_call_admission(FjCuda* cuda) {
         if (!cuda || gNativeCallActive) {

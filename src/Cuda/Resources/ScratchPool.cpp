@@ -972,7 +972,9 @@ namespace JuicerCuda {
             if (previous[i]) {
                 cudaEvent_t event = nullptr;
                 auto status = cudaEventCreateWithFlags(&event, cudaEventDisableTiming);
-                events[i] = RetiredEvent(event);
+                // All previous events were destroyed before this exclusive build.
+                std::destroy_at(&events[i]);
+                std::construct_at(&events[i], event);
                 if (status == cudaSuccess) {
                     status = ResourceOperations::record_event(event, reinterpret_cast<cudaStream_t>(streamOpaque));
                 }
@@ -1035,10 +1037,12 @@ namespace JuicerCuda {
                     entry.bytes = capacity[i] * sizeof(float);
                     entry.kind = Resources::RetireKind::DeviceFree;
                     entry.scratchTier = true;
-                    entry.completion = std::move(events[i]);
+                    std::destroy_at(&entry.completion);
+                    std::construct_at(&entry.completion, std::move(events[i]));
                     entry.completionRecorded = true;
                     auto record = resources.deviceAllocationRecords.find(previous[i]);
-                    entry.deviceBuffer = std::move(record->second);
+                    std::destroy_at(&entry.deviceBuffer);
+                    std::construct_at(&entry.deviceBuffer, std::move(record->second));
                     resources.deviceAllocationRecords.erase(record);
                     resources.retireQueue.push_back(std::move(entry));
                 }

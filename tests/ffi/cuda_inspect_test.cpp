@@ -2,12 +2,34 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <utility>
 
 #include <cuda.h>
 #include <cuda_runtime.h>
 #include <gtest/gtest.h>
 
 #include "juicer_cuda_api.h"
+#include "juicer_cuda_owner.h"
+#include "Cuda/JuicerCudaExecutor.h"
+#include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
+#include "ProcessRoot.h"
+#include "failure_points.h"
+
+namespace JuicerProcess::TestSupport {
+    class RootLifetimeObserver {
+    public:
+        static void add_instance(Root& root) {
+            root._cudaContextResources[{{0, reinterpret_cast<void*>(std::uintptr_t{1})}, 1}].grainInstances[71] = {23, true};
+        }
+        static bool has_instance(const Root& root) {
+            const auto& instances = root._cudaContextResources.begin()->second.grainInstances;
+            return instances.contains(71) && instances.at(71).active && instances.at(71).latestSnapshotId == 23;
+        }
+        static void remove_fixture(Root& root) {
+            root._cudaContextResources.clear();
+        }
+    };
+} // namespace JuicerProcess::TestSupport
 
 namespace {
     FjFrame frame_at() {
@@ -25,9 +47,87 @@ namespace {
             ASSERT_EQ(fj_cuda_create(&owner, nullptr).category, FJ_STATUS_SUCCESS);
         }
         void TearDown() override {
+            JuicerTest::failureHook = {};
             if (owner) {
                 EXPECT_EQ(fj_cuda_destroy(owner, nullptr).category, FJ_STATUS_SUCCESS);
             }
+        }
+        void closed_error(bool consuming, bool ordinary = false) {
+            ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+            ASSERT_TRUE(JuicerCuda::registered_owner_closed(owner));
+            const auto point = ordinary ? JuicerTest::FailurePoint::ClosedShutdownResult : consuming ? JuicerTest::FailurePoint::DestroyAdmission
+                                                                                                     : JuicerTest::FailurePoint::ShutdownAdmission;
+            JuicerTest::failureHook = [point, ordinary](JuicerTest::FailurePoint selected, JuicerCuda::Failure* failure) {
+                if (selected == point) {
+                    if (ordinary) {
+                        JuicerCuda::set_failure(*failure, {FJ_STATUS_CUDA_FAILURE, FJ_API_CUDA_RUNTIME, cudaErrorInvalidValue}, "original terminal admission failure");
+                        return true;
+                    }
+                    throw JuicerCuda::ExecutionFailure{{{FJ_STATUS_CUDA_FAILURE, FJ_API_CUDA_RUNTIME, cudaErrorInvalidValue}, "original terminal admission failure"}};
+                }
+                return false;
+            };
+            std::array<char, 128> text{};
+            FjErrorBuffer error{text.data(), text.size(), 0};
+            const auto result = consuming ? fj_cuda_destroy(owner, &error) : fj_cuda_shutdown(owner, &error);
+            EXPECT_EQ(result.category, FJ_STATUS_CUDA_FAILURE);
+            EXPECT_EQ(result.api, FJ_API_CUDA_RUNTIME);
+            EXPECT_EQ(result.native_code, cudaErrorInvalidValue);
+            EXPECT_STREQ(text.data(), "original terminal admission failure");
+            EXPECT_TRUE(JuicerCuda::registered_owner_closed(owner));
+            JuicerTest::failureHook = {};
+            auto* const consumed = std::exchange(owner, nullptr);
+            EXPECT_EQ(fj_cuda_destroy(consumed, nullptr).category, FJ_STATUS_SUCCESS);
+            EXPECT_EQ(fj_cuda_check_terminal(consumed, nullptr).category, FJ_STATUS_PREPARATION_FAILURE);
+        }
+        void registration_and_invalid_diagnostic() {
+            ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+            bool entered = false;
+            JuicerTest::failureHook = [&](JuicerTest::FailurePoint point, JuicerCuda::Failure*) {
+                if (point == JuicerTest::FailurePoint::DestroyAdmission && !entered) {
+                    entered = true;
+                    EXPECT_EQ(fj_cuda_destroy(owner, nullptr).category, FJ_STATUS_SUCCESS);
+                }
+                return false;
+            };
+            // The test reenters before the registration lock, consumes the owner,
+            // and makes the outer locked recheck reject without a dereference.
+            auto* const consumed = owner;
+            EXPECT_EQ(fj_cuda_destroy(consumed, nullptr).category, FJ_STATUS_PREPARATION_FAILURE);
+            owner = nullptr;
+            EXPECT_TRUE(entered);
+            JuicerTest::failureHook = {};
+            ASSERT_EQ(fj_cuda_create(&owner, nullptr).category, FJ_STATUS_SUCCESS);
+            std::array<char, 3> sentinel{'x', 'y', 'z'};
+            FjErrorBuffer error{sentinel.data() + 1, std::numeric_limits<std::size_t>::max(), 42};
+            const auto entries = JuicerTest::destroyEntries;
+            auto* const invalidDiagnosticOwner = std::exchange(owner, nullptr);
+            EXPECT_EQ(fj_cuda_destroy(invalidDiagnosticOwner, &error).category, FJ_STATUS_UNSUPPORTED_INPUT);
+            EXPECT_EQ(JuicerTest::destroyEntries, entries + 1);
+            EXPECT_EQ(error.length, 0U);
+            EXPECT_EQ(sentinel, (std::array<char, 3>{'x', 'y', 'z'}));
+            EXPECT_EQ(fj_cuda_check_terminal(invalidDiagnosticOwner, nullptr).category, FJ_STATUS_PREPARATION_FAILURE);
+            ASSERT_EQ(fj_cuda_create(&owner, nullptr).category, FJ_STATUS_SUCCESS);
+        }
+        void oversized_retirement(const FjCudaContext* inspected = nullptr) {
+            auto& root = JuicerCuda::borrow_root(owner);
+            using Observer = JuicerProcess::TestSupport::RootLifetimeObserver;
+            Observer::add_instance(root);
+            std::array<char, 3> sentinel{'x', 'y', 'z'};
+            FjErrorBuffer error{sentinel.data() + 1, static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) + 1, 73};
+            EXPECT_EQ(fj_cuda_retire_instance(owner, 71, &error).category, FJ_STATUS_UNSUPPORTED_INPUT);
+            EXPECT_EQ(error.length, 0U);
+            EXPECT_EQ(sentinel, (std::array<char, 3>{'x', 'y', 'z'}));
+            EXPECT_TRUE(Observer::has_instance(root));
+            EXPECT_EQ(fj_cuda_check_terminal(owner, nullptr).category, FJ_STATUS_SUCCESS);
+            if (inspected) {
+                const JuicerCuda::ResourceManager::DeviceContextKey key{inspected->device_id, reinterpret_cast<void*>(inspected->context)};
+                EXPECT_TRUE(JuicerCuda::ResourceManager::registry_accepts_epoch(key, inspected->epoch));
+                EXPECT_EQ(JuicerCuda::ResourceManager::registry_inspect_context(key), inspected->epoch);
+            }
+            EXPECT_EQ(fj_cuda_retire_instance(owner, 71, nullptr).category, FJ_STATUS_SUCCESS);
+            EXPECT_FALSE(Observer::has_instance(root));
+            Observer::remove_fixture(root);
         }
         void reject(const FjFrame& frame) {
             FjCudaContext context{73, 91, 17};
@@ -47,6 +147,21 @@ namespace {
     };
 
 #if !defined(JUICER_CUDA_INSPECT_GPU_TEST)
+    TEST_F(InspectHost, ClosedSurvivesNonconsumingFailure) {
+        closed_error(false);
+    }
+    TEST_F(InspectHost, ClosedSurvivesConsumingFailure) {
+        closed_error(true);
+    }
+    TEST_F(InspectHost, ClosedSurvivesOrdinaryDestroyFailure) {
+        closed_error(true, true);
+    }
+    TEST_F(InspectHost, DestroyRechecksRegistrationAndConsumesWithInvalidDiagnostic) {
+        registration_and_invalid_diagnostic();
+    }
+    TEST_F(InspectHost, OversizedRetirementDiagnosticAllowsRetry) {
+        oversized_retirement();
+    }
     TEST_F(InspectHost, InvalidArgumentsLeaveOutputUnchanged) {
         auto frame = frame_at();
         FjCudaContext context{73, 91, 17};
@@ -198,6 +313,70 @@ namespace {
         ASSERT_EQ(cuCtxGetCurrent(&current), CUDA_SUCCESS);
         EXPECT_EQ(context.device_id, 0);
         EXPECT_EQ(context.context, reinterpret_cast<std::uintptr_t>(current));
+    }
+
+    TEST_F(InspectGpu, ClosedSurvivesNonconsumingFailure) {
+        closed_error(false);
+    }
+    TEST_F(InspectGpu, ClosedSurvivesConsumingFailure) {
+        closed_error(true);
+    }
+    TEST_F(InspectGpu, ClosedSurvivesOrdinaryDestroyFailure) {
+        closed_error(true, true);
+    }
+    TEST_F(InspectGpu, DestroyRechecksRegistrationAndConsumesWithInvalidDiagnostic) {
+        registration_and_invalid_diagnostic();
+    }
+    TEST_F(InspectGpu, OversizedRetirementDiagnosticAllowsRetry) {
+        const auto input = frame();
+        FjCudaContext context{};
+        ASSERT_EQ(fj_cuda_inspect(owner, &input, &context, nullptr).category, FJ_STATUS_SUCCESS);
+        oversized_retirement(&context);
+        EXPECT_TRUE(JuicerCuda::ResourceManager::registry_accepts_epoch({context.device_id, reinterpret_cast<void*>(context.context)}, context.epoch));
+    }
+
+    TEST_F(InspectGpu, RetirementPreservesExceptionAndInspectionRejectionDetails) {
+        const auto input = frame();
+        FjCudaContext context{};
+        ASSERT_EQ(fj_cuda_inspect(owner, &input, &context, nullptr).category, FJ_STATUS_SUCCESS);
+        const FjCudaRetirement identity{context, 0, 0};
+        std::array<char, 128> text{};
+        FjErrorBuffer error{text.data(), text.size(), 0};
+        for (int fault = 0; fault < 4; ++fault) {
+            JuicerTest::failureHook = [fault](JuicerTest::FailurePoint point, JuicerCuda::Failure*) {
+                if (point == JuicerTest::FailurePoint::ContextRetirement) {
+                    if (fault == 0) {
+                        throw std::runtime_error("specific context retirement exception");
+                    }
+                    if (fault == 1) {
+                        throw std::bad_alloc{};
+                    }
+                    if (fault == 2) {
+                        throw JuicerCuda::ExecutionFailure{{{FJ_STATUS_CUFFT_FAILURE, FJ_API_CUFFT, CUFFT_INVALID_PLAN}, "specific typed context retirement detail"}};
+                    }
+                }
+                return fault == 3 && point == JuicerTest::FailurePoint::InspectionRetirement;
+            };
+            const auto result = fj_cuda_retire_context(owner, &identity, &error);
+            if (fault == 0) {
+                EXPECT_EQ(result.category, FJ_STATUS_INTERNAL_FAILURE);
+                EXPECT_STREQ(text.data(), "specific context retirement exception");
+            } else if (fault == 1) {
+                EXPECT_EQ(result.category, FJ_STATUS_ALLOCATION_FAILURE);
+                EXPECT_STREQ(text.data(), "CUDA context retirement allocation failed");
+            } else if (fault == 2) {
+                EXPECT_EQ(result.category, FJ_STATUS_CUFFT_FAILURE);
+                EXPECT_EQ(result.api, FJ_API_CUFFT);
+                EXPECT_EQ(result.native_code, CUFFT_INVALID_PLAN);
+                EXPECT_STREQ(text.data(), "specific typed context retirement detail");
+            } else {
+                EXPECT_EQ(result.category, FJ_STATUS_PREPARATION_FAILURE);
+                EXPECT_STREQ(text.data(), "inspection-only context registry retire rejected");
+                EXPECT_LT(error.length, text.size());
+            }
+        }
+        JuicerTest::failureHook = {};
+        EXPECT_EQ(fj_cuda_retire_context(owner, &identity, nullptr).category, FJ_STATUS_SUCCESS);
     }
 
     TEST_F(InspectGpu, RepeatedInspectionLeavesAnIdleRetirableEpoch) {

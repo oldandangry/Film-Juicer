@@ -4,6 +4,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <future>
 #include <mutex>
@@ -20,6 +22,8 @@
 #include "juicer_cuda_owner.h"
 #include "juicer_ofx_api.h"
 #include "production_images.h"
+#include "../ffi/failure_points.h"
+#include "Cuda/JuicerCudaExecutor.h"
 
 namespace {
     thread_local std::function<void(FjCuda*, const FjCudaContext&, const FjSubmission&)> beforeRenderAdmission;
@@ -41,6 +45,84 @@ void JuicerTest::before_render_admission(FjCuda* owner, const FjCudaContext* con
 namespace {
     constexpr ofx_test::Case kDirect{"negative-direct", "negative-direct", "NegativeDirectScan", 0, 4};
     constexpr float kDestinationCanary = -9.F;
+
+    int unload_child(bool fail) {
+        ofx_test::InstanceHost host;
+        auto* const plugin = fj_ofx_plugin(0);
+        if (!plugin) {
+            return 11;
+        }
+        plugin->setHost(host.binding());
+        if (plugin->mainEntry(kOfxActionLoad, nullptr, nullptr, nullptr) != kOfxStatOK) {
+            return 12;
+        }
+        JuicerTest::destroyEntries = JuicerTest::terminalPrechecks = 0;
+        JuicerTest::firstDestroyObserved = false;
+        unsigned faults = 0;
+        JuicerTest::failureHook = [&](JuicerTest::FailurePoint point, JuicerCuda::Failure*) {
+            if (fail && point == JuicerTest::FailurePoint::Shutdown) {
+                ++faults;
+                if (JuicerTest::destroyEntries != 1 || JuicerTest::terminalPrechecks != 1) {
+                    std::_Exit(13);
+                }
+                throw JuicerCuda::ExecutionFailure{{{FJ_STATUS_CUDA_FAILURE, FJ_API_CUDA_RUNTIME, cudaErrorInvalidResourceHandle}, "original consuming shutdown failure"}};
+            }
+            return false;
+        };
+        const auto unloaded = plugin->mainEntry(kOfxActionUnload, nullptr, nullptr, nullptr);
+        JuicerTest::failureHook = {};
+        if (unloaded != (fail ? kOfxStatErrFatal : kOfxStatOK) ||
+            JuicerTest::destroyEntries != 1 || JuicerTest::terminalPrechecks != 1 || faults != unsigned(fail)) {
+            return 14;
+        }
+        if (fail) {
+            // Observe the return delivered to Rust, before its error backing dies.
+            // Unload has returned, so ordinary Runtime and Owner Drop have run.
+            const auto consuming = JuicerTest::firstDestroyStatus;
+            if (!JuicerTest::firstDestroyObserved || consuming.category != FJ_STATUS_CUDA_FAILURE ||
+                consuming.api != FJ_API_CUDA_RUNTIME || consuming.native_code != cudaErrorInvalidResourceHandle ||
+                std::string_view(JuicerTest::firstDestroyDiagnostic.data(), JuicerTest::firstDestroyDiagnosticLength) != "original consuming shutdown failure") {
+                return 21;
+            }
+            std::array<char, 128> text{};
+            FjErrorBuffer error{text.data(), text.size(), 0};
+            const auto original = fj_cuda_shutdown(JuicerTest::destroyedOwner, &error);
+            if (original.category != FJ_STATUS_CUDA_FAILURE || original.api != FJ_API_CUDA_RUNTIME ||
+                original.native_code != cudaErrorInvalidResourceHandle ||
+                std::string_view(text.data(), error.length) != "original consuming shutdown failure") {
+                return 15;
+            }
+            FjCuda* candidate = nullptr;
+            if (fj_cuda_create(&candidate, nullptr).category != FJ_STATUS_PREPARATION_FAILURE || candidate) {
+                return 16;
+            }
+            if (plugin->mainEntry(kOfxActionLoad, nullptr, nullptr, nullptr) == kOfxStatOK || JuicerTest::destroyEntries != 1) {
+                return 17;
+            }
+        } else {
+            if (fj_cuda_check_terminal(JuicerTest::destroyedOwner, nullptr).category != FJ_STATUS_PREPARATION_FAILURE) {
+                return 18;
+            }
+            if (plugin->mainEntry(kOfxActionLoad, nullptr, nullptr, nullptr) != kOfxStatOK) {
+                return 19;
+            }
+            if (plugin->mainEntry(kOfxActionUnload, nullptr, nullptr, nullptr) != kOfxStatOK || JuicerTest::destroyEntries != 2) {
+                return 20;
+            }
+        }
+        std::fprintf(stderr, "OFX unload failure=%d prechecks=%u destroy_entries=%u retained=%d\n", unloaded, JuicerTest::terminalPrechecks, JuicerTest::destroyEntries, int(fail));
+        return 0;
+    }
+
+    TEST(OfxUnload, RustDropNeverRetriesTheFailedConsumingCall) {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        ASSERT_EXIT(std::_Exit(unload_child(true)), testing::ExitedWithCode(0), "OFX unload failure=.*destroy_entries=1 retained=1");
+    }
+
+    TEST(OfxUnload, HealthyUnloadPermitsFreshLoad) {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        ASSERT_EXIT(std::_Exit(unload_child(false)), testing::ExitedWithCode(0), "OFX unload failure=0.*destroy_entries=2 retained=0");
+    }
 
     class ImplicitStreamOfx : public testing::Test {
     protected:

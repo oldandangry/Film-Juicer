@@ -19,6 +19,9 @@ namespace JuicerCuda {
     // These handles move within one context epoch. The owning frame or pool
     // must prove completion before release, or retain them for context
     // retirement. Destruction alone cannot establish either fact.
+    // Replacement uses an explicit fallible transfer: a live destination and
+    // its source both retain ownership on rejection. Container relocation uses
+    // the nonthrowing move constructor after the old element has been released.
     class TrackedDeviceBuffer final {
     public:
         TrackedDeviceBuffer() noexcept = default;
@@ -26,7 +29,8 @@ namespace JuicerCuda {
         TrackedDeviceBuffer(const TrackedDeviceBuffer&) = delete;
         TrackedDeviceBuffer& operator=(const TrackedDeviceBuffer&) = delete;
         TrackedDeviceBuffer(TrackedDeviceBuffer&& other) noexcept;
-        TrackedDeviceBuffer& operator=(TrackedDeviceBuffer&& other) noexcept;
+        TrackedDeviceBuffer& operator=(TrackedDeviceBuffer&& other) = delete;
+        [[nodiscard]] bool take(TrackedDeviceBuffer& other, Failure& failure) noexcept;
 
         [[nodiscard]] void* get() const noexcept {
             return _pointer;
@@ -61,7 +65,8 @@ namespace JuicerCuda {
         RetiredEvent(const RetiredEvent&) = delete;
         RetiredEvent& operator=(const RetiredEvent&) = delete;
         RetiredEvent(RetiredEvent&& other) noexcept : _event(other.release()) {}
-        RetiredEvent& operator=(RetiredEvent&& other) noexcept;
+        RetiredEvent& operator=(RetiredEvent&& other) = delete;
+        [[nodiscard]] bool take(RetiredEvent& other, Failure& failure) noexcept;
 
         [[nodiscard]] cudaEvent_t get() const noexcept {
             return _event;
@@ -85,7 +90,8 @@ namespace JuicerCuda {
         PinnedBuffer(const PinnedBuffer&) = delete;
         PinnedBuffer& operator=(const PinnedBuffer&) = delete;
         PinnedBuffer(PinnedBuffer&& other) noexcept : _pointer(std::exchange(other._pointer, nullptr)) {}
-        PinnedBuffer& operator=(PinnedBuffer&& other) noexcept;
+        PinnedBuffer& operator=(PinnedBuffer&& other) = delete;
+        [[nodiscard]] bool take(PinnedBuffer& other, Failure& failure) noexcept;
 
         [[nodiscard]] void* get() const noexcept {
             return _pointer;

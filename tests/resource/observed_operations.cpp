@@ -32,11 +32,14 @@ namespace JuicerCuda::ResourceOperations {
 
     cudaError_t allocate_upload(void** destination, std::size_t bytes) {
         ++calls.uploadAllocations;
-        return cudaMallocHost(destination, bytes);
+        const auto result = cudaMallocHost(destination, bytes);
+        calls.lastUploadAllocation = *destination;
+        return result;
     }
 
     cudaError_t create_upload_event(cudaEvent_t* event) {
         const auto result = cudaEventCreateWithFlags(event, cudaEventDisableTiming);
+        calls.lastUploadEvent = *event;
         const auto fault = std::exchange(calls.nextCreateUploadEvent, cudaSuccess);
         return result == cudaSuccess && fault != cudaSuccess ? fault : result;
     }
@@ -144,6 +147,9 @@ namespace JuicerCuda::ResourceOperations {
         const auto fault = std::exchange(calls.nextFreeHost, cudaSuccess);
         const auto result = fault == cudaSuccess ? cudaFreeHost(pointer) : fault;
         calls.successfulHostFrees += result == cudaSuccess;
+        if (result == cudaSuccess) {
+            calls.lastHostFree = pointer;
+        }
         return result;
     }
 
@@ -151,6 +157,9 @@ namespace JuicerCuda::ResourceOperations {
         const auto fault = std::exchange(calls.nextDestroyEvent, cudaSuccess);
         const auto result = fault == cudaSuccess ? cudaEventDestroy(event) : fault;
         calls.successfulEventDestroys += result == cudaSuccess;
+        if (result == cudaSuccess) {
+            calls.lastDestroyedEvent = event;
+        }
         return result;
     }
 

@@ -7,6 +7,29 @@
 
 #include "juicer_cuda_api.h"
 
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+namespace JuicerCuda {
+    struct Failure;
+}
+namespace JuicerTest {
+    enum class FailurePoint : std::uint8_t {
+        ShutdownAdmission,
+        DestroyAdmission,
+        Shutdown,
+        ClosedShutdownResult,
+        ContextRetirement,
+        InspectionRetirement,
+        GrainCreate,
+        LedgerLossRelease,
+        LedgerRollback
+    };
+    bool failure_point(FailurePoint point, JuicerCuda::Failure* failure = nullptr);
+    void destroy_entry(FjCuda* owner) noexcept;
+    void destroy_result(FjStatus result, const FjErrorBuffer* error) noexcept;
+    void terminal_precheck() noexcept;
+} // namespace JuicerTest
+#endif
+
 namespace JuicerCuda {
 
     // Native preparation/execution failures use the ABI vocabulary at their origin.

@@ -281,7 +281,8 @@ namespace JuicerCuda::Diffusion {
                 auto& entry = owner->spectra[spectrumIndices[index]];
                 entry.leased = false;
                 if (missingSpectrum[index]) {
-                    entry = DiffusionSpectrumEntry{};
+                    std::destroy_at(&entry);
+                    std::construct_at(&entry);
                 }
             }
         };
@@ -547,7 +548,8 @@ namespace JuicerCuda::Diffusion {
             if (!workspace.completionEvent) {
                 cudaEvent_t event = nullptr;
                 const auto result = cudaEventCreateWithFlags(&event, cudaEventDisableTiming);
-                workspace.completionEvent = RetiredEvent(event);
+                std::destroy_at(&workspace.completionEvent);
+                std::construct_at(&workspace.completionEvent, event);
                 if (result != cudaSuccess || !event) {
                     set_failure(outError, runtime_failure_status(result), "cudaEventCreate(diffusion release) failed");
                 }

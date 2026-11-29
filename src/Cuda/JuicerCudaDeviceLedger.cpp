@@ -249,7 +249,8 @@ namespace JuicerCuda {
                 return fail(outError.diagnostic, "record_id_collision");
             }
         } catch (const std::bad_alloc&) {
-            return fail(outError.diagnostic, "record_allocation_failed");
+            set_failure(outError, {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, "record_allocation_failed");
+            return false;
         }
         _nextRecordId += 1;
         _reservedBytes += request.bytes;
@@ -375,6 +376,9 @@ namespace JuicerCuda {
     void DeviceAllocationLedger::abandon_or_rollback_record(
         std::uint64_t recordId) noexcept {
         try {
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+            JuicerTest::failure_point(JuicerTest::FailurePoint::LedgerRollback);
+#endif
             std::scoped_lock lock(_mutex);
             auto it = _records.find(recordId);
             if (it == _records.end()) {
@@ -389,7 +393,9 @@ namespace JuicerCuda {
                 FJ_OBSERVE_LEDGER();
             }
         } catch (...) {
-            std::terminate();
+            // Failure to acquire the ledger leaves the record charged. Its
+            // exact-context retirement remains the authority for reclamation.
+            return;
         }
     }
 
@@ -451,6 +457,13 @@ namespace JuicerCuda {
         outReleasedBytes = 0;
         outError.clear();
         try {
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+            if (JuicerTest::failure_point(JuicerTest::FailurePoint::LedgerLossRelease)) {
+                std::string{}.swap(outError);
+                outError = "injected_proven_context_loss_release_failure";
+                return false;
+            }
+#endif
             if (contextKey.deviceId != _deviceId ||
                 contextKey.contextOpaque == nullptr || contextEpoch == 0) {
                 outError = "invalid_proven_context_loss_identity";
@@ -494,7 +507,7 @@ namespace JuicerCuda {
             try {
                 outError = "proven_context_loss_release_failed";
             } catch (...) {
-                std::terminate();
+                outError.clear();
             }
             return false;
         }
