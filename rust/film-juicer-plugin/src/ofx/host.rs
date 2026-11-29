@@ -1,5 +1,6 @@
 //! Raw host storage and callback-local capabilities. No foreign call holds MODULE.
 
+use super::ofx_str;
 use std::ffi::{CStr, c_char, c_void};
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -9,6 +10,20 @@ use std::sync::Arc;
 use crate::runtime::Runtime;
 
 use super::sys;
+
+const IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT: &[u8] =
+    ofx_str(sys::kOfxImageEffectActionDescribeInContext).to_bytes();
+const IMAGE_EFFECT_CONTEXT_FILTER: &[u8] = ofx_str(sys::kOfxImageEffectContextFilter).to_bytes();
+const ACTION_LOAD: &[u8] = ofx_str(sys::kOfxActionLoad).to_bytes();
+const ACTION_UNLOAD: &[u8] = ofx_str(sys::kOfxActionUnload).to_bytes();
+const ACTION_DESCRIBE: &[u8] = ofx_str(sys::kOfxActionDescribe).to_bytes();
+const ACTION_CREATE_INSTANCE: &[u8] = ofx_str(sys::kOfxActionCreateInstance).to_bytes();
+const ACTION_DESTROY_INSTANCE: &[u8] = ofx_str(sys::kOfxActionDestroyInstance).to_bytes();
+const ACTION_BEGIN_INSTANCE_CHANGED: &[u8] =
+    ofx_str(sys::kOfxActionBeginInstanceChanged).to_bytes();
+const ACTION_INSTANCE_CHANGED: &[u8] = ofx_str(sys::kOfxActionInstanceChanged).to_bytes();
+const ACTION_END_INSTANCE_CHANGED: &[u8] = ofx_str(sys::kOfxActionEndInstanceChanged).to_bytes();
+const IMAGE_EFFECT_ACTION_RENDER: &[u8] = ofx_str(sys::kOfxImageEffectActionRender).to_bytes();
 
 mod instance_access;
 mod image;
@@ -145,10 +160,10 @@ impl Binding {
         // Load is reserved, but no lock is held across these reentrant calls.
         let (property, effect, parameter, message) = unsafe {
             (
-                (self.fetch)(self.handle, c"OfxPropertySuite".as_ptr(), 1),
-                (self.fetch)(self.handle, c"OfxImageEffectSuite".as_ptr(), 1),
-                (self.fetch)(self.handle, c"OfxParameterSuite".as_ptr(), 1),
-                (self.fetch)(self.handle, c"OfxMessageSuite".as_ptr(), 1),
+                (self.fetch)(self.handle, ofx_str(sys::kOfxPropertySuite).as_ptr(), 1),
+                (self.fetch)(self.handle, ofx_str(sys::kOfxImageEffectSuite).as_ptr(), 1),
+                (self.fetch)(self.handle, ofx_str(sys::kOfxParameterSuite).as_ptr(), 1),
+                (self.fetch)(self.handle, ofx_str(sys::kOfxMessageSuite).as_ptr(), 1),
             )
         };
         if property.is_null() || effect.is_null() || parameter.is_null() || message.is_null() {
@@ -287,7 +302,7 @@ impl<'a> Callback<'a> {
         Status::property(unsafe {
             (self.loaded.suites.get_string)(
                 self.input,
-                c"OfxImageEffectPropContext".as_ptr(),
+                ofx_str(sys::kOfxImageEffectPropContext).as_ptr(),
                 0,
                 &mut context,
             )
@@ -298,7 +313,7 @@ impl<'a> Callback<'a> {
         // SAFETY: Accepted nonnull propGetString supplies a terminated string
         // until the next host call. No reference to its storage escapes here.
         let filter = match unsafe { CStr::from_ptr(context) }.to_bytes() {
-            b"OfxImageEffectContextFilter" => true,
+            IMAGE_EFFECT_CONTEXT_FILTER => true,
             b"OfxImageEffectContextGenerator"
             | b"OfxImageEffectContextTransition"
             | b"OfxImageEffectContextPaint"
@@ -497,10 +512,10 @@ unsafe extern "C" fn main_entry(
         // through return. No numeric pointer test can establish that contract.
         let action = unsafe { CStr::from_ptr(action) };
         match action.to_bytes() {
-            b"OfxActionLoad" => super::load(),
-            b"OfxActionUnload" => super::unload(),
-            b"OfxActionDescribe" | b"OfxImageEffectActionDescribeInContext" => {
-                let in_context = action.to_bytes() == b"OfxImageEffectActionDescribeInContext";
+            ACTION_LOAD => super::load(),
+            ACTION_UNLOAD => super::unload(),
+            ACTION_DESCRIBE | IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT => {
+                let in_context = action.to_bytes() == IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT;
                 if handle.is_null() || (in_context && input.is_null()) {
                     return Err(Status::BAD_HANDLE);
                 }
@@ -522,13 +537,13 @@ unsafe extern "C" fn main_entry(
                     }
                 }
             }
-            b"OfxActionCreateInstance"
-            | b"OfxActionDestroyInstance"
-            | b"OfxActionBeginInstanceChanged"
-            | b"OfxActionInstanceChanged"
-            | b"OfxActionEndInstanceChanged" => {
-                let create = action.to_bytes() == b"OfxActionCreateInstance";
-                let destroy = action.to_bytes() == b"OfxActionDestroyInstance";
+            ACTION_CREATE_INSTANCE
+            | ACTION_DESTROY_INSTANCE
+            | ACTION_BEGIN_INSTANCE_CHANGED
+            | ACTION_INSTANCE_CHANGED
+            | ACTION_END_INSTANCE_CHANGED => {
+                let create = action.to_bytes() == ACTION_CREATE_INSTANCE;
+                let destroy = action.to_bytes() == ACTION_DESTROY_INSTANCE;
                 if handle.is_null() || (!create && !destroy && input.is_null()) {
                     return Err(Status::BAD_HANDLE);
                 }
@@ -540,7 +555,7 @@ unsafe extern "C" fn main_entry(
                     } else if destroy {
                         callback.destroy()
                     } else {
-                        callback.change_action(action.to_bytes() == b"OfxActionInstanceChanged")?;
+                        callback.change_action(action.to_bytes() == ACTION_INSTANCE_CHANGED)?;
                         Err(Status(sys::kOfxStatReplyDefault))
                     }
                 })) {
@@ -553,7 +568,7 @@ unsafe extern "C" fn main_entry(
                     }
                 }
             }
-            b"OfxImageEffectActionRender" => {
+            IMAGE_EFFECT_ACTION_RENDER => {
                 if handle.is_null() || input.is_null() {
                     return Err(Status::BAD_HANDLE);
                 }
@@ -602,7 +617,7 @@ struct Descriptor(sys::OfxPlugin);
 unsafe impl Sync for Descriptor {}
 
 static DESCRIPTOR: Descriptor = Descriptor(sys::OfxPlugin {
-    pluginApi: c"OfxImageEffectPluginAPI".as_ptr(),
+    pluginApi: ofx_str(sys::kOfxImageEffectPluginApi).as_ptr(),
     apiVersion: 1,
     pluginIdentifier: c"com.juicer.Juicer".as_ptr(),
     pluginVersionMajor: 1,

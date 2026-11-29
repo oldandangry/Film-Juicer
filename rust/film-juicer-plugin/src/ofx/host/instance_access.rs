@@ -11,6 +11,12 @@ use super::super::instance::Owner;
 use super::super::ofx_str;
 use super::super::param_id::{Kind, ParamId};
 
+const CHANGE_PLUGIN_EDITED: &[u8] = ofx_str(sys::kOfxChangePluginEdited).to_bytes();
+const CHANGE_USER_EDITED: &[u8] = ofx_str(sys::kOfxChangeUserEdited).to_bytes();
+const CHANGE_TIME: &[u8] = ofx_str(sys::kOfxChangeTime).to_bytes();
+const TYPE_PARAMETER: &[u8] = ofx_str(sys::kOfxTypeParameter).to_bytes();
+const IMAGE_EFFECT_CONTEXT_FILTER: &[u8] = ofx_str(sys::kOfxImageEffectContextFilter).to_bytes();
+
 struct Parameter {
     handle: sys::OfxParamHandle,
     properties: sys::OfxPropertySetHandle,
@@ -182,9 +188,9 @@ impl Callback<'_> {
         let result = catch_unwind(AssertUnwindSafe(|| {
             let reason = callback.action_string(ofx_str(sys::kOfxPropChangeReason))?;
             let (plugin, user) = match reason.as_slice() {
-                b"OfxChangePluginEdited" => (true, false),
-                b"OfxChangeUserEdited" => (false, true),
-                b"OfxChangeTime" => (false, false),
+                CHANGE_PLUGIN_EDITED => (true, false),
+                CHANGE_USER_EDITED => (false, true),
+                CHANGE_TIME => (false, false),
                 _ => return Err(Status::FAILED),
             };
             if changed {
@@ -195,7 +201,7 @@ impl Callback<'_> {
                     callback.action_double(ofx_str(sys::kOfxImageEffectPropRenderScale), 1)?;
                 let kind = callback.action_string(ofx_str(sys::kOfxPropType))?;
                 let name = callback.action_string(ofx_str(sys::kOfxPropName))?;
-                if kind == b"OfxTypeParameter" {
+                if kind == TYPE_PARAMETER {
                     owner.changed(&callback, &name, plugin, user)?;
                 }
             }
@@ -244,7 +250,7 @@ impl Callback<'_> {
             .property_bytes(properties, ofx_str(sys::kOfxImageEffectPropContext))?
             .as_slice()
         {
-            b"OfxImageEffectContextFilter"
+            IMAGE_EFFECT_CONTEXT_FILTER
             | b"OfxImageEffectContextGeneral"
             | b"OfxImageEffectContextGenerator"
             | b"OfxImageEffectContextTransition"
@@ -255,13 +261,13 @@ impl Callback<'_> {
     }
 
     pub(crate) fn instance_handles(&self) -> Result<InstanceHandles, Status> {
-        let first = self.effect_properties()?;
-        self.context(first)?;
+        let properties = self.effect_properties()?;
+        self.context(properties)?;
         let mut existing = std::ptr::null_mut();
         // SAFETY: Duplicate Create checks initialized host instance storage without dereferencing it.
         Status::property(unsafe {
             (self.loaded.suites.get_pointer)(
-                first,
+                properties,
                 ofx_str(sys::kOfxPropInstanceData).as_ptr(),
                 0,
                 &mut existing,
@@ -270,8 +276,6 @@ impl Callback<'_> {
         if !existing.is_null() {
             return Err(Status::FATAL);
         }
-        let properties = self.effect_properties()?;
-        self.context(properties)?;
         let mut parameters = std::ptr::null_mut();
         // SAFETY: Same live effect and independent local output.
         Status::acquisition(unsafe {
@@ -290,11 +294,10 @@ impl Callback<'_> {
         }
         let mut clips = [std::ptr::null_mut(); 2];
         let mut clip_properties = [std::ptr::null_mut(); 2];
-        for ((clip, properties), name) in clips
-            .iter_mut()
-            .zip(&mut clip_properties)
-            .zip([c"Source", c"Output"])
-        {
+        for ((clip, properties), name) in clips.iter_mut().zip(&mut clip_properties).zip([
+            ofx_str(sys::kOfxImageEffectSimpleSourceClipName),
+            ofx_str(sys::kOfxImageEffectOutputClipName),
+        ]) {
             // SAFETY: Exact vendored outputs, live effect, immutable clip name.
             Status::acquisition(unsafe {
                 (self.loaded.suites.clip_handle)(self.effect, name.as_ptr(), clip, properties)

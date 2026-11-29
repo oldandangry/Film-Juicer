@@ -24,8 +24,8 @@ const EMPTY_VIEW: FjDirBoundaryView = FjDirBoundaryView {
 fn failure(reason: u32) -> FjDirBoundaryFailure {
     FjDirBoundaryFailure {
         reason,
-        axis: 0,
-        row: 3,
+        axis: FJ_DIR_BOUNDARY_NO_AXIS,
+        row: FJ_DIR_BOUNDARY_NO_ROW,
         length: 0,
         sigma_px: 0.0,
         sum: 0.0,
@@ -67,13 +67,13 @@ const MESSAGES: [&str; 14] = [
 fn status(reason: u32) -> FjStatus {
     FjStatus {
         category: match reason {
-            0 => 0,
-            1 => 2,
-            12 => 4,
-            13 => 8,
-            _ => 3,
+            FJ_DIR_BOUNDARY_NONE => FJ_STATUS_SUCCESS,
+            FJ_DIR_BOUNDARY_RAW => FJ_STATUS_UNSUPPORTED_INPUT,
+            FJ_DIR_BOUNDARY_ALLOCATION => FJ_STATUS_ALLOCATION_FAILURE,
+            FJ_DIR_BOUNDARY_PANIC => FJ_STATUS_INTERNAL_FAILURE,
+            _ => FJ_STATUS_PREPARATION_FAILURE,
         },
-        api: 0,
+        api: FJ_API_NONE,
         native_code: 0,
     }
 }
@@ -102,15 +102,15 @@ unsafe fn call(
             out.write(EMPTY_VIEW);
         }
         if valid_details {
-            details.write(failure(0));
+            details.write(failure(FJ_DIR_BOUNDARY_NONE));
         }
     }
     // SAFETY: Optional diagnostics have the same authorized storage/disjointness contract.
     let mut diagnostic = unsafe { edge::Diagnostic::admit(error) };
     let result = if !valid_out || !valid_details || diagnostic.is_err() {
-        Err(failure(1))
+        Err(failure(FJ_DIR_BOUNDARY_RAW))
     } else {
-        catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|_| Err(failure(13)))
+        catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|_| Err(failure(FJ_DIR_BOUNDARY_PANIC)))
     };
     match result {
         Ok(value) => {
@@ -118,7 +118,7 @@ unsafe fn call(
             unsafe {
                 out.write(value);
             }
-            status(0)
+            status(FJ_DIR_BOUNDARY_NONE)
         }
         Err(rejected) => {
             if valid_details {
@@ -137,8 +137,8 @@ unsafe fn call(
 
 pub(super) fn project(raw: &FjDirBoundaryInput) -> Result<Input, FjDirBoundaryFailure> {
     let c = &raw.component;
-    if !(c.reference_operator == 3 && c.weight > 0.0) {
-        return Err(failure(2));
+    if !(c.reference_operator == FJ_DIR_OPERATOR_YVV_REFLECT && c.weight > 0.0) {
+        return Err(failure(FJ_DIR_BOUNDARY_REQUEST));
     }
     Input::new(
         [

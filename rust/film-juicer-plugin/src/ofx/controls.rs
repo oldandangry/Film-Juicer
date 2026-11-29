@@ -369,10 +369,9 @@ pub(super) fn initialize(controls: &Controls<'_>) -> Result<(), Status> {
 }
 
 fn refresh_route_ui(controls: &Controls<'_>) -> Result<(), Status> {
-    let diffusion_route = control_route(controls)?;
-    let gamma_route = control_route(controls)?;
-    update_diffusion(controls, diffusion_route.0)?;
-    update_gamma(controls, gamma_route.0, gamma_route.1)?;
+    let (print, positive) = control_route(controls)?;
+    update_diffusion(controls, print)?;
+    update_gamma(controls, print, positive)?;
     update_spectral(controls)
 }
 
@@ -493,36 +492,38 @@ pub(super) fn apply_dir_defaults(controls: &Controls<'_>) -> Result<(), Status> 
 // Returns true for preset/reset edits, whose native path captures immediately.
 pub(super) fn change(
     controls: &Controls<'_>,
-    name: &[u8],
+    id: Option<ParamId>,
     user: bool,
     read_before_ui: bool,
 ) -> Result<bool, Status> {
-    if user && name == b"CameraFilmFormatPreset" {
+    if user && id == Some(ParamId::CameraFilmFormatPreset) {
         if let Some(mm) =
             film::input::film_format_preset(controls.integer(ParamId::CameraFilmFormatPreset)?)
         {
             controls.set_double(ParamId::CameraFilmFormatMm, mm)?;
         }
-    } else if user && name == b"CameraFilmFormatMm" {
+    } else if user && id == Some(ParamId::CameraFilmFormatMm) {
         controls.set_integer(ParamId::CameraFilmFormatPreset, 0)?;
     }
     if user
-        && [
-            b"CouplersGammaSameLayerRgb".as_slice(),
-            b"CouplersGammaInterlayerRToGb",
-            b"CouplersGammaInterlayerGToRb",
-            b"CouplersGammaInterlayerBToRg",
-        ]
-        .contains(&name)
+        && matches!(
+            id,
+            Some(
+                ParamId::CouplersGammaSameLayerRgb
+                    | ParamId::CouplersGammaInterlayerRToGb
+                    | ParamId::CouplersGammaInterlayerGToRb
+                    | ParamId::CouplersGammaInterlayerBToRg
+            )
+        )
     {
         controls.set_integer(ParamId::CouplersGammaUseStock, 0)?;
     }
-    if name == b"FilmProfileKey" {
+    if id == Some(ParamId::FilmProfileKey) {
         let key = film_key(controls)?;
         let route = capture::route_key(capture::default_route(positive(controls, &key)?));
         controls.set_string_bytes(ParamId::ScanRoute, route)?;
     }
-    if user && name == b"GrainPreset" {
+    if user && id == Some(ParamId::GrainPreset) {
         let index = controls.integer(ParamId::GrainPreset)?;
         apply_grain_preset(controls, index)?;
         if read_before_ui {
@@ -532,7 +533,7 @@ pub(super) fn change(
         update_grain_chroma(controls)?;
         return Ok(true);
     }
-    if user && name == b"GrainResetAdvanced" {
+    if user && id == Some(ParamId::GrainResetAdvanced) {
         reset_grain_advanced(controls)?;
         if read_before_ui {
             controls.begin_read()?;
@@ -541,44 +542,48 @@ pub(super) fn change(
         return Ok(true);
     }
     let linked_grain_write = user
-        && [
-            b"GrainParticleScaleMaster".as_slice(),
-            b"GrainParticleScaleLayersMaster",
-            b"GrainDensityMinMaster",
-            b"GrainUniformityMaster",
-            b"GrainSharpness",
-            b"GrainTexture",
-        ]
-        .contains(&name);
+        && matches!(
+            id,
+            Some(
+                ParamId::GrainParticleScaleMaster
+                    | ParamId::GrainParticleScaleLayersMaster
+                    | ParamId::GrainDensityMinMaster
+                    | ParamId::GrainUniformityMaster
+                    | ParamId::GrainSharpness
+                    | ParamId::GrainTexture
+            )
+        );
     if read_before_ui && !linked_grain_write {
         controls.begin_read()?;
     }
     if user
-        && [
-            b"GrainAmplitude".as_slice(),
-            b"GrainBlur",
-            b"GrainSharpness",
-            b"GrainChroma",
-            b"GrainTexture",
-            b"GrainSublayersActive",
-            b"GrainParticleAreaUm2",
-            b"GrainParticleScaleMaster",
-            b"GrainParticleScaleLayersMaster",
-            b"GrainDensityMinMaster",
-            b"GrainUniformityMaster",
-            b"GrainParticleScale",
-            b"GrainParticleScaleLayers",
-            b"GrainDensityMin",
-            b"GrainUniformity",
-            b"GrainBlurDyeCloudsUm",
-            b"GrainSizeMixWeight",
-            b"GrainSizeMixWeightMid",
-            b"GrainSizeMixScale",
-            b"GrainMicroStructure",
-            b"GrainClumpTemporalMix",
-            b"GrainClumpMorphPeriodSec",
-        ]
-        .contains(&name)
+        && matches!(
+            id,
+            Some(
+                ParamId::GrainAmplitude
+                    | ParamId::GrainBlur
+                    | ParamId::GrainSharpness
+                    | ParamId::GrainChroma
+                    | ParamId::GrainTexture
+                    | ParamId::GrainSublayersActive
+                    | ParamId::GrainParticleAreaUm2
+                    | ParamId::GrainParticleScaleMaster
+                    | ParamId::GrainParticleScaleLayersMaster
+                    | ParamId::GrainDensityMinMaster
+                    | ParamId::GrainUniformityMaster
+                    | ParamId::GrainParticleScale
+                    | ParamId::GrainParticleScaleLayers
+                    | ParamId::GrainDensityMin
+                    | ParamId::GrainUniformity
+                    | ParamId::GrainBlurDyeCloudsUm
+                    | ParamId::GrainSizeMixWeight
+                    | ParamId::GrainSizeMixWeightMid
+                    | ParamId::GrainSizeMixScale
+                    | ParamId::GrainMicroStructure
+                    | ParamId::GrainClumpTemporalMix
+                    | ParamId::GrainClumpMorphPeriodSec
+            )
+        )
     {
         update_grain_label(controls, true)?;
     }
@@ -606,7 +611,7 @@ pub(super) fn change(
                 grain::GrainRatioControl::Uniformity,
             ),
         ] {
-            if name == master_name.name().to_bytes() {
+            if id == Some(master_name) {
                 let master = controls.double(master_name)?;
                 if master.is_finite() {
                     let values = controls.double3(triplet_name)?;
@@ -617,13 +622,13 @@ pub(super) fn change(
                 break;
             }
         }
-        if name == b"GrainSharpness" {
+        if id == Some(ParamId::GrainSharpness) {
             let value = controls.double(ParamId::GrainSharpness)?;
             if let Some(blur) = grain::sharpness_link(value) {
                 controls.set_double(ParamId::GrainBlurDyeCloudsUm, blur)?;
             }
         }
-        if name == b"GrainTexture" {
+        if id == Some(ParamId::GrainTexture) {
             let value = controls.double(ParamId::GrainTexture)?;
             if let Some((weight, micro)) = grain::texture_link(value) {
                 controls.set_double(ParamId::GrainSizeMixWeight, weight)?;
@@ -635,13 +640,16 @@ pub(super) fn change(
         controls.begin_read()?;
     }
     refresh_route_ui(controls)?;
-    if name == b"GrainModel" {
+    if id == Some(ParamId::GrainModel) {
         update_grain_model(controls)?;
     }
-    if matches!(name, b"HalationActive" | b"HalationReflectionSource") {
+    if matches!(
+        id,
+        Some(ParamId::HalationActive | ParamId::HalationReflectionSource)
+    ) {
         update_halation(controls)?;
     }
-    if name == b"HalationHighlightBoostEv" {
+    if id == Some(ParamId::HalationHighlightBoostEv) {
         update_highlight_boost(controls)?;
     }
     Ok(false)

@@ -166,7 +166,7 @@ fn string_option(properties: &Properties<'_>, key: &CStr, label: &CStr) -> Resul
 
 pub(super) fn describe(callback: &Callback<'_>, parameters: &Parameters<'_>) -> Result<(), Status> {
     let catalog = callback.catalog()?;
-    let source = callback.define_clip(c"Source")?;
+    let source = callback.define_clip(ofx_str(sys::kOfxImageEffectSimpleSourceClipName))?;
     append(
         &source,
         ofx_str(sys::kOfxImageEffectPropSupportedComponents),
@@ -179,7 +179,7 @@ pub(super) fn describe(callback: &Callback<'_>, parameters: &Parameters<'_>) -> 
     )?;
     source.set_int(ofx_str(sys::kOfxImageEffectPropSupportsTiles), 0, 0)?;
     source.set_int(ofx_str(sys::kOfxImageClipPropOptional), 0, 0)?;
-    let output = callback.define_clip(c"Output")?;
+    let output = callback.define_clip(ofx_str(sys::kOfxImageEffectOutputClipName))?;
     append(
         &output,
         ofx_str(sys::kOfxImageEffectPropSupportedComponents),

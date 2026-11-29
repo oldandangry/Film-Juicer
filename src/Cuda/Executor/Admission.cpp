@@ -217,6 +217,8 @@ namespace JuicerCuda {
                 return;
             case FJ_ABORT_REQUESTED:
                 throw ExecutionFailure{{{FJ_STATUS_CANCELLED, FJ_API_NONE, 0}, "CUDA render cancelled"}};
+            case FJ_ABORT_CALLBACK_FAILURE:
+                throw ExecutionFailure{{{FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "CUDA abort callback failed"}};
             default:
                 throw ExecutionFailure{{{FJ_STATUS_UNSUPPORTED_INPUT, FJ_API_NONE, 0}, "invalid CUDA abort query result"}};
         }

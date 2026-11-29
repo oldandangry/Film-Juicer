@@ -6,7 +6,9 @@ use film_juicer_core::frame::Domain;
 use super::{
     edge::Failure,
     sys::{
-        FjDirBoundaryInput, FjDirGaussian, FjExtent, FjSpatialDir, FJ_STATUS_PREPARATION_FAILURE,
+        FjDirBoundaryInput, FjDirGaussian, FjExtent, FjSpatialDir, FJ_DIR_OPERATOR_FIR_REFLECT,
+        FJ_DIR_OPERATOR_IDENTITY, FJ_DIR_OPERATOR_NONE, FJ_DIR_OPERATOR_YVV_REFLECT,
+        FJ_STATUS_PREPARATION_FAILURE,
     },
 };
 
@@ -20,7 +22,7 @@ const EMPTY_COMPONENT: FjDirGaussian = FjDirGaussian {
     sigma_px: 0.0,
     weight: 0.0,
     radius: 0,
-    reference_operator: 0,
+    reference_operator: FJ_DIR_OPERATOR_NONE,
     feedforward: 0.0,
     feedback: [0.0; 3],
     normalization_denominator: 0.0,
@@ -56,10 +58,10 @@ fn component(v: &Component) -> FjDirGaussian {
         weight: v.weight(),
         radius: v.radius(),
         reference_operator: match v.operator() {
-            Operator::None => 0,
-            Operator::Identity => 1,
-            Operator::FirReflect => 2,
-            Operator::YvvReflect => 3,
+            Operator::None => FJ_DIR_OPERATOR_NONE,
+            Operator::Identity => FJ_DIR_OPERATOR_IDENTITY,
+            Operator::FirReflect => FJ_DIR_OPERATOR_FIR_REFLECT,
+            Operator::YvvReflect => FJ_DIR_OPERATOR_YVV_REFLECT,
         },
         feedforward: c[0],
         feedback: [c[1], c[2], c[3]],
@@ -82,7 +84,7 @@ pub(crate) fn projection(
 ) -> Result<FjSpatialDir, Failure> {
     let mut projected = components.each_ref().map(component);
     for item in &mut projected[..count] {
-        if item.reference_operator == super::sys::FJ_DIR_OPERATOR_YVV_REFLECT && item.weight > 0.0 {
+        if item.reference_operator == FJ_DIR_OPERATOR_YVV_REFLECT && item.weight > 0.0 {
             let input = FjDirBoundaryInput {
                 component: *item,
                 width: full.width,

@@ -1,5 +1,6 @@
 //! Callback-local OFX image and native render edge. Pixels remain host-owned.
 
+use super::super::ofx_str;
 use std::ffi::{CStr, c_void};
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -7,6 +8,13 @@ use std::rc::Rc;
 
 use crate::cuda;
 use super::{Callback, InstanceHandles, Status, sys};
+
+const IMAGE_COMPONENT_RGB: &[u8] = ofx_str(sys::kOfxImageComponentRGB).to_bytes();
+const IMAGE_COMPONENT_RGBA: &[u8] = ofx_str(sys::kOfxImageComponentRGBA).to_bytes();
+const BIT_DEPTH_FLOAT: &[u8] = ofx_str(sys::kOfxBitDepthFloat).to_bytes();
+const IMAGE_OPAQUE: &[u8] = ofx_str(sys::kOfxImageOpaque).to_bytes();
+const IMAGE_ALPHA_PREMULTIPLIED: &[u8] = ofx_str(sys::kOfxImagePreMultiplied).to_bytes();
+const IMAGE_ALPHA_UN_PREMULTIPLIED: &[u8] = ofx_str(sys::kOfxImageUnPreMultiplied).to_bytes();
 
 pub(crate) struct RenderArgs {
     pub(crate) time: f64,
@@ -131,17 +139,21 @@ impl Callback<'_> {
         Ok(value)
     }
     pub(crate) fn render_args(&self) -> Result<RenderArgs, Status> {
-        let time = self.action_double(c"OfxPropTime", 0)?;
+        let time = self.action_double(ofx_str(sys::kOfxPropTime), 0)?;
         let scale = [
-            self.action_double(c"OfxImageEffectPropRenderScale", 0)?,
-            self.action_double(c"OfxImageEffectPropRenderScale", 1)?,
+            self.action_double(ofx_str(sys::kOfxImageEffectPropRenderScale), 0)?,
+            self.action_double(ofx_str(sys::kOfxImageEffectPropRenderScale), 1)?,
         ];
         let mut window = [0; 4];
         for (index, value) in window.iter_mut().enumerate() {
-            *value = self.image_int(self.input, c"OfxImageEffectPropRenderWindow", index as i32)?;
+            *value = self.image_int(
+                self.input,
+                ofx_str(sys::kOfxImageEffectPropRenderWindow),
+                index as i32,
+            )?;
         }
         let _ = self.optional_int(c"OfxImageEffectPropOpenCLEnabled");
-        let cuda = self.optional_int(c"OfxImageEffectPropCudaEnabled") != 0;
+        let cuda = self.optional_int(ofx_str(sys::kOfxImageEffectPropCudaEnabled)) != 0;
         let _ = self.optional_int(c"OfxImageEffectPropMetalEnabled");
         let _ = self.optional_pointer(c"OfxImageEffectPropOpenCLCommandQueue");
         let mut dimension = 0;
@@ -150,7 +162,7 @@ impl Callback<'_> {
         let stream_present = unsafe {
             (self.loaded.suites.dimension)(
                 self.input,
-                c"OfxImageEffectPropCudaStream".as_ptr(),
+                ofx_str(sys::kOfxImageEffectPropCudaStream).as_ptr(),
                 &mut dimension,
             )
         } == sys::kOfxStatOK
@@ -161,7 +173,7 @@ impl Callback<'_> {
         let status = unsafe {
             (self.loaded.suites.get_pointer)(
                 self.input,
-                c"OfxImageEffectPropCudaStream".as_ptr(),
+                ofx_str(sys::kOfxImageEffectPropCudaStream).as_ptr(),
                 0,
                 &mut stream,
             )
@@ -171,9 +183,9 @@ impl Callback<'_> {
         }
         let _ = self.optional_pointer(c"OfxImageEffectPropMetalCommandQueue");
         for name in [
-            c"OfxImageEffectPropSequentialRenderStatus",
-            c"OfxImageEffectPropInteractiveRenderStatus",
-            c"OfxImageEffectPropRenderQualityDraft",
+            ofx_str(sys::kOfxImageEffectPropSequentialRenderStatus),
+            ofx_str(sys::kOfxImageEffectPropInteractiveRenderStatus),
+            ofx_str(sys::kOfxImageEffectPropRenderQualityDraft),
         ] {
             let _ = self.optional_int(name);
         }
@@ -225,47 +237,62 @@ impl Callback<'_> {
             depth: 0,
             _local: PhantomData,
         };
-        image.row_bytes = self.image_int(handle, c"OfxImagePropRowBytes", 0)?;
-        image.pixel_aspect_ratio = self.image_double(handle, c"OfxImagePropPixelAspectRatio", 0)?;
-        let components = self.image_string(handle, c"OfxImageEffectPropComponents")?;
+        image.row_bytes = self.image_int(handle, ofx_str(sys::kOfxImagePropRowBytes), 0)?;
+        image.pixel_aspect_ratio =
+            self.image_double(handle, ofx_str(sys::kOfxImagePropPixelAspectRatio), 0)?;
+        let components = self.image_string(handle, ofx_str(sys::kOfxImageEffectPropComponents))?;
         image.components = match components.as_slice() {
-            b"OfxImageComponentRGB" => 3,
-            b"OfxImageComponentRGBA" => 4,
+            IMAGE_COMPONENT_RGB => 3,
+            IMAGE_COMPONENT_RGBA => 4,
             _ => 0,
         };
-        let depth = self.image_string(handle, c"OfxImageEffectPropPixelDepth")?;
-        image.depth = u32::from(depth == b"OfxBitDepthFloat");
+        let depth = self.image_string(handle, ofx_str(sys::kOfxImageEffectPropPixelDepth))?;
+        image.depth = u32::from(depth == BIT_DEPTH_FLOAT);
         image.float_path =
             image.depth == 1 && (image.components != 0 || components == b"OfxImageComponentAlpha");
-        let multiplication = self.image_string(handle, c"OfxImageEffectPropPreMultiplication")?;
+        let multiplication =
+            self.image_string(handle, ofx_str(sys::kOfxImageEffectPropPreMultiplication))?;
         if !matches!(
             multiplication.as_slice(),
-            b"OfxImageOpaque" | b"OfxImageAlphaPremultiplied" | b"OfxImageAlphaUnPremultiplied"
+            IMAGE_OPAQUE | IMAGE_ALPHA_PREMULTIPLIED | IMAGE_ALPHA_UN_PREMULTIPLIED
         ) {
             return Err(Status::FAILED);
         }
         for (index, value) in image.definition.iter_mut().enumerate() {
-            *value = self.image_int(handle, c"OfxImagePropRegionOfDefinition", index as i32)?;
+            *value = self.image_int(
+                handle,
+                ofx_str(sys::kOfxImagePropRegionOfDefinition),
+                index as i32,
+            )?;
         }
         for (index, value) in image.bounds.iter_mut().enumerate() {
-            *value = self.image_int(handle, c"OfxImagePropBounds", index as i32)?;
+            *value = self.image_int(handle, ofx_str(sys::kOfxImagePropBounds), index as i32)?;
         }
-        let _ = self.image_string(handle, c"OfxImagePropField")?;
-        let _ = self.image_string(handle, c"OfxImagePropUniqueIdentifier")?;
+        let _ = self.image_string(handle, ofx_str(sys::kOfxImagePropField))?;
+        let _ = self.image_string(handle, ofx_str(sys::kOfxImagePropUniqueIdentifier))?;
         image.scale = [
-            self.image_double(handle, c"OfxImageEffectPropRenderScale", 0)?,
-            self.image_double(handle, c"OfxImageEffectPropRenderScale", 1)?,
+            self.image_double(handle, ofx_str(sys::kOfxImageEffectPropRenderScale), 0)?,
+            self.image_double(handle, ofx_str(sys::kOfxImageEffectPropRenderScale), 1)?,
         ];
         let mut address = std::ptr::null_mut();
         // SAFETY: The host's device address is copied as an opaque integer only.
         Status::property(unsafe {
-            (self.loaded.suites.get_pointer)(handle, c"OfxImagePropData".as_ptr(), 0, &mut address)
+            (self.loaded.suites.get_pointer)(
+                handle,
+                ofx_str(sys::kOfxImagePropData).as_ptr(),
+                0,
+                &mut address,
+            )
         })?;
         image.address = address as usize;
         Ok(Some(image))
     }
     pub(crate) fn frame_rate(&self, handles: &InstanceHandles) -> Result<f64, Status> {
-        self.image_double(handles.properties, c"OfxImageEffectPropFrameRate", 0)
+        self.image_double(
+            handles.properties,
+            ofx_str(sys::kOfxImageEffectPropFrameRate),
+            0,
+        )
     }
     pub(crate) fn canonical_region(
         &self,
@@ -293,7 +320,7 @@ impl Callback<'_> {
             let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
                 (self.loaded.suites.message)(
                     self.effect.cast(),
-                    c"OfxMessageError".as_ptr(),
+                    ofx_str(sys::kOfxMessageError).as_ptr(),
                     id.as_ptr(),
                     c"%s".as_ptr(),
                     bytes.as_ptr().cast::<std::ffi::c_char>(),
@@ -339,6 +366,17 @@ struct AbortAccess<'a> {
     callback: &'a Callback<'a>,
     failed: std::cell::Cell<bool>,
 }
+
+fn abort_result(failed: &std::cell::Cell<bool>, query: impl FnOnce() -> i32) -> u32 {
+    match catch_unwind(AssertUnwindSafe(query)) {
+        Ok(0) => cuda::sys::FJ_ABORT_CONTINUE,
+        Ok(_) => cuda::sys::FJ_ABORT_REQUESTED,
+        Err(_) => {
+            failed.set(true);
+            cuda::sys::FJ_ABORT_CALLBACK_FAILURE
+        }
+    }
+}
 /// # Safety
 /// Native queries serially on the originating callback thread. `user` points to
 /// the live stack AbortAccess and retained Callback/host suites. No exclusive
@@ -349,20 +387,14 @@ unsafe extern "C" fn query_abort(user: *mut c_void) -> u32 {
     // callback thread. Only shared host access and a Cell are used; no locks or
     // mutable instance borrow spans reentry, and native never retains user.
     let access = unsafe { &*user.cast::<AbortAccess<'_>>() };
-    catch_unwind(AssertUnwindSafe(|| {
+    let result = abort_result(&access.failed, || {
         // SAFETY: The effect and original suite are retained by the callback.
-        let requested = unsafe { (access.callback.loaded.suites.abort)(access.callback.effect) };
-        if requested != 0 {
-            cuda::sys::FJ_ABORT_REQUESTED
-        } else {
-            cuda::sys::FJ_ABORT_CONTINUE
-        }
-    }))
-    .unwrap_or_else(|_| {
-        access.failed.set(true);
+        unsafe { (access.callback.loaded.suites.abort)(access.callback.effect) }
+    });
+    if result == cuda::sys::FJ_ABORT_CALLBACK_FAILURE {
         super::super::fail_admission(access.callback.loaded);
-        2
-    })
+    }
+    result
 }
 
 impl Callback<'_> {
@@ -448,5 +480,25 @@ impl Callback<'_> {
             )
         };
         if fatal { Err(Status::FATAL) } else { Ok(()) }
+    }
+}
+
+#[cfg(test)]
+mod abort_tests {
+    use super::*;
+
+    #[test]
+    fn ofx_abort_panic_is_contained_and_marks_the_callback_failed() {
+        let failed = std::cell::Cell::new(false);
+        assert_eq!(abort_result(&failed, || 0), cuda::sys::FJ_ABORT_CONTINUE);
+        assert_eq!(abort_result(&failed, || 1), cuda::sys::FJ_ABORT_REQUESTED);
+        assert!(!failed.get());
+        assert_eq!(
+            abort_result(&failed, || panic!("abort query test")),
+            cuda::sys::FJ_ABORT_CALLBACK_FAILURE
+        );
+        assert!(failed.get());
+        assert_eq!(abort_result(&failed, || 0), cuda::sys::FJ_ABORT_CONTINUE);
+        assert!(failed.get());
     }
 }

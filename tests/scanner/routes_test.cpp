@@ -1484,6 +1484,45 @@ namespace {
         compare({kFilmDensity, kD50, 0.F});
     }
 
+    TEST_F(ProductionScan, ClassifiesEachAbortResultAtTheLaterNativeQuery) {
+        const Input backing;
+        const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
+        struct Query {
+            std::uint32_t result = FJ_ABORT_CONTINUE;
+            unsigned count = 0;
+        };
+        constexpr std::uint32_t unknown = 49;
+        std::uint64_t id = 1;
+        ASSERT_EQ(render(input, id++).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        for (const auto& [result, category] : std::array{
+                 std::pair{FJ_ABORT_CONTINUE, FJ_STATUS_SUCCESS},
+                 std::pair{FJ_ABORT_REQUESTED, FJ_STATUS_CANCELLED},
+                 std::pair{FJ_ABORT_CALLBACK_FAILURE, FJ_STATUS_INTERNAL_FAILURE},
+                 std::pair{unknown, FJ_STATUS_UNSUPPORTED_INPUT},
+             }) {
+            SCOPED_TRACE(result);
+            reset();
+            Query query{result};
+            const FjAbortCallback abort{
+                [](void* user) -> std::uint32_t {
+                    auto& query = *static_cast<Query*>(user);
+                    return ++query.count == 3 ? query.result : FJ_ABORT_CONTINUE;
+                },
+                &query};
+            const auto records = JuicerTest::calls.eventRecords;
+            const auto outcome = render(input, id++, abort);
+            EXPECT_EQ(outcome.status.category, category) << diagnostic;
+            EXPECT_EQ(outcome.status.api, FJ_API_NONE);
+            EXPECT_EQ(outcome.status.native_code, 0);
+            EXPECT_NE(outcome.flags & FJ_RENDER_ADMITTED, 0U);
+            EXPECT_EQ(JuicerTest::calls.eventRecords, records + 1);
+            EXPECT_EQ(query.count, 3U);
+            if (result == FJ_ABORT_CONTINUE) {
+                compare({kFilmDensity, kD50, 0.F});
+            }
+        }
+    }
+
     TEST_F(ProductionScan, ImplicitStreamCompletionReportsFailureAfterCancellation) {
         const Input backing;
         const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);

@@ -24,12 +24,8 @@ fn meter(value: Meter) -> u32 {
     }
 }
 
-fn cancelled() -> (sys::FjRenderOutcome, String, bool) {
-    (
-        edge::failed_outcome(edge::status(sys::FJ_STATUS_CANCELLED)),
-        String::new(),
-        false,
-    )
+fn cancelled() -> sys::FjRenderOutcome {
+    edge::failed_outcome(edge::status(sys::FJ_STATUS_CANCELLED))
 }
 
 fn same_domain(rect: sys::FjRect, extent: sys::FjExtent) -> bool {
@@ -90,6 +86,17 @@ fn noise_failure(error: &AssetError) -> Failure {
     Failure::new(category, error.to_string())
 }
 
+pub(super) fn preflight_with_abort(
+    abort: &Abort<'_>,
+    preflight: impl FnOnce() -> Result<(), Failure>,
+) -> Result<Option<sys::FjRenderOutcome>, Failure> {
+    if abort.query()? {
+        return Ok(Some(cancelled()));
+    }
+    preflight()?;
+    Ok(abort.query()?.then(cancelled))
+}
+
 pub(super) fn render(
     owner: &Owner,
     assets: &Assets,
@@ -102,12 +109,8 @@ pub(super) fn render(
     let grain_v2 = super::frame::grain_v2(state, frame.raw())?;
     let preview = edge::metering(frame, meter(state.input().meter()))?;
     let context = owner.inspect(frame)?;
-    if abort.query()? {
-        return Ok(cancelled());
-    }
-    preflight(state, frame.raw(), policy)?;
-    if abort.query()? {
-        return Ok(cancelled());
+    if let Some(outcome) = preflight_with_abort(abort, || preflight(state, frame.raw(), policy))? {
+        return Ok((outcome, String::new(), false));
     }
     let selection = instance
         .select_submission(submission::Key {

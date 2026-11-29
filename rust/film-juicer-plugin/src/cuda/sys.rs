@@ -28,6 +28,7 @@ pub const FJ_FRAME_TRACE_INFO: u32 = 2;
 pub const FJ_FRAME_TRACE_VERBOSE: u32 = 4;
 pub const FJ_ABORT_CONTINUE: u32 = 0;
 pub const FJ_ABORT_REQUESTED: u32 = 1;
+pub const FJ_ABORT_CALLBACK_FAILURE: u32 = 2;
 pub const FJ_ROUTE_NEGATIVE_DIRECT: u32 = 0;
 pub const FJ_ROUTE_NEGATIVE_PRINT: u32 = 1;
 pub const FJ_ROUTE_POSITIVE_DIRECT: u32 = 2;
