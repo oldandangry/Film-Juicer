@@ -138,6 +138,7 @@ namespace JuicerProcess {
             int requestedHeight = 0;
             const JuicerCuda::HighlightBoostDescriptor* highlightBoostDescriptor = nullptr;
             const FjFilmGrain* grainV2 = nullptr;
+            double enlargerExposureAbsBound = 0.0;
         };
 
         class PreparedCudaFrame final {
@@ -372,6 +373,12 @@ namespace JuicerProcess {
             ScanErrorStageResult prepare_scan_error_stage(
                 int*& outScanErrorFlag,
                 void* cudaStreamOpaque,
+                JuicerCuda::Failure& outError);
+            // Read the live flags through frame-owned staging without consuming
+            // them or publishing a deferred scanner result.
+            bool read_scan_error_flags(
+                void* cudaStreamOpaque,
+                int& flags,
                 JuicerCuda::Failure& outError);
             bool finalize_scan_error_stage(
                 int* scanErrorFlag,

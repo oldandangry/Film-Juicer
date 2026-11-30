@@ -253,7 +253,8 @@ pub(super) fn finish(
         }),
     )
     .map_err(PrepareError::ScannerCorrection)?;
-    if let Some(cap) = film_bounds.and_then(density::Bounds::grain_transmission_cap) {
+    let transmission_cap = film_bounds.and_then(density::Bounds::grain_transmission_cap);
+    let enlarger_exposure_abs_bound = if let Some(cap) = transmission_cap {
         let check = |value| density::check_grain_float(value).map_err(PrepareError::Bounds);
         let sensitivities = print.profile.tables().linear_sensitivity();
         let mut raw = [0.0; 3];
@@ -275,6 +276,7 @@ pub(super) fn finish(
         let print_scale = f64::from(exposure.print_exposure).abs();
         let correction_scale = f64::from(correction.exposure_scale()).abs();
         check(print_scale * correction_scale)?;
+        let mut maximum = 0.0_f64;
         for (k, bound) in raw.into_iter().enumerate() {
             check(bound)?;
             let balanced = bound * f64::from(balance.normalizer()).abs();
@@ -287,9 +289,14 @@ pub(super) fn finish(
             // The regular route applies exposure then correction. The
             // diffusion route forms their product before the last multiply.
             check(inner * print_scale)?;
-            check(inner * print_scale * correction_scale)?;
+            let exposure_bound = inner * print_scale * correction_scale;
+            check(exposure_bound)?;
+            maximum = maximum.max(exposure_bound);
         }
-    }
+        Some(maximum * density::GRAIN_FLOAT_HEADROOM)
+    } else {
+        None
+    };
     let glare_hash = print_glare_hash(
         params.scan_route,
         &params.print_profile_key,
@@ -323,6 +330,7 @@ pub(super) fn finish(
         balance,
         resource_descriptors,
         correction,
+        enlarger_exposure_abs_bound,
         glare_hash,
         hash,
     })

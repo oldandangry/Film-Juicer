@@ -520,6 +520,7 @@ static FACTS: &[usize] = &[
     offset_of!(FjPreparedHostData, effects),
     offset_of!(FjPreparedHostData, noise),
     offset_of!(FjPreparedHostData, film_grain),
+    offset_of!(FjPreparedHostData, enlarger_exposure_abs_bound),
     FJ_STATUS_SUCCESS as usize,
     FJ_STATUS_CANCELLED as usize,
     FJ_STATUS_UNSUPPORTED_INPUT as usize,
@@ -731,7 +732,7 @@ mod tests {
             })
             .map(|value| value.trim().parse().unwrap())
             .collect();
-        assert_eq!(expected.len(), 679);
+        assert_eq!(expected.len(), 680);
         assert_eq!(FACTS, expected);
     }
 

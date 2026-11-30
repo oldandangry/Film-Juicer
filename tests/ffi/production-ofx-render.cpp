@@ -1251,6 +1251,98 @@ namespace {
         return 0;
     }
 
+    int portra_print_diffusion(const std::filesystem::path& path) {
+        const CudaDriver driver;
+        driver.check(driver.init(0), "initialize CUDA driver");
+        CUcontext original = nullptr;
+        driver.check(driver.get_current(&original), "read original CUDA context");
+        ContextRestore restore(driver, original);
+        require_cuda(cudaSetDevice(0), "select CUDA device");
+        Module module(path);
+        InstanceHost host;
+        Lifecycle lifecycle(check_discovery(module, path, "com.juicer.Juicer"), host);
+        require(lifecycle.load() == kOfxStatOK, "load staged Portra diffusion effect");
+        require(lifecycle.call(kOfxImageEffectActionDescribeInContext, host.descriptor_handle(), host.context_args()) == kOfxStatOK,
+                "describe staged Portra diffusion effect");
+        const Case test{"portra-print-diffusion", "negative-print", "NegativePrintScan", 0, 4, 16000, 16};
+        auto* effect = host.create_effect();
+        author_parameters(host, effect, test);
+        host.set_value(effect, "GlareActive", {0});
+        host.set_value(effect, "CameraFilmFormatMm", {8.0});
+        host.set_value(effect, "GrainModel", {std::string("film_v1")});
+        host.set_value(effect, "GrainActive", {1});
+        host.set_value(effect, "FilmGrainAmountEv", {3.0});
+        host.set_value(effect, "FilmGrainTexelPitchUm", {0.5});
+        host.set_value(effect, "FilmGrainChromaFraction", {0.0});
+        require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create Portra diffusion effect");
+        lifecycle.created(effect);
+
+        const auto source = initial_source(test);
+        const auto bytes = source.size() * sizeof(float);
+        DeviceBuffers device;
+        require_cuda(cudaStreamCreateWithFlags(&device.stream, cudaStreamNonBlocking), "create Portra diffusion stream");
+        require_cuda(cudaMalloc(&device.source, bytes), "allocate Portra diffusion source");
+        require_cuda(cudaMalloc(&device.destination, bytes), "allocate Portra diffusion destination");
+        configure(host, effect, test, device);
+        host.set_property(host.action_args(), kOfxPropTime, {37.375});
+        const auto edit = [&](const char* name, InstanceValue value) {
+            host.set_value(effect, name, {std::move(value)});
+            auto* args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, name});
+            require(lifecycle.call(kOfxActionInstanceChanged, effect, args) == kOfxStatReplyDefault,
+                    std::string("edit Portra diffusion control ") + name);
+        };
+        const auto render = [&] {
+            std::vector<std::uint32_t> words;
+            (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source, nullptr, {}}, device, words, true);
+            return words;
+        };
+        const auto ordinary = render();
+        edit("PrintDiffusionEnabled", 1);
+        const auto diffused = render();
+        require(diffused != ordinary, "enlarger diffusion must change the normal Portra pixels");
+        std::cout << "Normal one-texel Portra Print render with active diffusion completed\n";
+
+        edit("PrintPreflash", 1e33);
+        const std::vector<float> canaries(source.size(), kDestinationCanary);
+        std::vector<float> output(source.size());
+        require_cuda(cudaMemcpyAsync(device.destination, canaries.data(), bytes, cudaMemcpyHostToDevice, device.stream),
+                     "reset extreme preflash output");
+        const auto sourceBefore = host.image_release_count(effect, "Source");
+        const auto outputBefore = host.image_release_count(effect, "Output");
+        host.clear_calls();
+        const auto status = lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args());
+        require_cuda(cudaStreamSynchronize(device.stream), "complete extreme preflash render stream");
+        require_cuda(cudaMemcpy(output.data(), device.destination, bytes, cudaMemcpyDeviceToHost), "read extreme preflash output");
+        const auto expectedError = std::ranges::any_of(host.calls(), [](const auto& call) {
+            return call.operation == "message" && call.values.size() == 2 &&
+                   call.values[0] == InstanceValue{std::string("FilmJuicerFilmRenderFailure")} &&
+                   std::get<std::string>(call.values[1]).find("enlarger diffusion exceeds the Float32 transform range") != std::string::npos;
+        });
+        const bool released = host.image_release_count(effect, "Source") == sourceBefore + 1 &&
+                              host.image_release_count(effect, "Output") == outputBefore + 1;
+        const bool callbacksOk = !host.callback_error();
+        const bool untouched = output == canaries;
+        const bool finiteOutput = std::ranges::all_of(output, [](float value) {
+            return std::isfinite(value);
+        });
+        std::cout << Json{{"preflash", 1e33},
+                          {"sample_width", 1.0},
+                          {"ofx_status", status},
+                          {"expected_diagnostic", expectedError},
+                          {"destination_untouched", untouched},
+                          {"finite_output", finiteOutput},
+                          {"released_both_images_once", released}}
+                         .dump()
+                  << '\n';
+        edit("PrintPreflash", 0.0);
+        require(render() == diffused, "restoring preflash must recover the exact paused diffusion frame");
+        std::cout << "Original paused Portra diffusion frame recovered word for word\n";
+        require(status == kOfxStatErrFatal && expectedError && released && untouched && callbacksOk,
+                "extreme preflash must be rejected before writing pixels");
+        require(lifecycle.destroy(effect) == kOfxStatOK, "destroy Portra diffusion effect");
+        return 0;
+    }
+
     int grain_v2_witness(const std::filesystem::path& path) {
         require(path.filename() == "juicer.ofx", "expected standard module");
         const auto resources = path.parent_path().parent_path() / "Resources";
@@ -2224,6 +2316,9 @@ int main(int argc, char** argv) {
         }
         if (argc == 6 && std::string_view(argv[1]) == "--grain-bank-failure") {
             return grain_bank_failure({.module = argv[2], .artifacts = argv[3], .bankDirectory = argv[4], .profile = argv[5]});
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--portra-print-diffusion") {
+            return portra_print_diffusion(argv[2]);
         }
         if (argc >= 3 && std::string_view(argv[1]) == "--grain-v2-witness") {
             require(argc == 3, "preview witness arguments");

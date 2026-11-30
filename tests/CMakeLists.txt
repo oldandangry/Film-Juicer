@@ -228,6 +228,11 @@ add_test(NAME Ffi.Gpu.GrainV2Staged
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
 set_tests_properties(Ffi.Gpu.GrainV2Staged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+add_test(NAME Ffi.Gpu.PortraPrintDiffusion
+    COMMAND JuicerProductionPreparedRenderProbe --portra-print-diffusion
+        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+set_tests_properties(Ffi.Gpu.PortraPrintDiffusion PROPERTIES
+    LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 function(juicer_add_grain_bank_failure_test stock directory profile)
     add_test(NAME Ffi.Gpu.${stock}BankFailure
         COMMAND JuicerProductionPreparedRenderProbe --grain-bank-failure

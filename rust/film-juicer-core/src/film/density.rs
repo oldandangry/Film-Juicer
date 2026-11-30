@@ -263,8 +263,10 @@ impl Bounds {
 }
 
 // Up to 81 spectral terms and their subsequent Float32 scaling steps.
+pub(crate) const GRAIN_FLOAT_HEADROOM: f64 = 1.0 + 128.0 * f32::EPSILON as f64;
+
 pub(crate) fn check_grain_float(value: f64) -> Result<(), Error> {
-    const LIMIT: f64 = f32::MAX as f64 / (1.0 + 128.0 * f32::EPSILON as f64);
+    const LIMIT: f64 = f32::MAX as f64 / GRAIN_FLOAT_HEADROOM;
     if !(0.0..=LIMIT).contains(&value) {
         return Err(Error::FilmSpectralRange);
     }

@@ -411,6 +411,7 @@ pub struct PrintState {
     balance: print::Balance,
     resource_descriptors: print::ResourceDescriptors,
     correction: scanner::Correction,
+    enlarger_exposure_abs_bound: Option<f64>,
     glare_hash: u64,
     hash: u64,
 }
@@ -616,6 +617,10 @@ impl PrintState {
     }
     pub fn resource_descriptors(&self) -> &print::ResourceDescriptors {
         &self.resource_descriptors
+    }
+    /// Bounds each linear exposure component when using Portra's spectral exception.
+    pub fn enlarger_exposure_abs_bound(&self) -> Option<f64> {
+        self.enlarger_exposure_abs_bound
     }
     pub fn correction(&self) -> &scanner::Correction {
         &self.correction

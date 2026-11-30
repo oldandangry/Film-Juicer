@@ -1728,10 +1728,11 @@ pub struct FjPreparedHostData {
     pub effects: FjFilmEffects,
     pub noise: FjStaticNoise,
     pub film_grain: *const FjFilmGrain,
+    pub enlarger_exposure_abs_bound: f64,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of FjPreparedHostData"][::core::mem::size_of::<FjPreparedHostData>() - 7144usize];
+    ["Size of FjPreparedHostData"][::core::mem::size_of::<FjPreparedHostData>() - 7152usize];
     ["Alignment of FjPreparedHostData"][::core::mem::align_of::<FjPreparedHostData>() - 8usize];
     ["Offset of field: FjPreparedHostData::route"]
         [::core::mem::offset_of!(FjPreparedHostData, route) - 0usize];
@@ -1777,6 +1778,8 @@ const _: () = {
         [::core::mem::offset_of!(FjPreparedHostData, noise) - 7048usize];
     ["Offset of field: FjPreparedHostData::film_grain"]
         [::core::mem::offset_of!(FjPreparedHostData, film_grain) - 7136usize];
+    ["Offset of field: FjPreparedHostData::enlarger_exposure_abs_bound"]
+        [::core::mem::offset_of!(FjPreparedHostData, enlarger_exposure_abs_bound) - 7144usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]

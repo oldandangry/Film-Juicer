@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::film::grain::grain_v2::{AMOUNT_EV_RANGE, TEXEL_PITCH_UM_RANGE};
+use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -340,14 +341,18 @@ fn stock_gain_16_guards(stock: GrainV2Stock) {
     let mut span = 0.0_f64;
     let mut floor = 0.0_f64;
     let mut count = 0;
+    let mut distinct = BTreeSet::new();
     for width in widths {
-        let tested = proof.exact(width.to_bits());
+        let word = width.to_bits();
+        distinct.insert(word);
+        let tested = proof.exact(word);
         span = span.max(tested.span);
         floor = floor.min(tested.floor);
         count += 1;
     }
     println!(
-        "{stock:?} gain 16: {count} represented footprints, max span {span} D, min spectrum {floor} D"
+        "{stock:?} gain 16: {count} evaluations, {} distinct Float32 footprint words, max span {span} D, min spectrum {floor} D",
+        distinct.len(),
     );
 }
 

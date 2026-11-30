@@ -4,6 +4,18 @@
 
 #include "Cuda/JuicerCudaPayloads.h"
 
+namespace JuicerCuda {
+
+    // Bits 8 through 11 in the frame status belong to spatial DIR.
+    inline constexpr int kEnlargerExposureRangeError = 1 << 12;
+
+    struct EnlargerExposureRangeCheck {
+        float limit = 0.0f;
+        int* frameFlags = nullptr;
+    };
+
+} // namespace JuicerCuda
+
 extern "C" cudaError_t juicer_cuda_print_focused_enlarger_linear_exposure(
     const JuicerCuda::PrintPipelineRunParams* hParams,
     const float* dDensityC,
@@ -11,6 +23,7 @@ extern "C" cudaError_t juicer_cuda_print_focused_enlarger_linear_exposure(
     const float* dDensityY,
     JuicerCuda::EnlargerPrintLinearExposurePlanes planes,
     const float* filmDustTransmittance,
+    JuicerCuda::EnlargerExposureRangeCheck rangeCheck,
     void* cudaStreamOpaque);
 
 extern "C" cudaError_t

@@ -270,6 +270,9 @@ namespace {
              !sameExtent(source.optics.full_frame, frame.fullFrameExtent))) {
             return malformed(diagnostic, "optics.frame");
         }
+        if (!std::isfinite(source.enlarger_exposure_abs_bound) || source.enlarger_exposure_abs_bound < 0.0) {
+            return malformed(diagnostic, "enlarger_exposure_abs_bound");
+        }
         return true;
     }
 
@@ -400,6 +403,7 @@ namespace JuicerCuda {
             identity, focused, descriptors.color, descriptors.outputGamut, {}, &descriptors.post, &descriptors.spatialDir, descriptors.diffusion ? &*descriptors.diffusion : nullptr, descriptors.halation ? &*descriptors.halation : nullptr, descriptors.grain, descriptors.effects, &staticNoise, frame.renderWindow.x2 - frame.renderWindow.x1, frame.renderWindow.y2 - frame.renderWindow.y1};
         preparation.highlightBoostDescriptor = descriptors.highlightBoost ? &*descriptors.highlightBoost : nullptr;
         preparation.grainV2 = source.film_grain;
+        preparation.enlargerExposureAbsBound = source.enlarger_exposure_abs_bound;
         if (source.film_grain && descriptors.grain) {
             diagnostic = "conflicting grain models";
             return false;

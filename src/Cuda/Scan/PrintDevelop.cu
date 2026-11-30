@@ -62,7 +62,8 @@ __global__ void build_enlarger_print_linear_exposure_kernel(
     const float* densityM,
     const float* densityY,
     JuicerCuda::EnlargerPrintLinearExposurePlanes planes,
-    const float* filmDustTransmittance) {
+    const float* filmDustTransmittance,
+    JuicerCuda::EnlargerExposureRangeCheck rangeCheck) {
     const std::size_t widthCount = static_cast<std::size_t>(width);
     const std::size_t heightCount = static_cast<std::size_t>(height);
     const std::size_t yStep =
@@ -71,6 +72,7 @@ __global__ void build_enlarger_print_linear_exposure_kernel(
     const std::size_t xStep =
         static_cast<std::size_t>(blockDim.x) *
         static_cast<std::size_t>(gridDim.x);
+    bool exceedsRange = false;
     for (std::size_t y =
              static_cast<std::size_t>(blockIdx.y) *
                  static_cast<std::size_t>(blockDim.y) +
@@ -95,12 +97,18 @@ __global__ void build_enlarger_print_linear_exposure_kernel(
                     filmDensityCmy,
                     innerRaw,
                     filmDustTransmittance ? filmDustTransmittance[frameOffset] : 1.0f)) {
+                exceedsRange = true;
                 continue;
             }
             print_linear_for_diffusion_device(
                 printExpose,
                 innerRaw,
                 linearForDiffusion);
+            if (rangeCheck.frameFlags) {
+                exceedsRange |= !(fabsf(linearForDiffusion[0]) <= rangeCheck.limit &&
+                                  fabsf(linearForDiffusion[1]) <= rangeCheck.limit &&
+                                  fabsf(linearForDiffusion[2]) <= rangeCheck.limit);
+            }
             const std::size_t planeOffset =
                 y * planes.rowStrideFloats + x;
             planes.redSensitiveCForming[planeOffset] =
@@ -110,6 +118,9 @@ __global__ void build_enlarger_print_linear_exposure_kernel(
             planes.blueSensitiveYForming[planeOffset] =
                 linearForDiffusion[2];
         }
+    }
+    if (rangeCheck.frameFlags && __syncthreads_or(exceedsRange) && threadIdx.x == 0 && threadIdx.y == 0) {
+        atomicOr(rangeCheck.frameFlags, JuicerCuda::kEnlargerExposureRangeError);
     }
 }
 
@@ -227,6 +238,7 @@ cudaError_t launch_focused_enlarger_print_linear_exposure(
     const float* dDensityY,
     JuicerCuda::EnlargerPrintLinearExposurePlanes planes,
     const float* filmDustTransmittance,
+    JuicerCuda::EnlargerExposureRangeCheck rangeCheck,
     void* cudaStreamOpaque) {
     if (!hParams || !dDensityC || !dDensityM || !dDensityY) {
         return cudaErrorInvalidValue;
@@ -259,7 +271,8 @@ cudaError_t launch_focused_enlarger_print_linear_exposure(
         dDensityM,
         dDensityY,
         planes,
-        filmDustTransmittance);
+        filmDustTransmittance,
+        rangeCheck);
     return cudaGetLastError();
 }
 
@@ -327,6 +340,7 @@ extern "C" cudaError_t juicer_cuda_print_focused_enlarger_linear_exposure(
     const float* dDensityY,
     JuicerCuda::EnlargerPrintLinearExposurePlanes planes,
     const float* filmDustTransmittance,
+    JuicerCuda::EnlargerExposureRangeCheck rangeCheck,
     void* cudaStreamOpaque) {
     return launch_focused_enlarger_print_linear_exposure(
         hParams,
@@ -335,6 +349,7 @@ extern "C" cudaError_t juicer_cuda_print_focused_enlarger_linear_exposure(
         dDensityY,
         planes,
         filmDustTransmittance,
+        rangeCheck,
         cudaStreamOpaque);
 }
 

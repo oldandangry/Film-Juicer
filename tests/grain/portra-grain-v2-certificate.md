@@ -33,8 +33,9 @@ The [CUDA sampler](../../src/Cuda/JuicerCudaGrainV2.cuh) scales a weighted
 placement sum by its Euclidean normalization. Within an axis at most one of
 the staggered layings straddles a seam. The maximum sum of the two layings'
 normalized weight sums is 3, from 2 + 1 in the same laying, or √2 + √2 across
-different layings. The bound uses 3.012 to cover arithmetic rounding. The
-adjacent-level normalization uses the represented correlation `rho` and the
+different layings. The tight projection uses 3.0003 to cover arithmetic rounding.
+The broad and periodic allowances use 3.012. The adjacent-level normalization
+uses the represented correlation `rho` and the
 quadratic `(1 − t)² + t² + 2 × rho × t × (1 − t)`, where `t` is the level
 fraction. Fractional time adds at most √2, cancelling the √2 in the laying
 normalization. These bounds are independent of the PCG placement and time seeds.
@@ -63,9 +64,14 @@ tables. Negative Print checks transmission times the filtered illuminant,
 accumulation with the paper's sensitivities, balance, preflash, exposure and
 route correction. It covers both orders of the final exposure multiplications
 used by ordinary and diffusion renders. The absolute sums also bound partial
-sums. Each check leaves a rounding allowance below Float32 maximum.
-The new admission path is scoped to the Portra bank. The renderer and authored
-stock controls use the existing calculations.
+sums. Each check leaves a rounding allowance below Float32 maximum. With
+enlarger diffusion active, the native Print executor checks this bound against
+`Float32_max / (16 × N)` for the chosen tile of `N` logical samples. The limit
+leaves headroom for the unscaled transforms and the complex products before
+division by `N`. When the recipe bound exceeds the limit, the exposure kernel
+checks the actual linear samples. Native waits for the frame's validation
+flag and rejects out-of-range samples before dispatching the enlarger FFT.
+These admission checks apply to Portra's spectral exception.
 
 ## Calibration and admission
 
