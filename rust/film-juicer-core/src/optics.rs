@@ -862,6 +862,39 @@ pub fn hash_diffusion_authored_controls(p: &DiffusionParams) -> u64 {
 }
 
 #[cfg(test)]
+mod native_capture {
+    use serde_json::Value;
+    use std::path::{Path, PathBuf};
+
+    pub(super) fn root(family: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/optics")
+            .join(family)
+    }
+
+    pub(super) fn read(path: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    pub(super) fn load(root: &Path) -> (Value, Value) {
+        let manifest = read(&root.join("manifest.json"));
+        let preset = match (cfg!(windows), cfg!(debug_assertions)) {
+            (false, true) => "linux-debug",
+            (false, false) => "linux-release",
+            (true, true) => "windows-clang-debug",
+            (true, false) => "windows-clang-release",
+        };
+        let logical = manifest["presets"][preset]["native"].as_str().unwrap();
+        let context = manifest["contexts"][logical].as_str().unwrap();
+        let payload = manifest["payloads"][logical].as_str().unwrap();
+        assert_eq!(read(&root.join(context))["preset"], preset);
+        println!("Native capture: {preset} {context} {payload}");
+        let captured = read(&root.join(payload));
+        (manifest, captured)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};

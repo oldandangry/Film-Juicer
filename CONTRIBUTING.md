@@ -147,9 +147,9 @@ were found. Do not invent findings to demonstrate coverage.
 
 ### Cleanup workflow on testing
 
-The product baseline for cleanup is `archive/spectral-cutover-2026-11`.
-Each cleanup PR is one commit. Run its checks on that commit and land it on
-`testing` before starting the next PR.
+Base each cleanup PR on the current `testing` tip. Qualify one candidate
+commit for independent review and land the reviewed commit on `testing`
+before starting the next PR.
 
 Use CMake presets for the native build, shipping Rust archive and staged
 bundle. Run native cases with CTest and Rust cases directly with locked
@@ -159,12 +159,11 @@ testing-enabled build supplies the registered binaries, modules and resources.
 CTest enforces a 300-second per-test timeout. See the executable commands in
 the [build](docs/building.md) and [test](tests/README.md) guides.
 
-Use standard runner results for cleanup. A failed case or an empty requested
-selection fails its job. Migration qualification groups, command/row receipts,
-offline collection and receipt closeout apply to the tagged baseline. The
-old `verify.py` and `check-quality.py` entry points and ordinary `TIMEOUT 0`
-rule are superseded for cleanup. The tag preserves the [migration commands
-and their original scope](https://github.com/oldandangry/Film-Juicer/blob/archive/spectral-cutover-2026-11/CONTRIBUTING.md#required-checks).
+Use standard runner results. A failed case or an empty requested selection
+fails its job. The historical `archive/spectral-cutover-2026-11` tag preserves
+the migration baseline and the original scope of its qualification groups,
+command and row receipts, offline collection, and receipt closeout.
+[Historical migration checks](https://github.com/oldandangry/Film-Juicer/blob/archive/spectral-cutover-2026-11/CONTRIBUTING.md#required-checks)
 
 ### Selecting checks
 

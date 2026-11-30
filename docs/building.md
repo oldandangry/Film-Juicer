@@ -100,8 +100,9 @@ Limit total concurrency with `cmake --build --parallel <count>` or
 `CMAKE_BUILD_PARALLEL_LEVEL`. Use a fresh `-B` directory and separate
 `CMAKE_INSTALL_PREFIX` to check an independent closure beside an existing stage.
 
-For analysis, configure the native preset and build `juicer_analysis_inputs`
-to generate headers. Run clang-tidy against its compile database.
+For analysis, configure the native preset and build `juicer_analysis_inputs`.
+It compiles the native CUDA and host object targets and builds the production
+Rust static archive. Run clang-tidy against the preset's compile database.
 
 ```sh
 cmake --preset linux-debug -DBUILD_TESTING=ON
@@ -146,9 +147,9 @@ The default testing-enabled build supplies CTest's executables, modules and
 resources. Use the matching native preset. Run Windows and WSL GPU checks
 one OS at a time. CTest uses a 300-second per-test timeout.
 
-The following example uses WSL Debug. The default build includes the
-registered binaries, generated headers, runtime resources and the staged
-module used by the production render probe.
+The following example uses WSL Debug. The testing-enabled build supplies the
+registered binaries, runtime resources and staged module used by the production
+render probe.
 
 ```sh
 cmake --preset linux-debug -DBUILD_TESTING=ON &&
@@ -163,6 +164,7 @@ both steps before continuing. Run the Rust workspace checks and GPU selection
 with the matching tools and preset once the build and audit pass.
 
 ```sh
+export CARGO_TARGET_DIR="$PWD/out/build/linux-debug/cargo"
 cargo nextest run --workspace --locked --test-threads 1
 cargo test --workspace --doc --locked
 ctest --preset linux-debug -L '^gpu$' -LE '^multi-gpu$' --no-tests=error --output-on-failure
@@ -172,6 +174,7 @@ Repeat the CMake and CTest steps with the Release preset. Run these Cargo
 commands for Release.
 
 ```sh
+export CARGO_TARGET_DIR="$PWD/out/build/linux-release/cargo"
 cargo nextest run --workspace --locked --release --test-threads 1
 cargo test --workspace --doc --locked --release
 ```

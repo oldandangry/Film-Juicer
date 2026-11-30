@@ -320,11 +320,10 @@ for the Rust model/host and native CUDA boundaries.
 The Windows presets are **windows-clang-debug** and
 **windows-clang-release**, using ClangCl from Visual Studio 2026, CUDA Toolkit
 13.2, and C++20 for both host and CUDA code. MSVC v145 and the Windows SDK
-remain required for the Windows ABI and as NVCC's host toolchain. The consumed
-OpenFX 1.4 headers and JSON header are vendored with provenance and notices. The
-retained Resolve OFXS support headers have continuing native/test consumers; the old
-OFXS support implementation sources are not part of the product host source set.
-No sibling SDK checkout or Eigen installation is required.
+remain required for the Windows ABI and as NVCC's host toolchain. The build uses
+the vendored OpenFX 1.4 C headers, including the Resolve CUDA extensions, and
+the vendored JSON headers for native tests. A sibling SDK checkout and Eigen
+are unnecessary. [OpenFX vendor inventory](third_party/ofxs/README.md)
 
 From a configured developer environment, run:
 
@@ -347,19 +346,18 @@ cmake --install out/build/linux-release
 ```
 
 The shared Linux presets use `/usr/bin/g++-13` and leave the CUDA installation
-path machine-independent. When CUDA 13.2 is not the system default, select it
-with `CUDACXX` and `CUDAToolkit_ROOT` as documented in
-[tests/README.md](tests/README.md). WSL and native Linux should use separate
-checkouts or build caches. Build `bundle-archive` in a configured tree to
-produce the complete bundle and matching compressed package together under
-`out/stage/<preset>/` (or the configured install prefix).
+path machine-independent. See the [building guide](docs/building.md) for CUDA
+13.2 setup, including `CUDACXX` and `CUDAToolkit_ROOT`. WSL and native Linux
+should use separate checkouts or build caches. Build `bundle-archive` in a
+configured tree to produce the complete bundle and matching compressed package
+under `out/stage/<preset>/` (or the configured install prefix).
 
 The maintained public CMake/CTest suite, Python 3.13 setup, host/GPU labels,
 fixture boundaries, and exact test commands are documented in
-[tests/README.md](tests/README.md). Tests are opt-in with
-`-DBUILD_TESTING=ON`; normal plug-in builds keep testing off by default. The tagged product build excludes test
-targets and Rust test metadata from the default build. For cleanup on
-`testing`, follow the [contributor checks](CONTRIBUTING.md#required-checks).
+[tests/README.md](tests/README.md). Enable test targets with `-DBUILD_TESTING=ON`.
+The default plug-in build keeps testing off and excludes Rust test metadata.
+Follow the [contributor checks](CONTRIBUTING.md#required-checks) for qualification
+on `testing`.
 
 ## Project status
 
