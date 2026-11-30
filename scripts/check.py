@@ -447,6 +447,7 @@ def bundle_notices(platform):
     notices = {
         "LICENSE": "LICENSE",
         "fotufilm/NOTICE.md": "Resources/grain/portra-400/NOTICE.md",
+        "fotufilm/EKTAR-100-NOTICE.md": "Resources/grain/ektar-100/NOTICE.md",
         "fotufilm/GOLD-200-NOTICE.md": "Resources/grain/gold-200/NOTICE.md",
         **{f"ofxs/{name}": f"third_party/ofxs/Legal/{name}" for name in ("OpenFX-LICENSE.txt", "OFXS-LICENSE.txt")},
     }

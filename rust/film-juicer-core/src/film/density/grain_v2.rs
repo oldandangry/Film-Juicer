@@ -8,6 +8,8 @@ use crate::assets::grain::MIN_RENDERED_FOOTPRINT;
 
 use placement_extrema::Extrema;
 
+#[path = "ektar.rs"]
+mod ektar;
 #[path = "gold.rs"]
 mod gold;
 #[path = "portra/placement_extrema.rs"]
@@ -72,6 +74,15 @@ fn certificate(stock: GrainV2Stock) -> Certificate {
             strip_limit: gold::PERIODIC_STRIP_LIMIT,
             corner_limit: gold::PERIODIC_CORNER_LIMIT,
         },
+        GrainV2Stock::Ektar100 => Certificate {
+            placement: &ektar::PLACEMENT,
+            bright_deficits: &ektar::BRIGHT_PAIR_DEFICITS,
+            scaled: &ektar::SCALED_DELTAS,
+            subtexel: ektar::SUBTEXEL_DELTAS,
+            periodic: &ektar::PERIODIC,
+            strip_limit: ektar::PERIODIC_STRIP_LIMIT,
+            corner_limit: ektar::PERIODIC_CORNER_LIMIT,
+        },
     }
 }
 
@@ -106,8 +117,9 @@ fn projection_range(
     let clean_light = clean_maximum.map(|density| 10.0_f64.powf(-f64::from(density)));
     let mut minimum = [0.0_f64; 3];
     let mut maximum = clean_maximum.map(f64::from);
-    let gold = bank.stock() == GrainV2Stock::Gold200;
-    let mut brackets = (gold && reduced_colour).then_some([[None; PROJECTION_BRACKETS]; 3]);
+    let coupled_projection = matches!(bank.stock(), GrainV2Stock::Gold200 | GrainV2Stock::Ektar100);
+    let mut brackets =
+        (coupled_projection && reduced_colour).then_some([[None; PROJECTION_BRACKETS]; 3]);
     // The represented positive weights obey sum(w)/sqrt(sum(w*w)) <= sqrt(n).
     // The staggered seam support gives a combined limit of 3. The coordinate
     // guard bounds Float32 spacing to at most 1/32 texel, well within the
@@ -115,7 +127,7 @@ fn projection_range(
     // up-to-four products and accumulation steps, square root, division, and
     // temporal normalization. The sqrt(2) temporal gain cancels the laying
     // factor. Keep the original Portra multiplier for its existing bounds.
-    let placement_gain = if gold { 3.0003 } else { 3.012 };
+    let placement_gain = if coupled_projection { 3.0003 } else { 3.012 };
     let gain = placement_gain * f64::from(gain);
     for (channel, record) in bank.records().iter().enumerate() {
         let range = f64::from(record.maximum_gross) - f64::from(record.minimum_gross);
@@ -154,7 +166,7 @@ fn projection_range(
             } else {
                 (level_density((level + 1) as f64) + 0.0001).min(f64::from(clean_maximum[channel]))
             };
-            if gold {
+            if coupled_projection {
                 // Couple the clean density with the fraction that produces
                 // its grain. The two halves share the paired bright deficit
                 // boundary at t=1/2, with outward clean endpoints.
@@ -754,6 +766,11 @@ mod tests {
     #[test]
     fn gold_continuous_footprint_certificate() {
         check_placement_certificate(GrainV2Stock::Gold200);
+    }
+
+    #[test]
+    fn ektar_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::Ektar100);
     }
 
     #[test]

@@ -14,12 +14,12 @@ loop in FilmGrainTiles.swift needed to sample signed full-frame coordinates.
 It reuses the upstream table builder, placement, footprint and blend helpers.
 
 The analytic rectangle and constant-light cases are Film-Juicer test stimuli.
-The frozen Portra 400 bank is packaged with Film-Juicer. The bank notice records
-the profile and generator attribution and where to find the accompanying
-licenses.
+Film-Juicer packages the frozen Portra 400, Gold 200 and Ektar 100 banks. Each
+bank notice records profile and generator attribution and identifies the
+accompanying licenses.
 
-Gold 200 and Provia 100F remain local research banks. Their base Film-Juicer
-profiles retain the Andrea Volpato / spektrafilm CC BY-SA 4.0 lineage. They
-use stock-specific grain parameters from Fotufilm profiles, which carry the
+The Gold 200 and Ektar 100 banks and the Provia 100F research bank derive from
+Film-Juicer profiles with Andrea Volpato / spektrafilm CC BY-SA 4.0 lineage.
+The bank calibration provenance identifies stock-specific settings and cites the
 MUAStudio/Fotufilm
 [CC BY-SA 4.0 film-profile notice](https://github.com/DhaliwalX/fotufilm-engine/blob/87a3f46af093a9e6bf76acf21aca83d3b9e2c600/licenses/FILM-PROFILES.txt).

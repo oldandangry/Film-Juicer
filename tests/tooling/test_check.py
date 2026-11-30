@@ -126,7 +126,12 @@ class WindowsExportTests(unittest.TestCase):
 
 class BundleInputTests(unittest.TestCase):
     def test_resource_inventory(self):
-        self.assertEqual(len(CHECK["runtime_resources"]()), 50)
+        resources = CHECK["runtime_resources"]()
+        self.assertEqual(len(resources), 53)
+        self.assertEqual(
+            {resource for resource in resources if resource.startswith("grain/ektar-100/")},
+            {"grain/ektar-100/manifest.json", "grain/ektar-100/records.f32", "grain/ektar-100/sums.f32"},
+        )
 
     def test_reject_malformed_resource_lists(self):
         resources = CHECK["runtime_resources"]
@@ -173,6 +178,9 @@ class BundleInputTests(unittest.TestCase):
         )
         for name in ("OpenFX-LICENSE.txt", "OFXS-LICENSE.txt"):
             self.assertEqual(windows[f"Contents/Legal/ofxs/{name}"], ROOT / "third_party/ofxs/Legal" / name)
+        self.assertEqual(
+            windows["Contents/Legal/fotufilm/EKTAR-100-NOTICE.md"], ROOT / "Resources/grain/ektar-100/NOTICE.md"
+        )
         self.assertEqual(
             windows["Contents/Legal/fotufilm/GOLD-200-NOTICE.md"], ROOT / "Resources/grain/gold-200/NOTICE.md"
         )

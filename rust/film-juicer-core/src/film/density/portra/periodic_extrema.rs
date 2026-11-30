@@ -983,4 +983,9 @@ mod tests {
     fn gold_periodic_bands_enclose_the_frozen_sat_words() {
         check_periodic_bands(GrainV2Stock::Gold200);
     }
+
+    #[test]
+    fn ektar_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Ektar100);
+    }
 }

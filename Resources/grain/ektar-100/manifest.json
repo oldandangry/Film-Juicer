@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "stock": "kodak_ektar_100",
+  "records": "records.f32",
+  "sums": "sums.f32",
+  "records_sha256": "fdb0914d4b92447f9c62ad361f62b033b84e8a0e74443d0f81d4aa72c76a3fc6",
+  "sums_sha256": "6f926ab3c463e5241a56cd942e353913abdf506fe5a2cd87d77386f741ddb7d5",
+  "provenance": {
+    "polarity": "negative",
+    "profile_sha256": "ec772dd4424c0b4e468697a8a64b37e73af765b1e6cbf050497155e80e72750f",
+    "response_sha256": "ada7d6abdc9fa92ee1348e44f53fd7e6e0bfc3a705068b352dd9b24fecdaf4bb",
+    "calibration": {
+      "strength": 0.006,
+      "size_mm": 0.005,
+      "layer_weights": [
+        0.7,
+        1,
+        1.35
+      ],
+      "base_density_offset": 0.1,
+      "fog_density": 0.03,
+      "read_density": "net",
+      "radius_span": 6,
+      "sublayer_shares": [
+        0.25,
+        0.25,
+        0.25,
+        0.25
+      ],
+      "coating_density_scale": 1,
+      "provenance": {
+        "basis": "authored",
+        "source": "Fotufilm Ektar 100 (ektar100), 87a3f46af093a9e6bf76acf21aca83d3b9e2c600, with decoded negative net read density and default 0.03 D fog. Film-Juicer adapter uses the independent 0.10 D offset of the previous authoring trial; no Gold strength is borrowed."
+      }
+    },
+    "generator": {
+      "fotufilm_revision": "87a3f46af093a9e6bf76acf21aca83d3b9e2c600",
+      "swift_version": "Swift version 6.1.2 (swift-6.1.2-RELEASE)",
+      "capture_sha256": "03da433583fa92d4b7816e63cafbd0b47298d3aa964463f338b90a29d3c9089e",
+      "reference_adapter_sha256": "7da8df6fbadbfde90f7cac84986f0c89c2205eda6921f331538aa45e6574f48d",
+      "probe_adapter_sha256": "d7ae2f8de5652fa091ca915e89a539536e57a41478fb6eca9c70a03cb88bdc81",
+      "coating_seed": "0xA11C40575EED0001",
+      "measurement_seed": "0x5A3F1E1D",
+      "halide_enabled": false
+    }
+  }
+}

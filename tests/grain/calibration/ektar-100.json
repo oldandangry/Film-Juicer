@@ -1,0 +1,24 @@
+{
+  "strength": 0.006,
+  "size_mm": 0.005,
+  "layer_weights": [
+    0.7,
+    1,
+    1.35
+  ],
+  "base_density_offset": 0.1,
+  "fog_density": 0.03,
+  "read_density": "net",
+  "radius_span": 6,
+  "sublayer_shares": [
+    0.25,
+    0.25,
+    0.25,
+    0.25
+  ],
+  "coating_density_scale": 1,
+  "provenance": {
+    "basis": "authored",
+    "source": "Fotufilm Ektar 100 (ektar100), 87a3f46af093a9e6bf76acf21aca83d3b9e2c600, with decoded negative net read density and default 0.03 D fog. Film-Juicer adapter uses the independent 0.10 D offset of the previous authoring trial; no Gold strength is borrowed."
+  }
+}

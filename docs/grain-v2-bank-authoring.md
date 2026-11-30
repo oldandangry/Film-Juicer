@@ -31,7 +31,8 @@ python3.13 scripts/generate-film-bank.py generate \
 For another stock, choose its exact capture key from `list` and supply a new
 calibration JSON. A separate key identifies each push variant. Every field in
 the Gold example is required. The destination must be a new directory.
-[Gold calibration](../tests/grain/calibration/gold-200.json)
+[Gold calibration](../tests/grain/calibration/gold-200.json) ·
+[Ektar calibration](../tests/grain/calibration/ektar-100.json)
 
 | Calibration field | Meaning |
 | --- | --- |

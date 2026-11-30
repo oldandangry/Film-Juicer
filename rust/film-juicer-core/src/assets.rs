@@ -171,7 +171,7 @@ type NoiseSnapshot = Result<Arc<NoiseBundle>, Arc<noise::Error>>;
 
 pub struct Assets {
     resource_dir: PathBuf,
-    grain_v2: [grain::Cache; 2],
+    grain_v2: [grain::Cache; GrainV2Stock::ALL.len()],
     catalog: OnceLock<Result<CatalogSnapshot, Arc<CatalogError>>>,
     hanatos: OnceLock<Result<Arc<SpectraLut>, Arc<ReadError>>>,
     arctic: OnceLock<Result<Arc<SpectraLut>, Arc<ReadError>>>,
