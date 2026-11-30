@@ -15,12 +15,24 @@ Attribution-ShareAlike 4.0 International license.
 [CC BY-SA 4.0 license text](https://creativecommons.org/licenses/by-sa/4.0/legalcode).
 
 The version 1 manifest identifies the stock and its payload SHA-256 digests.
-The bank uses the authored [Fotufilm Ektar settings](https://github.com/DhaliwalX/fotufilm-engine/blob/87a3f46af093a9e6bf76acf21aca83d3b9e2c600/Sources/FotufilmCore/Stocks/ektar100.json),
-including 0.006 strength at the 48 µm reference aperture and C/M/Y weights of
-0.700 / 1.000 / 1.350. The
+Film-Juicer uses the published Ektar grain settings with its own working
+density offset. The Fotufilm stock profile is by MUAStudio Inc. under
+CC BY-SA 4.0.
+[Fotufilm Ektar settings](https://github.com/DhaliwalX/fotufilm-engine/blob/87a3f46af093a9e6bf76acf21aca83d3b9e2c600/Sources/FotufilmCore/Stocks/ektar100.json) ·
 [Fotufilm profile license](https://github.com/DhaliwalX/fotufilm-engine/blob/87a3f46af093a9e6bf76acf21aca83d3b9e2c600/licenses/FILM-PROFILES.txt)
-attributes the original profile to MUAStudio Inc. under CC BY-SA 4.0. The [Ektar calibration](../../../tests/grain/calibration/ektar-100.json)
-specifies Film-Juicer's +0.10 D working offset, the 0.03 D fog and net-density
-reference. The bundle installs this notice as
+
+| Calibration setting | Value |
+| --- | --- |
+| RMS strength at the 48 µm reference aperture | 0.006 D |
+| Stock grain size | 0.005 mm |
+| C/M/Y layer weights | 0.700 / 1.000 / 1.350 |
+| Film-Juicer working base-density offset | +0.10 D |
+| Grain fog density | 0.03 D |
+| Reference density convention | Net density |
+| Crystal radius span | 6 |
+| Sublayer shares | 0.25 / 0.25 / 0.25 / 0.25 |
+| Coating density scale | 1 |
+
+The bundle installs this notice as
 `Contents/Legal/fotufilm/EKTAR-100-NOTICE.md` with the engine license and the
 spektrafilm attribution and license.
