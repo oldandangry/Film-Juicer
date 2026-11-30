@@ -126,7 +126,12 @@ class WindowsExportTests(unittest.TestCase):
 
 class BundleInputTests(unittest.TestCase):
     def test_resource_inventory(self):
-        self.assertEqual(len(CHECK["runtime_resources"]()), 50)
+        resources = CHECK["runtime_resources"]()
+        self.assertEqual(len(resources), 53)
+        self.assertEqual(
+            {resource for resource in resources if resource.startswith("grain/ektar-100/")},
+            {"grain/ektar-100/manifest.json", "grain/ektar-100/records.f32", "grain/ektar-100/sums.f32"},
+        )
 
     def test_reject_malformed_resource_lists(self):
         resources = CHECK["runtime_resources"]
