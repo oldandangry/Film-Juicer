@@ -81,6 +81,10 @@ juicer_install_bundle_files("Legal/fotufilm"
     third_party/fotufilm/ENGINE-NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME EKTAR-100-NOTICE.md
     Resources/grain/ektar-100/NOTICE.md)
+juicer_install_bundle_files("Legal/fotufilm" RENAME C200-NOTICE.md
+    Resources/grain/c200/NOTICE.md)
+juicer_install_bundle_files("Legal/fotufilm" RENAME PRO-400H-NOTICE.md
+    Resources/grain/pro-400h/NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME GOLD-200-NOTICE.md
     Resources/grain/gold-200/NOTICE.md)
 

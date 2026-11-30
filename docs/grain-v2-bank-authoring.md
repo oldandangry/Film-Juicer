@@ -31,8 +31,11 @@ python3.13 scripts/generate-film-bank.py generate \
 For another stock, choose its exact capture key from `list` and supply a new
 calibration JSON. A separate key identifies each push variant. Every field in
 the Gold example is required. The destination must be a new directory.
+[Portra calibration](../tests/grain/calibration/portra-400.json) ·
 [Gold calibration](../tests/grain/calibration/gold-200.json) ·
-[Ektar calibration](../tests/grain/calibration/ektar-100.json)
+[Ektar calibration](../tests/grain/calibration/ektar-100.json) ·
+[C200 calibration](../tests/grain/calibration/c200.json) ·
+[Pro 400H calibration](../tests/grain/calibration/pro-400h.json)
 
 | Calibration field | Meaning |
 | --- | --- |
@@ -52,9 +55,10 @@ root to check calibration admission without starting Cargo or Swift.
 
 Reuse a source calibration when stock, process and density conventions match.
 Record which individual parameters came from a measurement and which remain
-estimates. Gold's 0.0105 anchor is authored. A catalogue sweep may use explicitly
-labelled trial parameters, including for push variants. Those trials exercise
-coating generation.
+estimates. Each shipped bank uses the published Fotufilm stock calibration
+with Film-Juicer's own density curves and +0.10 D working offset. A
+catalogue sweep may use explicitly labelled trial parameters, including
+for push variants. Those trials exercise coating generation.
 
 The manifest hashes both payloads, the source profile and the exported response.
 It records the calibration, polarity, adapter hashes, Swift version, Fotufilm

@@ -1982,6 +1982,34 @@ namespace JuicerProcess {
         return true;
     }
 
+    bool Root::PreparedCudaFrame::read_scan_error_flags(
+        void* cudaStreamOpaque,
+        int& flags,
+        JuicerCuda::Failure& outError) {
+        outError = {};
+        if (!_state || !_state->transaction.active || _state->transaction.committed ||
+            !_state->scanErrorStage.flagUsed || _state->scanErrorStage.readbackPending ||
+            !_state->scanErrorStage.buffer.host) {
+            JuicerCuda::set_failure(outError, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "scan error flags are unavailable for the prepared frame");
+            return false;
+        }
+
+        const auto& buffer = _state->scanErrorStage.buffer;
+        auto* const stream = reinterpret_cast<cudaStream_t>(cudaStreamOpaque);
+        const auto copyStatus = JuicerCuda::ResourceOperations::read_scan_error(buffer.host, buffer.device, stream);
+        if (copyStatus != cudaSuccess) {
+            JuicerCuda::set_failure(outError, JuicerCuda::runtime_failure_status(copyStatus), "scan error flag copy failed");
+            return false;
+        }
+        const auto waitStatus = JuicerCuda::ResourceOperations::synchronize_stream(stream);
+        if (waitStatus != cudaSuccess) {
+            JuicerCuda::set_failure(outError, JuicerCuda::runtime_failure_status(waitStatus), "scan error flag wait failed");
+            return false;
+        }
+        flags = *buffer.host;
+        return true;
+    }
+
     bool Root::PreparedCudaFrame::checkpoint_large_scratch_transition(
         const WorkspaceLeaseMarker& workspace,
         void* cudaStreamOpaque,

@@ -3,6 +3,45 @@
   "stock": "kodak_portra_400",
   "records": "records.f32",
   "sums": "sums.f32",
-  "records_sha256": "4b2f7cc90bec83f5a63510beca5c224d78bd35ca79c64a785f8eaa7335bd3cdb",
-  "sums_sha256": "b5dc55ffca1a7165dfe1316f269ffb9e270aad54575d3a675fa63825b628d1d5"
+  "records_sha256": "4f93fddfa05eb61886caa794503f858a2fb67a6977a6c4a48e2f6fd3c50dc039",
+  "sums_sha256": "99dbdf4692eb4c448827908c8388b2e9a5cb49a78317997621f9809cad650c36",
+  "provenance": {
+    "polarity": "negative",
+    "profile_sha256": "eb8b733fd8f79223b93ee389f1f32774378ea1905364ed658e4ce1d46ec1c069",
+    "response_sha256": "aa7f40ea0c4693153541f6f7c4e78553f5f8924cb41b6309a4ecfac095ad15c4",
+    "calibration": {
+      "strength": 0.009,
+      "size_mm": 0.005,
+      "layer_weights": [
+        0.7,
+        1,
+        1.35
+      ],
+      "base_density_offset": 0.1,
+      "fog_density": 0.03,
+      "read_density": "net",
+      "radius_span": 6,
+      "sublayer_shares": [
+        0.25,
+        0.25,
+        0.25,
+        0.25
+      ],
+      "coating_density_scale": 1,
+      "provenance": {
+        "basis": "authored",
+        "source": "Fotufilm Kodak Portra 400 (portra400), 87a3f46af093a9e6bf76acf21aca83d3b9e2c600, decoded as a negative with net read density and default 0.03 D fog. Film-Juicer uses its evaluated density curves and retains the +0.10 D bank working offset."
+      }
+    },
+    "generator": {
+      "fotufilm_revision": "87a3f46af093a9e6bf76acf21aca83d3b9e2c600",
+      "swift_version": "Swift version 6.1.2 (swift-6.1.2-RELEASE)",
+      "capture_sha256": "df8a09c61f8f5def6a0cce43b737b19658d536e617a2728e13b0c7a4f1e7ea47",
+      "reference_adapter_sha256": "7da8df6fbadbfde90f7cac84986f0c89c2205eda6921f331538aa45e6574f48d",
+      "probe_adapter_sha256": "d7ae2f8de5652fa091ca915e89a539536e57a41478fb6eca9c70a03cb88bdc81",
+      "coating_seed": "0xA11C40575EED0001",
+      "measurement_seed": "0x5A3F1E1D",
+      "halide_enabled": false
+    }
+  }
 }

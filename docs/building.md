@@ -127,10 +127,11 @@ See [Grain v2 bank authoring](grain-v2-bank-authoring.md) to generate and compar
 stock bank with the pinned Swift tool in scratch.
 
 The standard Film-Juicer bundle includes the spectral scanner, Grain v2 banks
-and notices for Kodak Portra 400, Kodak Gold 200 and Kodak Ektar 100. It uses the established
+and notices for Kodak Portra 400, Kodak Gold 200, Kodak Ektar 100, Fujifilm C200
+and Fujifilm Pro 400H. It uses the established
 OFX identifier, `com.juicer.Juicer`. The grain model defaults to **Legacy**.
 Use the Release preset and `bundle-archive`. See the
-[Grain v2 settings and limits](../README.md#grain-v2-for-portra-400-gold-200-and-ektar-100).
+[Grain v2 settings and limits](../README.md#grain-v2-beta).
 
 Archived Grain Preview projects use `com.juicer.Juicer.GrainPreview`. On a
 project copy, open the project with its archived plug-in available and record

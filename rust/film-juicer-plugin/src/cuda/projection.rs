@@ -478,5 +478,8 @@ pub(super) fn host_data(
         effects: descriptors.effects,
         noise: static_noise,
         film_grain: std::ptr::null(),
+        enlarger_exposure_abs_bound: print_state
+            .and_then(|print| print.enlarger_exposure_abs_bound())
+            .unwrap_or(0.0),
     })
 }

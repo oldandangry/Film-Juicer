@@ -11,6 +11,12 @@ set(JUICER_RUNTIME_RESOURCES
     grain/ektar-100/manifest.json
     grain/ektar-100/records.f32
     grain/ektar-100/sums.f32
+    grain/c200/manifest.json
+    grain/c200/records.f32
+    grain/c200/sums.f32
+    grain/pro-400h/manifest.json
+    grain/pro-400h/records.f32
+    grain/pro-400h/sums.f32
     grain/gold-200/manifest.json
     grain/gold-200/records.f32
     grain/gold-200/sums.f32

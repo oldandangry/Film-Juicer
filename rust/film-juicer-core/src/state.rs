@@ -985,7 +985,7 @@ mod tests {
                 state
             };
 
-            let portra = publish(1, "kodak_portra_400", 0xcab2_fed8_8a39_8c2e);
+            let portra = publish(1, "kodak_portra_400", 0x0aab_230d_54e9_f0d1);
             let portra_grain = portra.grain_v2().unwrap();
             let portra_bank = portra_grain.bank();
             let portra_table = portra_grain.table();
@@ -1014,7 +1014,7 @@ mod tests {
                 restored_ektar_grain.table(),
                 ektar_grain.table()
             ));
-            let restored = publish(5, "kodak_portra_400", 0xcab2_fed8_8a39_8c2e);
+            let restored = publish(5, "kodak_portra_400", 0x0aab_230d_54e9_f0d1);
             let restored_grain = restored.grain_v2().unwrap();
             assert!(std::ptr::eq(restored_grain.bank(), portra_bank));
             assert!(std::ptr::eq(restored_grain.table(), portra_table));

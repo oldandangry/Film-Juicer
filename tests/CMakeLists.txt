@@ -228,12 +228,22 @@ add_test(NAME Ffi.Gpu.GrainV2Staged
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
 set_tests_properties(Ffi.Gpu.GrainV2Staged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ffi.Gpu.EktarBankFailure
-    COMMAND JuicerProductionPreparedRenderProbe --ektar-bank-failure
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>"
-        "${JUICER_TEST_ARTIFACT_ROOT}")
-set_tests_properties(Ffi.Gpu.EktarBankFailure PROPERTIES
+add_test(NAME Ffi.Gpu.PortraPrintDiffusion
+    COMMAND JuicerProductionPreparedRenderProbe --portra-print-diffusion
+        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+set_tests_properties(Ffi.Gpu.PortraPrintDiffusion PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+function(juicer_add_grain_bank_failure_test stock directory profile)
+    add_test(NAME Ffi.Gpu.${stock}BankFailure
+        COMMAND JuicerProductionPreparedRenderProbe --grain-bank-failure
+            "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>"
+            "${JUICER_TEST_ARTIFACT_ROOT}" "${directory}" "${profile}")
+    set_tests_properties(Ffi.Gpu.${stock}BankFailure PROPERTIES
+        LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+endfunction()
+juicer_add_grain_bank_failure_test(Ektar ektar-100 kodak_ektar_100)
+juicer_add_grain_bank_failure_test(C200 c200 fujifilm_c200)
+juicer_add_grain_bank_failure_test(Pro400H pro-400h fujifilm_pro_400h)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME Ofx.SyntheticHostLifecycle
         COMMAND "${Python3_EXECUTABLE}"
@@ -346,6 +356,10 @@ target_compile_definitions(JuicerGrainOfxApertureTests PRIVATE
     JUICER_GRAIN_GOLD_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/gold-reference"
     JUICER_GRAIN_EKTAR_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/ektar-100"
     JUICER_GRAIN_EKTAR_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/ektar-reference"
+    JUICER_GRAIN_C200_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/c200"
+    JUICER_GRAIN_C200_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/c200-reference"
+    JUICER_GRAIN_PRO_400H_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/pro-400h"
+    JUICER_GRAIN_PRO_400H_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/pro-400h-reference"
     JUICER_GRAIN_APERTURE_WIRE="${CMAKE_CURRENT_SOURCE_DIR}/grain/film-aperture-geometry.txt")
 target_link_libraries(JuicerGrainOfxApertureTests PRIVATE
     juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies

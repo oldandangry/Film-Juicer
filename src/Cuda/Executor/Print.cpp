@@ -1,5 +1,7 @@
 #include "Cuda/Executor/Stages.h"
 
+#include <limits>
+
 #include "Cuda/Scan/PrintDevelop.h"
 
 namespace JuicerCuda {
@@ -18,17 +20,36 @@ namespace JuicerCuda {
         JuicerCuda::PrintPipelineRunParams& run,
         JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
         DiffusionStageBinding& printEnlargerDiffusion,
-        bool enlargerDiffusionActive,
+        const ScheduleInput& input,
         const OpticalWorkspace& optical,
-        void* stream,
         const ExecutionErrors& errors) {
         cudaError_t launchError = cudaSuccess;
+        const auto& frame = input.frame;
+        void* stream = frame.stream;
 
-        if (enlargerDiffusionActive) {
+        if (frame.diffusionFrameSet && frame.diffusionFrameSet->enlarger) {
             if (!printEnlargerDiffusion.active) {
                 errors.fail_route(
                     "MissingRequiredResource component=diffusion field=enlarger_stage_binding");
             }
+            const auto& layout = printEnlargerDiffusion.layout;
+            const double sampleCount = static_cast<double>(layout.width) * layout.height;
+            // Reflection preserves a sample bound B. The unscaled forward
+            // FFT is bounded by N*B and the normalized PSF has unit L1 norm.
+            // The complex multiply sums two products before dividing by N.
+            // The unscaled inverse can grow by N again. Leave headroom over
+            // 2*N*B for complex intermediates and transform rounding.
+            constexpr double kTransformHeadroom = 16.0;
+            const double limit = std::numeric_limits<float>::max() /
+                                 (kTransformHeadroom * sampleCount);
+            EnlargerExposureRangeCheck rangeCheck;
+            if (input.preparation.enlargerExposureAbsBound > limit) {
+                if (!run.scanStage.scanErrorFlag) {
+                    errors.fail_route("MissingRequiredResource component=diffusion field=exposure_range_flag");
+                }
+                rangeCheck = {static_cast<float>(limit), run.scanStage.scanErrorFlag};
+            }
+
             preparedFrame.mark_diffusion_work_enqueued();
             JuicerCuda::EnlargerPrintLinearExposurePlanes
                 printEnlargerLinear = enlarger_print_linear_planes(
@@ -41,12 +62,24 @@ namespace JuicerCuda {
                     optical.density.y,
                     printEnlargerLinear,
                     optical.scanner.filmDustTransmittance,
+                    rangeCheck,
                     stream);
             if (launchError != cudaSuccess) {
                 errors.fail_stage(
                     "print_enlarger_linear_exposure_launch",
                     "print enlarger-linear exposure launch failed",
                     launchError);
+            }
+
+            if (rangeCheck.frameFlags) {
+                int flags = 0;
+                Failure failure;
+                if (!preparedFrame.read_scan_error_flags(stream, flags, failure)) {
+                    errors.fail_submission("print_enlarger_exposure_range", "enlarger diffusion input validation failed", failure);
+                }
+                if ((flags & kEnlargerExposureRangeError) != 0) {
+                    errors.fail_route("enlarger diffusion exceeds the Float32 transform range");
+                }
             }
 
             JuicerCuda::Diffusion::StageLaunchRequest
@@ -208,7 +241,7 @@ namespace JuicerCuda {
             }
             develop_capture(CaptureRoute::Print, run, printCameraFilmLinear, cameraFilmLinearActive, descriptors.dir, optical, grainModel, grain, filmEffectsActive, effects, grainDebugActive, frame.stream, errors);
             if (!grainDebugActive) {
-                develop_print_medium(run, preparedFrame, printEnlargerDiffusion, enlargerDiffusionActive, optical, frame.stream, errors);
+                develop_print_medium(run, preparedFrame, printEnlargerDiffusion, input, optical, errors);
             }
             return MaterializedDensity{optical.density};
         }();

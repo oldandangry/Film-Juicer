@@ -798,6 +798,9 @@ typedef struct FjPreparedHostData {
     FjFilmEffects effects;
     FjStaticNoise noise;
     const FjFilmGrain* film_grain; /* Grain v2 inputs when selected. */
+    /* Absolute per-component linear exposure limit from the resolved Print
+     * recipe -> enlarger FFT admission. Zero when no bound is supplied. */
+    double enlarger_exposure_abs_bound;
 } FjPreparedHostData;
 
 /* Calls serialize on one owner gate. inspect through render stays on the same

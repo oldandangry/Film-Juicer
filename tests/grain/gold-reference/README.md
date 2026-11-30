@@ -5,7 +5,9 @@ frozen [Kodak Gold 200](../../../Resources/grain/gold-200/NOTICE.md) coating.
 The Film-Juicer CDF3 response, historical capture parameter values and pinned
 Swift 6.1.2 release produced the original G2 hashes below. The maintained
 generator reproduced all six G2 files and captured the extra 37.5-texel
-footprint used by the aperture tests. [Bank authoring](../../../docs/grain-v2-bank-authoring.md)
+footprint used by the aperture tests. The published Fotufilm settings
+match the original Gold inputs and reproduce the bank and fixtures
+byte for byte. [Bank authoring](../../../docs/grain-v2-bank-authoring.md)
 
 | File | SHA-256 |
 | --- | --- |

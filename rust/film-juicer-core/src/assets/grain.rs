@@ -45,6 +45,8 @@ pub enum GrainV2Stock {
     Portra400,
     Gold200,
     Ektar100,
+    C200,
+    Pro400H,
 }
 
 struct BankSource {
@@ -56,7 +58,13 @@ struct BankSource {
 }
 
 impl GrainV2Stock {
-    pub(super) const ALL: [Self; 3] = [Self::Portra400, Self::Gold200, Self::Ektar100];
+    pub(super) const ALL: [Self; 5] = [
+        Self::Portra400,
+        Self::Gold200,
+        Self::Ektar100,
+        Self::C200,
+        Self::Pro400H,
+    ];
 
     pub(crate) fn for_profile(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|stock| stock.key() == key)
@@ -67,6 +75,8 @@ impl GrainV2Stock {
             Self::Portra400 => "kodak_portra_400",
             Self::Gold200 => "kodak_gold_200",
             Self::Ektar100 => "kodak_ektar_100",
+            Self::C200 => "fujifilm_c200",
+            Self::Pro400H => "fujifilm_pro_400h",
         }
     }
 
@@ -74,10 +84,10 @@ impl GrainV2Stock {
         match self {
             Self::Portra400 => BankSource {
                 directory: "grain/portra-400",
-                records_sha256: "4b2f7cc90bec83f5a63510beca5c224d78bd35ca79c64a785f8eaa7335bd3cdb",
-                sums_sha256: "b5dc55ffca1a7165dfe1316f269ffb9e270aad54575d3a675fa63825b628d1d5",
-                records_hash: 0x0f35_2397_bf64_2fdb,
-                sums_hash: 0x76ab_1ed7_b762_2233,
+                records_sha256: "4f93fddfa05eb61886caa794503f858a2fb67a6977a6c4a48e2f6fd3c50dc039",
+                sums_sha256: "99dbdf4692eb4c448827908c8388b2e9a5cb49a78317997621f9809cad650c36",
+                records_hash: 0x46dc_7e80_294b_b5ca,
+                sums_hash: 0x3057_93aa_65cd_47ba,
             },
             Self::Gold200 => BankSource {
                 directory: "grain/gold-200",
@@ -92,6 +102,20 @@ impl GrainV2Stock {
                 sums_sha256: "6f926ab3c463e5241a56cd942e353913abdf506fe5a2cd87d77386f741ddb7d5",
                 records_hash: 0xa065_781c_a0d6_d643,
                 sums_hash: 0xc94e_84d0_9b53_80bd,
+            },
+            Self::C200 => BankSource {
+                directory: "grain/c200",
+                records_sha256: "f03476e8093bf59131fdf590f7130fb67f7ab4dff637d0280a2bd394a0f17a79",
+                sums_sha256: "e62f467a88154203d4c41eb73e240629f7d305862428e180698ee84e5e8631d7",
+                records_hash: 0x8d96_5056_aa88_68eb,
+                sums_hash: 0x6495_4216_0ce9_47f4,
+            },
+            Self::Pro400H => BankSource {
+                directory: "grain/pro-400h",
+                records_sha256: "63ae42e094706d9ff1b88685d78b0a35771a5e0489fbbaaf3fb56042181f42d8",
+                sums_sha256: "8f237c15118c792509a25bf775d49f478ca1e29cd892cd6c8ba3895f9ea4c922",
+                records_hash: 0x2cc5_4977_676f_6627,
+                sums_hash: 0x2aa3_b1ce_4469_b576,
             },
         }
     }
@@ -604,10 +628,14 @@ mod tests {
         let bank = assets
             .grain_v2_bank(GrainV2Stock::Portra400)
             .expect("packaged Portra bank");
-        let fixtures: [(f32, &[u8]); 5] = [
+        let fixtures: [(f32, &[u8]); 7] = [
             (
                 0.25,
                 include_bytes!("../../../../tests/grain/portra-table-fixtures/footprint-0.25.f32"),
+            ),
+            (
+                1.0,
+                include_bytes!("../../../../tests/grain/portra-table-fixtures/footprint-1.f32"),
             ),
             (
                 9.375,
@@ -620,6 +648,10 @@ mod tests {
             (
                 18.75,
                 include_bytes!("../../../../tests/grain/portra-table-fixtures/footprint-18.75.f32"),
+            ),
+            (
+                32.0,
+                include_bytes!("../../../../tests/grain/portra-table-fixtures/footprint-32.f32"),
             ),
             (
                 37.5,
@@ -720,6 +752,75 @@ mod tests {
     #[test]
     fn invalid_ektar_bank_does_not_poison_portra() {
         check_bank_failure_isolated(GrainV2Stock::Ektar100);
+    }
+
+    #[test]
+    fn c200_tables_match_swift() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources");
+        let assets = Assets::new(root);
+        let bank = assets.grain_v2_bank(GrainV2Stock::C200).unwrap();
+        let fixtures = [
+            (
+                1.0,
+                include_bytes!("../../../../tests/grain/c200-reference/footprint-1.f32").as_slice(),
+            ),
+            (
+                9.375,
+                include_bytes!("../../../../tests/grain/c200-reference/footprint-9.375.f32")
+                    .as_slice(),
+            ),
+            (
+                32.0,
+                include_bytes!("../../../../tests/grain/c200-reference/footprint-32.f32")
+                    .as_slice(),
+            ),
+            (
+                37.5,
+                include_bytes!("../../../../tests/grain/c200-reference/footprint-37.5.f32")
+                    .as_slice(),
+            ),
+        ];
+        compare_tables(&assets, &bank, &fixtures);
+    }
+
+    #[test]
+    fn invalid_c200_bank_does_not_poison_portra() {
+        check_bank_failure_isolated(GrainV2Stock::C200);
+    }
+
+    #[test]
+    fn pro_400h_tables_match_swift() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources");
+        let assets = Assets::new(root);
+        let bank = assets.grain_v2_bank(GrainV2Stock::Pro400H).unwrap();
+        let fixtures = [
+            (
+                1.0,
+                include_bytes!("../../../../tests/grain/pro-400h-reference/footprint-1.f32")
+                    .as_slice(),
+            ),
+            (
+                9.375,
+                include_bytes!("../../../../tests/grain/pro-400h-reference/footprint-9.375.f32")
+                    .as_slice(),
+            ),
+            (
+                32.0,
+                include_bytes!("../../../../tests/grain/pro-400h-reference/footprint-32.f32")
+                    .as_slice(),
+            ),
+            (
+                37.5,
+                include_bytes!("../../../../tests/grain/pro-400h-reference/footprint-37.5.f32")
+                    .as_slice(),
+            ),
+        ];
+        compare_tables(&assets, &bank, &fixtures);
+    }
+
+    #[test]
+    fn invalid_pro_400h_bank_does_not_poison_portra() {
+        check_bank_failure_isolated(GrainV2Stock::Pro400H);
     }
 
     fn check_bank_failure_isolated(stock: GrainV2Stock) {
