@@ -450,6 +450,8 @@ def bundle_notices(platform):
         "fotufilm/EKTAR-100-NOTICE.md": "Resources/grain/ektar-100/NOTICE.md",
         "fotufilm/C200-NOTICE.md": "Resources/grain/c200/NOTICE.md",
         "fotufilm/PRO-400H-NOTICE.md": "Resources/grain/pro-400h/NOTICE.md",
+        "fotufilm/XTRA-400-NOTICE.md": "Resources/grain/xtra-400/NOTICE.md",
+        "fotufilm/ULTRAMAX-400-NOTICE.md": "Resources/grain/ultramax-400/NOTICE.md",
         "fotufilm/GOLD-200-NOTICE.md": "Resources/grain/gold-200/NOTICE.md",
         **{f"ofxs/{name}": f"third_party/ofxs/Legal/{name}" for name in ("OpenFX-LICENSE.txt", "OFXS-LICENSE.txt")},
     }

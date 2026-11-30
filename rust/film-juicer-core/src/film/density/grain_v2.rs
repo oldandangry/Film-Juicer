@@ -20,6 +20,10 @@ mod placement_extrema;
 mod periodic_extrema;
 #[path = "pro_400h.rs"]
 mod pro_400h;
+#[path = "ultramax_400.rs"]
+mod ultramax_400;
+#[path = "xtra_400.rs"]
+mod xtra_400;
 #[cfg(test)]
 #[path = "portra/calibration_interval.rs"]
 mod calibration_interval;
@@ -104,6 +108,24 @@ fn certificate(stock: GrainV2Stock) -> Certificate {
             periodic: &pro_400h::PERIODIC,
             strip_limit: pro_400h::PERIODIC_STRIP_LIMIT,
             corner_limit: pro_400h::PERIODIC_CORNER_LIMIT,
+        },
+        GrainV2Stock::Xtra400 => Certificate {
+            placement: &xtra_400::PLACEMENT,
+            bright_deficits: &xtra_400::BRIGHT_PAIR_DEFICITS,
+            scaled: &xtra_400::SCALED_DELTAS,
+            subtexel: xtra_400::SUBTEXEL_DELTAS,
+            periodic: &xtra_400::PERIODIC,
+            strip_limit: xtra_400::PERIODIC_STRIP_LIMIT,
+            corner_limit: xtra_400::PERIODIC_CORNER_LIMIT,
+        },
+        GrainV2Stock::UltraMax400 => Certificate {
+            placement: &ultramax_400::PLACEMENT,
+            bright_deficits: &ultramax_400::BRIGHT_PAIR_DEFICITS,
+            scaled: &ultramax_400::SCALED_DELTAS,
+            subtexel: ultramax_400::SUBTEXEL_DELTAS,
+            periodic: &ultramax_400::PERIODIC,
+            strip_limit: ultramax_400::PERIODIC_STRIP_LIMIT,
+            corner_limit: ultramax_400::PERIODIC_CORNER_LIMIT,
         },
     }
 }
@@ -776,6 +798,16 @@ mod tests {
     #[test]
     fn pro_400h_continuous_footprint_certificate() {
         check_placement_certificate(GrainV2Stock::Pro400H);
+    }
+
+    #[test]
+    fn xtra_400_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::Xtra400);
+    }
+
+    #[test]
+    fn ultramax_400_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::UltraMax400);
     }
 
     #[test]

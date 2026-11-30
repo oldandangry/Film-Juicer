@@ -998,4 +998,14 @@ mod tests {
     fn pro_400h_periodic_bands_cover_frozen_bank() {
         check_periodic_bands(GrainV2Stock::Pro400H);
     }
+
+    #[test]
+    fn xtra_400_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Xtra400);
+    }
+
+    #[test]
+    fn ultramax_400_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::UltraMax400);
+    }
 }

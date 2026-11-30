@@ -339,6 +339,14 @@ namespace {
         check_production_apertures(JUICER_GRAIN_PRO_400H_BANK, JUICER_GRAIN_PRO_400H_REFERENCE, 5);
     }
 
+    TEST(GrainV2Apertures, Xtra400ProductionBindingAndSignedDensity) {
+        check_production_apertures(JUICER_GRAIN_XTRA_400_BANK, JUICER_GRAIN_XTRA_400_REFERENCE, 6);
+    }
+
+    TEST(GrainV2Apertures, UltraMax400ProductionBindingAndSignedDensity) {
+        check_production_apertures(JUICER_GRAIN_ULTRAMAX_400_BANK, JUICER_GRAIN_ULTRAMAX_400_REFERENCE, 7);
+    }
+
     void check_independent_sampler(const std::filesystem::path& bankDirectory, const std::filesystem::path& referenceDirectory) {
         auto bank = GrainPrototype::read_film_bank(bankDirectory, 1.F, referenceDirectory);
         std::ifstream input(referenceDirectory / "reference.tsv");
@@ -380,5 +388,13 @@ namespace {
 
     TEST(GrainV2Apertures, Pro400HIndependentSampler) {
         check_independent_sampler(JUICER_GRAIN_PRO_400H_BANK, JUICER_GRAIN_PRO_400H_REFERENCE);
+    }
+
+    TEST(GrainV2Apertures, Xtra400IndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_XTRA_400_BANK, JUICER_GRAIN_XTRA_400_REFERENCE);
+    }
+
+    TEST(GrainV2Apertures, UltraMax400IndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_ULTRAMAX_400_BANK, JUICER_GRAIN_ULTRAMAX_400_REFERENCE);
     }
 } // namespace

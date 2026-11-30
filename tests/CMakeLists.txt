@@ -228,6 +228,11 @@ add_test(NAME Ffi.Gpu.GrainV2Staged
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
 set_tests_properties(Ffi.Gpu.GrainV2Staged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+add_test(NAME Ffi.Gpu.GrainV2XtraAndUltraMaxStaged
+    COMMAND JuicerProductionPreparedRenderProbe --grain-v2-xtra-ultramax-witness
+        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+set_tests_properties(Ffi.Gpu.GrainV2XtraAndUltraMaxStaged PROPERTIES
+    LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 add_test(NAME Ffi.Gpu.PortraPrintDiffusion
     COMMAND JuicerProductionPreparedRenderProbe --portra-print-diffusion
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
@@ -244,6 +249,8 @@ endfunction()
 juicer_add_grain_bank_failure_test(Ektar ektar-100 kodak_ektar_100)
 juicer_add_grain_bank_failure_test(C200 c200 fujifilm_c200)
 juicer_add_grain_bank_failure_test(Pro400H pro-400h fujifilm_pro_400h)
+juicer_add_grain_bank_failure_test(Xtra400 xtra-400 fujifilm_xtra_400)
+juicer_add_grain_bank_failure_test(UltraMax400 ultramax-400 kodak_ultramax_400)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME Ofx.SyntheticHostLifecycle
         COMMAND "${Python3_EXECUTABLE}"
@@ -360,6 +367,10 @@ target_compile_definitions(JuicerGrainOfxApertureTests PRIVATE
     JUICER_GRAIN_C200_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/c200-reference"
     JUICER_GRAIN_PRO_400H_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/pro-400h"
     JUICER_GRAIN_PRO_400H_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/pro-400h-reference"
+    JUICER_GRAIN_XTRA_400_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/xtra-400"
+    JUICER_GRAIN_XTRA_400_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/xtra-400-reference"
+    JUICER_GRAIN_ULTRAMAX_400_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/ultramax-400"
+    JUICER_GRAIN_ULTRAMAX_400_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/ultramax-400-reference"
     JUICER_GRAIN_APERTURE_WIRE="${CMAKE_CURRENT_SOURCE_DIR}/grain/film-aperture-geometry.txt")
 target_link_libraries(JuicerGrainOfxApertureTests PRIVATE
     juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies
