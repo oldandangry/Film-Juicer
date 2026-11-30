@@ -331,6 +331,14 @@ namespace {
         check_production_apertures(JUICER_GRAIN_EKTAR_BANK, JUICER_GRAIN_EKTAR_REFERENCE, 3);
     }
 
+    TEST(GrainV2Apertures, C200ProductionBindingAndSignedDensity) {
+        check_production_apertures(JUICER_GRAIN_C200_BANK, JUICER_GRAIN_C200_REFERENCE, 4);
+    }
+
+    TEST(GrainV2Apertures, Pro400HProductionBindingAndSignedDensity) {
+        check_production_apertures(JUICER_GRAIN_PRO_400H_BANK, JUICER_GRAIN_PRO_400H_REFERENCE, 5);
+    }
+
     void check_independent_sampler(const std::filesystem::path& bankDirectory, const std::filesystem::path& referenceDirectory) {
         auto bank = GrainPrototype::read_film_bank(bankDirectory, 1.F, referenceDirectory);
         std::ifstream input(referenceDirectory / "reference.tsv");
@@ -360,5 +368,13 @@ namespace {
 
     TEST(GrainV2Apertures, EktarIndependentSampler) {
         check_independent_sampler(JUICER_GRAIN_EKTAR_BANK, JUICER_GRAIN_EKTAR_REFERENCE);
+    }
+
+    TEST(GrainV2Apertures, C200IndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_C200_BANK, JUICER_GRAIN_C200_REFERENCE);
+    }
+
+    TEST(GrainV2Apertures, Pro400HIndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_PRO_400H_BANK, JUICER_GRAIN_PRO_400H_REFERENCE);
     }
 } // namespace

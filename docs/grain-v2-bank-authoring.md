@@ -32,7 +32,9 @@ For another stock, choose its exact capture key from `list` and supply a new
 calibration JSON. A separate key identifies each push variant. Every field in
 the Gold example is required. The destination must be a new directory.
 [Gold calibration](../tests/grain/calibration/gold-200.json) ·
-[Ektar calibration](../tests/grain/calibration/ektar-100.json)
+[Ektar calibration](../tests/grain/calibration/ektar-100.json) ·
+[C200 calibration](../tests/grain/calibration/c200.json) ·
+[Pro 400H calibration](../tests/grain/calibration/pro-400h.json)
 
 | Calibration field | Meaning |
 | --- | --- |

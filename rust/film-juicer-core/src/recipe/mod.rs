@@ -47,7 +47,7 @@ impl fmt::Display for ControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::GrainV2 => {
-                "Grain v2 requires Kodak Portra 400, Kodak Gold 200 or Kodak Ektar 100, a supported camera film format, a negative route and valid grain controls"
+                "Grain v2 requires Kodak Portra 400, Kodak Gold 200, Kodak Ektar 100, Fujifilm C200 or Fujifilm Pro 400H, a supported camera film format, a negative route and valid grain controls"
             }
             Self::DirectScanner => "ResourceDescriptorMismatch phase=8 field=scanner_output",
             Self::PrintGamma => {

@@ -8,6 +8,8 @@ use crate::assets::grain::MIN_RENDERED_FOOTPRINT;
 
 use placement_extrema::Extrema;
 
+#[path = "c200.rs"]
+mod c200;
 #[path = "ektar.rs"]
 mod ektar;
 #[path = "gold.rs"]
@@ -16,6 +18,8 @@ mod gold;
 mod placement_extrema;
 #[path = "portra/periodic_extrema.rs"]
 mod periodic_extrema;
+#[path = "pro_400h.rs"]
+mod pro_400h;
 #[cfg(test)]
 #[path = "portra/calibration_interval.rs"]
 mod calibration_interval;
@@ -83,6 +87,24 @@ fn certificate(stock: GrainV2Stock) -> Certificate {
             strip_limit: ektar::PERIODIC_STRIP_LIMIT,
             corner_limit: ektar::PERIODIC_CORNER_LIMIT,
         },
+        GrainV2Stock::C200 => Certificate {
+            placement: &c200::PLACEMENT,
+            bright_deficits: &c200::BRIGHT_PAIR_DEFICITS,
+            scaled: &c200::SCALED_DELTAS,
+            subtexel: c200::SUBTEXEL_DELTAS,
+            periodic: &c200::PERIODIC,
+            strip_limit: c200::PERIODIC_STRIP_LIMIT,
+            corner_limit: c200::PERIODIC_CORNER_LIMIT,
+        },
+        GrainV2Stock::Pro400H => Certificate {
+            placement: &pro_400h::PLACEMENT,
+            bright_deficits: &pro_400h::BRIGHT_PAIR_DEFICITS,
+            scaled: &pro_400h::SCALED_DELTAS,
+            subtexel: pro_400h::SUBTEXEL_DELTAS,
+            periodic: &pro_400h::PERIODIC,
+            strip_limit: pro_400h::PERIODIC_STRIP_LIMIT,
+            corner_limit: pro_400h::PERIODIC_CORNER_LIMIT,
+        },
     }
 }
 
@@ -117,7 +139,7 @@ fn projection_range(
     let clean_light = clean_maximum.map(|density| 10.0_f64.powf(-f64::from(density)));
     let mut minimum = [0.0_f64; 3];
     let mut maximum = clean_maximum.map(f64::from);
-    let coupled_projection = matches!(bank.stock(), GrainV2Stock::Gold200 | GrainV2Stock::Ektar100);
+    let coupled_projection = bank.stock() != GrainV2Stock::Portra400;
     let mut brackets =
         (coupled_projection && reduced_colour).then_some([[None; PROJECTION_BRACKETS]; 3]);
     // The represented positive weights obey sum(w)/sqrt(sum(w*w)) <= sqrt(n).
@@ -771,6 +793,16 @@ mod tests {
     #[test]
     fn ektar_continuous_footprint_certificate() {
         check_placement_certificate(GrainV2Stock::Ektar100);
+    }
+
+    #[test]
+    fn c200_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::C200);
+    }
+
+    #[test]
+    fn pro_400h_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::Pro400H);
     }
 
     #[test]

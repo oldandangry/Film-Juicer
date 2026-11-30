@@ -988,4 +988,14 @@ mod tests {
     fn ektar_periodic_bands_cover_frozen_bank() {
         check_periodic_bands(GrainV2Stock::Ektar100);
     }
+
+    #[test]
+    fn c200_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::C200);
+    }
+
+    #[test]
+    fn pro_400h_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Pro400H);
+    }
 }

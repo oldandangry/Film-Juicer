@@ -239,6 +239,16 @@ fn ektar_gain_16_guards_cover_supported_footprints() {
     stock_gain_16_guards(GrainV2Stock::Ektar100);
 }
 
+#[test]
+fn c200_gain_16_guards_cover_supported_footprints() {
+    stock_gain_16_guards(GrainV2Stock::C200);
+}
+
+#[test]
+fn pro_400h_gain_16_guards_cover_supported_footprints() {
+    stock_gain_16_guards(GrainV2Stock::Pro400H);
+}
+
 fn stock_gain_16_guards(stock: GrainV2Stock) {
     let assets = assets();
     let bank = assets.grain_v2_bank(stock).unwrap();
