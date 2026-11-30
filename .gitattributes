@@ -60,6 +60,7 @@ CMakeLists.txt text
 *.pdf  binary -text
 *.bin  binary -text
 *.f32  binary -text
+*.lut  binary -text
 *.npy  binary -text
 *.npz  binary -text
 *.dat  binary -text

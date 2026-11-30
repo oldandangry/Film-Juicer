@@ -13,9 +13,9 @@ Windows preset in an x64 developer shell. Run the GPU selections on Windows
 and WSL one at a time. CTest applies a 300-second limit per test and a requested
 selection with zero tests fails.
 
-The following example uses WSL Debug. The default build includes the
-registered binaries, generated headers, runtime resources and the staged
-module used by the production render probe.
+The following example uses WSL Debug. The testing-enabled build supplies the
+registered binaries, runtime resources and staged module used by the production
+render probe.
 
 ```sh
 cmake --preset linux-debug -DBUILD_TESTING=ON &&
@@ -29,6 +29,7 @@ either fails, correct the cause, rebuild and audit before continuing. After
 both pass, run the Rust and GPU selections for that profile.
 
 ```sh
+export CARGO_TARGET_DIR="$PWD/out/build/linux-debug/cargo"
 cargo nextest run --workspace --locked --test-threads 1
 cargo test --workspace --doc --locked
 ctest --preset linux-debug -L '^gpu$' -LE '^multi-gpu$' --no-tests=error --output-on-failure
@@ -38,6 +39,7 @@ Repeat the CMake and CTest steps with the Release preset. Run these Cargo
 commands for Release.
 
 ```sh
+export CARGO_TARGET_DIR="$PWD/out/build/linux-release/cargo"
 cargo nextest run --workspace --locked --release --test-threads 1
 cargo test --workspace --doc --locked --release
 ```
@@ -50,9 +52,22 @@ so Cargo reports that it has no doctests.
 Use `ctest --preset linux-debug -N` to discover names. For a focused run, use
 `-R` with an anchored test-name expression alongside `--no-tests=error`.
 The `host` label requires no GPU or driver at runtime. The `gpu` label needs
-a device and driver. `reference` identifies fixture provenance. `multi-gpu`
-marks coverage for hosts with two devices. Retain the CTest and Cargo output
-and exit status for review.
+a device and driver. `multi-gpu` marks coverage for hosts with two devices.
+`reference` describes fixture provenance. No current CTest registration uses
+that label. Retain the CTest and Cargo output and exit status for review.
+
+### Comparing external optics captures
+
+Ordinary Gaussian and halation capture tests use the checked-in payload for
+their OS and build profile. To compare a complete external capture, set
+`FJ_GAUSSIAN_NATIVE_CAPTURE` or `FJ_HALATION_NATIVE_CAPTURE` to its path and
+select the corresponding ignored test explicitly. Use the matching Cargo
+target directory and add `--release` for Release captures.
+
+```sh
+cargo nextest run -p film-juicer-core --locked --test-threads 1 --run-ignored ignored-only -E 'test(=optics::gaussian::tests::external_native_capture)'
+cargo nextest run -p film-juicer-core --locked --test-threads 1 --run-ignored ignored-only -E 'test(=optics::halation_frame::tests::external_native_capture)'
+```
 
 ### Release package checks
 

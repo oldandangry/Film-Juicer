@@ -96,7 +96,7 @@
           }
         ],
         "cargo_command": [
-          "COMMAND = cd /mnt/c/Dev/Codex && /home/alexi/.local/opt/cmake-4.3.1-linux-x86_64/bin/cmake -E env RUSTFLAGS= CARGO_BUILD_RUSTFLAGS= CARGO_ENCODED_RUSTFLAGS= /mnt/c/Dev/Codex/.tmp/rust-linux/cargo/bin/cargo build --locked --package film-juicer-plugin --no-default-features --features test-support --target x86_64-unknown-linux-gnu --target-dir /mnt/c/Dev/Codex/out/build/linux-debug/cargo && /home/alexi/.local/opt/cmake-4.3.1-linux-x86_64/bin/cmake -E touch /mnt/c/Dev/Codex/out/build/linux-debug/cargo-build.stamp"
+          "COMMAND = cd /mnt/c/Dev/Codex && <home>/.local/opt/cmake-4.3.1-linux-x86_64/bin/cmake -E env RUSTFLAGS= CARGO_BUILD_RUSTFLAGS= CARGO_ENCODED_RUSTFLAGS= /mnt/c/Dev/Codex/.tmp/rust-linux/cargo/bin/cargo build --locked --package film-juicer-plugin --no-default-features --features test-support --target x86_64-unknown-linux-gnu --target-dir /mnt/c/Dev/Codex/out/build/linux-debug/cargo && <home>/.local/opt/cmake-4.3.1-linux-x86_64/bin/cmake -E touch /mnt/c/Dev/Codex/out/build/linux-debug/cargo-build.stamp"
         ],
         "cargo_features": "test-support=ON\n",
         "configuration_sha256": {
@@ -205,7 +205,7 @@
           }
         ],
         "cargo_command": [
-          "COMMAND = cd /mnt/c/Dev/Codex && /home/alexi/.local/opt/cmake-4.3.1-linux-x86_64/bin/cmake -E env RUSTFLAGS= CARGO_BUILD_RUSTFLAGS= CARGO_ENCODED_RUSTFLAGS= /mnt/c/Dev/Codex/.tmp/rust-linux/cargo/bin/cargo build --locked --package film-juicer-plugin --no-default-features --features test-support --target x86_64-unknown-linux-gnu --target-dir /mnt/c/Dev/Codex/out/build/linux-release/cargo --release && /home/alexi/.local/opt/cmake-4.3.1-linux-x86_64/bin/cmake -E touch /mnt/c/Dev/Codex/out/build/linux-release/cargo-build.stamp"
+          "COMMAND = cd /mnt/c/Dev/Codex && <home>/.local/opt/cmake-4.3.1-linux-x86_64/bin/cmake -E env RUSTFLAGS= CARGO_BUILD_RUSTFLAGS= CARGO_ENCODED_RUSTFLAGS= /mnt/c/Dev/Codex/.tmp/rust-linux/cargo/bin/cargo build --locked --package film-juicer-plugin --no-default-features --features test-support --target x86_64-unknown-linux-gnu --target-dir /mnt/c/Dev/Codex/out/build/linux-release/cargo --release && <home>/.local/opt/cmake-4.3.1-linux-x86_64/bin/cmake -E touch /mnt/c/Dev/Codex/out/build/linux-release/cargo-build.stamp"
         ],
         "cargo_features": "test-support=ON\n",
         "configuration_sha256": {
@@ -314,7 +314,7 @@
           }
         ],
         "cargo_command": [
-          "COMMAND = C:\\Windows\\system32\\cmd.exe /C \"cd /D C:\\Dev\\Codex && \"C:\\Program Files\\CMake\\bin\\cmake.exe\" -E env RUSTFLAGS= CARGO_BUILD_RUSTFLAGS= CARGO_ENCODED_RUSTFLAGS= C:/Users/Alexi/.cargo/bin/cargo.exe build --locked --package film-juicer-plugin --no-default-features --features test-support --target x86_64-pc-windows-msvc --target-dir C:/Dev/Codex/out/build/windows-clang-debug/cargo && \"C:\\Program Files\\CMake\\bin\\cmake.exe\" -E touch C:/Dev/Codex/out/build/windows-clang-debug/cargo-build.stamp\""
+          "COMMAND = C:\\Windows\\system32\\cmd.exe /C \"cd /D C:\\Dev\\Codex && \"C:\\Program Files\\CMake\\bin\\cmake.exe\" -E env RUSTFLAGS= CARGO_BUILD_RUSTFLAGS= CARGO_ENCODED_RUSTFLAGS= <home>/.cargo/bin/cargo.exe build --locked --package film-juicer-plugin --no-default-features --features test-support --target x86_64-pc-windows-msvc --target-dir C:/Dev/Codex/out/build/windows-clang-debug/cargo && \"C:\\Program Files\\CMake\\bin\\cmake.exe\" -E touch C:/Dev/Codex/out/build/windows-clang-debug/cargo-build.stamp\""
         ],
         "cargo_features": "test-support=ON\n",
         "configuration_sha256": {
@@ -423,7 +423,7 @@
           }
         ],
         "cargo_command": [
-          "COMMAND = C:\\Windows\\system32\\cmd.exe /C \"cd /D C:\\Dev\\Codex && \"C:\\Program Files\\CMake\\bin\\cmake.exe\" -E env RUSTFLAGS= CARGO_BUILD_RUSTFLAGS= CARGO_ENCODED_RUSTFLAGS= C:/Users/Alexi/.cargo/bin/cargo.exe build --locked --package film-juicer-plugin --no-default-features --features test-support --target x86_64-pc-windows-msvc --target-dir C:/Dev/Codex/out/build/windows-clang-release/cargo --release && \"C:\\Program Files\\CMake\\bin\\cmake.exe\" -E touch C:/Dev/Codex/out/build/windows-clang-release/cargo-build.stamp\""
+          "COMMAND = C:\\Windows\\system32\\cmd.exe /C \"cd /D C:\\Dev\\Codex && \"C:\\Program Files\\CMake\\bin\\cmake.exe\" -E env RUSTFLAGS= CARGO_BUILD_RUSTFLAGS= CARGO_ENCODED_RUSTFLAGS= <home>/.cargo/bin/cargo.exe build --locked --package film-juicer-plugin --no-default-features --features test-support --target x86_64-pc-windows-msvc --target-dir C:/Dev/Codex/out/build/windows-clang-release/cargo --release && \"C:\\Program Files\\CMake\\bin\\cmake.exe\" -E touch C:/Dev/Codex/out/build/windows-clang-release/cargo-build.stamp\""
         ],
         "cargo_features": "test-support=ON\n",
         "configuration_sha256": {
