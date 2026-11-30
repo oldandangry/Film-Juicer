@@ -231,10 +231,19 @@ impl Proof<'_> {
 
 #[test]
 fn gold_density_guards_cover_supported_footprints() {
+    stock_gain_16_guards(GrainV2Stock::Gold200);
+}
+
+#[test]
+fn ektar_gain_16_guards_cover_supported_footprints() {
+    stock_gain_16_guards(GrainV2Stock::Ektar100);
+}
+
+fn stock_gain_16_guards(stock: GrainV2Stock) {
     let assets = assets();
-    let bank = assets.grain_v2_bank(GrainV2Stock::Gold200).unwrap();
+    let bank = assets.grain_v2_bank(stock).unwrap();
     let development = film::Development::new(
-        assets.film(GrainV2Stock::Gold200.key()).unwrap(),
+        assets.film(stock.key()).unwrap(),
         film::Params {
             gamma_factor: 1.0,
             layers_required: false,
@@ -256,7 +265,7 @@ fn gold_density_guards_cover_supported_footprints() {
         .map(|quarter| quarter as f32 / 4.0)
         .chain((100..500).step_by(5).map(|word| word as f32 / 100.0))
         .chain(
-            certificate(GrainV2Stock::Gold200)
+            certificate(stock)
                 .placement
                 .iter()
                 .flat_map(|&(width, _)| [width.next_down(), width.next_up()]),
@@ -295,7 +304,7 @@ fn gold_density_guards_cover_supported_footprints() {
         count += 1;
     }
     println!(
-        "Gold gain 16: {count} represented footprints, max span {span} D, min spectrum {floor} D"
+        "{stock:?} gain 16: {count} represented footprints, max span {span} D, min spectrum {floor} D"
     );
 }
 

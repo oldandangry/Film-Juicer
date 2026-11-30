@@ -44,6 +44,7 @@ const MANIFEST_LIMIT: usize = 4096;
 pub enum GrainV2Stock {
     Portra400,
     Gold200,
+    Ektar100,
 }
 
 struct BankSource {
@@ -55,16 +56,17 @@ struct BankSource {
 }
 
 impl GrainV2Stock {
+    pub(super) const ALL: [Self; 3] = [Self::Portra400, Self::Gold200, Self::Ektar100];
+
     pub(crate) fn for_profile(key: &str) -> Option<Self> {
-        [Self::Portra400, Self::Gold200]
-            .into_iter()
-            .find(|stock| stock.key() == key)
+        Self::ALL.into_iter().find(|stock| stock.key() == key)
     }
 
     pub(crate) const fn key(self) -> &'static str {
         match self {
             Self::Portra400 => "kodak_portra_400",
             Self::Gold200 => "kodak_gold_200",
+            Self::Ektar100 => "kodak_ektar_100",
         }
     }
 
@@ -83,6 +85,13 @@ impl GrainV2Stock {
                 sums_sha256: "0dabacd1b8759604cfc4ad824c932c1650c1ec9dc75e8909781fcd43a13acf8f",
                 records_hash: 0x4c00_32c5_1a59_7a3e,
                 sums_hash: 0xf7e0_0ac3_3376_91c0,
+            },
+            Self::Ektar100 => BankSource {
+                directory: "grain/ektar-100",
+                records_sha256: "fdb0914d4b92447f9c62ad361f62b033b84e8a0e74443d0f81d4aa72c76a3fc6",
+                sums_sha256: "6f926ab3c463e5241a56cd942e353913abdf506fe5a2cd87d77386f741ddb7d5",
+                records_hash: 0xa065_781c_a0d6_d643,
+                sums_hash: 0xc94e_84d0_9b53_80bd,
             },
         }
     }
@@ -674,7 +683,46 @@ mod tests {
     }
 
     #[test]
+    fn ektar_tables_match_swift() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources");
+        let assets = Assets::new(root);
+        let bank = assets.grain_v2_bank(GrainV2Stock::Ektar100).unwrap();
+        let fixtures = [
+            (
+                1.0,
+                include_bytes!("../../../../tests/grain/ektar-reference/footprint-1.f32")
+                    .as_slice(),
+            ),
+            (
+                9.375,
+                include_bytes!("../../../../tests/grain/ektar-reference/footprint-9.375.f32")
+                    .as_slice(),
+            ),
+            (
+                32.0,
+                include_bytes!("../../../../tests/grain/ektar-reference/footprint-32.f32")
+                    .as_slice(),
+            ),
+            (
+                37.5,
+                include_bytes!("../../../../tests/grain/ektar-reference/footprint-37.5.f32")
+                    .as_slice(),
+            ),
+        ];
+        compare_tables(&assets, &bank, &fixtures);
+    }
+
+    #[test]
     fn invalid_gold_bank_does_not_poison_portra() {
+        check_bank_failure_isolated(GrainV2Stock::Gold200);
+    }
+
+    #[test]
+    fn invalid_ektar_bank_does_not_poison_portra() {
+        check_bank_failure_isolated(GrainV2Stock::Ektar100);
+    }
+
+    fn check_bank_failure_isolated(stock: GrainV2Stock) {
         use std::fs;
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -690,7 +738,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let root =
-            std::env::temp_dir().join(format!("juicer-gold-bank-{}-{id}", std::process::id()));
+            std::env::temp_dir().join(format!("juicer-grain-bank-{}-{id}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let scratch = Scratch(root);
         let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources");
@@ -703,34 +751,34 @@ mod tests {
             )
             .unwrap();
         }
-        let gold = scratch.0.join("grain/gold-200");
+        let bank_directory = stock.source().directory;
+        let rejected = scratch.0.join(bank_directory);
         let check = || {
             let assets = Assets::new(scratch.0.clone());
-            let Err(AssetError::GrainV2(GrainV2Stock::Gold200, error)) =
-                assets.grain_v2_bank(GrainV2Stock::Gold200)
-            else {
-                panic!("Gold asset failure lost its stock or kind");
+            let Err(AssetError::GrainV2(failed_stock, error)) = assets.grain_v2_bank(stock) else {
+                panic!("{stock:?} asset failure lost its stock or kind");
             };
+            assert_eq!(failed_stock, stock);
             let bank = assets.grain_v2_bank(GrainV2Stock::Portra400).unwrap();
             assets.grain_v2_table(&bank, 9.375).unwrap();
             error
         };
         assert!(matches!(check(), GrainV2Error::Io(error) if error.kind() == ErrorKind::NotFound));
-        fs::create_dir(&gold).unwrap();
-        fs::copy(portra.join("manifest.json"), gold.join("manifest.json")).unwrap();
+        fs::create_dir(&rejected).unwrap();
+        fs::copy(portra.join("manifest.json"), rejected.join("manifest.json")).unwrap();
         assert!(matches!(
             check(),
             GrainV2Error::Invalid("manifest association or version")
         ));
         fs::copy(
-            resources.join("grain/gold-200/manifest.json"),
-            gold.join("manifest.json"),
+            resources.join(bank_directory).join("manifest.json"),
+            rejected.join("manifest.json"),
         )
         .unwrap();
-        fs::copy(portra.join("records.f32"), gold.join("records.f32")).unwrap();
+        fs::copy(portra.join("records.f32"), rejected.join("records.f32")).unwrap();
         fs::copy(
-            resources.join("grain/gold-200/sums.f32"),
-            gold.join("sums.f32"),
+            resources.join(bank_directory).join("sums.f32"),
+            rejected.join("sums.f32"),
         )
         .unwrap();
         assert!(matches!(check(), GrainV2Error::Invalid("bank identity")));

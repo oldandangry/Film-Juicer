@@ -990,7 +990,9 @@ mod tests {
             let portra_bank = portra_grain.bank();
             let portra_table = portra_grain.table();
 
-            let gold = publish(2, "kodak_gold_200", 0xe451_c307_18a5_e4b5);
+            let ektar = publish(2, "kodak_ektar_100", 0xbb6e_4cac_a51a_4cd1);
+            let ektar_grain = ektar.grain_v2().unwrap();
+            let gold = publish(3, "kodak_gold_200", 0xe451_c307_18a5_e4b5);
             let gold_grain = gold.grain_v2().unwrap();
             let gold_bank = gold_grain.bank();
             let gold_table = gold_grain.table();
@@ -1000,7 +1002,19 @@ mod tests {
             assert!(std::ptr::eq(held_portra.bank(), portra_bank));
             assert!(std::ptr::eq(held_portra.table(), portra_table));
 
-            let restored = publish(3, "kodak_portra_400", 0xcab2_fed8_8a39_8c2e);
+            assert_ne!(ektar_grain.table().mean_density, portra_table.mean_density);
+            assert_ne!(ektar_grain.table().mean_density, gold_table.mean_density);
+            let restored_ektar = publish(4, "kodak_ektar_100", 0xbb6e_4cac_a51a_4cd1);
+            let restored_ektar_grain = restored_ektar.grain_v2().unwrap();
+            assert!(std::ptr::eq(
+                restored_ektar_grain.bank(),
+                ektar_grain.bank()
+            ));
+            assert!(std::ptr::eq(
+                restored_ektar_grain.table(),
+                ektar_grain.table()
+            ));
+            let restored = publish(5, "kodak_portra_400", 0xcab2_fed8_8a39_8c2e);
             let restored_grain = restored.grain_v2().unwrap();
             assert!(std::ptr::eq(restored_grain.bank(), portra_bank));
             assert!(std::ptr::eq(restored_grain.table(), portra_table));
@@ -1201,7 +1215,7 @@ mod tests {
                 (
                     "stock",
                     Params {
-                        film_profile_key: "kodak_ektar_100".into(),
+                        film_profile_key: "kodak_portra_160".into(),
                         ..authored()
                     },
                 ),

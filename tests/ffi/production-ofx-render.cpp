@@ -547,10 +547,12 @@ namespace {
 
     class ScratchBundle final {
     public:
-        explicit ScratchBundle(const std::filesystem::path& artifacts)
-            : directory_(artifacts / ("print-channel-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
+        explicit ScratchBundle(const std::filesystem::path& artifacts, std::string_view label = "print-channel")
+            : directory_(artifacts / std::string(label)) {
+            directory_ += '-';
+            directory_ += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
             std::filesystem::create_directories(artifacts);
-            require(std::filesystem::create_directory(directory_), "create isolated Print fixture bundle");
+            require(std::filesystem::create_directory(directory_), "create isolated fixture bundle");
         }
 
         ~ScratchBundle() noexcept {
@@ -558,7 +560,7 @@ namespace {
                 std::error_code error;
                 std::filesystem::remove_all(directory_, error);
             } catch (...) {
-                std::fputs("could not remove isolated Print fixture bundle\n", stderr);
+                std::fputs("could not remove isolated fixture bundle\n", stderr);
             }
         }
 
@@ -1161,10 +1163,93 @@ namespace {
         return 0;
     }
 
+    struct EktarBankFailureInputs {
+        std::filesystem::path module;
+        std::filesystem::path artifacts;
+    };
+
+    int ektar_bank_failure(const EktarBankFailureInputs& input) {
+        const CudaDriver driver;
+        driver.check(driver.init(0), "initialize CUDA driver");
+        CUcontext original = nullptr;
+        driver.check(driver.get_current(&original), "read original CUDA context");
+        ContextRestore restore(driver, original);
+        require_cuda(cudaSetDevice(0), "select CUDA device");
+        const auto product = input.module.parent_path().parent_path().parent_path();
+        for (const bool missing : {true, false}) {
+            const ScratchBundle scratch(input.artifacts, "ektar-bank");
+            const auto bundle = scratch.directory() / product.filename();
+            std::filesystem::copy(product, bundle, std::filesystem::copy_options::recursive);
+            const auto bank = bundle / "Contents/Resources/grain/ektar-100/sums.f32";
+            if (missing) {
+                require(std::filesystem::remove(bank), "remove Ektar bank from fixture copy");
+            } else {
+                std::ofstream invalid(bank, std::ios::binary | std::ios::trunc);
+                require(static_cast<bool>(invalid), "truncate Ektar bank in fixture copy");
+            }
+            const auto modulePath = bundle / input.module.lexically_relative(product);
+            Module module(modulePath);
+            InstanceHost host;
+            Lifecycle lifecycle(check_discovery(module, modulePath, "com.juicer.Juicer"), host);
+            require(lifecycle.load() == kOfxStatOK, "load Ektar bank failure fixture");
+            require(lifecycle.call(kOfxImageEffectActionDescribeInContext, host.descriptor_handle(), host.context_args()) == kOfxStatOK,
+                    "describe Ektar bank failure fixture");
+            const Case test{"ektar-bank-failure", "negative-direct", "NegativeDirectScan", 0, 4, 1920, 96};
+            auto* effect = host.create_effect();
+            author_parameters(host, effect, test);
+            host.set_value(effect, "GrainActive", {1});
+            host.set_value(effect, "GrainModel", {std::string("film_v1")});
+            require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create Ektar bank failure effect");
+            lifecycle.created(effect);
+            const auto source = initial_source(test);
+            DeviceBuffers device;
+            require_cuda(cudaStreamCreateWithFlags(&device.stream, cudaStreamNonBlocking), "create Ektar bank failure stream");
+            const auto bytes = source.size() * sizeof(float);
+            require_cuda(cudaMalloc(&device.source, bytes), "allocate Ektar bank failure source");
+            require_cuda(cudaMalloc(&device.destination, bytes), "allocate Ektar bank failure destination");
+            configure(host, effect, test, device);
+            auto render = [&] {
+                std::vector<std::uint32_t> words;
+                (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source, nullptr, {}}, device, words, true);
+                return words;
+            };
+            auto change = [&](const char* name, std::vector<InstanceValue> value) {
+                host.set_value(effect, name, std::move(value));
+                auto* args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, name});
+                require(lifecycle.call(kOfxActionInstanceChanged, effect, args) == kOfxStatReplyDefault,
+                        "edit Ektar bank failure control");
+            };
+            const auto portra = render();
+            change("FilmProfileKey", {std::string("kodak_ektar_100")});
+            change("ScanRoute", {std::string(test.route)});
+            host.clear_calls();
+            require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatErrFatal,
+                    "invalid Ektar bank must fail render admission");
+            const std::string_view expected = missing ? "Grain v2 for kodak_ektar_100: resource:"
+                                                      : "Grain v2 for kodak_ektar_100: invalid word count";
+            require(std::ranges::any_of(host.calls(), [expected](const auto& call) {
+                        return call.operation == "message" && call.values.size() == 2 &&
+                               call.values[0] == InstanceValue{std::string("FilmJuicerRenderAdmission")} &&
+                               std::get<std::string>(call.values[1]).find(expected) != std::string::npos;
+                    }),
+                    "Ektar bank failure lost the stock or asset error");
+            change("FilmProfileKey", {std::string("kodak_portra_400")});
+            change("ScanRoute", {std::string(test.route)});
+            require(render() == portra, "Portra did not recover its exact pixels after Ektar bank failure");
+            require(lifecycle.destroy(effect) == kOfxStatOK, "destroy Ektar bank failure effect");
+            device.close();
+            require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "unload Ektar bank failure fixture");
+            module.close();
+            std::cout << (missing ? "Missing" : "Truncated") << " Ektar bank rejected; Portra pixels restored\n";
+        }
+        restore.restore();
+        return 0;
+    }
+
     int grain_v2_witness(const std::filesystem::path& path) {
         require(path.filename() == "juicer.ofx", "expected standard module");
         const auto resources = path.parent_path().parent_path() / "Resources";
-        for (const auto* stock : {"portra-400", "gold-200"}) {
+        for (const auto* stock : {"portra-400", "gold-200", "ektar-100"}) {
             for (const auto* file : {"manifest.json", "records.f32", "sums.f32"}) {
                 const auto bankPath = resources / "grain" / stock / file;
                 require(std::filesystem::is_regular_file(bankPath), "staged grain bank missing " + bankPath.string());
@@ -1324,8 +1409,21 @@ namespace {
                             const auto goldOff = render(37.375);
                             change("GrainActive", {1});
                             require(render(37.375) != goldOff, "Gold high-gain Grain v2 did not change delivered pixels");
-                            change_stock("kodak_portra_400");
                             row["gold_high_gain_fractional"] = true;
+                            change_stock("kodak_ektar_100");
+                            change("GrainActive", {0});
+                            const auto ektarOff = render(37.375);
+                            change("GrainActive", {1});
+                            const auto ektar = render(37.375);
+                            require(ektar != ektarOff, "Ektar high-gain Grain v2 did not change delivered pixels");
+                            change("FilmGrainChromaFraction", {0.0});
+                            const auto ektarZeroColour = render(37.375);
+                            require(ektarZeroColour != ektar && ektarZeroColour != ektarOff,
+                                    "Ektar high-gain zero Colour did not change active grain");
+                            change("FilmGrainChromaFraction", colourDefault);
+                            require(render(37.375) == ektar, "Ektar high-gain Colour edit did not recover");
+                            change_stock("kodak_portra_400");
+                            row["ektar_high_gain_fractional_and_zero_colour"] = true;
                         }
                         if (mm != 36.0 && width != 1920 && amount == 3.0)
                             require(highGain.emplace(width, height, mm).second, "repeated high-gain Full combination");
@@ -1485,6 +1583,14 @@ namespace {
                     require(proxyGold != cleanGold && proxyGold == render(0.0),
                             "Gold workspace-backed proxy was not active and repeatable");
                     row["gold_integrated_proxy_workspace"] = true;
+                    change_stock("kodak_ektar_100");
+                    change("GrainActive", {0});
+                    const auto cleanEktar = render(0.0);
+                    change("GrainActive", {1});
+                    const auto proxyEktar = render(0.0);
+                    require(proxyEktar != cleanEktar && proxyEktar == render(0.0),
+                            "Ektar workspace-backed sub-texel proxy was not active and repeatable");
+                    row["ektar_integrated_proxy_workspace"] = true;
                 }
                 routes.push_back(std::move(row));
                 require(lifecycle.destroy(effect) == kOfxStatOK, "preview destroy");
@@ -1650,7 +1756,7 @@ namespace {
                             // and stock are unchanged so they cannot mask rejection.
                             change("FilmGrainAmountEv", {4.0});
                             const auto reject_film_controls = [&] {
-                                reject(kOfxStatErrFatal, "FilmJuicerRenderAdmission", "Grain v2 requires Kodak Portra 400 or Kodak Gold 200, a supported camera film format, a negative route and valid grain controls");
+                                reject(kOfxStatErrFatal, "FilmJuicerRenderAdmission", "Grain v2 requires Kodak Portra 400, Kodak Gold 200 or Kodak Ektar 100, a supported camera film format, a negative route and valid grain controls");
                             };
                             reject_film_controls();
                             source_flag({});
@@ -1752,6 +1858,21 @@ namespace {
                         host.set_image_property(effect, "Output", kOfxImageEffectPropRenderScale, {1.0, 1.0});
                         require(render(158.0) == thumbnail, "thumbnail did not recover after scale rejection");
 
+                        change_stock("kodak_ektar_100");
+                        select_format(5, 120.0);
+                        change("FilmGrainTexelPitchUm", {0.5});
+                        change("FilmGrainAmountEv", {3.0});
+                        change("FilmGrainChromaFraction", {0.35});
+                        change("GrainActive", {0});
+                        const auto ektarOff = render(frameTime);
+                        change("GrainActive", {1});
+                        const auto ektarPeriodic = render(frameTime);
+                        require(ektarPeriodic != ektarOff && ektarPeriodic == render(frameTime),
+                                "Ektar 120 mm wide periodic render was not active and repeatable");
+                        change_stock("kodak_portra_400");
+                        change("FilmGrainAmountEv", amountDefault);
+                        change("FilmGrainChromaFraction", colourDefault);
+
                         geometry(1);
                         for (const auto& [preset, mm] : std::array{std::pair{9, 37.72}, std::pair{0, 48.5}, std::pair{3, 56.0}, std::pair{4, 70.0}, std::pair{10, 70.4}, std::pair{5, 120.0}}) {
                             select_format(preset, mm);
@@ -1772,7 +1893,7 @@ namespace {
                         (void)film_frame(120.0, 0.5);
                         geometry(8);
                         (void)film_frame(120.0, 0.5);
-                        routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"renders", std::move(rows)}, {"thumbnail_recovered", true}});
+                        routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"renders", std::move(rows)}, {"thumbnail_recovered", true}, {"ektar_120mm_wide_periodic", true}});
                         require(lifecycle.destroy(effect) == kOfxStatOK, "preview destroy");
                         device.release_images();
                         continue;
@@ -1915,9 +2036,13 @@ namespace {
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
                 const auto portra = render(time);
+                change_stock("kodak_ektar_100");
+                const auto ektar = render(time);
+                require(ektar != portra && render(time) == ektar, "Ektar did not select distinct, repeatable Grain v2 words");
+                require(render(37.0) != ektar, "Ektar integer and fractional time produced the same words");
                 change_stock("kodak_gold_200");
                 const auto gold = render(time);
-                require(gold != portra && render(time) == gold, "Gold did not select distinct, repeatable Grain v2 words");
+                require(gold != portra && gold != ektar && render(time) == gold, "Gold did not select distinct, repeatable Grain v2 words");
                 require(render(time + 0.25) != gold, "Gold fractional time did not change Grain v2 output");
                 change("GrainActive", {0});
                 const auto goldOff = render(time);
@@ -1929,7 +2054,7 @@ namespace {
                 change("GrainModel", {std::string("film_v1")});
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {1});
                 require(render(time) == goldOff, "Gold flagged thumbnail did not match grain-off pixels");
-                change_stock("kodak_ektar_100");
+                change_stock("kodak_portra_160");
                 host.clear_calls();
                 require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatErrFatal,
                         "unsupported stock was admitted with Grain v2 enabled on a thumbnail");
@@ -1950,8 +2075,44 @@ namespace {
                 change("CameraFilmFormatPreset", {2});
                 change("FilmGrainTexelPitchUm", sizeDefault);
                 require(render(time) == gold, "Gold did not return to the original Full output");
+
+                change_stock("kodak_ektar_100");
+                require(render(time) == ektar, "Ektar did not return to its fixed-time words after Gold");
+                change("GrainActive", {0});
+                const auto ektarOff = render(time);
+                require(ektarOff != ektar, "Ektar Grain v2 did not change delivered pixels");
+                change("GrainModel", {std::string("current")});
+                change("GrainActive", {1});
+                const auto ektarLegacy = render(time);
+                require(ektarLegacy != ektarOff && ektarLegacy != ektar, "Ektar Legacy did not select a distinct grain path");
+                change("GrainModel", {std::string("film_v1")});
+                host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {1});
+                require(render(time) == ektarOff, "Ektar flagged thumbnail did not match grain-off pixels");
+                host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {});
+                require(render(time) == ektar, "Ektar timeline did not recover after the flagged thumbnail");
+
+                change("FilmGrainAmountEv", {-3.0});
+                change("FilmGrainTexelPitchUm", {4.0});
+                const auto ektarLowGain = render(time);
+                require(ektarLowGain != ektarOff && ektarLowGain != ektar, "Ektar minimum Amount and maximum Size were inactive");
+                change("FilmGrainAmountEv", amountDefault);
+                change("CameraFilmFormatMm", {40.0});
+                change("FilmGrainTexelPitchUm", {0.5});
+                const auto wideEktar = render(time);
+                set_grain_geometry(host, effect, {{0, 0, 3840, 2160}, {0, 0, 1920, 1080}, {0.5, 0.5}});
+                change("GrainActive", {0});
+                const auto proxyEktarOff = render(time);
+                change("GrainActive", {1});
+                const auto proxyEktar = render(time);
+                require(proxyEktar != wideEktar && proxyEktar != proxyEktarOff && proxyEktar == render(time),
+                        "Ektar integrated proxy was not distinct, active and repeatable");
+                set_grain_geometry(host, effect, {{0, 0, 1920, 1080}, {0, 0, 1920, 1080}});
+                change("CameraFilmFormatPreset", {2});
+                change("FilmGrainTexelPitchUm", sizeDefault);
+                require(render(time) == ektar, "Ektar did not return to the original Full output");
                 change_stock("kodak_portra_400");
-                require(render(time) == portra, "Portra did not return bit-exactly after Gold");
+                require(render(time) == portra, "Portra did not return bit-exactly after Ektar and Gold");
+                row["ektar"] = {{"legacy_and_grain_off", true}, {"thumbnail_and_timeline", true}, {"minimum_amount_maximum_size", true}, {"integer_and_fractional", true}, {"integrated_proxy", true}, {"portra_ektar_gold_ektar_portra", true}};
                 row["gold"] = {{"current_and_film", true}, {"thumbnail_and_off", true}, {"unsupported_stock_rejected", true}, {"integrated_proxy", true}, {"portra_gold_portra", true}};
             }
             routes.push_back(std::move(row));
@@ -1981,6 +2142,9 @@ int main(int argc, char** argv) {
         }
         if (argc == 7 && std::string_view(argv[1]) == "--frame-and-print-edits") {
             return frame_and_print_edits({argv[2], argv[3], argv[4], argv[5], argv[6]});
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--ektar-bank-failure") {
+            return ektar_bank_failure({.module = argv[2], .artifacts = argv[3]});
         }
         if (argc >= 3 && std::string_view(argv[1]) == "--grain-v2-witness") {
             require(argc == 3, "preview witness arguments");

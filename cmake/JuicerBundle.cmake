@@ -79,6 +79,8 @@ endforeach()
 juicer_install_bundle_files("Legal/fotufilm"
     Resources/grain/portra-400/NOTICE.md third_party/fotufilm/LICENSE.Fotufilm
     third_party/fotufilm/ENGINE-NOTICE.md)
+juicer_install_bundle_files("Legal/fotufilm" RENAME EKTAR-100-NOTICE.md
+    Resources/grain/ektar-100/NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME GOLD-200-NOTICE.md
     Resources/grain/gold-200/NOTICE.md)
 

@@ -327,10 +327,13 @@ namespace {
         check_production_apertures(JUICER_GRAIN_GOLD_BANK, JUICER_GRAIN_GOLD_REFERENCE, 2);
     }
 
-    TEST(GrainV2Apertures, GoldIndependentSampler) {
-        auto bank = GrainPrototype::read_film_bank(JUICER_GRAIN_GOLD_BANK, 1.F, JUICER_GRAIN_GOLD_REFERENCE);
-        const auto directory = std::filesystem::path(JUICER_GRAIN_GOLD_REFERENCE);
-        std::ifstream input(directory / "reference.tsv");
+    TEST(GrainV2Apertures, EktarProductionBindingAndSignedDensity) {
+        check_production_apertures(JUICER_GRAIN_EKTAR_BANK, JUICER_GRAIN_EKTAR_REFERENCE, 3);
+    }
+
+    void check_independent_sampler(const std::filesystem::path& bankDirectory, const std::filesystem::path& referenceDirectory) {
+        auto bank = GrainPrototype::read_film_bank(bankDirectory, 1.F, referenceDirectory);
+        std::ifstream input(referenceDirectory / "reference.tsv");
         std::array<std::size_t, 3> counts{};
         float footprint = 0.F;
         double expected = 0.;
@@ -338,7 +341,7 @@ namespace {
         while (input >> probe.pitch >> footprint >> probe.x >> probe.y >> probe.seed >> probe.record >> probe.net >> expected) {
             ASSERT_TRUE(footprint == 1.F || footprint == 9.375F || footprint == 32.F);
             if (bank.tables.footprint != footprint)
-                bank.tables = GrainPrototype::read_film_tables(JUICER_GRAIN_GOLD_BANK, footprint, JUICER_GRAIN_GOLD_REFERENCE);
+                bank.tables = GrainPrototype::read_film_tables(bankDirectory, footprint, referenceDirectory);
             ASSERT_GE(probe.record, 0);
             ASSERT_LT(probe.record, Film::kRecords);
             ++counts[footprint == 1.F ? 0U : footprint == 9.375F ? 1U
@@ -349,5 +352,13 @@ namespace {
         }
         EXPECT_TRUE(input.eof());
         EXPECT_EQ(counts, (std::array<std::size_t, 3>{840, 840, 1680}));
+    }
+
+    TEST(GrainV2Apertures, GoldIndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_GOLD_BANK, JUICER_GRAIN_GOLD_REFERENCE);
+    }
+
+    TEST(GrainV2Apertures, EktarIndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_EKTAR_BANK, JUICER_GRAIN_EKTAR_REFERENCE);
     }
 } // namespace

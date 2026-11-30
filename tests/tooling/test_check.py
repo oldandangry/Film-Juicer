@@ -174,6 +174,9 @@ class BundleInputTests(unittest.TestCase):
         for name in ("OpenFX-LICENSE.txt", "OFXS-LICENSE.txt"):
             self.assertEqual(windows[f"Contents/Legal/ofxs/{name}"], ROOT / "third_party/ofxs/Legal" / name)
         self.assertEqual(
+            windows["Contents/Legal/fotufilm/EKTAR-100-NOTICE.md"], ROOT / "Resources/grain/ektar-100/NOTICE.md"
+        )
+        self.assertEqual(
             windows["Contents/Legal/fotufilm/GOLD-200-NOTICE.md"], ROOT / "Resources/grain/gold-200/NOTICE.md"
         )
         self.assertEqual(windows["Contents/Legal/fotufilm/NOTICE.md"], ROOT / "Resources/grain/portra-400/NOTICE.md")
