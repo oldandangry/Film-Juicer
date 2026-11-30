@@ -312,6 +312,21 @@ pub(super) fn direct(
 ) -> Result<DirectState, PrepareError> {
     let film = acquired.development.profile();
     let film_bounds = bounds.film();
+    if let Some(cap) = film_bounds.and_then(density::Bounds::grain_transmission_cap) {
+        for weights in scanner.tables.weighted_xyz() {
+            // The scanner skips nonfinite weights. Sum absolute terms to
+            // cover every intermediate, even for signed observer weights.
+            let raw = weights
+                .iter()
+                .zip(cap)
+                .filter(|(weight, _)| weight.is_finite())
+                .map(|(&weight, &light)| f64::from(weight).abs() * light)
+                .sum::<f64>();
+            density::check_grain_float(raw).map_err(PrepareError::Bounds)?;
+            density::check_grain_float(raw * f64::from(scanner.tables.inv_yn()).abs())
+                .map_err(PrepareError::Bounds)?;
+        }
+    }
     let correction = scanner::Correction::direct(
         bounds.params,
         film_bounds

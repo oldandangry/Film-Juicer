@@ -1121,6 +1121,38 @@ mod tests {
     use super::test_support::{assets, params};
 
     #[test]
+    fn portra_high_gain_checks_headroom_with_the_resolved_route() {
+        let assets = assets();
+        let frame = GrainV2Frame::Raster(grain::grain_v2::Raster {
+            rendered_long_edge_px: 64_000,
+            candidate_full_grid: None,
+        });
+        for route in [ScanRoute::NegativeDirect, ScanRoute::NegativePrint] {
+            let mut params = params(route, 1);
+            params.camera_film_format_long_edge_mm = 8.0;
+            params.grain_v2 = grain::grain_v2::Selection::GrainV2(grain::grain_v2::Controls {
+                amount_ev: 3.0,
+                texel_pitch_um: 0.5,
+                chroma_fraction: 0.0,
+            });
+            let state = prepare_for_frame(&assets, &params, frame).unwrap();
+            let cap = state
+                .grain_v2_bounds()
+                .unwrap()
+                .grain_transmission_cap()
+                .unwrap();
+            assert!(cap.iter().copied().fold(0.0, f64::max) > 1e30);
+            if route == ScanRoute::NegativePrint {
+                params.print_exposure = f64::from(f32::MAX);
+                assert!(matches!(
+                    prepare_for_frame(&assets, &params, frame),
+                    Err(PrepareError::Bounds(density::Error::FilmSpectralRange))
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn scanner_recipe_binds_the_raw_digest_after_the_profile_label() {
         let stock = assets();
         for (route, tags) in [

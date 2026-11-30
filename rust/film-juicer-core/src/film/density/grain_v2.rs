@@ -27,25 +27,25 @@ mod calibration_interval;
 // from -log10(mean light), paired with each band's upper footprint.
 // continuous_footprint_certificate recomputes these enclosures from the bank.
 const SCALED_DELTAS: [(f32, [f64; 2]); 10] = [
-    (2.0, [-0.85, 1.44]),
-    (4.0, [-1.62, 2.45]),
-    (6.0, [-2.25, 3.04]),
-    (8.0, [-2.66, 3.29]),
-    (10.0, [-2.84, 3.45]),
-    (12.0, [-2.85, 3.47]),
-    (16.0, [-3.08, 3.62]),
-    (20.0, [-3.34, 3.86]),
-    (28.0, [-3.57, 4.14]),
-    (CALIBRATED_MAX_FOOTPRINT, [-4.03, 4.20]),
+    (2.0, [-0.91, 1.18]),
+    (4.0, [-1.66, 1.99]),
+    (6.0, [-2.12, 2.46]),
+    (8.0, [-2.39, 2.75]),
+    (10.0, [-2.52, 2.97]),
+    (12.0, [-2.6, 3.11]),
+    (16.0, [-2.64, 3.48]),
+    (20.0, [-2.92, 3.89]),
+    (28.0, [-3.06, 4.0]),
+    (CALIBRATED_MAX_FOOTPRINT, [-3.31, 3.62]),
 ];
 const MAX_SCALED_MEAN_SHIFT: f64 = 0.16;
 const MIN_CORRELATION: f32 = 0.25;
 // A sub-texel sample is a convex average of the represented texel lights.
 // The bank certificate below verifies the extrema with the sampler's rounding.
-const SUBTEXEL_DELTAS: [f64; 2] = [-0.424, 0.752];
+const SUBTEXEL_DELTAS: [f64; 2] = [-0.464, 0.615];
 const PERIODIC_ALLOWANCE_MIN_FOOTPRINT: f64 = 1536.0;
-const PERIODIC_STRIP_LIMIT: f64 = 1476.0;
-const PERIODIC_CORNER_LIMIT: f64 = 4720.0;
+const PERIODIC_STRIP_LIMIT: f64 = 1322.0;
+const PERIODIC_CORNER_LIMIT: f64 = 4298.0;
 const LUMINANCE_WEIGHTS: [f64; 3] = [0.2126, 0.7152, 0.0722];
 
 struct Certificate {
@@ -136,21 +136,17 @@ fn projection_range(
             + 1
     };
     let (_, extrema) = certificate.placement[band];
-    let clean_light = clean_maximum.map(|density| 10.0_f64.powf(-f64::from(density)));
     let mut minimum = [0.0_f64; 3];
     let mut maximum = clean_maximum.map(f64::from);
-    let coupled_projection = bank.stock() != GrainV2Stock::Portra400;
-    let mut brackets =
-        (coupled_projection && reduced_colour).then_some([[None; PROJECTION_BRACKETS]; 3]);
+    let mut brackets = reduced_colour.then_some([[None; PROJECTION_BRACKETS]; 3]);
     // The represented positive weights obey sum(w)/sqrt(sum(w*w)) <= sqrt(n).
     // The staggered seam support gives a combined limit of 3. The coordinate
     // guard bounds Float32 spacing to at most 1/32 texel, well within the
     // separation between the two seam bands. A factor of 1.0001 covers the
     // up-to-four products and accumulation steps, square root, division, and
     // temporal normalization. The sqrt(2) temporal gain cancels the laying
-    // factor. Keep the original Portra multiplier for its existing bounds.
-    let placement_gain = if coupled_projection { 3.0003 } else { 3.012 };
-    let gain = placement_gain * f64::from(gain);
+    // factor.
+    let gain = 3.0003 * f64::from(gain);
     for (channel, record) in bank.records().iter().enumerate() {
         let range = f64::from(record.maximum_gross) - f64::from(record.minimum_gross);
         let offset = f64::from(record.minimum_gross) - f64::from(record.offset);
@@ -188,46 +184,38 @@ fn projection_range(
             } else {
                 (level_density((level + 1) as f64) + 0.0001).min(f64::from(clean_maximum[channel]))
             };
-            if coupled_projection {
-                // Couple the clean density with the fraction that produces
-                // its grain. The two halves share the paired bright deficit
-                // boundary at t=1/2, with outward clean endpoints.
-                let middle = level_density(level as f64 + 0.5);
-                let clean_parts = [
-                    [low, high.min(middle + 0.0001)],
-                    [low.max(middle - 0.0001), high],
-                ];
-                for (part, [lo, hi]) in clean_parts.into_iter().enumerate() {
-                    if lo <= hi {
-                        let brighter = gain * bright_parts[part];
-                        let darker = gain
-                            * adjacent_extreme(
-                                dark(level),
-                                dark(level + 1),
-                                rho,
-                                [[0.0, 0.5], [0.5, 1.0]][part],
-                            );
-                        minimum[channel] = minimum[channel].min(lo - brighter);
-                        maximum[channel] = maximum[channel].max(hi + darker);
-                        if let Some(brackets) = &mut brackets {
-                            brackets[channel][2 * level + part] = Some(ProjectionBracket {
-                                clean: [hi, lo].map(|d| 10.0_f64.powf(-d)),
-                                multiplier: [-darker, brighter].map(|delta| 10.0_f64.powf(delta)),
-                            });
-                        }
+            // Couple the clean density with the fraction that produces
+            // its grain. The two halves share the paired bright deficit
+            // boundary at t=1/2, with outward clean endpoints.
+            let middle = level_density(level as f64 + 0.5);
+            let clean_parts = [
+                [low, high.min(middle + 0.0001)],
+                [low.max(middle - 0.0001), high],
+            ];
+            for (part, [lo, hi]) in clean_parts.into_iter().enumerate() {
+                if lo <= hi {
+                    let brighter = gain * bright_parts[part];
+                    let darker = gain
+                        * adjacent_extreme(
+                            dark(level),
+                            dark(level + 1),
+                            rho,
+                            [[0.0, 0.5], [0.5, 1.0]][part],
+                        );
+                    minimum[channel] = minimum[channel].min(lo - brighter);
+                    maximum[channel] = maximum[channel].max(hi + darker);
+                    if let Some(brackets) = &mut brackets {
+                        brackets[channel][2 * level + part] = Some(ProjectionBracket {
+                            clean: [hi, lo].map(|d| 10.0_f64.powf(-d)),
+                            multiplier: [-darker, brighter].map(|delta| 10.0_f64.powf(delta)),
+                        });
                     }
                 }
-            } else if low <= high {
-                let brighter = gain * bright_parts[0].max(bright_parts[1]);
-                let darker = gain * adjacent_extreme(dark(level), dark(level + 1), rho, [0.0, 1.0]);
-                minimum[channel] = minimum[channel].min(low - brighter);
-                maximum[channel] = maximum[channel].max(high + darker);
             }
         }
     }
 
     Some(ProjectionRange {
-        clean_light,
         lightest: minimum.map(|density| 10.0_f64.powf(-density)),
         darkest: maximum.map(|density| 10.0_f64.powf(-density)),
         reduced_colour: brackets.as_ref().map(reduced_colour_light),
@@ -235,7 +223,6 @@ fn projection_range(
 }
 
 struct ProjectionRange {
-    clean_light: [f64; 3],
     lightest: [f64; 3],
     darkest: [f64; 3],
     reduced_colour: Option<[[f64; 2]; 3]>,
@@ -251,21 +238,7 @@ impl ProjectionRange {
                     fraction * self.darkest[i] + (1.0 - fraction) * reduced[i][0],
                 ]
             } else {
-                // The Portra enclosure uses the extreme clean corner for
-                // the ratio independently of extreme grained luminance.
-                let clean_bright = luminance(std::array::from_fn(|j| {
-                    if i == j { 1.0 } else { self.clean_light[j] }
-                }));
-                let clean_dark = luminance(std::array::from_fn(|j| {
-                    if i == j { self.clean_light[i] } else { 1.0 }
-                }));
-                [
-                    fraction * self.lightest[i]
-                        + (1.0 - fraction) * luminance(self.lightest) / clean_bright,
-                    fraction * self.darkest[i]
-                        + (1.0 - fraction) * luminance(self.darkest) * self.clean_light[i]
-                            / clean_dark,
-                ]
+                [self.lightest[i], self.darkest[i]]
             };
             // Cover Float32 density addition and projection and the Float64
             // positive-weight proxy average and density reconstruction.
@@ -529,7 +502,7 @@ mod tests {
             let current = at(colour);
             let lo = std::array::from_fn(|k| previous[0][k].min(current[0][k]).next_down());
             let hi = std::array::from_fn(|k| upper_pad(previous[1][k].max(current[1][k])));
-            Bounds::checked_grain_v2(development, lo, hi).unwrap_or_else(|error| {
+            Bounds::checked_grain_v2(development, lo, hi, true).unwrap_or_else(|error| {
                 panic!("widths {widths:?}, interval ending at Colour {colour}, box {lo:?} to {hi:?}: {error}")
             });
             previous = current;
@@ -837,6 +810,7 @@ mod tests {
                 MIN_PROXY_SAMPLE_FOOTPRINT,
                 0.25,
                 0.5,
+                f32::from_bits(0x3f39_6900),
                 bright_probe.next_down(),
                 bright_probe,
                 bright_probe.next_up(),
@@ -867,11 +841,12 @@ mod tests {
             let table = assets.grain_v2_table(&bank, width).unwrap();
             let [lower, upper] = allowances(&bank, &table, 16.0).unwrap();
             let original_hi = maximum.map(|d| upper_pad((d + upper).next_up()));
-            if Bounds::checked_grain_v2(&development, [lower; 3], original_hi).is_ok() {
+            if Bounds::checked_grain_v2(&development, [lower; 3], original_hi, false).is_ok() {
                 continue;
             }
+            let projection = projection_range(&bank, &table, 16.0, maximum, true).unwrap();
             check_colour(&development, [width; 2], |colour| {
-                density_range(&bank, &table, 16.0, colour, maximum).unwrap()
+                projection.densities(colour)
             });
         }
     }
@@ -881,7 +856,6 @@ mod tests {
         let assets = assets();
         let bank = assets.grain_v2_bank(GrainV2Stock::Portra400).unwrap();
         let development = development(&assets);
-        let maximum = Bounds::grain_v2_clean_maximum(&development);
         assert!(bank.sums().iter().all(|s| s.abs() < 400.0));
         for (first, steps) in [
             (MIN_PROXY_SAMPLE_FOOTPRINT, 512),
@@ -932,20 +906,7 @@ mod tests {
                 }
             }
 
-            let mut table = (*assets.grain_v2_table(&bank, first).unwrap()).clone();
-            table.correlation = bounds.correlation;
-            let [mut dark, mut bright] = [table.clone(), table];
-            dark.mean_density = bounds.mean[0];
-            bright.mean_density = bounds.mean[1];
-            check_colour(&development, [first, last], |colour| {
-                // A higher mean strengthens the bright allowance and a
-                // lower mean strengthens the dark allowance. The lower
-                // correlation strengthens both at any level fraction.
-                [
-                    density_range(&bank, &bright, 16.0, colour, maximum).unwrap()[0],
-                    density_range(&bank, &dark, 16.0, colour, maximum).unwrap()[1],
-                ]
-            });
+            certificate::check_calibration_interval(&assets, &bank, &development, first, last);
         }
         certificate::run(&assets, &bank, &development);
     }
@@ -964,6 +925,7 @@ mod tests {
                 &development,
                 [lo; 3],
                 maximum.map(|d| upper_pad((d + hi).next_up())),
+                false,
             )
             .unwrap_or_else(|error| panic!("widths {start} to {end}: {error}"));
             start = f64::from(end);
@@ -1077,12 +1039,14 @@ mod tests {
         // so only the final scaled band can contribute.
         let piece = 1.0 / (1.0 / 37.5 + 1.0 / 255.0);
         let scale = 16.0 * 3.012 * (2.0 / (0.25 - 8.0 * f64::from(f32::EPSILON))).sqrt();
-        let lower = (((-4.03 / piece - 0.005) * scale - 0.002) as f32).next_down();
-        let upper = (((4.20 / piece + 0.005) * scale + 0.002) as f32).next_up();
+        let [scaled_lower, scaled_upper] = SCALED_DELTAS.last().unwrap().1;
+        let lower = (((scaled_lower / piece - 0.005) * scale - 0.002) as f32).next_down();
+        let upper = (((scaled_upper / piece + 0.005) * scale + 0.002) as f32).next_up();
         Bounds::checked_grain_v2(
             &development,
             [lower; 3],
             maximum.map(|d| upper_pad((d + upper).next_up())),
+            false,
         )
         .unwrap();
         Bounds::grain_v2(&development, [-20.5, 20.5]).unwrap();

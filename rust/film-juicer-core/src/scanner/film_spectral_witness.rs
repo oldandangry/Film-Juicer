@@ -44,19 +44,6 @@ fn portra_small_format_high_gain_bounds() {
                 &development,
                 grain_v2::allowances(&bank, &table, gain).unwrap(),
             );
-            if width >= 3840.0 && amount == 3 && mm == 8.0 {
-                assert!(matches!(
-                    original,
-                    Err(film::density::Error::FilmProjectionSpan)
-                ));
-            } else if width >= 3840.0 && amount == 3 && mm == 11.66 {
-                assert!(matches!(
-                    original,
-                    Err(film::density::Error::FilmSpectralRange)
-                ));
-            } else {
-                assert!(original.is_ok());
-            }
             for colour in [0.0, 0.37, 1.0] {
                 let bounds = Bounds::for_grain_v2(&development, &bank, &table, gain, colour)
                     .unwrap_or_else(|error| panic!("{route:?} {mm} mm {width} px {amount} EV, width {footprint}, Colour {colour}: {error}"));
@@ -94,10 +81,12 @@ fn verify_density_box(development: &film::Development, bounds: &Bounds) {
             let density = (0..3).fold(f64::from(base), |d, k| {
                 d + f64::from(dyes[k]) * if corner & (1 << k) == 0 { lo[k] } else { hi[k] }
             });
-            assert!(
-                density.is_finite() && density >= -30.0,
-                "{i} {corner} {density}"
-            );
+            assert!(density.is_finite(), "{i} {corner} {density}");
+            if let Some(cap) = bounds.grain_transmission_cap() {
+                assert!(10.0_f64.powf(-density) <= cap[i], "{i} {corner} {density}");
+            } else {
+                assert!(density >= -30.0, "{i} {corner} {density}");
+            }
             assert!(10.0_f32.powf(-density as f32).is_finite());
             if density < minimum.1 {
                 minimum = (i, density);
@@ -132,6 +121,8 @@ fn portra_film_envelope_and_enlarger_transmission() {
     spectral_witness((16_000.0 / 4832.0) as f32, 16.0, 0.37);
     spectral_witness(1.953_125, 16.0, 0.0);
     spectral_witness(1.953_125, 16.0, 1.0);
+    spectral_witness(0.386_461_26, 16.0, 0.0);
+    spectral_witness(1.0, 16.0, 0.0);
     spectral_witness(1.25, 16.0, 1.0);
     for edge in [37.5_f32, 255.0, 256.0, 1536.0] {
         for width in [edge.next_down(), edge, edge.next_up()] {

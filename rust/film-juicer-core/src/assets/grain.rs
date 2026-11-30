@@ -84,10 +84,10 @@ impl GrainV2Stock {
         match self {
             Self::Portra400 => BankSource {
                 directory: "grain/portra-400",
-                records_sha256: "4b2f7cc90bec83f5a63510beca5c224d78bd35ca79c64a785f8eaa7335bd3cdb",
-                sums_sha256: "b5dc55ffca1a7165dfe1316f269ffb9e270aad54575d3a675fa63825b628d1d5",
-                records_hash: 0x0f35_2397_bf64_2fdb,
-                sums_hash: 0x76ab_1ed7_b762_2233,
+                records_sha256: "4f93fddfa05eb61886caa794503f858a2fb67a6977a6c4a48e2f6fd3c50dc039",
+                sums_sha256: "99dbdf4692eb4c448827908c8388b2e9a5cb49a78317997621f9809cad650c36",
+                records_hash: 0x46dc_7e80_294b_b5ca,
+                sums_hash: 0x3057_93aa_65cd_47ba,
             },
             Self::Gold200 => BankSource {
                 directory: "grain/gold-200",
@@ -628,10 +628,14 @@ mod tests {
         let bank = assets
             .grain_v2_bank(GrainV2Stock::Portra400)
             .expect("packaged Portra bank");
-        let fixtures: [(f32, &[u8]); 5] = [
+        let fixtures: [(f32, &[u8]); 7] = [
             (
                 0.25,
                 include_bytes!("../../../../tests/grain/portra-table-fixtures/footprint-0.25.f32"),
+            ),
+            (
+                1.0,
+                include_bytes!("../../../../tests/grain/portra-table-fixtures/footprint-1.f32"),
             ),
             (
                 9.375,
@@ -644,6 +648,10 @@ mod tests {
             (
                 18.75,
                 include_bytes!("../../../../tests/grain/portra-table-fixtures/footprint-18.75.f32"),
+            ),
+            (
+                32.0,
+                include_bytes!("../../../../tests/grain/portra-table-fixtures/footprint-32.f32"),
             ),
             (
                 37.5,

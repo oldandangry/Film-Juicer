@@ -1355,19 +1355,20 @@ namespace {
                 constexpr double time = 0.0;
                 struct Request {
                     int width, height;
-                    double mm, amount;
+                    double mm, amount, colour;
                 };
                 constexpr std::array requests{
-                    Request{4832, 96, 8.0, 3.0},
-                    Request{4832, 96, 11.66, 3.0},
-                    Request{3840, 96, 8.0, 3.0},
-                    Request{3840, 96, 11.66, 3.0},
-                    Request{4832, 2016, 8.0, 3.0},
-                    Request{4832, 2016, 11.66, 3.0},
-                    Request{1920, 96, 8.0, 3.0},
-                    Request{1920, 96, 11.66, 3.0},
-                    Request{4832, 96, 8.0, 2.0},
-                    Request{4832, 96, 36.0, 3.0},
+                    Request{4832, 96, 8.0, 3.0, 1.0},
+                    Request{4832, 96, 11.66, 3.0, 1.0},
+                    Request{3840, 96, 8.0, 3.0, 1.0},
+                    Request{3840, 96, 11.66, 3.0, 1.0},
+                    Request{4832, 2016, 8.0, 3.0, 1.0},
+                    Request{4832, 2016, 11.66, 3.0, 1.0},
+                    Request{1920, 96, 8.0, 3.0, 1.0},
+                    Request{1920, 96, 11.66, 3.0, 1.0},
+                    Request{4832, 96, 8.0, 2.0, 1.0},
+                    Request{4832, 96, 36.0, 3.0, 1.0},
+                    Request{16000, 16, 8.0, 3.0, 0.0},
                 };
                 auto full = [&](int width, int height) {
                     device.release_images();
@@ -1384,25 +1385,32 @@ namespace {
                 const auto reference = render(time);
                 Json rows = Json::array();
                 std::set<std::tuple<int, int, double>> highGain;
-                for (const auto& [width, height, mm, amount] : requests) {
+                for (const auto& [width, height, mm, amount, colour] : requests) {
                     if (renderTest.width != width || renderTest.height != height)
                         full(width, height);
                     change("GrainActive", {0});
                     change("CameraFilmFormatMm", {mm});
                     change("FilmGrainAmountEv", {amount});
                     change("FilmGrainTexelPitchUm", {0.5});
+                    change("FilmGrainChromaFraction", {colour});
                     require(host.value(effect, "CameraFilmFormatPreset") == std::vector<InstanceValue>{0} &&
                                 host.value(effect, "CameraFilmFormatMm") == std::vector<InstanceValue>{mm} &&
                                 host.value(effect, "FilmGrainAmountEv") == std::vector<InstanceValue>{amount} &&
                                 host.value(effect, "FilmGrainTexelPitchUm") == std::vector<InstanceValue>{0.5} &&
-                                host.value(effect, "FilmGrainChromaFraction") == colourDefault,
+                                host.value(effect, "FilmGrainChromaFraction") == std::vector<InstanceValue>{colour},
                             "effective Grain v2 settings differ from the high-gain request");
-                    const auto off = render(time);
+                    const double frame = colour == 1.0 ? time : 37.375;
+                    const auto off = render(frame);
                     change("GrainActive", {1});
                     const auto sampleWidth = static_cast<float>(static_cast<double>(static_cast<float>(mm)) * 2000.0 / width);
-                    Json row{{"width", width}, {"height", height}, {"mm", mm}, {"amount_ev", amount}, {"size_um", 0.5}, {"colour", 1.0}, {"sample_width", sampleWidth}, {"grain_changes_output", false}};
+                    Json row{{"width", width}, {"height", height}, {"mm", mm}, {"amount_ev", amount}, {"size_um", 0.5}, {"colour", colour}, {"sample_width", sampleWidth}, {"grain_changes_output", false}};
                     try {
-                        require(render(time) != off, "Grain v2 did not change matched grain-off pixels");
+                        const auto on = render(frame);
+                        require(on != off, "Grain v2 did not change matched grain-off pixels");
+                        if (colour < 1.0) {
+                            require(render(frame) == on, "Portra high-gain reduced Colour did not repeat");
+                            row["paused_frame_repeats"] = true;
+                        }
                         row["grain_changes_output"] = true;
                         row["ofx_status"] = kOfxStatOK;
                         row["finite_rgb"] = true;
@@ -1430,7 +1438,7 @@ namespace {
                             change_stock("kodak_portra_400");
                             row["ektar_high_gain_fractional_and_zero_colour"] = true;
                         }
-                        if (mm != 36.0 && width != 1920 && amount == 3.0)
+                        if (mm != 36.0 && width != 1920 && amount == 3.0 && colour == 1.0)
                             require(highGain.emplace(width, height, mm).second, "repeated high-gain Full combination");
                     } catch (const std::exception& error) {
                         row["failure"] = error.what();
@@ -1442,6 +1450,7 @@ namespace {
                 change("CameraFilmFormatMm", {36.0});
                 change("FilmGrainAmountEv", amountDefault);
                 change("FilmGrainTexelPitchUm", sizeDefault);
+                change("FilmGrainChromaFraction", colourDefault);
                 require(render(time) == reference, "restored 36 mm Grain v2 frame changed");
                 const std::set expected{
                     std::tuple{3840, 96, 8.0},

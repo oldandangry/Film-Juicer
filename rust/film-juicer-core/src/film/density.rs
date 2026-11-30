@@ -77,6 +77,7 @@ pub struct Bounds {
     authored_minimum_cmy: [f32; 3],
     authored_maximum_cmy: [f32; 3],
     hash: u64,
+    grain_transmission_cap: Option<[f64; 81]>,
 }
 
 impl Bounds {
@@ -90,7 +91,7 @@ impl Bounds {
     pub(crate) fn grain_v2(development: &Development, allowances: [f32; 2]) -> Result<Self, Error> {
         let [lower, upper] = allowances;
         let maximum_cmy = Self::grain_v2_clean_maximum(development).map(|d| (d + upper).next_up());
-        Self::checked_grain_v2(development, [lower; 3], maximum_cmy)
+        Self::checked_grain_v2(development, [lower; 3], maximum_cmy, false)
     }
     pub(crate) fn for_grain_v2(
         development: &Development,
@@ -114,7 +115,8 @@ impl Bounds {
                 chroma_fraction,
                 Self::grain_v2_clean_maximum(development),
             ) {
-                return Self::checked_grain_v2(development, lo, hi);
+                let allow_route_check = bank.stock() == crate::assets::GrainV2Stock::Portra400;
+                return Self::checked_grain_v2(development, lo, hi, allow_route_check);
             }
             if let Some(allowances) = grain_v2::periodic_allowances(bank.stock(), table, gain) {
                 return Self::grain_v2(development, allowances);
@@ -136,17 +138,32 @@ impl Bounds {
         development: &Development,
         minimum_cmy: [f32; 3],
         maximum_cmy: [f32; 3],
+        allow_route_check: bool,
     ) -> Result<Self, Error> {
         let lower = minimum_cmy.into_iter().fold(0.0, f32::min);
         let upper = maximum_cmy.into_iter().fold(0.0, f32::max);
         if !(0.0..=64.0).contains(&(f64::from(upper) - f64::from(lower))) {
             return Err(Error::FilmProjectionSpan);
         }
-        let bounds = Self::from_range(development, minimum_cmy, maximum_cmy)?;
+        let mut bounds = Self::from_range(development, minimum_cmy, maximum_cmy)?;
         let lo = bounds.minimum_cmy.map(f64::from);
         let hi = bounds.maximum_cmy.map(f64::from);
         let tables = development.profile().tables();
-        check_spectral_floor(lo, hi, tables.channel_density(), tables.base_density())?;
+        if let Err(error) =
+            check_spectral_floor(lo, hi, tables.channel_density(), tables.base_density())
+        {
+            if !allow_route_check {
+                return Err(error);
+            }
+            // Both prepared route owners must check these bounds against
+            // the actual spectral multipliers before publishing a frame.
+            bounds.grain_transmission_cap = Some(grain_transmission_cap(
+                lo,
+                hi,
+                tables.channel_density(),
+                tables.base_density(),
+            )?);
+        }
         Ok(bounds)
     }
 
@@ -178,6 +195,7 @@ impl Bounds {
             authored_minimum_cmy: *development.minimum_cmy(),
             authored_maximum_cmy: *development.maximum_cmy(),
             hash: hash::FNV_OFFSET,
+            grain_transmission_cap: None,
         };
         let route_tag = match route {
             ScanRoute::NegativeDirect => 0,
@@ -238,6 +256,49 @@ impl Bounds {
     pub fn hash(&self) -> u64 {
         self.hash
     }
+
+    pub(crate) fn grain_transmission_cap(&self) -> Option<&[f64; 81]> {
+        self.grain_transmission_cap.as_ref()
+    }
+}
+
+// Up to 81 spectral terms and their subsequent Float32 scaling steps.
+pub(crate) fn check_grain_float(value: f64) -> Result<(), Error> {
+    const LIMIT: f64 = f32::MAX as f64 / (1.0 + 128.0 * f32::EPSILON as f64);
+    if !(0.0..=LIMIT).contains(&value) {
+        return Err(Error::FilmSpectralRange);
+    }
+    Ok(())
+}
+
+fn grain_transmission_cap(
+    lo: [f64; 3],
+    hi: [f64; 3],
+    dyes: &[[f32; 3]; 81],
+    baseline: &[f32; 81],
+) -> Result<[f64; 81], Error> {
+    let mut cap = [0.0; 81];
+    for ((value, dyes), &base) in cap.iter_mut().zip(dyes).zip(baseline) {
+        if base.is_nan() || dyes.iter().any(|dye| dye.is_nan()) {
+            continue;
+        }
+        let mut density = f64::from(base);
+        let mut magnitude = density.abs();
+        let mut coefficient = 0.0;
+        for (k, &dye) in dyes.iter().enumerate() {
+            let dye = f64::from(dye);
+            density += dye * if dye >= 0.0 { lo[k] } else { hi[k] };
+            coefficient += dye.abs();
+            magnitude += dye.abs() * lo[k].abs().max(hi[k].abs());
+        }
+        check_grain_float(magnitude)?;
+        // Include reconstruction of the correction node, the signed dot
+        // product, and the Float32 multiplier in the enlarger's exp2.
+        let pad = 0.00002 * coefficient + 16.0 * f64::from(f32::EPSILON) * magnitude;
+        *value = 10.0_f64.powf(pad - density);
+        check_grain_float(*value)?;
+    }
+    Ok(cap)
 }
 fn check_spectral_floor(
     lo: [f64; 3],

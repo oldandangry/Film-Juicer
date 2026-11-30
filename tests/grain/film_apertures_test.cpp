@@ -362,6 +362,10 @@ namespace {
         EXPECT_EQ(counts, (std::array<std::size_t, 3>{840, 840, 1680}));
     }
 
+    TEST(GrainV2Apertures, PortraIndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_TEST_BANK, JUICER_GRAIN_TEST_TABLES);
+    }
+
     TEST(GrainV2Apertures, GoldIndependentSampler) {
         check_independent_sampler(JUICER_GRAIN_GOLD_BANK, JUICER_GRAIN_GOLD_REFERENCE);
     }

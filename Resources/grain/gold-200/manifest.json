@@ -30,14 +30,14 @@
       "coating_density_scale": 1,
       "provenance": {
         "basis": "authored",
-        "source": "Film-Juicer G2 Kodak Gold 200 research assumptions. The 0.0105 strength at the pinned 48 \u00b5m aperture is an authored estimate. Size, layer weights, base, fog and crystal population are synthetic inputs from the same experiment."
+        "source": "Fotufilm Kodak Gold 200 (gold200), 87a3f46af093a9e6bf76acf21aca83d3b9e2c600, decoded as a negative with net read density and default 0.03 D fog. These settings match Film-Juicer's original Gold calibration. Film-Juicer uses its evaluated density curves and retains the +0.10 D bank working offset."
       }
     },
     "generator": {
       "fotufilm_revision": "87a3f46af093a9e6bf76acf21aca83d3b9e2c600",
       "swift_version": "Swift version 6.1.2 (swift-6.1.2-RELEASE)",
-      "capture_sha256": "c6784da75f898b16c4b01229643883c46a131b34b7ae3c004a8a0c8be3aff19c",
-      "reference_adapter_sha256": "a82e45ae5b41b5e287a5f9f17f777a26c3d89c0f8e90943026840c60a68e6ef3",
+      "capture_sha256": "df8a09c61f8f5def6a0cce43b737b19658d536e617a2728e13b0c7a4f1e7ea47",
+      "reference_adapter_sha256": "7da8df6fbadbfde90f7cac84986f0c89c2205eda6921f331538aa45e6574f48d",
       "probe_adapter_sha256": "d7ae2f8de5652fa091ca915e89a539536e57a41478fb6eca9c70a03cb88bdc81",
       "coating_seed": "0xA11C40575EED0001",
       "measurement_seed": "0x5A3F1E1D",

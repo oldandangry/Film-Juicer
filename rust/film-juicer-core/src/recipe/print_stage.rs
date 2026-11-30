@@ -11,7 +11,7 @@ use super::{
 use crate::assets::{AssetError, Assets, Illuminants};
 use crate::capture::Params;
 use crate::data_io::calibration;
-use crate::film::reference;
+use crate::film::{density, reference};
 use crate::profile::{FilmProfile, PrintDensityCurves, PrintProfile};
 use crate::route::ScanRoute;
 use crate::{hash, print, scanner};
@@ -253,6 +253,43 @@ pub(super) fn finish(
         }),
     )
     .map_err(PrepareError::ScannerCorrection)?;
+    if let Some(cap) = film_bounds.and_then(density::Bounds::grain_transmission_cap) {
+        let check = |value| density::check_grain_float(value).map_err(PrepareError::Bounds);
+        let sensitivities = print.profile.tables().linear_sensitivity();
+        let mut raw = [0.0; 3];
+        for ((&transmission, &illuminant), sensitivity) in
+            cap.iter().zip(main_illuminant.samples()).zip(sensitivities)
+        {
+            if illuminant.is_nan() || sensitivity.iter().all(|value| value.is_nan()) {
+                continue;
+            }
+            let light = transmission * f64::from(illuminant).abs();
+            check(light)?;
+            for (bound, &value) in raw.iter_mut().zip(sensitivity) {
+                if !value.is_nan() {
+                    *bound += light * f64::from(value).abs();
+                }
+            }
+        }
+        let exposure = print.exposure.params();
+        let print_scale = f64::from(exposure.print_exposure).abs();
+        let correction_scale = f64::from(correction.exposure_scale()).abs();
+        check(print_scale * correction_scale)?;
+        for (k, bound) in raw.into_iter().enumerate() {
+            check(bound)?;
+            let balanced = bound * f64::from(balance.normalizer()).abs();
+            check(balanced)?;
+            let flash = preflash.as_ref().map_or(0.0, |preflash| {
+                f64::from(preflash.raw.cmy()[k]).abs() * f64::from(exposure.preflash_exposure)
+            });
+            let inner = balanced + flash + 1e-10;
+            check(inner)?;
+            // The regular route applies exposure then correction. The
+            // diffusion route forms their product before the last multiply.
+            check(inner * print_scale)?;
+            check(inner * print_scale * correction_scale)?;
+        }
+    }
     let glare_hash = print_glare_hash(
         params.scan_route,
         &params.print_profile_key,

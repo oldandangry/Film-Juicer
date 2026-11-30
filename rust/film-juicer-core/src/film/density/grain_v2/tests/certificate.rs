@@ -10,17 +10,22 @@ struct Guard {
     span: f64,
     floor: f64,
     wavelength_nm: usize,
+    spectrum_admissible: bool,
     first: u32,
     last: u32,
 }
 
 impl Guard {
     fn passes(self) -> bool {
-        self.span <= 64.0 && self.floor >= -30.0
+        self.span <= 64.0 && self.spectrum_admissible
     }
 }
 
-fn guard(development: &film::Development, [lo, hi]: [[f32; 3]; 2]) -> Guard {
+fn guard(
+    development: &film::Development,
+    [lo, hi]: [[f32; 3]; 2],
+    allow_route_check: bool,
+) -> Guard {
     let lo = lo.map(f64::from);
     let hi = hi.map(f64::from);
     let span = hi.into_iter().fold(0.0, f64::max) - lo.into_iter().fold(0.0, f64::min);
@@ -47,12 +52,25 @@ fn guard(development: &film::Development, [lo, hi]: [[f32; 3]; 2]) -> Guard {
         span,
         floor,
         wavelength_nm,
+        spectrum_admissible: floor >= -30.0
+            || (allow_route_check
+                && super::super::super::grain_transmission_cap(
+                    lo,
+                    hi,
+                    tables.channel_density(),
+                    tables.base_density(),
+                )
+                .is_ok()),
         first: 0,
         last: 0,
     }
 }
 
-fn colour_guard(development: &film::Development, at: impl Fn(f32) -> [[f32; 3]; 2]) -> Guard {
+fn colour_guard(
+    development: &film::Development,
+    portra: bool,
+    at: impl Fn(f32) -> [[f32; 3]; 2],
+) -> Guard {
     // For fixed density extrema, every light endpoint is affine in Colour.
     // Log density is monotone on each axis, so the union of the two boxes
     // encloses mixed-sign spectral corners throughout the Colour interval.
@@ -61,18 +79,19 @@ fn colour_guard(development: &film::Development, at: impl Fn(f32) -> [[f32; 3]; 
         .chain((5..=24).map(|n| 1.0 - 2.0_f32.powi(-n)))
         .chain([1.0]);
     let mut left = at(0.0);
-    let mut worst = guard(development, left);
+    let mut worst = guard(development, left, portra);
     for colour in corners {
         let right = at(colour);
         let union = [
             std::array::from_fn(|k| left[0][k].min(right[0][k]).next_down()),
             std::array::from_fn(|k| left[1][k].max(right[1][k]).next_up()),
         ];
-        let tested = guard(development, union);
+        let tested = guard(development, union, portra);
         if tested.floor < worst.floor {
             (worst.floor, worst.wavelength_nm) = (tested.floor, tested.wavelength_nm);
         }
         worst.span = worst.span.max(tested.span);
+        worst.spectrum_admissible &= tested.spectrum_admissible;
         left = right;
     }
     worst
@@ -80,7 +99,11 @@ fn colour_guard(development: &film::Development, at: impl Fn(f32) -> [[f32; 3]; 
 
 fn allowance_guard(development: &film::Development, [lo, hi]: [f32; 2]) -> Guard {
     let maximum = Bounds::grain_v2_clean_maximum(development);
-    guard(development, [[lo; 3], maximum.map(|d| (d + hi).next_up())])
+    guard(
+        development,
+        [[lo; 3], maximum.map(|d| (d + hi).next_up())],
+        false,
+    )
 }
 
 struct Proof<'a> {
@@ -128,7 +151,11 @@ impl Proof<'_> {
         let maximum = Bounds::grain_v2_clean_maximum(self.development);
         let projection = projection_range(self.bank, &table, self.gain, maximum, true)
             .unwrap_or_else(|| panic!("no tighter enclosure at {width} (0x{word:08x})"));
-        let tested = colour_guard(self.development, |colour| projection.densities(colour));
+        let tested = colour_guard(
+            self.development,
+            self.bank.stock() == GrainV2Stock::Portra400,
+            |colour| projection.densities(colour),
+        );
         assert!(
             tested.passes(),
             "unproved Colour interval at width {width} (0x{word:08x}), gain {}: {} D span, {} D at {} nm",
@@ -217,16 +244,22 @@ impl Proof<'_> {
             table
         };
         let [dark, bright] = [table(0), table(1)];
-        let tighter = colour_guard(self.development, |colour| {
-            [
-                density_range(self.bank, &bright, self.gain, colour, maximum).unwrap()[0],
-                density_range(self.bank, &dark, self.gain, colour, maximum).unwrap()[1],
-            ]
-        });
+        let dark = projection_range(self.bank, &dark, self.gain, maximum, true)?;
+        let bright = projection_range(self.bank, &bright, self.gain, maximum, true)?;
+        let tighter = colour_guard(
+            self.development,
+            self.bank.stock() == GrainV2Stock::Portra400,
+            |colour| [bright.densities(colour)[0], dark.densities(colour)[1]],
+        );
         // The exact passing original boxes are already checked in shipping.
         // This bound proves the tighter path over the whole interval.
         tighter.passes().then_some(tighter)
     }
+}
+
+#[test]
+fn portra_gain_16_guards_cover_supported_footprints() {
+    stock_gain_16_guards(GrainV2Stock::Portra400);
 }
 
 #[test]
@@ -362,6 +395,27 @@ fn certify(proof: &Proof<'_>, first: u32, last: u32, coverage: &mut Coverage) {
         certify(proof, first, middle, coverage);
         certify(proof, middle + 1, last, coverage);
     }
+}
+
+pub(super) fn check_calibration_interval(
+    assets: &Assets,
+    bank: &GrainV2Bank,
+    development: &film::Development,
+    first: f32,
+    last: f32,
+) {
+    let first = first.to_bits();
+    let last = last.to_bits();
+    let proof = Proof {
+        assets,
+        bank,
+        development,
+        template: (*assets.grain_v2_table(bank, f32::from_bits(first)).unwrap()).clone(),
+        gain: 16.0,
+    };
+    let mut coverage = Coverage::default();
+    certify(&proof, first, last, &mut coverage);
+    assert_eq!(coverage.count, last - first + 1);
 }
 
 fn ranges(first: u32, last: u32) -> impl Iterator<Item = RangeInclusive<u32>> {
