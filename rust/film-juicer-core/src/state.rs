@@ -1215,7 +1215,7 @@ mod tests {
                 (
                     "stock",
                     Params {
-                        film_profile_key: "kodak_portra_160".into(),
+                        film_profile_key: "kodak_portra_800".into(),
                         ..authored()
                     },
                 ),

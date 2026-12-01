@@ -31,7 +31,8 @@ python3.13 scripts/generate-film-bank.py generate \
 For another stock, choose its exact capture key from `list` and supply a new
 calibration JSON. A separate key identifies each push variant. Every field in
 the Gold example is required. The destination must be a new directory.
-[Portra calibration](../tests/grain/calibration/portra-400.json) ·
+[Portra 160 calibration](../tests/grain/calibration/portra-160.json) ·
+[Portra 400 calibration](../tests/grain/calibration/portra-400.json) ·
 [Gold calibration](../tests/grain/calibration/gold-200.json) ·
 [Ektar calibration](../tests/grain/calibration/ektar-100.json) ·
 [C200 calibration](../tests/grain/calibration/c200.json) ·
@@ -65,7 +66,9 @@ Reuse a source calibration when stock, process and density conventions match.
 Record which individual parameters came from a measurement and which remain
 estimates. Shipped banks use Film-Juicer's own density curves and +0.10 D
 working offset. Vision3 50D and 200T use trial amplitudes derived from Kodak's
-48 µm granularity plots and existing Vision3 coating settings. The recovered
+48 µm granularity plots and existing Vision3 coating settings. Portra 160 uses
+a trial strength informed by relative print-grain ordering and inherits its
+grain size and dye weights from the Portra 400 model. The recovered
 Provia 100F strength carries forward an earlier RMS fit. A
 catalogue sweep may use explicitly labelled trial parameters, including
 for push variants. Those trials exercise coating generation.

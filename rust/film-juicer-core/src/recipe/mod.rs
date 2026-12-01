@@ -47,7 +47,7 @@ impl fmt::Display for ControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::GrainV2 => {
-                "Grain v2 requires a supported capture stock on a matching route (Negative Direct or Negative Print for negative stocks, Positive Direct or Positive Print for positive stocks), a supported camera film format and valid grain controls"
+                "Grain v2 requires a supported capture stock, a matching scan route (Negative Direct or Negative Print for negative stocks, Positive Direct or Positive Print for positive stocks), a supported camera film format and valid grain controls"
             }
             Self::DirectScanner => "ResourceDescriptorMismatch phase=8 field=scanner_output",
             Self::PrintGamma => {
@@ -1157,7 +1157,11 @@ mod tests {
                     route.capture_polarity() == CapturePolarity::Negative,
                 ),
                 ("fujifilm_velvia_100", false),
-                ("kodak_portra_160", false),
+                (
+                    "kodak_portra_160",
+                    route.capture_polarity() == CapturePolarity::Negative,
+                ),
+                ("kodak_portra_800", false),
             ] {
                 controls.film_profile_key = key.into();
                 for (frame, grain_expected) in [(raster, true), (GrainV2Frame::Thumbnail, false)] {

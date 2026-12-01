@@ -410,6 +410,10 @@ namespace {
         check_production_apertures(JUICER_GRAIN_VISION3_200T_BANK, JUICER_GRAIN_VISION3_200T_REFERENCE, 13);
     }
 
+    TEST(GrainV2Apertures, Portra160ProductionBindingAndSignedDensity) {
+        check_production_apertures(JUICER_GRAIN_PORTRA_160_BANK, JUICER_GRAIN_PORTRA_160_REFERENCE, 14);
+    }
+
     void check_independent_sampler(const std::filesystem::path& bankDirectory, const std::filesystem::path& referenceDirectory) {
         auto bank = GrainPrototype::read_film_bank(bankDirectory, 1.F, referenceDirectory);
         std::ifstream input(referenceDirectory / "reference.tsv");
@@ -483,5 +487,9 @@ namespace {
 
     TEST(GrainV2Apertures, Vision3200TIndependentSampler) {
         check_independent_sampler(JUICER_GRAIN_VISION3_200T_BANK, JUICER_GRAIN_VISION3_200T_REFERENCE);
+    }
+
+    TEST(GrainV2Apertures, Portra160IndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_PORTRA_160_BANK, JUICER_GRAIN_PORTRA_160_REFERENCE);
     }
 } // namespace

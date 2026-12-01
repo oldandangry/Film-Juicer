@@ -127,7 +127,7 @@ class WindowsExportTests(unittest.TestCase):
 class BundleInputTests(unittest.TestCase):
     def test_resource_inventory(self):
         resources = CHECK["runtime_resources"]()
-        self.assertEqual(len(resources), 83)
+        self.assertEqual(len(resources), 86)
         bank_files = {"manifest.json", "records.f32", "sums.f32"}
         self.assertEqual(
             {resource for resource in resources if resource.startswith("grain/")},
@@ -147,6 +147,7 @@ class BundleInputTests(unittest.TestCase):
                     "provia-100f",
                     "vision3-50d",
                     "vision3-200t",
+                    "portra-160",
                 )
                 for file in bank_files
             },
@@ -224,6 +225,9 @@ class BundleInputTests(unittest.TestCase):
         )
         self.assertEqual(
             windows["Contents/Legal/fotufilm/VISION3-200T-NOTICE.md"], ROOT / "Resources/grain/vision3-200t/NOTICE.md"
+        )
+        self.assertEqual(
+            windows["Contents/Legal/fotufilm/PORTRA-160-NOTICE.md"], ROOT / "Resources/grain/portra-160/NOTICE.md"
         )
         self.assertEqual(
             windows["Contents/Legal/fotufilm/PROVIA-100F-NOTICE.md"], ROOT / "Resources/grain/provia-100f/NOTICE.md"

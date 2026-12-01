@@ -101,6 +101,8 @@ juicer_install_bundle_files("Legal/fotufilm" RENAME VISION3-50D-NOTICE.md
     Resources/grain/vision3-50d/NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME VISION3-200T-NOTICE.md
     Resources/grain/vision3-200t/NOTICE.md)
+juicer_install_bundle_files("Legal/fotufilm" RENAME PORTRA-160-NOTICE.md
+    Resources/grain/portra-160/NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME GOLD-200-NOTICE.md
     Resources/grain/gold-200/NOTICE.md)
 
