@@ -99,7 +99,7 @@ for staged CTest.
 | Rust model, publication and assets | [Core tests](../rust/film-juicer-core/tests), [core fixtures](../rust/film-juicer-core/tests/fixtures) and unit tests beside their source owners. |
 | ABI, value preparation and owner lifetime | [ABI and bindings](../docs/ffi.md) and [native FFI cases](ffi). |
 | OFX host callbacks, production renders and recovery | [OFX host fixtures](ofx/README.md), [production staged probe](ffi/production-ofx-render.cpp), and the staged frame and Print edit cases. |
-| Grain v2 Full and proxy sampling | [Optical aperture cases](grain/film_apertures_test.cpp), [Portra tables](grain/portra-table-fixtures) and independent tables and probes for [Gold](grain/gold-reference), [Ektar](grain/ektar-reference), [C200](grain/c200-reference), [Pro 400H](grain/pro-400h-reference), [X-Tra 400](grain/xtra-400-reference), [Ultramax 400](grain/ultramax-400-reference), [Verita 200D](grain/verita-200d-reference), [Vision3 250D](grain/vision3-250d-reference) and [Vision3 500T](grain/vision3-500t-reference). |
+| Grain v2 Full and proxy sampling | [Optical aperture cases](grain/film_apertures_test.cpp), [Portra tables](grain/portra-table-fixtures) and independent tables and probes for [Gold](grain/gold-reference), [Ektar](grain/ektar-reference), [C200](grain/c200-reference), [Pro 400H](grain/pro-400h-reference), [X-Tra 400](grain/xtra-400-reference), [Ultramax 400](grain/ultramax-400-reference), [Verita 200D](grain/verita-200d-reference), [Vision3 250D](grain/vision3-250d-reference), [Vision3 500T](grain/vision3-500t-reference) and [Provia 100F](grain/provia-100f-reference). |
 | Scanner spectra, binding and schedules | [Scanner cases](scanner). |
 | Device resources, exact-context lifetimes and failure ordering | [Resource cases](resource), [native CUDA ABI cases](ffi) and the epoch admission and retirement [route cases](scanner/routes_test.cpp). |
 | Explicit performance work | [Benchmark guide](benchmarks/README.md). |
@@ -125,6 +125,9 @@ The probe renders sRGB Float32 RGBA through the staged standard effect at
 descriptor defaults and Grain v2 at 0 EV, 1 µm and Colour 1. The four outputs
 have identical framing within each source. Use the Release bundle under
 review as the module argument.
+
+Use `--provia-look` with the same arguments for a grain-off and Grain v2
+pair on each positive route. Positive Print uses Kodak Portra Endura.
 
 Fixture manifests record logical preset membership, stored parts and original
 capture provenance. A part can provide complete fields or replace named row

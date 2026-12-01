@@ -47,7 +47,7 @@ impl fmt::Display for ControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::GrainV2 => {
-                "Grain v2 requires Kodak Portra 400, Kodak Gold 200, Kodak Ektar 100, Fujifilm C200, Fujifilm Pro 400H, Fujifilm X-Tra 400, Kodak Ultramax 400, Kodak Verita 200D, Kodak Vision3 250D or Kodak Vision3 500T, a supported camera film format, a negative route and valid grain controls"
+                "Grain v2 requires a supported stock, a matching negative or positive route, a supported camera film format and valid grain controls"
             }
             Self::DirectScanner => "ResourceDescriptorMismatch phase=8 field=scanner_output",
             Self::PrintGamma => {
@@ -1124,6 +1124,60 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use super::test_support::{assets, params};
+
+    #[test]
+    fn grain_v2_checks_stock_polarity_before_raster_or_thumbnail_admission() {
+        use grain::grain_v2::{Controls, Raster, Selection};
+
+        let assets = assets();
+        let raster = GrainV2Frame::Raster(Raster {
+            rendered_long_edge_px: 3840,
+            candidate_full_grid: None,
+        });
+        for route in [
+            ScanRoute::NegativeDirect,
+            ScanRoute::NegativePrint,
+            ScanRoute::PositiveDirect,
+            ScanRoute::PositivePrint,
+        ] {
+            use crate::route::CapturePolarity;
+            let mut controls = params(route, 1);
+            controls.grain_v2 = Selection::GrainV2(Controls {
+                amount_ev: 0.0,
+                texel_pitch_um: 1.0,
+                chroma_fraction: 1.0,
+            });
+            for (key, supported) in [
+                (
+                    "fujifilm_provia_100f",
+                    route.capture_polarity() == CapturePolarity::Positive,
+                ),
+                (
+                    "kodak_portra_400",
+                    route.capture_polarity() == CapturePolarity::Negative,
+                ),
+                ("fujifilm_velvia_100", false),
+                ("kodak_portra_160", false),
+            ] {
+                controls.film_profile_key = key.into();
+                for (frame, grain_expected) in [(raster, true), (GrainV2Frame::Thumbnail, false)] {
+                    let state = prepare_for_frame(&assets, &controls, frame);
+                    if supported {
+                        assert_eq!(
+                            state.unwrap().grain_v2().is_some(),
+                            grain_expected,
+                            "{key} {route:?}"
+                        );
+                    } else {
+                        assert!(
+                            matches!(state, Err(PrepareError::Control(ControlError::GrainV2))),
+                            "{key} {route:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn portra_high_gain_checks_headroom_with_the_resolved_route() {

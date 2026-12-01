@@ -40,7 +40,8 @@ the Gold example is required. The destination must be a new directory.
 [Ultramax 400 calibration](../tests/grain/calibration/ultramax-400.json) ·
 [Verita 200D calibration](../tests/grain/calibration/verita-200d.json) ·
 [Vision3 250D calibration](../tests/grain/calibration/vision3-250d.json) ·
-[Vision3 500T calibration](../tests/grain/calibration/vision3-500t.json)
+[Vision3 500T calibration](../tests/grain/calibration/vision3-500t.json) ·
+[Provia 100F calibration](../tests/grain/calibration/provia-100f.json)
 
 | Calibration field | Meaning |
 | --- | --- |
@@ -60,8 +61,9 @@ root to check calibration admission without starting Cargo or Swift.
 
 Reuse a source calibration when stock, process and density conventions match.
 Record which individual parameters came from a measurement and which remain
-estimates. Each shipped bank uses the published Fotufilm stock calibration
-with Film-Juicer's own density curves and +0.10 D working offset. A
+estimates. Shipped banks use Fotufilm stock settings with Film-Juicer's own
+density curves and +0.10 D working offset. The recovered Provia 100F
+strength carries forward an earlier RMS fit. A
 catalogue sweep may use explicitly labelled trial parameters, including
 for push variants. Those trials exercise coating generation.
 

@@ -325,6 +325,9 @@ namespace {
         });
         require(actual.definitions.end() - grain_first > static_cast<std::ptrdiff_t>(grain_v2.size()),
                 "Grain v2 declaration position");
+        constexpr auto previous_grain_hint = "Add grain to the negative.";
+        require(grain_first->properties.at(kOfxParamPropHint) == std::vector<Value>{std::string("Add grain to the developed camera film.")},
+                "grain enable hint");
         const auto grain = grain_first + 1;
         const auto grain_after = grain + static_cast<std::ptrdiff_t>(grain_v2.size());
         for (std::size_t i = 0; i < grain_v2.size(); ++i) {
@@ -358,6 +361,7 @@ namespace {
                 "halation enable hint");
         legacy.definitions.assign(actual.definitions.begin(), first);
         legacy.definitions.insert(legacy.definitions.end(), after, grain);
+        legacy.definitions.back().properties[kOfxParamPropHint] = {std::string(previous_grain_hint)};
         legacy.definitions.insert(legacy.definitions.end(), grain_after, actual.definitions.end());
         const auto active_index = static_cast<std::size_t>(&active - actual.definitions.data());
         legacy.definitions[active_index].properties[kOfxParamPropHint] = {std::string(previous_hint)};
@@ -368,6 +372,7 @@ namespace {
         const auto after_token = first_token + static_cast<int>(advanced.size());
         const auto active_token = static_cast<int>(active_index) + first_definition_token;
         const auto grain_token = static_cast<int>(grain - actual.definitions.begin()) + first_definition_token;
+        const auto grain_active_token = grain_token - 1;
         const auto grain_after_token = grain_token + static_cast<int>(grain_v2.size());
         for (auto call : actual.calls) {
             const auto defines = [&](const auto& d) {
@@ -381,6 +386,8 @@ namespace {
                 continue;
             if (call.target == active_token && call.property == kOfxParamPropHint)
                 call.value = std::string(previous_hint);
+            if (call.target == grain_active_token && call.property == kOfxParamPropHint)
+                call.value = std::string(previous_grain_hint);
             if (call.target >= grain_after_token)
                 call.target -= static_cast<int>(grain_v2.size());
             if (call.target >= after_token)

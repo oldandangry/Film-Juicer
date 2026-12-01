@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "stock": "fujifilm_provia_100f",
+  "records": "records.f32",
+  "sums": "sums.f32",
+  "records_sha256": "abae5a3c1057d587852d71de33754058db13d8f9e39ddcfc41f1ce89bb3dacee",
+  "sums_sha256": "032c576273317d0bb736b8ef65701ed815915460b16ce914e59d2b8ff63eab8d",
+  "provenance": {
+    "polarity": "positive",
+    "profile_sha256": "fed3f45ae581996b2a5b826b8b5d19ccd1a6f7854fff475aa64d2755940b9c20",
+    "response_sha256": "8aa2064a23fe239615b3a455886c178cd688889b4468782cb548105756e6e421",
+    "calibration": {
+      "strength": 0.008,
+      "size_mm": 0.004,
+      "layer_weights": [
+        0.75,
+        1,
+        1.2
+      ],
+      "base_density_offset": 0.1,
+      "fog_density": 0.03,
+      "read_density": "net",
+      "radius_span": 6,
+      "sublayer_shares": [
+        0.25,
+        0.25,
+        0.25,
+        0.25
+      ],
+      "coating_density_scale": 1,
+      "provenance": {
+        "basis": "fitted",
+        "source": "Film-Juicer G2 Provia 100F historical fitted RMS anchor. Other coating parameters are synthetic."
+      }
+    },
+    "generator": {
+      "fotufilm_revision": "87a3f46af093a9e6bf76acf21aca83d3b9e2c600",
+      "swift_version": "Swift version 6.1.2 (swift-6.1.2-RELEASE)",
+      "capture_sha256": "713cee3828396f66581f09bb0f28816bc4628cc339d9586345c7a6de29492d82",
+      "reference_adapter_sha256": "7da8df6fbadbfde90f7cac84986f0c89c2205eda6921f331538aa45e6574f48d",
+      "probe_adapter_sha256": "d7ae2f8de5652fa091ca915e89a539536e57a41478fb6eca9c70a03cb88bdc81",
+      "coating_seed": "0xA11C40575EED0001",
+      "measurement_seed": "0x5A3F1E1D",
+      "halide_enabled": false
+    }
+  }
+}

@@ -123,7 +123,9 @@ pub(super) fn prepare_grain_v2(
     };
     let stock = GrainV2Stock::for_profile(&params.film_profile_key).ok_or(ControlError::GrainV2)?;
     let long_edge_mm = params.camera_film_format_long_edge_mm;
-    if !controls.valid(long_edge_mm, params.scan_route) {
+    if stock.capture_polarity() != params.scan_route.capture_polarity()
+        || !controls.valid(long_edge_mm)
+    {
         return Err(ControlError::GrainV2.into());
     }
     // Keep the authored selection for legacy_grain(), which disables

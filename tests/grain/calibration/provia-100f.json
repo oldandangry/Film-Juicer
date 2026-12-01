@@ -1,0 +1,24 @@
+{
+  "strength": 0.008,
+  "size_mm": 0.004,
+  "layer_weights": [
+    0.75,
+    1,
+    1.2
+  ],
+  "base_density_offset": 0.1,
+  "fog_density": 0.03,
+  "read_density": "net",
+  "radius_span": 6,
+  "sublayer_shares": [
+    0.25,
+    0.25,
+    0.25,
+    0.25
+  ],
+  "coating_density_scale": 1,
+  "provenance": {
+    "basis": "fitted",
+    "source": "Film-Juicer G2 Provia 100F historical fitted RMS anchor. Other coating parameters are synthetic."
+  }
+}

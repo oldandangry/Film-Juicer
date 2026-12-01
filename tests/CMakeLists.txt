@@ -238,27 +238,33 @@ add_test(NAME Ffi.Gpu.GrainV2VeritaAndVision3Staged
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
 set_tests_properties(Ffi.Gpu.GrainV2VeritaAndVision3Staged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+add_test(NAME Ffi.Gpu.GrainV2ProviaStaged
+    COMMAND JuicerProductionPreparedRenderProbe --grain-v2-provia-witness
+        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+set_tests_properties(Ffi.Gpu.GrainV2ProviaStaged PROPERTIES
+    LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 add_test(NAME Ffi.Gpu.PortraPrintDiffusion
     COMMAND JuicerProductionPreparedRenderProbe --portra-print-diffusion
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
 set_tests_properties(Ffi.Gpu.PortraPrintDiffusion PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-function(juicer_add_grain_bank_failure_test stock directory profile)
+function(juicer_add_grain_bank_failure_test stock directory profile polarity)
     add_test(NAME Ffi.Gpu.${stock}BankFailure
         COMMAND JuicerProductionPreparedRenderProbe --grain-bank-failure
             "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>"
-            "${JUICER_TEST_ARTIFACT_ROOT}" "${directory}" "${profile}")
+            "${JUICER_TEST_ARTIFACT_ROOT}" "${directory}" "${profile}" "${polarity}")
     set_tests_properties(Ffi.Gpu.${stock}BankFailure PROPERTIES
         LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 endfunction()
-juicer_add_grain_bank_failure_test(Ektar ektar-100 kodak_ektar_100)
-juicer_add_grain_bank_failure_test(C200 c200 fujifilm_c200)
-juicer_add_grain_bank_failure_test(Pro400H pro-400h fujifilm_pro_400h)
-juicer_add_grain_bank_failure_test(Xtra400 xtra-400 fujifilm_xtra_400)
-juicer_add_grain_bank_failure_test(UltraMax400 ultramax-400 kodak_ultramax_400)
-juicer_add_grain_bank_failure_test(Verita200D verita-200d kodak_verita_200d)
-juicer_add_grain_bank_failure_test(Vision3250D vision3-250d kodak_vision3_250d)
-juicer_add_grain_bank_failure_test(Vision3500T vision3-500t kodak_vision3_500t)
+juicer_add_grain_bank_failure_test(Ektar ektar-100 kodak_ektar_100 negative)
+juicer_add_grain_bank_failure_test(C200 c200 fujifilm_c200 negative)
+juicer_add_grain_bank_failure_test(Pro400H pro-400h fujifilm_pro_400h negative)
+juicer_add_grain_bank_failure_test(Xtra400 xtra-400 fujifilm_xtra_400 negative)
+juicer_add_grain_bank_failure_test(UltraMax400 ultramax-400 kodak_ultramax_400 negative)
+juicer_add_grain_bank_failure_test(Verita200D verita-200d kodak_verita_200d negative)
+juicer_add_grain_bank_failure_test(Vision3250D vision3-250d kodak_vision3_250d negative)
+juicer_add_grain_bank_failure_test(Vision3500T vision3-500t kodak_vision3_500t negative)
+juicer_add_grain_bank_failure_test(Provia100F provia-100f fujifilm_provia_100f positive)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME Ofx.SyntheticHostLifecycle
         COMMAND "${Python3_EXECUTABLE}"
@@ -385,6 +391,8 @@ target_compile_definitions(JuicerGrainOfxApertureTests PRIVATE
     JUICER_GRAIN_VISION3_250D_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/vision3-250d-reference"
     JUICER_GRAIN_VISION3_500T_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/vision3-500t"
     JUICER_GRAIN_VISION3_500T_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/vision3-500t-reference"
+    JUICER_GRAIN_PROVIA_100F_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/provia-100f"
+    JUICER_GRAIN_PROVIA_100F_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/provia-100f-reference"
     JUICER_GRAIN_APERTURE_WIRE="${CMAKE_CURRENT_SOURCE_DIR}/grain/film-aperture-geometry.txt")
 target_link_libraries(JuicerGrainOfxApertureTests PRIVATE
     juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies

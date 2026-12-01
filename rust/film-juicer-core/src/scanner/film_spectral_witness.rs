@@ -243,6 +243,24 @@ fn negative_spectral_witness(stock: GrainV2Stock) {
     }
 }
 
+#[test]
+fn provia_100f_maximum_gain_scanner_and_enlarger_transmission() {
+    for footprint in [
+        0.25,
+        1.0,
+        16_000.0 / 4_832.0,
+        37.5,
+        37.5_f32.next_up(),
+        125.0,
+        1536.0,
+        240_000.0,
+    ] {
+        for colour in [0.0, 0.35, 1.0] {
+            stock_spectral_witness(GrainV2Stock::Provia100F, footprint, 16.0, colour);
+        }
+    }
+}
+
 fn spectral_witness(footprint: f32, gain: f32, colour: f32) {
     stock_spectral_witness(GrainV2Stock::Portra400, footprint, gain, colour);
 }
@@ -267,7 +285,10 @@ fn stock_spectral_witness(stock: GrainV2Stock, footprint: f32, gain: f32, colour
         film::Params {
             gamma_factor: 1.0,
             layers_required: false,
-            requested_route: ScanRoute::NegativeDirect,
+            requested_route: crate::route::resolve(
+                stock.capture_polarity(),
+                crate::route::RouteSelection::Direct,
+            ),
         },
     )
     .unwrap();

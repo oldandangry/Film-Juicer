@@ -20,6 +20,15 @@ pub enum ScanRoute {
     PositivePrint,
 }
 
+impl ScanRoute {
+    pub(crate) const fn capture_polarity(self) -> CapturePolarity {
+        match self {
+            Self::NegativeDirect | Self::NegativePrint => CapturePolarity::Negative,
+            Self::PositiveDirect | Self::PositivePrint => CapturePolarity::Positive,
+        }
+    }
+}
+
 pub fn resolve(capture_polarity: CapturePolarity, selection: RouteSelection) -> ScanRoute {
     match (capture_polarity, selection) {
         (CapturePolarity::Negative, RouteSelection::Direct) => ScanRoute::NegativeDirect,
