@@ -1254,8 +1254,13 @@ namespace {
                 require(host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(failingRoute)},
                         "bank failure did not select the intended route");
                 host.clear_calls();
+                const auto sourceBefore = host.image_release_count(effect, "Source");
+                const auto outputBefore = host.image_release_count(effect, "Output");
                 require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatErrFatal,
                         "invalid grain bank must fail render admission");
+                require(host.image_release_count(effect, "Source") == sourceBefore + 1 &&
+                            host.image_release_count(effect, "Output") == outputBefore + 1,
+                        "invalid grain bank render did not release each image once");
                 const auto expected = std::string("Grain v2 for ") + input.profile +
                                       (missing ? ": resource:" : ": invalid word count");
                 require(std::ranges::any_of(host.calls(), [&expected](const auto& call) {
