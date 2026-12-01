@@ -241,7 +241,7 @@ Dust and scratches remain under refinement. You can already add enough dirt to s
 
 #### Grain v2 (beta)
 
-In the standard **Juicer** effect, choose **Fujifilm Provia 100F** for **Positive Direct** or **Positive Print**. For **Negative Direct** or **Negative Print**, choose **Kodak Portra 400**, **Kodak Gold 200**, **Kodak Ektar 100**, **Fujifilm C200**, **Fujifilm Pro 400H**, **Fujifilm X-Tra 400**, **Kodak Ultramax 400**, **Kodak Verita 200D**, **Kodak Vision3 250D** or **Kodak Vision3 500T**.
+In the standard **Juicer** effect, choose **Fujifilm Provia 100F** for **Positive Direct** or **Positive Print**. For **Negative Direct** or **Negative Print**, choose **Kodak Portra 400**, **Kodak Gold 200**, **Kodak Ektar 100**, **Fujifilm C200**, **Fujifilm Pro 400H**, **Fujifilm X-Tra 400**, **Kodak Ultramax 400**, **Kodak Verita 200D** or **Kodak Vision3 50D, 200T, 250D or 500T**.
 
 In **Grain**, enable **Add grain** and switch **Model** from **Legacy** to **Grain v2 (beta)**. The starting values are **Amount 0 EV**, **Size 1 µm** and **Colour 1**. Grain v2 uses the selected 8–120 mm camera format and supports finite frame times from −1,000,000 through +1,000,000 frames, inclusive.
 
@@ -252,6 +252,8 @@ The archived Grain Preview effect had Full-resolution failures at small film for
 Kodak Ultramax 400 can reach the density or spectral limit at high gain and a narrow sampling footprint. At 8 mm, Size 0.5 µm and Colour 0.35, a 4,832-pixel Full frame is admitted at Amount +2.5 EV and rejected at +3 EV on both negative routes. Reduce Amount or use a larger camera film format if Juicer reports a density or transmission range error.
 
 Kodak Vision3 500T reaches the same spectral limit at +3 EV in that 4,832-pixel case and renders at +2.5 EV. On a 16,000-pixel Full frame with the same Format, Size and Colour, Vision3 250D and Vision3 500T both reach the spectral limit at +3 EV. The tested recovery settings for that frame are +2.5 EV for 250D and +2 EV for 500T.
+
+At 8 mm and Size 0.5 µm on a 16,000-pixel Full frame, Vision3 200T reaches the spectral limit at +3 EV and Colour 0.35. It renders at +2.75 EV with those controls.
 
 Resolve thumbnails explicitly flagged by the host render the film look and any enabled dust and scratches with Grain v2 suppressed. Timeline and proxy frames retain the selected grain, including at the same small dimensions.
 

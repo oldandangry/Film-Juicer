@@ -47,7 +47,7 @@ impl fmt::Display for ControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::GrainV2 => {
-                "Grain v2 requires a supported stock, a matching negative or positive route, a supported camera film format and valid grain controls"
+                "Grain v2 requires a supported capture stock on a matching route (Negative Direct or Negative Print for negative stocks, Positive Direct or Positive Print for positive stocks), a supported camera film format and valid grain controls"
             }
             Self::DirectScanner => "ResourceDescriptorMismatch phase=8 field=scanner_output",
             Self::PrintGamma => {

@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "stock": "kodak_vision3_200t",
+  "records": "records.f32",
+  "sums": "sums.f32",
+  "records_sha256": "47a235700d72a9a01747921b493b44723da69ca3ccf1ce505338c550fcd362ef",
+  "sums_sha256": "87ad70753692f99347c6e8948ac42fb10c3525cdfdadea25b0e82c12fa4119bb",
+  "provenance": {
+    "polarity": "negative",
+    "profile_sha256": "9d9718bb3900cafe4b84ba2963427a97dfe2cd9b6ffa5bdc5c708652f6e8a3e2",
+    "response_sha256": "0c26c170a8f5523fc0101cf3b532e2c857bac9564903505dfe69989df395e3ea",
+    "calibration": {
+      "strength": 0.0064,
+      "size_mm": 0.004,
+      "layer_weights": [
+        0.8,
+        1,
+        2.4
+      ],
+      "base_density_offset": 0.1,
+      "fog_density": 0.03,
+      "read_density": "net",
+      "radius_span": 6,
+      "sublayer_shares": [
+        0.25,
+        0.25,
+        0.25,
+        0.25
+      ],
+      "coating_density_scale": 1,
+      "provenance": {
+        "basis": "trial",
+        "source": "Manufacturer-constrained rounded point candidate: complete Kodak H-1-5213t May2010 paired density/granularity graph, each R/G/B record at its own Dmin+1: .005204/.006379/.015382 D. Current2026 blue trace incomplete. R/G/B to C/M/Y is a proxy; other coating settings are Vision3-family priors. See report for residuals and uncertainty."
+      }
+    },
+    "generator": {
+      "fotufilm_revision": "87a3f46af093a9e6bf76acf21aca83d3b9e2c600",
+      "swift_version": "Swift version 6.1.2 (swift-6.1.2-RELEASE)",
+      "capture_sha256": "736d033af679a5c1d3c3d2965a616d5f4b6c65d5ddf878d8df176c6f027c255f",
+      "reference_adapter_sha256": "7da8df6fbadbfde90f7cac84986f0c89c2205eda6921f331538aa45e6574f48d",
+      "probe_adapter_sha256": "d7ae2f8de5652fa091ca915e89a539536e57a41478fb6eca9c70a03cb88bdc81",
+      "coating_seed": "0xA11C40575EED0001",
+      "measurement_seed": "0x5A3F1E1D",
+      "halide_enabled": false
+    }
+  }
+}

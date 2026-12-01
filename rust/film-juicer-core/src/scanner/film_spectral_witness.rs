@@ -207,6 +207,8 @@ fn verita_and_vision3_film_envelopes_and_enlarger_transmission() {
         (GrainV2Stock::Verita200D, 16.0, 16.0),
         (GrainV2Stock::Vision3_250D, 15.0, 16.0),
         (GrainV2Stock::Vision3_500T, 10.0, 2.5_f32.exp2() / 0.5),
+        (GrainV2Stock::Vision3_50D, 16.0, 16.0),
+        (GrainV2Stock::Vision3_200T, 13.0, 16.0),
     ] {
         for (footprint, gain) in [
             (0.25, narrow_gain),

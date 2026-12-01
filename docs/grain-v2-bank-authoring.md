@@ -39,6 +39,8 @@ the Gold example is required. The destination must be a new directory.
 [X-Tra 400 calibration](../tests/grain/calibration/xtra-400.json) ·
 [Ultramax 400 calibration](../tests/grain/calibration/ultramax-400.json) ·
 [Verita 200D calibration](../tests/grain/calibration/verita-200d.json) ·
+[Vision3 50D calibration](../tests/grain/calibration/vision3-50d.json) ·
+[Vision3 200T calibration](../tests/grain/calibration/vision3-200t.json) ·
 [Vision3 250D calibration](../tests/grain/calibration/vision3-250d.json) ·
 [Vision3 500T calibration](../tests/grain/calibration/vision3-500t.json) ·
 [Provia 100F calibration](../tests/grain/calibration/provia-100f.json)
@@ -61,9 +63,10 @@ root to check calibration admission without starting Cargo or Swift.
 
 Reuse a source calibration when stock, process and density conventions match.
 Record which individual parameters came from a measurement and which remain
-estimates. Shipped banks use Fotufilm stock settings with Film-Juicer's own
-density curves and +0.10 D working offset. The recovered Provia 100F
-strength carries forward an earlier RMS fit. A
+estimates. Shipped banks use Film-Juicer's own density curves and +0.10 D
+working offset. Vision3 50D and 200T use trial amplitudes derived from Kodak's
+48 µm granularity plots and existing Vision3 coating settings. The recovered
+Provia 100F strength carries forward an earlier RMS fit. A
 catalogue sweep may use explicitly labelled trial parameters, including
 for push variants. Those trials exercise coating generation.
 

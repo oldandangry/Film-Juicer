@@ -103,7 +103,7 @@ namespace {
         Case{"positive-direct-8mm-proxy", "positive-direct", "PositiveDirectScan", 0, 4, 32, 16},
         Case{"positive-print-8mm-proxy", "positive-print", "PositivePrintScan", 0, 4, 32, 16},
     };
-    constexpr std::string_view kGrainV2Admission = "Grain v2 requires a supported stock, a matching negative or positive route, a supported camera film format and valid grain controls";
+    constexpr std::string_view kGrainV2Admission = "Grain v2 requires a supported capture stock on a matching route (Negative Direct or Negative Print for negative stocks, Positive Direct or Positive Print for positive stocks), a supported camera film format and valid grain controls";
     struct GrainGeometry {
         OfxRectD canonical{};
         OfxRectI bounds{};
@@ -1377,13 +1377,14 @@ namespace {
         Baseline,
         XtraAndUltraMax,
         VeritaAndVision3,
-        Provia
+        Provia,
+        Vision3_50DAnd200T
     };
 
     int grain_v2_witness(const std::filesystem::path& path, GrainV2Witness witness) {
         require(path.filename() == "juicer.ofx", "expected standard module");
         const auto resources = path.parent_path().parent_path() / "Resources";
-        for (const auto* stock : {"portra-400", "gold-200", "ektar-100", "c200", "pro-400h", "xtra-400", "ultramax-400", "verita-200d", "vision3-250d", "vision3-500t", "provia-100f"}) {
+        for (const auto* stock : {"portra-400", "gold-200", "ektar-100", "c200", "pro-400h", "xtra-400", "ultramax-400", "verita-200d", "vision3-250d", "vision3-500t", "provia-100f", "vision3-50d", "vision3-200t"}) {
             for (const auto* file : {"manifest.json", "records.f32", "sums.f32"}) {
                 const auto bankPath = resources / "grain" / stock / file;
                 require(std::filesystem::is_regular_file(bankPath), "staged grain bank missing " + bankPath.string());
@@ -1413,13 +1414,15 @@ namespace {
         const bool xtraAndUltraMax = witness == GrainV2Witness::XtraAndUltraMax;
         const bool veritaAndVision3 = witness == GrainV2Witness::VeritaAndVision3;
         constexpr std::array cinemaStocks{"kodak_verita_200d", "kodak_vision3_250d", "kodak_vision3_500t"};
+        const bool vision3Trial = witness == GrainV2Witness::Vision3_50DAnd200T;
+        constexpr std::array vision3TrialStocks{"kodak_vision3_50d", "kodak_vision3_200t"};
         const bool provia = witness == GrainV2Witness::Provia;
         const auto cases = provia ? std::span<const Case>(kProviaGrainCases) : std::span<const Case>(kGrainV2Cases);
         for (const auto& test : cases) {
             const std::string_view caseId(test.id);
             const bool smallFormatHighGain = caseId.ends_with("-small-format-high-gain");
             const bool unitFootprintHighGain = caseId.ends_with("-unit-footprint-high-gain");
-            if (!provia && ((unitFootprintHighGain && !veritaAndVision3) ||
+            if (!provia && ((unitFootprintHighGain && !veritaAndVision3 && !vision3Trial) ||
                             (witness != GrainV2Witness::Baseline && !caseId.ends_with("-hd") && !smallFormatHighGain && !unitFootprintHighGain)))
                 continue;
             auto* effect = host.create_effect();
@@ -1543,6 +1546,25 @@ namespace {
                 require(render(time) == full, stock + " stock did not recover its Full output");
                 return full;
             };
+            if (vision3Trial && caseId.ends_with("-hd")) {
+                constexpr double time = 37.375;
+                change("GrainActive", {1});
+                change("GrainModel", {std::string("film_v1")});
+                change_stock("kodak_vision3_250d");
+                const auto control = render(time);
+                const auto daylight = check_negative_stock(time, vision3TrialStocks[0]);
+                const auto tungsten = check_negative_stock(time, vision3TrialStocks[1]);
+                require(control != daylight && control != tungsten && daylight != tungsten,
+                        "Vision3 250D, 50D and 200T must produce distinct Grain v2 words");
+                change_stock(vision3TrialStocks[0]);
+                require(render(time) == daylight, "50D did not recover its fixed-time words after 200T");
+                change_stock("kodak_vision3_250d");
+                require(render(time) == control, "250D did not recover its fixed-time words after 50D and 200T");
+                routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"stocks", vision3TrialStocks}, {"vision3_250d_50d_200t_50d_250d_word_exact", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}});
+                require(lifecycle.destroy(effect) == kOfxStatOK, "Vision3 50D and 200T destroy");
+                device.release_images();
+                continue;
+            }
             if (veritaAndVision3 && !smallFormatHighGain && !unitFootprintHighGain) {
                 constexpr double time = 37.375;
                 change("GrainActive", {1});
@@ -1653,6 +1675,41 @@ namespace {
                 }
                 routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"full_active_and_repeatable", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}, {"portra_provia_portra_provia_word_exact", true}, {"velvia_timeline_and_thumbnail_rejected", true}, {"maximum_gain_calibrated_proxy", true}});
                 require(lifecycle.destroy(effect) == kOfxStatOK, "destroy Provia witness");
+                device.release_images();
+                continue;
+            }
+            if (vision3Trial) {
+                constexpr double time = 37.375;
+                change("GrainModel", {std::string("film_v1")});
+                change("CameraFilmFormatMm", {8.0});
+                change("FilmGrainTexelPitchUm", {0.5});
+                Json stocks = Json::array();
+                for (const auto* key : vision3TrialStocks) {
+                    change_stock(key);
+                    change("GrainActive", {0});
+                    const auto off = render(time);
+                    change("GrainActive", {1});
+                    for (const double colour : {0.35, 1.0}) {
+                        change("FilmGrainChromaFraction", {colour});
+                        change("FilmGrainAmountEv", {2.75});
+                        const auto passing = render(time);
+                        require(passing != off, "Vision3 high-gain render was inactive");
+                        change("FilmGrainAmountEv", {3.0});
+                        const bool rejected = unitFootprintHighGain && key == vision3TrialStocks[1] && colour == 0.35;
+                        if (rejected) {
+                            reject_admission("Grain v2 exceeds the scanner and enlarger transmission range");
+                            change("FilmGrainAmountEv", {2.75});
+                            require(render(time) == passing, "200T did not recover its paused frame after the spectral rejection");
+                        } else {
+                            const auto maximum = render(time);
+                            require(maximum != passing && render(time) == maximum,
+                                    "maximum-gain Vision3 grain must respond to Amount and repeat exactly");
+                        }
+                        stocks.push_back({{"stock", key}, {"colour", colour}, {"plus_3_ev_rejected", rejected}, {"passing_ev", 2.75}});
+                    }
+                }
+                routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"width", test.width}, {"size_um", 0.5}, {"format_mm", 8}, {"stocks", std::move(stocks)}});
+                require(lifecycle.destroy(effect) == kOfxStatOK, "Vision3 50D and 200T high-gain destroy");
                 device.release_images();
                 continue;
             }
@@ -2525,7 +2582,7 @@ namespace {
         std::set<std::string> compared;
         for (const auto& row : routes)
             require(compared.insert(row.at("case_id").get<std::string>()).second, "duplicate Grain v2 witness case");
-        const std::size_t expectedCases = provia ? kProviaGrainCases.size() : (veritaAndVision3 ? 6U : (xtraAndUltraMax ? 4U : 23U));
+        const std::size_t expectedCases = provia ? kProviaGrainCases.size() : ((veritaAndVision3 || vision3Trial) ? 6U : (xtraAndUltraMax ? 4U : 23U));
         require(compared.size() == expectedCases, "incomplete Grain v2 witness cases");
         std::cout << "CTEST_FULL_OUTPUT\n";
         std::cout << Json{{"schema", "film-v1-witness-v1"}, {"routes", routes}, {"context_restored", true}}.dump() << '\n';
@@ -2563,6 +2620,9 @@ int main(int argc, char** argv) {
         }
         if (argc == 3 && std::string_view(argv[1]) == "--grain-v2-provia-witness") {
             return grain_v2_witness(argv[2], GrainV2Witness::Provia);
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--grain-v2-vision3-50d-200t-witness") {
+            return grain_v2_witness(argv[2], GrainV2Witness::Vision3_50DAnd200T);
         }
         const bool summary = argc == 6 && std::string_view(argv[5]) == "--summary";
         require(argc == 5 || summary, "usage: JuicerProductionPreparedRenderProbe module Resources ordinary-${preset}.json preset [--summary]");

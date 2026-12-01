@@ -1,0 +1,24 @@
+{
+  "strength": 0.0064,
+  "size_mm": 0.004,
+  "layer_weights": [
+    0.8,
+    1,
+    2.4
+  ],
+  "base_density_offset": 0.1,
+  "fog_density": 0.03,
+  "read_density": "net",
+  "radius_span": 6,
+  "sublayer_shares": [
+    0.25,
+    0.25,
+    0.25,
+    0.25
+  ],
+  "coating_density_scale": 1,
+  "provenance": {
+    "basis": "trial",
+    "source": "Manufacturer-constrained rounded point candidate: complete Kodak H-1-5213t May2010 paired density/granularity graph, each R/G/B record at its own Dmin+1: .005204/.006379/.015382 D. Current2026 blue trace incomplete. R/G/B to C/M/Y is a proxy; other coating settings are Vision3-family priors. See report for residuals and uncertainty."
+  }
+}

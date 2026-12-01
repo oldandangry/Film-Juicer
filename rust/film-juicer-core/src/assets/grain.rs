@@ -54,6 +54,8 @@ pub enum GrainV2Stock {
     Vision3_250D,
     Vision3_500T,
     Provia100F,
+    Vision3_50D,
+    Vision3_200T,
 }
 
 struct BankSource {
@@ -65,7 +67,7 @@ struct BankSource {
 }
 
 impl GrainV2Stock {
-    pub(super) const ALL: [Self; 11] = [
+    pub(super) const ALL: [Self; 13] = [
         Self::Portra400,
         Self::Gold200,
         Self::Ektar100,
@@ -77,6 +79,8 @@ impl GrainV2Stock {
         Self::Vision3_250D,
         Self::Vision3_500T,
         Self::Provia100F,
+        Self::Vision3_50D,
+        Self::Vision3_200T,
     ];
 
     pub(crate) fn for_profile(key: &str) -> Option<Self> {
@@ -103,6 +107,8 @@ impl GrainV2Stock {
             Self::Vision3_250D => "kodak_vision3_250d",
             Self::Vision3_500T => "kodak_vision3_500t",
             Self::Provia100F => "fujifilm_provia_100f",
+            Self::Vision3_50D => "kodak_vision3_50d",
+            Self::Vision3_200T => "kodak_vision3_200t",
         }
     }
 
@@ -177,6 +183,20 @@ impl GrainV2Stock {
                 sums_sha256: "115dc537fe4f1106d13c64476c77a368a22a4b0b6f1e2679e3c696a17487ff7c",
                 records_hash: 0x7b5c_7597_651a_bc85,
                 sums_hash: 0xfdaf_31f9_a9b5_98d6,
+            },
+            Self::Vision3_50D => BankSource {
+                directory: "grain/vision3-50d",
+                records_sha256: "faeb1a984757b6eef494f6e666235e9efe9a3c92f922b73e52f3dd7f687c4c26",
+                sums_sha256: "0557431ebc0b12a0c57f5714219eefbe334b12d83ce914a0d3342b9eff07defc",
+                records_hash: 0x1b8c_fead_1088_032f,
+                sums_hash: 0x58eb_363a_449f_7a27,
+            },
+            Self::Vision3_200T => BankSource {
+                directory: "grain/vision3-200t",
+                records_sha256: "47a235700d72a9a01747921b493b44723da69ca3ccf1ce505338c550fcd362ef",
+                sums_sha256: "87ad70753692f99347c6e8948ac42fb10c3525cdfdadea25b0e82c12fa4119bb",
+                records_hash: 0x360b_650b_4723_6f45,
+                sums_hash: 0xce16_2ff3_dce1_3abe,
             },
             Self::Provia100F => BankSource {
                 directory: "grain/provia-100f",
@@ -1076,6 +1096,68 @@ mod tests {
             (
                 37.5,
                 include_bytes!("../../../../tests/grain/provia-100f-reference/footprint-37.5.f32")
+                    .as_slice(),
+            ),
+        ];
+        compare_tables(&assets, &bank, &fixtures);
+    }
+
+    #[test]
+    fn vision3_50d_tables_match_swift() {
+        let assets = Assets::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+        let bank = assets.grain_v2_bank(GrainV2Stock::Vision3_50D).unwrap();
+        assert_eq!(bank.identity(), 0x33a6_b5a4_55b4_1520);
+        let fixtures = [
+            (
+                1.0,
+                include_bytes!("../../../../tests/grain/vision3-50d-reference/footprint-1.f32")
+                    .as_slice(),
+            ),
+            (
+                9.375,
+                include_bytes!("../../../../tests/grain/vision3-50d-reference/footprint-9.375.f32")
+                    .as_slice(),
+            ),
+            (
+                32.0,
+                include_bytes!("../../../../tests/grain/vision3-50d-reference/footprint-32.f32")
+                    .as_slice(),
+            ),
+            (
+                37.5,
+                include_bytes!("../../../../tests/grain/vision3-50d-reference/footprint-37.5.f32")
+                    .as_slice(),
+            ),
+        ];
+        compare_tables(&assets, &bank, &fixtures);
+    }
+
+    #[test]
+    fn vision3_200t_tables_match_swift() {
+        let assets = Assets::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+        let bank = assets.grain_v2_bank(GrainV2Stock::Vision3_200T).unwrap();
+        assert_eq!(bank.identity(), 0x9771_8342_d114_51b1);
+        let fixtures = [
+            (
+                1.0,
+                include_bytes!("../../../../tests/grain/vision3-200t-reference/footprint-1.f32")
+                    .as_slice(),
+            ),
+            (
+                9.375,
+                include_bytes!(
+                    "../../../../tests/grain/vision3-200t-reference/footprint-9.375.f32"
+                )
+                .as_slice(),
+            ),
+            (
+                32.0,
+                include_bytes!("../../../../tests/grain/vision3-200t-reference/footprint-32.f32")
+                    .as_slice(),
+            ),
+            (
+                37.5,
+                include_bytes!("../../../../tests/grain/vision3-200t-reference/footprint-37.5.f32")
                     .as_slice(),
             ),
         ];
