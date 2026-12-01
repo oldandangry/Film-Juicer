@@ -6,12 +6,13 @@
 
 namespace JuicerCuda::GrainV2 {
     void bind_grain_v2(
-        const FjFilmGrain& input, FjExtent extent, ProxyWorkspace* workspace, FilmTables& tables, FilmFrame& frame) {
+        const FjFilmGrain& input, Spektrafilm::ProfilePolarity capturePolarity, FjExtent extent, ProxyWorkspace* workspace, FilmTables& tables, FilmFrame& frame) {
         static_assert(std::extent_v<decltype(FjFilmGrain::records)> == kRecords);
         static_assert(std::extent_v<decltype(FjFilmGrainRecord::mean_light)> == kLevels);
         static_assert(std::extent_v<decltype(FjFilmGrainRecord::mean_density)> == kLevels);
         static_assert(std::extent_v<decltype(FjFilmGrainRecord::correlation)> == kLevels);
         tables.footprint = input.sample_pitch;
+        tables.reverseDensityLookup = capturePolarity == Spektrafilm::ProfilePolarity::Positive;
         for (int record = 0; record < kRecords; ++record) {
             const auto& src = input.records[record];
             auto& dst = tables.records[record];

@@ -50,6 +50,7 @@ namespace JuicerCuda::GrainV2 {
     struct FilmTables {
         FilmRecord records[kRecords];
         float footprint;
+        bool reverseDensityLookup;
     };
 
     struct alignas(16) FilmQuad {

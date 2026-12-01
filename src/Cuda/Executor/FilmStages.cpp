@@ -777,6 +777,7 @@ namespace JuicerCuda {
 
     static void bind_grain_v2(JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
                               const FjFilmGrain& input,
+                              Spektrafilm::ProfilePolarity capturePolarity,
                               const JuicerCuda::FrameRect& window,
                               CaptureRoute route,
                               GrainBinding& grain,
@@ -788,7 +789,7 @@ namespace JuicerCuda {
             errors.fail_grain_stage({stage, direct ? (route == CaptureRoute::Print ? "print Grain v2 binding failed: missing frame bank" : "direct Grain v2 binding failed: missing frame bank") : "print Grain v2 binding failed: missing frame bank"}, cudaErrorInvalidValue);
         }
         JuicerCuda::GrainV2::bind_grain_v2(
-            input, {window.x1, window.y1, window.x2 - window.x1, window.y2 - window.y1}, input.sample_step[0] > 0.0 ? preparedFrame.grain_v2_proxy_workspace() : nullptr, grain.grainV2Tables, grain.grainV2Frame);
+            input, capturePolarity, {window.x1, window.y1, window.x2 - window.x1, window.y2 - window.y1}, input.sample_step[0] > 0.0 ? preparedFrame.grain_v2_proxy_workspace() : nullptr, grain.grainV2Tables, grain.grainV2Frame);
     }
 
     static void bind_legacy_grain(
@@ -827,7 +828,7 @@ namespace JuicerCuda {
         const ExecutionErrors& errors) {
         GrainBinding grain;
         if (model == GrainModel::GrainV2) {
-            bind_grain_v2(preparedFrame, *input.preparation.grainV2, input.frame.renderWindow, route, grain, errors);
+            bind_grain_v2(preparedFrame, *input.preparation.grainV2, input.identity.capturePolarity, input.frame.renderWindow, route, grain, errors);
         } else if (model == GrainModel::Legacy) {
             bind_legacy_grain(preparedFrame, focusedWorkspace, input.grain, grain, errors);
         }
