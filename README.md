@@ -245,6 +245,8 @@ In the standard **Juicer** effect, choose **Fujifilm Provia 100F** for **Positiv
 
 In **Grain**, enable **Add grain** and switch **Model** from **Legacy** to **Grain v2 (beta)**. The starting values are **Amount 0 EV**, **Size 1 µm** and **Colour 1**. Grain v2 uses the selected 8–120 mm camera format and supports finite frame times from −1,000,000 through +1,000,000 frames, inclusive.
 
+Grain v2 follows Provia 100F's reversal density response on both positive routes. With the starting controls, grain RMS is higher at 2.0 D than at 0.25 D of net developed dye density.
+
 The archived Grain Preview effect had Full-resolution failures at small film formats with Portra 400 at Amount +3 EV, Size 0.5 µm and Colour 1. Grain v2 in the standard Juicer effect passed those settings on Negative Direct and Negative Print at both 8 mm and 11.66 mm, using 3,840 × 96, 4,832 × 96 and 4,832 × 2,016 Full frames in native Windows and Linux CUDA tests. Legacy remains the default grain model.
 
 Kodak Ultramax 400 can reach the density or spectral limit at high gain and a narrow sampling footprint. At 8 mm, Size 0.5 µm and Colour 0.35, a 4,832-pixel Full frame is admitted at Amount +2.5 EV and rejected at +3 EV on both negative routes. Reduce Amount or use a larger camera film format if Juicer reports a density or transmission range error.

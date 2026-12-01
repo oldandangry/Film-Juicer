@@ -1,10 +1,12 @@
 //! Signed density allowances for the frozen Grain v2 banks.
 
 use crate::assets::{GrainV2Bank, GrainV2Stock, GrainV2Table};
+use crate::assets::grain::GrainV2Record;
 use crate::assets::grain::{CALIBRATED_MAX_FOOTPRINT, SINGLE_WRAP_MAX_FOOTPRINT};
 use crate::assets::grain::{MAX_FOOTPRINT, MIN_PROXY_SAMPLE_FOOTPRINT};
 #[cfg(test)]
 use crate::assets::grain::MIN_RENDERED_FOOTPRINT;
+use crate::route::CapturePolarity;
 
 use placement_extrema::Extrema;
 
@@ -185,6 +187,44 @@ pub(super) fn density_range(
         .map(|range| range.densities(chroma_fraction))
 }
 
+fn clean_density_parts(
+    record: &GrainV2Record,
+    clean_maximum: f64,
+    level: usize,
+    polarity: CapturePolarity,
+) -> [[f64; 2]; 2] {
+    let reversed = polarity == CapturePolarity::Positive;
+    let interval = if reversed { 15 - level } else { level };
+    let range = f64::from(record.maximum_gross) - f64::from(record.minimum_gross);
+    let offset = if reversed {
+        0.0
+    } else {
+        f64::from(record.minimum_gross) - f64::from(record.offset)
+    };
+    let level_density = |level: f64| offset + range * (level / 16.0);
+    // Include the clamped tails and widen interior cuts for Float32 lookup arithmetic.
+    let low = if interval == 0 {
+        0.0
+    } else {
+        (level_density(interval as f64) - 0.0001).max(0.0)
+    };
+    let high = if interval == 15 {
+        clean_maximum
+    } else {
+        (level_density((interval + 1) as f64) + 0.0001).min(clean_maximum)
+    };
+    let middle = level_density(interval as f64 + 0.5);
+    let mut parts = [
+        [low, high.min(middle + 0.0001)],
+        [low.max(middle - 0.0001), high],
+    ];
+    // Return the two physical intervals in order of increasing bank fraction.
+    if reversed {
+        parts.reverse();
+    }
+    parts
+}
+
 fn projection_range(
     bank: &GrainV2Bank,
     table: &GrainV2Table,
@@ -193,6 +233,7 @@ fn projection_range(
     reduced_colour: bool,
 ) -> Option<ProjectionRange> {
     let certificate = certificate(bank.stock());
+    let polarity = bank.stock().capture_polarity();
     let band = if table.footprint < 1.0 {
         0
     } else {
@@ -214,9 +255,6 @@ fn projection_range(
     // factor.
     let gain = 3.0003 * f64::from(gain);
     for (channel, record) in bank.records().iter().enumerate() {
-        let range = f64::from(record.maximum_gross) - f64::from(record.minimum_gross);
-        let offset = f64::from(record.minimum_gross) - f64::from(record.offset);
-        let level_density = |level: f64| offset + range * (level / 16.0);
         let shift: [f64; 17] = std::array::from_fn(|level| {
             f64::from(table.mean_density[channel][level])
                 + f64::from(record.mean_light[level]).log10()
@@ -238,26 +276,11 @@ fn projection_range(
                 adjacent_extreme(a, b - loss, rho, [0.0, 0.5]),
                 adjacent_extreme(a - loss, b, rho, [0.5, 1.0]),
             ];
-            // Saturation includes the tails of the first and last bracket.
-            // Widen the interior cuts for Float32 gross and level arithmetic.
-            let low = if level == 0 {
-                0.0
-            } else {
-                (level_density(level as f64) - 0.0001).max(0.0)
-            };
-            let high = if level == 15 {
-                f64::from(clean_maximum[channel])
-            } else {
-                (level_density((level + 1) as f64) + 0.0001).min(f64::from(clean_maximum[channel]))
-            };
             // Couple the clean density with the fraction that produces
             // its grain. The two halves share the paired bright deficit
             // boundary at t=1/2, with outward clean endpoints.
-            let middle = level_density(level as f64 + 0.5);
-            let clean_parts = [
-                [low, high.min(middle + 0.0001)],
-                [low.max(middle - 0.0001), high],
-            ];
+            let clean_parts =
+                clean_density_parts(record, f64::from(clean_maximum[channel]), level, polarity);
             for (part, [lo, hi]) in clean_parts.into_iter().enumerate() {
                 if lo <= hi {
                     let brighter = gain * bright_parts[part];

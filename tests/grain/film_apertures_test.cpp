@@ -27,6 +27,7 @@ namespace {
     constexpr std::uint32_t kNextSeed = 195565897U;
     constexpr float kFraction = 0.375F;
     constexpr std::array kNet{0.15F, 0.40F, 0.8F};
+    constexpr std::array kProviaNet{0.25F, 2.F, 1.F};
     constexpr std::array kIdentity{1.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F};
     constexpr float kCanary = -99.F;
 
@@ -64,22 +65,22 @@ namespace {
                 std::clamp((index + 1.) / row.scale[axis], low, high) - low};
     }
 
-    double oracle_delta(const GrainPrototype::FilmBank& bank, int x, int y, int channel) {
+    double oracle_delta(const GrainPrototype::FilmBank& bank, int x, int y, int channel, float lookupNet) {
         const auto sample = [&](std::uint32_t seed) {
-            return GrainPrototype::evaluate_sample(bank, {bank.tables.footprint, x, y, seed, channel, kNet[channel], true}).delta;
+            return GrainPrototype::evaluate_sample(bank, {bank.tables.footprint, x, y, seed, channel, lookupNet, true}).delta;
         };
         const auto time = static_cast<double>(kFraction);
         return ((1. - time) * sample(kSeed) + time * sample(kNextSeed)) / std::hypot(1. - time, time);
     }
 
-    double expected_density(const GrainPrototype::FilmBank& bank, const Aperture& row, int x, int y, int channel) {
+    double expected_delta(const GrainPrototype::FilmBank& bank, const Aperture& row, int x, int y, int channel, float lookupNet) {
         if (!row.integrated) {
             const auto [left, top, right, bottom] = row.border;
             if (x < left || y < top || x >= row.bounds[2] - row.bounds[0] - right ||
                 y >= row.bounds[3] - row.bounds[1] - bottom) {
                 return 0.;
             }
-            return oracle_delta(bank, x - left, y - top, channel);
+            return oracle_delta(bank, x - left, y - top, channel, lookupNet);
         }
         const auto [left, right] = aperture_edges(row, 0, x);
         const auto [top, bottom] = aperture_edges(row, 1, y);
@@ -88,7 +89,7 @@ namespace {
             for (int ix = static_cast<int>(left); ix < static_cast<int>(std::ceil(right)); ++ix) {
                 const double area = (std::min(bottom, iy + 1.) - std::max(top, static_cast<double>(iy))) *
                                     (std::min(right, ix + 1.) - std::max(left, static_cast<double>(ix)));
-                light += area * std::pow(10., -oracle_delta(bank, ix, iy, channel));
+                light += area * std::pow(10., -oracle_delta(bank, ix, iy, channel, lookupNet));
             }
         }
         return -std::log10(light / ((bottom - top) * (right - left)));
@@ -136,11 +137,11 @@ namespace {
         std::array<float, 81> light{};
         std::array<float, 243> camera{}, dyes{};
         std::array<float, 2> axis{-6.F, 6.F};
-        std::array<float, 6> film{kNet[0], kNet[1], kNet[2], kNet[0], kNet[1], kNet[2]};
+        std::array<float, 6> film;
         // The three separated spectral lanes give paper log exposure -filmDensity.
         std::array<float, 6> paper{0.F, 0.F, 0.F, 1.5F, 1.5F, 1.5F};
 
-        CaptureInputs() {
+        explicit CaptureInputs(const std::array<float, 3>& net) : film{net[0], net[1], net[2], net[0], net[1], net[2]} {
             light.fill(1.F);
             camera.fill(1.F);
             dyes[0] = dyes[4] = dyes[8] = 1.F;
@@ -221,7 +222,9 @@ namespace {
         std::string schema;
         ASSERT_TRUE(static_cast<bool>(input >> schema));
         ASSERT_EQ(schema, "film-aperture-geometry-v1");
-        const CaptureInputs inputs;
+        const bool positive = polarity == CapturePolarity::Positive;
+        const auto& net = positive ? kProviaNet : kNet;
+        const CaptureInputs inputs(net);
         std::vector<float> beforeCutoff;
         std::size_t cases = 0;
         for (Aperture row; input >> row.name; ++cases) {
@@ -293,11 +296,12 @@ namespace {
                 ASSERT_EQ(cudaStreamSynchronize(rawStream), cudaSuccess);
             };
             const auto request = cases * 3 + 1;
-            if (polarity == CapturePolarity::Positive) {
+            std::vector<float> clean;
+            if (positive) {
                 auto off = prepared;
                 off.film_grain = nullptr;
                 off.recipe_hash += 8;
-                std::vector<float> clean(host.size());
+                clean.resize(host.size());
                 ASSERT_NO_FATAL_FAILURE(render(off, request, clean));
                 std::vector<float> first(host.size());
                 ASSERT_NO_FATAL_FAILURE(render(prepared, request + 1, first));
@@ -320,14 +324,24 @@ namespace {
                 }
             }
             for (int channel = 0; channel < 3; ++channel) {
+                // The raw-bank oracle adds the offset before normalizing the lookup.
+                const auto& record = bank.tables.records[channel];
+                const float lookupNet = positive ? (record.maximumGross - net[channel]) - record.offset : net[channel];
+                const auto film_density = [&](float transmission) {
+                    const double scannerDensity = -std::log10(static_cast<double>(transmission) - 1e-10);
+                    return row.print ? (0.75 - scannerDensity) * 8. : scannerDensity;
+                };
                 for (int y = 0; y < height; ++y) {
                     for (int x : {0, 1, 3, 127, 255, width - 1}) {
                         const auto index = 1 + static_cast<std::size_t>(y) * pitch + 4 * static_cast<std::size_t>(x) + channel;
-                        const double scannerDensity = -std::log10(static_cast<double>(host[index]) - 1e-10);
-                        const double filmDensity = row.print ? (0.75 - scannerDensity) * 8. : scannerDensity;
-                        const double actual = filmDensity - kNet[channel];
-                        EXPECT_NEAR(actual, expected_density(bank, row, x, y, channel), 5e-5)
-                            << channel << ' ' << x << ' ' << y;
+                        const double cleanDensity = positive ? film_density(clean[index]) : net[channel];
+                        const double actual = film_density(host[index]) - cleanDensity;
+                        if (positive) {
+                            EXPECT_NEAR(cleanDensity, net[channel], 5e-5);
+                        }
+                        EXPECT_NEAR(actual, expected_delta(bank, row, x, y, channel, lookupNet), 5e-5)
+                            << "physical net " << net[channel] << ", raw lookup net " << lookupNet
+                            << ", record " << channel << ", pixel " << x << ',' << y;
                         changed |= std::abs(actual) > 5e-5;
                     }
                 }

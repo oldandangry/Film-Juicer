@@ -306,8 +306,8 @@ namespace GrainPrototype {
 
     OracleSample evaluate_sample(const FilmBank& bank, FilmProbe probe) {
         const auto& table = bank.tables.records[probe.record];
-        // Use the represented density and the pinned Float32 level coordinate.
-        // This fixes the discrete input to the independent integration.
+        // The probe addresses the raw bank in ascending level order. The
+        // represented Float32 coordinate fixes the input to the independent integration.
         const float gross = probe.net + table.offset;
         const double coordinate = std::clamp((gross - table.minimumGross) /
                                                  (table.maximumGross - table.minimumGross),

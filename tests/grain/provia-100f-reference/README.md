@@ -17,10 +17,15 @@ The independent 37.5-texel table covers the calibrated proxy boundary.
 | `footprint-9.375.f32` | `eee6d1c23d69c29844df8ea91dd952323c4e71d0c004623e765cf71a441bf246` |
 | `reference.tsv` | `e483703ff9f47d0c74d27755e8d67c93a8d2e3f317acd747f490870e8ba8407f` |
 
-Probe columns are pitch, footprint, X, Y, seed, record index, net density and
-signed density delta. The scalar sampler checks all 3,360 independent rows.
-The production aperture witness uses the Swift 9.375 and 37.5 texel tables to
-check Full and proxy sampling with fixed seeds and fractional time.
+Probe columns are pitch, footprint, X, Y, seed, record index, raw-bank net
+coordinate and signed density delta. The scalar sampler checks all 3,360
+independent rows in authored level order. For physical developed net density
+`N`, the production aperture witness queries the scalar sampler at
+the gross coordinate `maximum_gross - N` for that record, expressed in the
+oracle's net units by subtracting the stored offset. It compares the signed
+delta to grain-on minus grain-off at the original physical density using the
+Swift 9.375 and 37.5 texel tables, fixed seeds and fractional time on both
+positive routes.
 [Aperture and sampler cases](../film_apertures_test.cpp)
 
 Density certificates recompute placement extrema, paired light deficits,

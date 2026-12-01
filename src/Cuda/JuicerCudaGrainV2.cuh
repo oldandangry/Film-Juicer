@@ -266,7 +266,8 @@ namespace JuicerCuda::GrainV2 {
         // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
         __device__ float sample_quad(const FilmQuad* sums, const FilmTables& tables, float pitch, std::uint32_t seed, int x, int y, float net) {
             const auto& table = tables.records[Record];
-            const float gross = net + table.offset;
+            // Reversal bank levels advance toward lower developed density.
+            const float gross = tables.reverseDensityLookup ? table.maximumGross - net : net + table.offset;
             const float level = __saturatef((gross - table.minimumGross) /
                                             fmaxf(table.maximumGross - table.minimumGross, 1e-6F)) *
                                 (kLevels - 1);
