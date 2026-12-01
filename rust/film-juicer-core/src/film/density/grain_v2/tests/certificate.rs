@@ -293,6 +293,21 @@ fn ultramax_400_gain_12_guards_cover_reviewed_footprints() {
     stock_gain_guards(GrainV2Stock::UltraMax400, 12.0);
 }
 
+#[test]
+fn verita_200d_gain_16_guards_cover_reviewed_footprints() {
+    stock_gain_guards(GrainV2Stock::Verita200D, 16.0);
+}
+
+#[test]
+fn vision3_250d_gain_15_guards_cover_reviewed_footprints() {
+    stock_gain_guards(GrainV2Stock::Vision3_250D, 15.0);
+}
+
+#[test]
+fn vision3_500t_gain_10_guards_cover_reviewed_footprints() {
+    stock_gain_guards(GrainV2Stock::Vision3_500T, 10.0);
+}
+
 fn stock_gain_guards(stock: GrainV2Stock, gain: f32) {
     let assets = assets();
     let bank = assets.grain_v2_bank(stock).unwrap();

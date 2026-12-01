@@ -22,6 +22,12 @@ mod periodic_extrema;
 mod pro_400h;
 #[path = "ultramax_400.rs"]
 mod ultramax_400;
+#[path = "verita_200d.rs"]
+mod verita_200d;
+#[path = "vision3_250d.rs"]
+mod vision3_250d;
+#[path = "vision3_500t.rs"]
+mod vision3_500t;
 #[path = "xtra_400.rs"]
 mod xtra_400;
 #[cfg(test)]
@@ -126,6 +132,33 @@ fn certificate(stock: GrainV2Stock) -> Certificate {
             periodic: &ultramax_400::PERIODIC,
             strip_limit: ultramax_400::PERIODIC_STRIP_LIMIT,
             corner_limit: ultramax_400::PERIODIC_CORNER_LIMIT,
+        },
+        GrainV2Stock::Verita200D => Certificate {
+            placement: &verita_200d::PLACEMENT,
+            bright_deficits: &verita_200d::BRIGHT_PAIR_DEFICITS,
+            scaled: &verita_200d::SCALED_DELTAS,
+            subtexel: verita_200d::SUBTEXEL_DELTAS,
+            periodic: &verita_200d::PERIODIC,
+            strip_limit: verita_200d::PERIODIC_STRIP_LIMIT,
+            corner_limit: verita_200d::PERIODIC_CORNER_LIMIT,
+        },
+        GrainV2Stock::Vision3_250D => Certificate {
+            placement: &vision3_250d::PLACEMENT,
+            bright_deficits: &vision3_250d::BRIGHT_PAIR_DEFICITS,
+            scaled: &vision3_250d::SCALED_DELTAS,
+            subtexel: vision3_250d::SUBTEXEL_DELTAS,
+            periodic: &vision3_250d::PERIODIC,
+            strip_limit: vision3_250d::PERIODIC_STRIP_LIMIT,
+            corner_limit: vision3_250d::PERIODIC_CORNER_LIMIT,
+        },
+        GrainV2Stock::Vision3_500T => Certificate {
+            placement: &vision3_500t::PLACEMENT,
+            bright_deficits: &vision3_500t::BRIGHT_PAIR_DEFICITS,
+            scaled: &vision3_500t::SCALED_DELTAS,
+            subtexel: vision3_500t::SUBTEXEL_DELTAS,
+            periodic: &vision3_500t::PERIODIC,
+            strip_limit: vision3_500t::PERIODIC_STRIP_LIMIT,
+            corner_limit: vision3_500t::PERIODIC_CORNER_LIMIT,
         },
     }
 }
@@ -808,6 +841,21 @@ mod tests {
     #[test]
     fn ultramax_400_continuous_footprint_certificate() {
         check_placement_certificate(GrainV2Stock::UltraMax400);
+    }
+
+    #[test]
+    fn verita_200d_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::Verita200D);
+    }
+
+    #[test]
+    fn vision3_250d_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::Vision3_250D);
+    }
+
+    #[test]
+    fn vision3_500t_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::Vision3_500T);
     }
 
     #[test]

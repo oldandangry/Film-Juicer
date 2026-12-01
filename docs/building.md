@@ -128,8 +128,8 @@ stock bank with the pinned Swift tool in scratch.
 
 The standard Film-Juicer bundle includes the spectral scanner, Grain v2 banks
 and notices for Kodak Portra 400, Kodak Gold 200, Kodak Ektar 100, Fujifilm C200,
-Fujifilm Pro 400H, Fujifilm X-Tra 400 and Kodak Ultramax 400. It uses the established
-OFX identifier, `com.juicer.Juicer`. The grain model defaults to **Legacy**.
+Fujifilm Pro 400H, Fujifilm X-Tra 400, Kodak Ultramax 400, Kodak Verita 200D,
+Kodak Vision3 250D and Kodak Vision3 500T. It uses the established OFX identifier, `com.juicer.Juicer`. The grain model defaults to **Legacy**.
 Use the Release preset and `bundle-archive`. See the
 [Grain v2 settings and limits](../README.md#grain-v2-beta).
 

@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "stock": "kodak_vision3_250d",
+  "records": "records.f32",
+  "sums": "sums.f32",
+  "records_sha256": "a09c8a10c6b50b99b3d8d56dd47b90c1c5962751d01a334d95161b5305d3f896",
+  "sums_sha256": "32f2c50fa7f831c52a9057e8cbee43b21ff55622ac96ce26e6ceecd112af7c00",
+  "provenance": {
+    "polarity": "negative",
+    "profile_sha256": "07d26ffc039be333a05f76ef76f9b97208c8493925d14d95ca8e54c3defb9346",
+    "response_sha256": "7abfd9aa184d027ee9041760f5d78db311528dde493c36218bc5d3dac3498f41",
+    "calibration": {
+      "strength": 0.0063,
+      "size_mm": 0.004,
+      "layer_weights": [
+        0.85,
+        1,
+        2.15
+      ],
+      "base_density_offset": 0.1,
+      "fog_density": 0.03,
+      "read_density": "net",
+      "radius_span": 6,
+      "sublayer_shares": [
+        0.25,
+        0.25,
+        0.25,
+        0.25
+      ],
+      "coating_density_scale": 1,
+      "provenance": {
+        "basis": "authored",
+        "source": "Fotufilm Kodak Vision3 250D (vision250d), 87a3f46af093a9e6bf76acf21aca83d3b9e2c600, decoded as a negative with net read density and default 0.03 D fog. The Film-Juicer adapter uses the +0.10 D working offset from the Ektar 100 calibration."
+      }
+    },
+    "generator": {
+      "fotufilm_revision": "87a3f46af093a9e6bf76acf21aca83d3b9e2c600",
+      "swift_version": "Swift version 6.1.2 (swift-6.1.2-RELEASE)",
+      "capture_sha256": "714f21835b9b632c517b396011965567a557c13636d2631d6876565d0c3b1afc",
+      "reference_adapter_sha256": "7da8df6fbadbfde90f7cac84986f0c89c2205eda6921f331538aa45e6574f48d",
+      "probe_adapter_sha256": "d7ae2f8de5652fa091ca915e89a539536e57a41478fb6eca9c70a03cb88bdc81",
+      "coating_seed": "0xA11C40575EED0001",
+      "measurement_seed": "0x5A3F1E1D",
+      "halide_enabled": false
+    }
+  }
+}
