@@ -1,0 +1,24 @@
+{
+  "strength": 0.011,
+  "size_mm": 0.005,
+  "layer_weights": [
+    0.7,
+    1,
+    1.35
+  ],
+  "base_density_offset": 0.1,
+  "fog_density": 0.03,
+  "read_density": "net",
+  "radius_span": 6,
+  "sublayer_shares": [
+    0.25,
+    0.25,
+    0.25,
+    0.25
+  ],
+  "coating_density_scale": 1,
+  "provenance": {
+    "basis": "trial",
+    "source": "Simple UltraMax400 amplitude transfer within the Portra/C-41 family prior. Kodak E-4040 PGI48 versus UltraMax46 does not distinguish .011 from .0115 D at a matched dye density. Not a measured RMS value. Other settings inherited from Portra400/UltraMax400."
+  }
+}

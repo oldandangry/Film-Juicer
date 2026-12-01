@@ -247,6 +247,25 @@ fn portra_160_film_envelope_and_enlarger_transmission() {
     }
 }
 
+#[test]
+fn portra_800_film_envelope_and_enlarger_transmission() {
+    for (footprint, gain) in [
+        (0.25, 13.0),
+        (1.0, 13.0),
+        (16_000.0 / 4_832.0, 13.0),
+        (9.375, 1.0),
+        (37.5, 16.0),
+        (37.5_f32.next_up(), 16.0),
+        (255.0_f32.next_up(), 16.0),
+        (1_536.0, 16.0),
+        (240_000.0, 16.0),
+    ] {
+        for colour in [0.0, 0.35, 1.0] {
+            stock_spectral_witness(GrainV2Stock::Portra800, footprint, gain, colour);
+        }
+    }
+}
+
 fn negative_spectral_witness(stock: GrainV2Stock) {
     for (footprint, gain, colour) in [
         (0.25, 16.0, 0.0),

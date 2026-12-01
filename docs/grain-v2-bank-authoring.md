@@ -33,6 +33,7 @@ calibration JSON. A separate key identifies each push variant. Every field in
 the Gold example is required. The destination must be a new directory.
 [Portra 160 calibration](../tests/grain/calibration/portra-160.json) ·
 [Portra 400 calibration](../tests/grain/calibration/portra-400.json) ·
+[Portra 800 calibration](../tests/grain/calibration/portra-800.json) ·
 [Gold calibration](../tests/grain/calibration/gold-200.json) ·
 [Ektar calibration](../tests/grain/calibration/ektar-100.json) ·
 [C200 calibration](../tests/grain/calibration/c200.json) ·
@@ -68,7 +69,9 @@ estimates. Shipped banks use Film-Juicer's own density curves and +0.10 D
 working offset. Vision3 50D and 200T use trial amplitudes derived from Kodak's
 48 µm granularity plots and existing Vision3 coating settings. Portra 160 uses
 a trial strength informed by relative print-grain ordering and inherits its
-grain size and dye weights from the Portra 400 model. The recovered
+grain size and dye weights from the Portra 400 model. Normal Portra 800 uses
+a 0.011 D trial strength estimated from the Portra and Ultramax family
+comparison. The recovered
 Provia 100F strength carries forward an earlier RMS fit. A
 catalogue sweep may use explicitly labelled trial parameters, including
 for push variants. Those trials exercise coating generation.

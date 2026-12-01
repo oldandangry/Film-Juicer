@@ -324,6 +324,11 @@ fn portra_160_recovery_gain_guards_cover_reviewed_footprints() {
 }
 
 #[test]
+fn portra_800_gain_13_guards_cover_reviewed_footprints() {
+    stock_gain_guards(GrainV2Stock::Portra800, 13.0);
+}
+
+#[test]
 fn provia_100f_gain_16_guards_cover_reviewed_footprints() {
     stock_gain_guards(GrainV2Stock::Provia100F, 16.0);
 }

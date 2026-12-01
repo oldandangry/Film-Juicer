@@ -241,9 +241,11 @@ Dust and scratches remain under refinement. You can already add enough dirt to s
 
 #### Grain v2 (beta)
 
-In the standard **Juicer** effect, choose **Fujifilm Provia 100F** for **Positive Direct** or **Positive Print**. For **Negative Direct** or **Negative Print**, choose **Kodak Portra 160 or 400**, **Kodak Gold 200**, **Kodak Ektar 100**, **Fujifilm C200**, **Fujifilm Pro 400H**, **Fujifilm X-Tra 400**, **Kodak Ultramax 400**, **Kodak Verita 200D** or **Kodak Vision3 50D, 200T, 250D or 500T**.
+In the standard **Juicer** effect, choose **Fujifilm Provia 100F** for **Positive Direct** or **Positive Print**. For **Negative Direct** or **Negative Print**, choose **Kodak Portra 160, 400 or 800 (normal)**, **Kodak Gold 200**, **Kodak Ektar 100**, **Fujifilm C200**, **Fujifilm Pro 400H**, **Fujifilm X-Tra 400**, **Kodak Ultramax 400**, **Kodak Verita 200D** or **Kodak Vision3 50D, 200T, 250D or 500T**.
 
 Portra 160 uses its own developed density curves with a **0.0075 D trial RMS target** at a 48 µm aperture. Kodak's Print Grain Index supports the relative ordering of Ektar 100, Portra 160 and Portra 400. The strength is a bounded family estimate, with grain size and dye weights inherited from the Portra 400 model. [Portra 160 calibration and sources](Resources/grain/portra-160/NOTICE.md)
+
+Normal Portra 800 uses its own developed density curves and a **0.011 D trial RMS target** at the same aperture, estimated from the Portra and Ultramax family comparison. [Portra 800 calibration and sources](Resources/grain/portra-800/NOTICE.md)
 
 In **Grain**, enable **Add grain** and switch **Model** from **Legacy** to **Grain v2 (beta)**. The starting values are **Amount 0 EV**, **Size 1 µm** and **Colour 1**. Grain v2 uses the selected 8–120 mm camera format and supports finite frame times from −1,000,000 through +1,000,000 frames, inclusive.
 
