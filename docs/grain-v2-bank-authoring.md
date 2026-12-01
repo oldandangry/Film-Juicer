@@ -35,7 +35,9 @@ the Gold example is required. The destination must be a new directory.
 [Gold calibration](../tests/grain/calibration/gold-200.json) ·
 [Ektar calibration](../tests/grain/calibration/ektar-100.json) ·
 [C200 calibration](../tests/grain/calibration/c200.json) ·
-[Pro 400H calibration](../tests/grain/calibration/pro-400h.json)
+[Pro 400H calibration](../tests/grain/calibration/pro-400h.json) ·
+[X-Tra 400 calibration](../tests/grain/calibration/xtra-400.json) ·
+[Ultramax 400 calibration](../tests/grain/calibration/ultramax-400.json)
 
 | Calibration field | Meaning |
 | --- | --- |

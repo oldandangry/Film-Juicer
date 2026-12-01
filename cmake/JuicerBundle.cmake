@@ -85,6 +85,10 @@ juicer_install_bundle_files("Legal/fotufilm" RENAME C200-NOTICE.md
     Resources/grain/c200/NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME PRO-400H-NOTICE.md
     Resources/grain/pro-400h/NOTICE.md)
+juicer_install_bundle_files("Legal/fotufilm" RENAME XTRA-400-NOTICE.md
+    Resources/grain/xtra-400/NOTICE.md)
+juicer_install_bundle_files("Legal/fotufilm" RENAME ULTRAMAX-400-NOTICE.md
+    Resources/grain/ultramax-400/NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME GOLD-200-NOTICE.md
     Resources/grain/gold-200/NOTICE.md)
 

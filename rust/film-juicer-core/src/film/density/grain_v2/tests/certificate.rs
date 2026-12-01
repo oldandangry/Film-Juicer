@@ -260,30 +260,40 @@ impl Proof<'_> {
 
 #[test]
 fn portra_gain_16_guards_cover_supported_footprints() {
-    stock_gain_16_guards(GrainV2Stock::Portra400);
+    stock_gain_guards(GrainV2Stock::Portra400, 16.0);
 }
 
 #[test]
 fn gold_density_guards_cover_supported_footprints() {
-    stock_gain_16_guards(GrainV2Stock::Gold200);
+    stock_gain_guards(GrainV2Stock::Gold200, 16.0);
 }
 
 #[test]
 fn ektar_gain_16_guards_cover_supported_footprints() {
-    stock_gain_16_guards(GrainV2Stock::Ektar100);
+    stock_gain_guards(GrainV2Stock::Ektar100, 16.0);
 }
 
 #[test]
 fn c200_gain_16_guards_cover_supported_footprints() {
-    stock_gain_16_guards(GrainV2Stock::C200);
+    stock_gain_guards(GrainV2Stock::C200, 16.0);
 }
 
 #[test]
 fn pro_400h_gain_16_guards_cover_supported_footprints() {
-    stock_gain_16_guards(GrainV2Stock::Pro400H);
+    stock_gain_guards(GrainV2Stock::Pro400H, 16.0);
 }
 
-fn stock_gain_16_guards(stock: GrainV2Stock) {
+#[test]
+fn xtra_400_gain_16_guards_cover_supported_footprints() {
+    stock_gain_guards(GrainV2Stock::Xtra400, 16.0);
+}
+
+#[test]
+fn ultramax_400_gain_12_guards_cover_reviewed_footprints() {
+    stock_gain_guards(GrainV2Stock::UltraMax400, 12.0);
+}
+
+fn stock_gain_guards(stock: GrainV2Stock, gain: f32) {
     let assets = assets();
     let bank = assets.grain_v2_bank(stock).unwrap();
     let development = film::Development::new(
@@ -299,7 +309,7 @@ fn stock_gain_16_guards(stock: GrainV2Stock) {
         assets: &assets,
         bank: &bank,
         development: &development,
-        gain: 16.0,
+        gain,
         template: (*assets
             .grain_v2_table(&bank, MIN_PROXY_SAMPLE_FOOTPRINT)
             .unwrap())
@@ -351,7 +361,7 @@ fn stock_gain_16_guards(stock: GrainV2Stock) {
         count += 1;
     }
     println!(
-        "{stock:?} gain 16: {count} evaluations, {} distinct Float32 footprint words, max span {span} D, min spectrum {floor} D",
+        "{stock:?} gain {gain}: {count} evaluations, {} distinct Float32 footprint words, max span {span} D, min spectrum {floor} D",
         distinct.len(),
     );
 }

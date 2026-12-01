@@ -241,9 +241,11 @@ Dust and scratches remain under refinement. You can already add enough dirt to s
 
 #### Grain v2 (beta)
 
-In the standard **Juicer** effect, choose **Kodak Portra 400**, **Kodak Gold 200**, **Kodak Ektar 100**, **Fujifilm C200** or **Fujifilm Pro 400H** and select **Negative Direct** or **Negative Print**. In **Grain**, enable **Add grain** and switch **Model** from **Legacy** to **Grain v2 (beta)**. The starting values are **Amount 0 EV**, **Size 1 µm** and **Colour 1**. Grain v2 uses the selected 8–120 mm camera format on both routes and supports finite frame times from −1,000,000 through +1,000,000 frames, inclusive.
+In the standard **Juicer** effect, choose **Kodak Portra 400**, **Kodak Gold 200**, **Kodak Ektar 100**, **Fujifilm C200**, **Fujifilm Pro 400H**, **Fujifilm X-Tra 400** or **Kodak Ultramax 400** and select **Negative Direct** or **Negative Print**. In **Grain**, enable **Add grain** and switch **Model** from **Legacy** to **Grain v2 (beta)**. The starting values are **Amount 0 EV**, **Size 1 µm** and **Colour 1**. Grain v2 uses the selected 8–120 mm camera format on both routes and supports finite frame times from −1,000,000 through +1,000,000 frames, inclusive.
 
 The archived Grain Preview effect had Full-resolution failures at small film formats with Portra 400 at Amount +3 EV, Size 0.5 µm and Colour 1. Grain v2 in the standard Juicer effect passed those settings on Negative Direct and Negative Print at both 8 mm and 11.66 mm, using 3,840 × 96, 4,832 × 96 and 4,832 × 2,016 Full frames in native Windows and Linux CUDA tests. Legacy remains the default grain model.
+
+Kodak Ultramax 400 can reach the density or spectral limit at high gain and a narrow sampling footprint. At 8 mm, Size 0.5 µm and Colour 0.35, a 4,832-pixel Full frame is admitted at Amount +2.5 EV and rejected at +3 EV on both negative routes. Reduce Amount or use a larger camera film format if Juicer reports a density or transmission range error.
 
 Resolve thumbnails explicitly flagged by the host render the film look and any enabled dust and scratches with Grain v2 suppressed. Timeline and proxy frames retain the selected grain, including at the same small dimensions.
 

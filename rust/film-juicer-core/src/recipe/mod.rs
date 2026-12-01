@@ -47,7 +47,7 @@ impl fmt::Display for ControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::GrainV2 => {
-                "Grain v2 requires Kodak Portra 400, Kodak Gold 200, Kodak Ektar 100, Fujifilm C200 or Fujifilm Pro 400H, a supported camera film format, a negative route and valid grain controls"
+                "Grain v2 requires Kodak Portra 400, Kodak Gold 200, Kodak Ektar 100, Fujifilm C200, Fujifilm Pro 400H, Fujifilm X-Tra 400 or Kodak Ultramax 400, a supported camera film format, a negative route and valid grain controls"
             }
             Self::DirectScanner => "ResourceDescriptorMismatch phase=8 field=scanner_output",
             Self::PrintGamma => {
@@ -1154,6 +1154,43 @@ mod tests {
                     Err(PrepareError::Bounds(density::Error::FilmSpectralRange))
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn ultramax_400_high_gain_keeps_the_standard_density_guards() {
+        let assets = assets();
+        for route in [ScanRoute::NegativeDirect, ScanRoute::NegativePrint] {
+            let mut params = params(route, 1);
+            params.film_profile_key = "kodak_ultramax_400".into();
+            params.camera_film_format_long_edge_mm = 8.0;
+            let controls = |amount_ev, chroma_fraction| {
+                grain::grain_v2::Selection::GrainV2(grain::grain_v2::Controls {
+                    amount_ev,
+                    texel_pitch_um: 0.5,
+                    chroma_fraction,
+                })
+            };
+            let frame = |rendered_long_edge_px| {
+                GrainV2Frame::Raster(grain::grain_v2::Raster {
+                    rendered_long_edge_px,
+                    candidate_full_grid: None,
+                })
+            };
+            params.grain_v2 = controls(3.0, 0.0);
+            assert!(matches!(
+                prepare_for_frame(&assets, &params, frame(64_000)),
+                Err(PrepareError::Bounds(density::Error::FilmSpectralRange))
+            ));
+            params.grain_v2 = controls(3.0, 1.0);
+            assert!(matches!(
+                prepare_for_frame(&assets, &params, frame(15_238)),
+                Err(PrepareError::Bounds(density::Error::FilmProjectionSpan))
+            ));
+            params.grain_v2 = controls(3.0, 0.35);
+            assert!(prepare_for_frame(&assets, &params, frame(1_920)).is_ok());
+            params.grain_v2 = controls(2.5, 0.35);
+            assert!(prepare_for_frame(&assets, &params, frame(4_832)).is_ok());
         }
     }
 

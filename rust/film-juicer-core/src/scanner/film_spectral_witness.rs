@@ -169,15 +169,39 @@ fn ektar_film_envelope_and_enlarger_transmission() {
 
 #[test]
 fn c200_film_envelope_and_enlarger_transmission() {
-    fujifilm_spectral_witness(GrainV2Stock::C200);
+    negative_spectral_witness(GrainV2Stock::C200);
 }
 
 #[test]
 fn pro_400h_film_envelope_and_enlarger_transmission() {
-    fujifilm_spectral_witness(GrainV2Stock::Pro400H);
+    negative_spectral_witness(GrainV2Stock::Pro400H);
 }
 
-fn fujifilm_spectral_witness(stock: GrainV2Stock) {
+#[test]
+fn xtra_400_film_envelope_and_enlarger_transmission() {
+    negative_spectral_witness(GrainV2Stock::Xtra400);
+}
+
+#[test]
+fn ultramax_400_film_envelope_and_enlarger_transmission() {
+    for (footprint, gain, colour) in [
+        (0.25, 12.0, 0.0),
+        (1.05, 12.0, 0.05),
+        (8_000.0 / (4_832.0 * 0.5), 12.0, 0.35),
+        (8_000.0 / (1_920.0 * 0.5), 16.0, 0.35),
+        (9.375, 1.0, 1.0),
+        (37.5, 16.0, 0.0),
+        (37.5_f32.next_up(), 16.0, 0.35),
+        (125.0, 8.0, 0.35),
+        (255.0_f32.next_up(), 16.0, 0.0),
+        (1_536.0, 16.0, 0.0),
+        (240_000.0, 16.0, 1.0),
+    ] {
+        stock_spectral_witness(GrainV2Stock::UltraMax400, footprint, gain, colour);
+    }
+}
+
+fn negative_spectral_witness(stock: GrainV2Stock) {
     for (footprint, gain, colour) in [
         (0.25, 16.0, 0.0),
         (1.05, 16.0, 0.05),

@@ -47,6 +47,8 @@ pub enum GrainV2Stock {
     Ektar100,
     C200,
     Pro400H,
+    Xtra400,
+    UltraMax400,
 }
 
 struct BankSource {
@@ -58,12 +60,14 @@ struct BankSource {
 }
 
 impl GrainV2Stock {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 7] = [
         Self::Portra400,
         Self::Gold200,
         Self::Ektar100,
         Self::C200,
         Self::Pro400H,
+        Self::Xtra400,
+        Self::UltraMax400,
     ];
 
     pub(crate) fn for_profile(key: &str) -> Option<Self> {
@@ -77,6 +81,8 @@ impl GrainV2Stock {
             Self::Ektar100 => "kodak_ektar_100",
             Self::C200 => "fujifilm_c200",
             Self::Pro400H => "fujifilm_pro_400h",
+            Self::Xtra400 => "fujifilm_xtra_400",
+            Self::UltraMax400 => "kodak_ultramax_400",
         }
     }
 
@@ -116,6 +122,20 @@ impl GrainV2Stock {
                 sums_sha256: "8f237c15118c792509a25bf775d49f478ca1e29cd892cd6c8ba3895f9ea4c922",
                 records_hash: 0x2cc5_4977_676f_6627,
                 sums_hash: 0x2aa3_b1ce_4469_b576,
+            },
+            Self::Xtra400 => BankSource {
+                directory: "grain/xtra-400",
+                records_sha256: "4847031af3e92b1d7a9720f86f38a9ee365a06d87bbaee03f2859b207da50bb5",
+                sums_sha256: "e57e2a0a984d423b0c7f44016e6153403e87273be5061a40c4ae79ff747ded21",
+                records_hash: 0x2fa5_379c_e5ed_65bc,
+                sums_hash: 0x74e7_23f8_bd8a_bc3c,
+            },
+            Self::UltraMax400 => BankSource {
+                directory: "grain/ultramax-400",
+                records_sha256: "2f746374c06319bb4f338cafd22ca86c7aa63bf0c363270b9398759bc3778e7e",
+                sums_sha256: "6ef81a00a67fc44187e0766924bced087056653b8ec03b5a7ec70acc32945b8e",
+                records_hash: 0xb224_8362_f2b9_d58f,
+                sums_hash: 0x0e26_72bb_fb09_a467,
             },
         }
     }
@@ -821,6 +841,70 @@ mod tests {
     #[test]
     fn invalid_pro_400h_bank_does_not_poison_portra() {
         check_bank_failure_isolated(GrainV2Stock::Pro400H);
+    }
+
+    #[test]
+    fn xtra_400_tables_match_swift() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources");
+        let assets = Assets::new(root);
+        let bank = assets.grain_v2_bank(GrainV2Stock::Xtra400).unwrap();
+        assert_eq!(bank.identity(), 0xc6d2_1382_eedf_4456);
+        let fixtures = [
+            (
+                1.0,
+                include_bytes!("../../../../tests/grain/xtra-400-reference/footprint-1.f32")
+                    .as_slice(),
+            ),
+            (
+                9.375,
+                include_bytes!("../../../../tests/grain/xtra-400-reference/footprint-9.375.f32")
+                    .as_slice(),
+            ),
+            (
+                32.0,
+                include_bytes!("../../../../tests/grain/xtra-400-reference/footprint-32.f32")
+                    .as_slice(),
+            ),
+            (
+                37.5,
+                include_bytes!("../../../../tests/grain/xtra-400-reference/footprint-37.5.f32")
+                    .as_slice(),
+            ),
+        ];
+        compare_tables(&assets, &bank, &fixtures);
+    }
+
+    #[test]
+    fn ultramax_400_tables_match_swift() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources");
+        let assets = Assets::new(root);
+        let bank = assets.grain_v2_bank(GrainV2Stock::UltraMax400).unwrap();
+        assert_eq!(bank.identity(), 0x78a9_2d34_406e_30b1);
+        let fixtures = [
+            (
+                1.0,
+                include_bytes!("../../../../tests/grain/ultramax-400-reference/footprint-1.f32")
+                    .as_slice(),
+            ),
+            (
+                9.375,
+                include_bytes!(
+                    "../../../../tests/grain/ultramax-400-reference/footprint-9.375.f32"
+                )
+                .as_slice(),
+            ),
+            (
+                32.0,
+                include_bytes!("../../../../tests/grain/ultramax-400-reference/footprint-32.f32")
+                    .as_slice(),
+            ),
+            (
+                37.5,
+                include_bytes!("../../../../tests/grain/ultramax-400-reference/footprint-37.5.f32")
+                    .as_slice(),
+            ),
+        ];
+        compare_tables(&assets, &bank, &fixtures);
     }
 
     fn check_bank_failure_isolated(stock: GrainV2Stock) {

@@ -17,6 +17,12 @@ set(JUICER_RUNTIME_RESOURCES
     grain/pro-400h/manifest.json
     grain/pro-400h/records.f32
     grain/pro-400h/sums.f32
+    grain/xtra-400/manifest.json
+    grain/xtra-400/records.f32
+    grain/xtra-400/sums.f32
+    grain/ultramax-400/manifest.json
+    grain/ultramax-400/records.f32
+    grain/ultramax-400/sums.f32
     grain/gold-200/manifest.json
     grain/gold-200/records.f32
     grain/gold-200/sums.f32
