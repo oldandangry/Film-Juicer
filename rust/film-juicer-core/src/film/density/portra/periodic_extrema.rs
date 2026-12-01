@@ -1008,4 +1008,19 @@ mod tests {
     fn ultramax_400_periodic_bands_cover_frozen_bank() {
         check_periodic_bands(GrainV2Stock::UltraMax400);
     }
+
+    #[test]
+    fn verita_200d_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Verita200D);
+    }
+
+    #[test]
+    fn vision3_250d_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Vision3_250D);
+    }
+
+    #[test]
+    fn vision3_500t_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Vision3_500T);
+    }
 }

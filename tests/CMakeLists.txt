@@ -233,6 +233,11 @@ add_test(NAME Ffi.Gpu.GrainV2XtraAndUltraMaxStaged
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
 set_tests_properties(Ffi.Gpu.GrainV2XtraAndUltraMaxStaged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+add_test(NAME Ffi.Gpu.GrainV2VeritaAndVision3Staged
+    COMMAND JuicerProductionPreparedRenderProbe --grain-v2-verita-vision3-witness
+        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+set_tests_properties(Ffi.Gpu.GrainV2VeritaAndVision3Staged PROPERTIES
+    LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 add_test(NAME Ffi.Gpu.PortraPrintDiffusion
     COMMAND JuicerProductionPreparedRenderProbe --portra-print-diffusion
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
@@ -251,6 +256,9 @@ juicer_add_grain_bank_failure_test(C200 c200 fujifilm_c200)
 juicer_add_grain_bank_failure_test(Pro400H pro-400h fujifilm_pro_400h)
 juicer_add_grain_bank_failure_test(Xtra400 xtra-400 fujifilm_xtra_400)
 juicer_add_grain_bank_failure_test(UltraMax400 ultramax-400 kodak_ultramax_400)
+juicer_add_grain_bank_failure_test(Verita200D verita-200d kodak_verita_200d)
+juicer_add_grain_bank_failure_test(Vision3250D vision3-250d kodak_vision3_250d)
+juicer_add_grain_bank_failure_test(Vision3500T vision3-500t kodak_vision3_500t)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME Ofx.SyntheticHostLifecycle
         COMMAND "${Python3_EXECUTABLE}"
@@ -371,6 +379,12 @@ target_compile_definitions(JuicerGrainOfxApertureTests PRIVATE
     JUICER_GRAIN_XTRA_400_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/xtra-400-reference"
     JUICER_GRAIN_ULTRAMAX_400_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/ultramax-400"
     JUICER_GRAIN_ULTRAMAX_400_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/ultramax-400-reference"
+    JUICER_GRAIN_VERITA_200D_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/verita-200d"
+    JUICER_GRAIN_VERITA_200D_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/verita-200d-reference"
+    JUICER_GRAIN_VISION3_250D_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/vision3-250d"
+    JUICER_GRAIN_VISION3_250D_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/vision3-250d-reference"
+    JUICER_GRAIN_VISION3_500T_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/vision3-500t"
+    JUICER_GRAIN_VISION3_500T_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/vision3-500t-reference"
     JUICER_GRAIN_APERTURE_WIRE="${CMAKE_CURRENT_SOURCE_DIR}/grain/film-aperture-geometry.txt")
 target_link_libraries(JuicerGrainOfxApertureTests PRIVATE
     juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies

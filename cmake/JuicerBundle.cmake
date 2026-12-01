@@ -89,6 +89,12 @@ juicer_install_bundle_files("Legal/fotufilm" RENAME XTRA-400-NOTICE.md
     Resources/grain/xtra-400/NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME ULTRAMAX-400-NOTICE.md
     Resources/grain/ultramax-400/NOTICE.md)
+juicer_install_bundle_files("Legal/fotufilm" RENAME VERITA-200D-NOTICE.md
+    Resources/grain/verita-200d/NOTICE.md)
+juicer_install_bundle_files("Legal/fotufilm" RENAME VISION3-250D-NOTICE.md
+    Resources/grain/vision3-250d/NOTICE.md)
+juicer_install_bundle_files("Legal/fotufilm" RENAME VISION3-500T-NOTICE.md
+    Resources/grain/vision3-500t/NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME GOLD-200-NOTICE.md
     Resources/grain/gold-200/NOTICE.md)
 

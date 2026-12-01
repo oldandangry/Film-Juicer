@@ -47,7 +47,7 @@ impl fmt::Display for ControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::GrainV2 => {
-                "Grain v2 requires Kodak Portra 400, Kodak Gold 200, Kodak Ektar 100, Fujifilm C200, Fujifilm Pro 400H, Fujifilm X-Tra 400 or Kodak Ultramax 400, a supported camera film format, a negative route and valid grain controls"
+                "Grain v2 requires Kodak Portra 400, Kodak Gold 200, Kodak Ektar 100, Fujifilm C200, Fujifilm Pro 400H, Fujifilm X-Tra 400, Kodak Ultramax 400, Kodak Verita 200D, Kodak Vision3 250D or Kodak Vision3 500T, a supported camera film format, a negative route and valid grain controls"
             }
             Self::DirectScanner => "ResourceDescriptorMismatch phase=8 field=scanner_output",
             Self::PrintGamma => {
@@ -1191,6 +1191,61 @@ mod tests {
             assert!(prepare_for_frame(&assets, &params, frame(1_920)).is_ok());
             params.grain_v2 = controls(2.5, 0.35);
             assert!(prepare_for_frame(&assets, &params, frame(4_832)).is_ok());
+        }
+    }
+
+    #[test]
+    fn vision3_narrow_footprints_keep_the_standard_density_guards() {
+        use density::Error::{FilmProjectionSpan, FilmSpectralRange};
+
+        let assets = assets();
+        for route in [ScanRoute::NegativeDirect, ScanRoute::NegativePrint] {
+            for (key, width, colour, rejected, passing_ev) in [
+                ("kodak_vision3_250d", 64_000, 0.0, FilmSpectralRange, 2.5),
+                ("kodak_vision3_250d", 16_000, 0.35, FilmSpectralRange, 2.5),
+                ("kodak_vision3_500t", 64_000, 0.0, FilmSpectralRange, 2.0),
+                ("kodak_vision3_500t", 16_000, 1.0, FilmProjectionSpan, 2.0),
+                ("kodak_vision3_500t", 4_832, 0.35, FilmSpectralRange, 2.5),
+            ] {
+                let mut params = params(route, 1);
+                params.film_profile_key = key.into();
+                params.camera_film_format_long_edge_mm = 8.0;
+                let controls = |amount_ev| {
+                    grain::grain_v2::Selection::GrainV2(grain::grain_v2::Controls {
+                        amount_ev,
+                        texel_pitch_um: 0.5,
+                        chroma_fraction: colour,
+                    })
+                };
+                let frame = GrainV2Frame::Raster(grain::grain_v2::Raster {
+                    rendered_long_edge_px: width,
+                    candidate_full_grid: None,
+                });
+                params.grain_v2 = controls(3.0);
+                assert!(
+                    matches!(
+                        (prepare_for_frame(&assets, &params, frame), rejected),
+                        (
+                            Err(PrepareError::Bounds(FilmSpectralRange)),
+                            FilmSpectralRange
+                        ) | (
+                            Err(PrepareError::Bounds(FilmProjectionSpan)),
+                            FilmProjectionSpan
+                        )
+                    ),
+                    "{key}, {route:?}, {width}, Colour {colour}"
+                );
+                params.grain_v2 = controls(passing_ev);
+                let recovered = prepare_for_frame(&assets, &params, frame).unwrap();
+                assert!(recovered.grain_v2().is_some());
+                assert!(
+                    recovered
+                        .grain_v2_bounds()
+                        .unwrap()
+                        .grain_transmission_cap()
+                        .is_none()
+                );
+            }
         }
     }
 

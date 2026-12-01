@@ -90,6 +90,8 @@ namespace {
         Case{"negative-print-time-endpoint", "negative-print", "NegativePrintScan", 0, 4, 1920, 1080},
         Case{"negative-direct-small-format-high-gain", "negative-direct", "NegativeDirectScan", 0, 4, 4832, 96},
         Case{"negative-print-small-format-high-gain", "negative-print", "NegativePrintScan", 0, 4, 4832, 96},
+        Case{"negative-direct-unit-footprint-high-gain", "negative-direct", "NegativeDirectScan", 0, 4, 16000, 96},
+        Case{"negative-print-unit-footprint-high-gain", "negative-print", "NegativePrintScan", 0, 4, 16000, 96},
     };
     struct GrainGeometry {
         OfxRectD canonical{};
@@ -1346,10 +1348,16 @@ namespace {
         return 0;
     }
 
-    int grain_v2_witness(const std::filesystem::path& path, bool xtraAndUltraMax) {
+    enum class GrainV2Witness : std::uint8_t {
+        Baseline,
+        XtraAndUltraMax,
+        VeritaAndVision3
+    };
+
+    int grain_v2_witness(const std::filesystem::path& path, GrainV2Witness witness) {
         require(path.filename() == "juicer.ofx", "expected standard module");
         const auto resources = path.parent_path().parent_path() / "Resources";
-        for (const auto* stock : {"portra-400", "gold-200", "ektar-100", "c200", "pro-400h", "xtra-400", "ultramax-400"}) {
+        for (const auto* stock : {"portra-400", "gold-200", "ektar-100", "c200", "pro-400h", "xtra-400", "ultramax-400", "verita-200d", "vision3-250d", "vision3-500t"}) {
             for (const auto* file : {"manifest.json", "records.f32", "sums.f32"}) {
                 const auto bankPath = resources / "grain" / stock / file;
                 require(std::filesystem::is_regular_file(bankPath), "staged grain bank missing " + bankPath.string());
@@ -1376,10 +1384,15 @@ namespace {
         require_cuda(cudaStreamCreateWithFlags(&device.stream, cudaStreamNonBlocking), "create preview stream");
         Json routes = Json::array();
         bool allPassed = true;
+        const bool xtraAndUltraMax = witness == GrainV2Witness::XtraAndUltraMax;
+        const bool veritaAndVision3 = witness == GrainV2Witness::VeritaAndVision3;
+        constexpr std::array cinemaStocks{"kodak_verita_200d", "kodak_vision3_250d", "kodak_vision3_500t"};
         for (const auto& test : kGrainV2Cases) {
             const std::string_view caseId(test.id);
             const bool smallFormatHighGain = caseId.ends_with("-small-format-high-gain");
-            if (xtraAndUltraMax && !caseId.ends_with("-hd") && !smallFormatHighGain)
+            const bool unitFootprintHighGain = caseId.ends_with("-unit-footprint-high-gain");
+            if ((unitFootprintHighGain && !veritaAndVision3) ||
+                (witness != GrainV2Witness::Baseline && !caseId.ends_with("-hd") && !smallFormatHighGain && !unitFootprintHighGain))
                 continue;
             auto* effect = host.create_effect();
             const auto amountDefault = host.value(effect, "FilmGrainAmountEv");
@@ -1398,14 +1411,14 @@ namespace {
             const bool eightMmProxy = std::string_view(test.id).ends_with("-8mm-proxy");
             const bool clippedQuarter = std::string_view(test.id).ends_with("-clipped-quarter");
             const bool timeEndpoint = std::string_view(test.id).ends_with("-time-endpoint");
-            if (proxy || smallerFormats || thumbnails || eightMmProxy || clippedQuarter || timeEndpoint || smallFormatHighGain)
+            if (proxy || smallerFormats || thumbnails || eightMmProxy || clippedQuarter || timeEndpoint || smallFormatHighGain || unitFootprintHighGain)
                 host.set_value(effect, "GlareActive", {0});
             host.set_value(effect, "CameraFilmFormatPreset", {2});
             host.set_value(effect, "CameraFilmFormatMm", {36.0});
             require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "preview create");
             lifecycle.created(effect);
             Case renderTest = test;
-            auto source = smallFormatHighGain ? flat_grain_source(renderTest) : initial_source(renderTest);
+            auto source = smallFormatHighGain || unitFootprintHighGain ? flat_grain_source(renderTest) : initial_source(renderTest);
             const auto bytes = source.size() * sizeof(float);
             require_cuda(cudaMalloc(&device.source, bytes), "allocate preview source");
             require_cuda(cudaMalloc(&device.destination, bytes), "allocate preview destination");
@@ -1435,7 +1448,7 @@ namespace {
                 }
                 return words;
             };
-            const auto check_negative_stock = [&](const char* key, double time) {
+            const auto check_negative_stock = [&](double time, const char* key, double highGainEv = 3.0) {
                 const std::string stock(key);
                 change_stock(key);
                 const auto full = render(time);
@@ -1476,7 +1489,7 @@ namespace {
                 set_grain_geometry(host, effect, {{0, 0, 1920, 1080}, {0, 0, 1920, 1080}});
 
                 change("CameraFilmFormatMm", {8.0});
-                change("FilmGrainAmountEv", {3.0});
+                change("FilmGrainAmountEv", {highGainEv});
                 change("FilmGrainChromaFraction", {0.35});
                 const auto smallFormat = render(time);
                 change("GrainActive", {0});
@@ -1494,13 +1507,33 @@ namespace {
                 require(render(time) == full, stock + " stock did not recover its Full output");
                 return full;
             };
+            if (veritaAndVision3 && !smallFormatHighGain && !unitFootprintHighGain) {
+                constexpr double time = 37.375;
+                change("GrainActive", {1});
+                change("GrainModel", {std::string("film_v1")});
+                change_stock("kodak_portra_400");
+                const auto portra = render(time);
+                const auto verita = check_negative_stock(time, cinemaStocks[0]);
+                const auto daylight = check_negative_stock(time, cinemaStocks[1]);
+                const auto tungsten = check_negative_stock(time, cinemaStocks[2], 2.5);
+                require(verita != daylight && verita != tungsten && daylight != tungsten,
+                        "VERITA and Vision3 stocks must produce distinct Grain v2 words");
+                change_stock(cinemaStocks[0]);
+                require(render(time) == verita, "VERITA did not recover its fixed-time words after both Vision3 stocks");
+                change_stock("kodak_portra_400");
+                require(render(time) == portra, "Portra did not recover its fixed-time words after VERITA and Vision3");
+                routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"stocks", cinemaStocks}, {"verita_250d_500t_verita_portra", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}});
+                require(lifecycle.destroy(effect) == kOfxStatOK, "VERITA and Vision3 destroy");
+                device.release_images();
+                continue;
+            }
             if (xtraAndUltraMax && !smallFormatHighGain) {
                 constexpr double time = 37.375;
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
                 const auto portra = render(time);
-                const auto xtra = check_negative_stock("fujifilm_xtra_400", time);
-                const auto ultramax = check_negative_stock("kodak_ultramax_400", time);
+                const auto xtra = check_negative_stock(time, "fujifilm_xtra_400");
+                const auto ultramax = check_negative_stock(time, "kodak_ultramax_400");
                 require(xtra != ultramax, "X-Tra and Ultramax must produce distinct Grain v2 words");
                 change_stock("fujifilm_xtra_400");
                 require(render(time) == xtra, "X-Tra did not recover its fixed-time words after Ultramax");
@@ -1527,6 +1560,42 @@ namespace {
                         }),
                         "rejected grain render did not report the expected admission diagnostic");
             };
+            if (veritaAndVision3) {
+                constexpr double time = 37.375;
+                constexpr std::string_view spectral = "Grain v2 exceeds the scanner and enlarger transmission range";
+                change("GrainActive", {1});
+                change("GrainModel", {std::string("film_v1")});
+                change("CameraFilmFormatMm", {8.0});
+                change("FilmGrainTexelPitchUm", {0.5});
+                change("FilmGrainChromaFraction", {0.35});
+                Json stocks = Json::array();
+                for (const auto* key : cinemaStocks) {
+                    const std::string_view stock(key);
+                    change_stock(key);
+                    const double recoveryEv = unitFootprintHighGain && stock == cinemaStocks[2] ? 2.0 : 2.5;
+                    change("FilmGrainAmountEv", {recoveryEv});
+                    const auto passing = render(time);
+                    change("FilmGrainAmountEv", {3.0});
+                    const bool rejected = stock == cinemaStocks[2] || (unitFootprintHighGain && stock == cinemaStocks[1]);
+                    if (rejected) {
+                        reject_admission(spectral);
+                        if (unitFootprintHighGain && stock == cinemaStocks[2]) {
+                            change("FilmGrainChromaFraction", {1.0});
+                            reject_admission("Grain v2 projection requires a finite CMY span within 64 D");
+                            change("FilmGrainChromaFraction", {0.35});
+                        }
+                        change("FilmGrainAmountEv", {recoveryEv});
+                        require(render(time) == passing, "high-gain rejection changed the recovered paused frame");
+                    } else {
+                        require(render(time) != passing, "high-gain render ignored Amount");
+                    }
+                    stocks.push_back({{"stock", key}, {"passing_ev", recoveryEv}, {"plus_3_ev_rejected", rejected}});
+                }
+                routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"width", test.width}, {"size_um", 0.5}, {"colour", 0.35}, {"format_mm", 8}, {"stocks", std::move(stocks)}});
+                require(lifecycle.destroy(effect) == kOfxStatOK, "VERITA and Vision3 high-gain destroy");
+                device.release_images();
+                continue;
+            }
             if (xtraAndUltraMax) {
                 constexpr double time = 37.375;
                 change("GrainActive", {1});
@@ -1978,7 +2047,7 @@ namespace {
                             // and stock are unchanged so they cannot mask rejection.
                             change("FilmGrainAmountEv", {4.0});
                             const auto reject_film_controls = [&] {
-                                reject(kOfxStatErrFatal, "FilmJuicerRenderAdmission", "Grain v2 requires Kodak Portra 400, Kodak Gold 200, Kodak Ektar 100, Fujifilm C200, Fujifilm Pro 400H, Fujifilm X-Tra 400 or Kodak Ultramax 400, a supported camera film format, a negative route and valid grain controls");
+                                reject(kOfxStatErrFatal, "FilmJuicerRenderAdmission", "Grain v2 requires Kodak Portra 400, Kodak Gold 200, Kodak Ektar 100, Fujifilm C200, Fujifilm Pro 400H, Fujifilm X-Tra 400, Kodak Ultramax 400, Kodak Verita 200D, Kodak Vision3 250D or Kodak Vision3 500T, a supported camera film format, a negative route and valid grain controls");
                             };
                             reject_film_controls();
                             source_flag({});
@@ -2332,8 +2401,8 @@ namespace {
                 change("CameraFilmFormatPreset", {2});
                 change("FilmGrainTexelPitchUm", sizeDefault);
                 require(render(time) == ektar, "Ektar did not return to the original Full output");
-                const auto c200 = check_negative_stock("fujifilm_c200", time);
-                const auto pro400h = check_negative_stock("fujifilm_pro_400h", time);
+                const auto c200 = check_negative_stock(time, "fujifilm_c200");
+                const auto pro400h = check_negative_stock(time, "fujifilm_pro_400h");
                 require(c200 != pro400h, "Fujifilm stock edit did not change delivered pixels");
                 change_stock("fujifilm_c200");
                 require(render(time) == c200, "C200 did not recover its fixed-time words after Pro 400H");
@@ -2360,7 +2429,8 @@ namespace {
         std::set<std::string> compared;
         for (const auto& row : routes)
             require(compared.insert(row.at("case_id").get<std::string>()).second, "duplicate Grain v2 witness case");
-        require(compared.size() == (xtraAndUltraMax ? 4U : 23U), "incomplete Grain v2 witness cases");
+        const std::size_t cases = veritaAndVision3 ? 6U : (xtraAndUltraMax ? 4U : 23U);
+        require(compared.size() == cases, "incomplete Grain v2 witness cases");
         std::cout << "CTEST_FULL_OUTPUT\n";
         std::cout << Json{{"schema", "film-v1-witness-v1"}, {"routes", routes}, {"context_restored", true}}.dump() << '\n';
         return allPassed && std::cout ? 0 : 1;
@@ -2385,10 +2455,13 @@ int main(int argc, char** argv) {
         }
         if (argc >= 3 && std::string_view(argv[1]) == "--grain-v2-witness") {
             require(argc == 3, "preview witness arguments");
-            return grain_v2_witness(argv[2], false);
+            return grain_v2_witness(argv[2], GrainV2Witness::Baseline);
         }
         if (argc == 3 && std::string_view(argv[1]) == "--grain-v2-xtra-ultramax-witness") {
-            return grain_v2_witness(argv[2], true);
+            return grain_v2_witness(argv[2], GrainV2Witness::XtraAndUltraMax);
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--grain-v2-verita-vision3-witness") {
+            return grain_v2_witness(argv[2], GrainV2Witness::VeritaAndVision3);
         }
         const bool summary = argc == 6 && std::string_view(argv[5]) == "--summary";
         require(argc == 5 || summary, "usage: JuicerProductionPreparedRenderProbe module Resources ordinary-${preset}.json preset [--summary]");

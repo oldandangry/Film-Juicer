@@ -37,7 +37,10 @@ the Gold example is required. The destination must be a new directory.
 [C200 calibration](../tests/grain/calibration/c200.json) ·
 [Pro 400H calibration](../tests/grain/calibration/pro-400h.json) ·
 [X-Tra 400 calibration](../tests/grain/calibration/xtra-400.json) ·
-[Ultramax 400 calibration](../tests/grain/calibration/ultramax-400.json)
+[Ultramax 400 calibration](../tests/grain/calibration/ultramax-400.json) ·
+[Verita 200D calibration](../tests/grain/calibration/verita-200d.json) ·
+[Vision3 250D calibration](../tests/grain/calibration/vision3-250d.json) ·
+[Vision3 500T calibration](../tests/grain/calibration/vision3-500t.json)
 
 | Calibration field | Meaning |
 | --- | --- |
