@@ -308,6 +308,11 @@ fn vision3_500t_gain_10_guards_cover_reviewed_footprints() {
     stock_gain_guards(GrainV2Stock::Vision3_500T, 10.0);
 }
 
+#[test]
+fn provia_100f_gain_16_guards_cover_reviewed_footprints() {
+    stock_gain_guards(GrainV2Stock::Provia100F, 16.0);
+}
+
 fn stock_gain_guards(stock: GrainV2Stock, gain: f32) {
     let assets = assets();
     let bank = assets.grain_v2_bank(stock).unwrap();
@@ -316,7 +321,10 @@ fn stock_gain_guards(stock: GrainV2Stock, gain: f32) {
         film::Params {
             gamma_factor: 1.0,
             layers_required: false,
-            requested_route: ScanRoute::NegativeDirect,
+            requested_route: crate::route::resolve(
+                stock.capture_polarity(),
+                crate::route::RouteSelection::Direct,
+            ),
         },
     )
     .unwrap();

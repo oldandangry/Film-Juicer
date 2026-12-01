@@ -2,6 +2,7 @@
 //! GrainV2Tiles.swift, revision 87a3f46af093a9e6bf76acf21aca83d3b9e2c600.
 use super::{AssetError, Assets};
 use crate::hash;
+use crate::route::CapturePolarity;
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::TryReserveError;
@@ -52,6 +53,7 @@ pub enum GrainV2Stock {
     Verita200D,
     Vision3_250D,
     Vision3_500T,
+    Provia100F,
 }
 
 struct BankSource {
@@ -63,7 +65,7 @@ struct BankSource {
 }
 
 impl GrainV2Stock {
-    pub(super) const ALL: [Self; 10] = [
+    pub(super) const ALL: [Self; 11] = [
         Self::Portra400,
         Self::Gold200,
         Self::Ektar100,
@@ -74,10 +76,18 @@ impl GrainV2Stock {
         Self::Verita200D,
         Self::Vision3_250D,
         Self::Vision3_500T,
+        Self::Provia100F,
     ];
 
     pub(crate) fn for_profile(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|stock| stock.key() == key)
+    }
+
+    pub(crate) const fn capture_polarity(self) -> CapturePolarity {
+        match self {
+            Self::Provia100F => CapturePolarity::Positive,
+            _ => CapturePolarity::Negative,
+        }
     }
 
     pub(crate) const fn key(self) -> &'static str {
@@ -92,6 +102,7 @@ impl GrainV2Stock {
             Self::Verita200D => "kodak_verita_200d",
             Self::Vision3_250D => "kodak_vision3_250d",
             Self::Vision3_500T => "kodak_vision3_500t",
+            Self::Provia100F => "fujifilm_provia_100f",
         }
     }
 
@@ -166,6 +177,13 @@ impl GrainV2Stock {
                 sums_sha256: "115dc537fe4f1106d13c64476c77a368a22a4b0b6f1e2679e3c696a17487ff7c",
                 records_hash: 0x7b5c_7597_651a_bc85,
                 sums_hash: 0xfdaf_31f9_a9b5_98d6,
+            },
+            Self::Provia100F => BankSource {
+                directory: "grain/provia-100f",
+                records_sha256: "abae5a3c1057d587852d71de33754058db13d8f9e39ddcfc41f1ce89bb3dacee",
+                sums_sha256: "032c576273317d0bb736b8ef65701ed815915460b16ce914e59d2b8ff63eab8d",
+                records_hash: 0x4ded_64fe_3e62_3a5d,
+                sums_hash: 0xa896_3497_1a72_7594,
             },
         }
     }
@@ -1028,6 +1046,36 @@ mod tests {
             (
                 37.5,
                 include_bytes!("../../../../tests/grain/verita-200d-reference/footprint-37.5.f32")
+                    .as_slice(),
+            ),
+        ];
+        compare_tables(&assets, &bank, &fixtures);
+    }
+
+    #[test]
+    fn provia_100f_tables_match_swift() {
+        let assets = Assets::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+        let bank = assets.grain_v2_bank(GrainV2Stock::Provia100F).unwrap();
+        assert_eq!(bank.identity(), 0x7038_7de1_3d70_ab30);
+        let fixtures = [
+            (
+                1.0,
+                include_bytes!("../../../../tests/grain/provia-100f-reference/footprint-1.f32")
+                    .as_slice(),
+            ),
+            (
+                9.375,
+                include_bytes!("../../../../tests/grain/provia-100f-reference/footprint-9.375.f32")
+                    .as_slice(),
+            ),
+            (
+                32.0,
+                include_bytes!("../../../../tests/grain/provia-100f-reference/footprint-32.f32")
+                    .as_slice(),
+            ),
+            (
+                37.5,
+                include_bytes!("../../../../tests/grain/provia-100f-reference/footprint-37.5.f32")
                     .as_slice(),
             ),
         ];

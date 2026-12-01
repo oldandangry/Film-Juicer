@@ -241,7 +241,9 @@ Dust and scratches remain under refinement. You can already add enough dirt to s
 
 #### Grain v2 (beta)
 
-In the standard **Juicer** effect, choose **Kodak Portra 400**, **Kodak Gold 200**, **Kodak Ektar 100**, **Fujifilm C200**, **Fujifilm Pro 400H**, **Fujifilm X-Tra 400**, **Kodak Ultramax 400**, **Kodak Verita 200D**, **Kodak Vision3 250D** or **Kodak Vision3 500T** and select **Negative Direct** or **Negative Print**. In **Grain**, enable **Add grain** and switch **Model** from **Legacy** to **Grain v2 (beta)**. The starting values are **Amount 0 EV**, **Size 1 µm** and **Colour 1**. Grain v2 uses the selected 8–120 mm camera format on both routes and supports finite frame times from −1,000,000 through +1,000,000 frames, inclusive.
+In the standard **Juicer** effect, choose **Fujifilm Provia 100F** for **Positive Direct** or **Positive Print**. For **Negative Direct** or **Negative Print**, choose **Kodak Portra 400**, **Kodak Gold 200**, **Kodak Ektar 100**, **Fujifilm C200**, **Fujifilm Pro 400H**, **Fujifilm X-Tra 400**, **Kodak Ultramax 400**, **Kodak Verita 200D**, **Kodak Vision3 250D** or **Kodak Vision3 500T**.
+
+In **Grain**, enable **Add grain** and switch **Model** from **Legacy** to **Grain v2 (beta)**. The starting values are **Amount 0 EV**, **Size 1 µm** and **Colour 1**. Grain v2 uses the selected 8–120 mm camera format and supports finite frame times from −1,000,000 through +1,000,000 frames, inclusive.
 
 The archived Grain Preview effect had Full-resolution failures at small film formats with Portra 400 at Amount +3 EV, Size 0.5 µm and Colour 1. Grain v2 in the standard Juicer effect passed those settings on Negative Direct and Negative Print at both 8 mm and 11.66 mm, using 3,840 × 96, 4,832 × 96 and 4,832 × 2,016 Full frames in native Windows and Linux CUDA tests. Legacy remains the default grain model.
 

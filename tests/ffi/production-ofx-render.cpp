@@ -93,6 +93,17 @@ namespace {
         Case{"negative-direct-unit-footprint-high-gain", "negative-direct", "NegativeDirectScan", 0, 4, 16000, 96},
         Case{"negative-print-unit-footprint-high-gain", "negative-print", "NegativePrintScan", 0, 4, 16000, 96},
     };
+    constexpr std::array kProviaGrainCases{
+        Case{"positive-direct-hd", "positive-direct", "PositiveDirectScan", 0, 4, 1920, 1080},
+        Case{"positive-print-hd", "positive-print", "PositivePrintScan", 0, 4, 1920, 1080},
+        Case{"positive-direct-small-format-high-gain", "positive-direct", "PositiveDirectScan", 0, 4, 4832, 96},
+        Case{"positive-print-small-format-high-gain", "positive-print", "PositivePrintScan", 0, 4, 4832, 96},
+        Case{"positive-direct-unit-footprint-high-gain", "positive-direct", "PositiveDirectScan", 0, 4, 16000, 96},
+        Case{"positive-print-unit-footprint-high-gain", "positive-print", "PositivePrintScan", 0, 4, 16000, 96},
+        Case{"positive-direct-8mm-proxy", "positive-direct", "PositiveDirectScan", 0, 4, 32, 16},
+        Case{"positive-print-8mm-proxy", "positive-print", "PositivePrintScan", 0, 4, 32, 16},
+    };
+    constexpr std::string_view kGrainV2Admission = "Grain v2 requires a supported stock, a matching negative or positive route, a supported camera film format and valid grain controls";
     struct GrainGeometry {
         OfxRectD canonical{};
         OfxRectI bounds{};
@@ -1085,17 +1096,18 @@ namespace {
         return 0;
     }
 
-    struct GoldLook {
+    struct GrainLook {
         std::filesystem::path module, source, destination;
         int width, height;
+        bool provia;
     };
 
-    int gold_look(const GoldLook& request) {
-        const auto& [path, sourcePath, destination, width, height] = request;
+    int grain_look(const GrainLook& request) {
+        const auto& [path, sourcePath, destination, width, height, provia] = request;
         require(width > 0 && height > 0 && width <= 16384 && height <= 16384, "invalid comparison raster");
         require(std::filesystem::create_directory(destination), "comparison destination already exists");
         const CudaDriver driver;
-        driver.check(driver.init(0), "initialize CUDA for the Gold comparison");
+        driver.check(driver.init(0), "initialize CUDA for the grain comparison");
         CUcontext original = nullptr;
         driver.check(driver.get_current(&original), "read original CUDA context");
         ContextRestore restore(driver, original);
@@ -1104,9 +1116,9 @@ namespace {
         const auto get = module.symbol<OfxPlugin* (*)(int)>("OfxGetPlugin");
         InstanceHost host;
         Lifecycle lifecycle(get(0), host);
-        require(lifecycle.load() == kOfxStatOK, "load Gold comparison module");
+        require(lifecycle.load() == kOfxStatOK, "load grain comparison module");
         require(lifecycle.call(kOfxImageEffectActionDescribeInContext, host.descriptor_handle(), host.context_args()) == kOfxStatOK,
-                "describe Gold comparison context");
+                "describe grain comparison context");
 
         const auto rowWords = static_cast<std::size_t>(width) * 4;
         const auto rowBytes = static_cast<std::streamsize>(rowWords * sizeof(float));
@@ -1124,8 +1136,10 @@ namespace {
         const auto bytes = source.size() * sizeof(float);
         require_cuda(cudaMalloc(&device.source, bytes), "allocate comparison source");
         require_cuda(cudaMalloc(&device.destination, bytes), "allocate comparison destination");
-        for (const auto& [name, route] : std::array{
-                 std::pair{"direct", "NegativeDirectScan"}, std::pair{"print", "NegativePrintScan"}}) {
+        const auto routes = provia
+                                ? std::array{std::pair{"direct", "PositiveDirectScan"}, std::pair{"print", "PositivePrintScan"}}
+                                : std::array{std::pair{"direct", "NegativeDirectScan"}, std::pair{"print", "NegativePrintScan"}};
+        for (const auto& [name, route] : routes) {
             const Case test{name, name, route, 0, 4, width, height, 1, 37.0};
             auto* effect = host.create_effect();
             require(host.value(effect, "GrainModel") == std::vector<InstanceValue>{std::string("current")},
@@ -1133,33 +1147,38 @@ namespace {
             host.set_value(effect, "CameraAutoExposure", {0});
             host.set_value(effect, "CameraFilmFormatPreset", {2});
             host.set_value(effect, "CameraFilmFormatMm", {36.0});
-            host.set_value(effect, "FilmProfileKey", {std::string("kodak_gold_200")});
+            host.set_value(effect, "FilmProfileKey", {std::string(provia ? "fujifilm_provia_100f" : "kodak_gold_200")});
             host.set_value(effect, "ScanRoute", {std::string(route)});
             host.set_value(effect, "InputColorSpace", {1});
             host.set_value(effect, "ScannerUnsharpMask", {0.0, 0.0});
-            host.set_value(effect, "GrainActive", {1});
-            require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create Gold comparison effect");
+            host.set_value(effect, "GrainActive", {provia ? 0 : 1});
+            require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create grain comparison effect");
             lifecycle.created(effect);
             configure(host, effect, test, device);
-            std::vector<std::uint32_t> legacy;
+            std::vector<std::uint32_t> initial;
             std::vector<std::uint32_t> film;
-            (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source, nullptr, {}}, device, legacy, true);
+            (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source, nullptr, {}}, device, initial, true);
             host.set_value(effect, "GrainModel", {std::string("film_v1")});
             auto* args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "GrainModel"});
             require(lifecycle.call(kOfxActionInstanceChanged, effect, args) == kOfxStatReplyDefault, "select Grain v2");
+            if (provia) {
+                host.set_value(effect, "GrainActive", {1});
+                args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "GrainActive"});
+                require(lifecycle.call(kOfxActionInstanceChanged, effect, args) == kOfxStatReplyDefault, "enable Provia grain");
+            }
             (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source, nullptr, {}}, device, film, true);
-            require(film != legacy, "comparison engines produced equal words");
+            require(film != initial, "grain comparison produced equal words");
             for (const auto& [engine, words] : std::array{
-                     std::pair{"legacy", &legacy}, std::pair{"grain-v2", &film}}) {
+                     std::pair{provia ? "clean" : "legacy", &initial}, std::pair{"grain-v2", &film}}) {
                 std::ofstream stream(destination / (std::string(name) + "-" + engine + ".f32"), std::ios::binary);
                 stream.write(reinterpret_cast<const char*>(words->data()),
                              static_cast<std::streamsize>(words->size() * sizeof(std::uint32_t)));
-                require(static_cast<bool>(stream), "write Gold comparison output");
+                require(static_cast<bool>(stream), "write grain comparison output");
             }
-            require(lifecycle.destroy(effect) == kOfxStatOK, "destroy Gold comparison effect");
+            require(lifecycle.destroy(effect) == kOfxStatOK, "destroy grain comparison effect");
         }
         device.close();
-        require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "unload Gold comparison module");
+        require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "unload grain comparison module");
         module.close();
         restore.restore();
         return 0;
@@ -1170,6 +1189,7 @@ namespace {
         std::filesystem::path artifacts;
         const char* bankDirectory;
         const char* profile;
+        bool positive;
     };
 
     int grain_bank_failure(const GrainBankFailureInputs& input) {
@@ -1203,6 +1223,7 @@ namespace {
                     "describe grain bank failure fixture");
             for (const bool print : {false, true}) {
                 const Case test{"grain-bank-failure", print ? "negative-print" : "negative-direct", print ? "NegativePrintScan" : "NegativeDirectScan", 0, 4, 1920, 96};
+                const auto* failingRoute = input.positive ? (print ? "PositivePrintScan" : "PositiveDirectScan") : test.route;
                 auto* effect = host.create_effect();
                 author_parameters(host, effect, test);
                 host.set_value(effect, "GrainActive", {1});
@@ -1229,7 +1250,9 @@ namespace {
                 };
                 const auto portra = render();
                 change("FilmProfileKey", {std::string(input.profile)});
-                change("ScanRoute", {std::string(test.route)});
+                change("ScanRoute", {std::string(failingRoute)});
+                require(host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(failingRoute)},
+                        "bank failure did not select the intended route");
                 host.clear_calls();
                 require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatErrFatal,
                         "invalid grain bank must fail render admission");
@@ -1243,11 +1266,13 @@ namespace {
                         "grain bank failure lost the stock or asset error");
                 change("FilmProfileKey", {std::string("kodak_portra_400")});
                 change("ScanRoute", {std::string(test.route)});
+                require(host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(test.route)},
+                        "bank recovery did not restore the Portra route");
                 require(render() == portra, "Portra did not recover its exact pixels after grain bank failure");
                 require(lifecycle.destroy(effect) == kOfxStatOK, "destroy grain bank failure effect");
                 device.close();
                 std::cout << (missing ? "Missing " : "Truncated ") << input.profile << " bank rejected on "
-                          << test.routeName << "; Portra pixels restored\n";
+                          << failingRoute << "; Portra pixels restored\n";
             }
             require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "unload grain bank failure fixture");
             module.close();
@@ -1351,13 +1376,14 @@ namespace {
     enum class GrainV2Witness : std::uint8_t {
         Baseline,
         XtraAndUltraMax,
-        VeritaAndVision3
+        VeritaAndVision3,
+        Provia
     };
 
     int grain_v2_witness(const std::filesystem::path& path, GrainV2Witness witness) {
         require(path.filename() == "juicer.ofx", "expected standard module");
         const auto resources = path.parent_path().parent_path() / "Resources";
-        for (const auto* stock : {"portra-400", "gold-200", "ektar-100", "c200", "pro-400h", "xtra-400", "ultramax-400", "verita-200d", "vision3-250d", "vision3-500t"}) {
+        for (const auto* stock : {"portra-400", "gold-200", "ektar-100", "c200", "pro-400h", "xtra-400", "ultramax-400", "verita-200d", "vision3-250d", "vision3-500t", "provia-100f"}) {
             for (const auto* file : {"manifest.json", "records.f32", "sums.f32"}) {
                 const auto bankPath = resources / "grain" / stock / file;
                 require(std::filesystem::is_regular_file(bankPath), "staged grain bank missing " + bankPath.string());
@@ -1387,12 +1413,14 @@ namespace {
         const bool xtraAndUltraMax = witness == GrainV2Witness::XtraAndUltraMax;
         const bool veritaAndVision3 = witness == GrainV2Witness::VeritaAndVision3;
         constexpr std::array cinemaStocks{"kodak_verita_200d", "kodak_vision3_250d", "kodak_vision3_500t"};
-        for (const auto& test : kGrainV2Cases) {
+        const bool provia = witness == GrainV2Witness::Provia;
+        const auto cases = provia ? std::span<const Case>(kProviaGrainCases) : std::span<const Case>(kGrainV2Cases);
+        for (const auto& test : cases) {
             const std::string_view caseId(test.id);
             const bool smallFormatHighGain = caseId.ends_with("-small-format-high-gain");
             const bool unitFootprintHighGain = caseId.ends_with("-unit-footprint-high-gain");
-            if ((unitFootprintHighGain && !veritaAndVision3) ||
-                (witness != GrainV2Witness::Baseline && !caseId.ends_with("-hd") && !smallFormatHighGain && !unitFootprintHighGain))
+            if (!provia && ((unitFootprintHighGain && !veritaAndVision3) ||
+                            (witness != GrainV2Witness::Baseline && !caseId.ends_with("-hd") && !smallFormatHighGain && !unitFootprintHighGain)))
                 continue;
             auto* effect = host.create_effect();
             const auto amountDefault = host.value(effect, "FilmGrainAmountEv");
@@ -1431,12 +1459,15 @@ namespace {
                 require(lifecycle.call(kOfxActionInstanceChanged, effect, args) == kOfxStatReplyDefault,
                         "preview control change");
             };
-            auto change_stock = [&](const char* key) {
+            const auto select_stock = [&](const char* key, const char* route) {
                 change("FilmProfileKey", {std::string(key)});
                 // The profile edit sets the stock's default scan route.
-                change("ScanRoute", {std::string(test.route)});
-                require(host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(test.route)},
+                change("ScanRoute", {std::string(route)});
+                require(host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(route)},
                         "stock switch did not restore the requested route");
+            };
+            const auto change_stock = [&](const char* key) {
+                select_stock(key, test.route);
             };
             auto render = [&](double time) {
                 host.set_property(host.action_args(), kOfxPropTime, {time});
@@ -1448,7 +1479,7 @@ namespace {
                 }
                 return words;
             };
-            const auto check_negative_stock = [&](double time, const char* key, double highGainEv = 3.0) {
+            const auto check_stock_sampling = [&](double time, const char* key) {
                 const std::string stock(key);
                 change_stock(key);
                 const auto full = render(time);
@@ -1487,7 +1518,12 @@ namespace {
                 change("GrainActive", {1});
                 require(render(time) == integratedProxy, stock + " integrated proxy was not repeatable");
                 set_grain_geometry(host, effect, {{0, 0, 1920, 1080}, {0, 0, 1920, 1080}});
+                return full;
+            };
 
+            const auto check_negative_stock = [&](double time, const char* key, double highGainEv = 3.0) {
+                const auto full = check_stock_sampling(time, key);
+                const std::string stock(key);
                 change("CameraFilmFormatMm", {8.0});
                 change("FilmGrainAmountEv", {highGainEv});
                 change("FilmGrainChromaFraction", {0.35});
@@ -1560,6 +1596,66 @@ namespace {
                         }),
                         "rejected grain render did not report the expected admission diagnostic");
             };
+            if (provia) {
+                constexpr double time = 37.375;
+                constexpr auto* proviaKey = "fujifilm_provia_100f";
+                if (!caseId.ends_with("-hd")) {
+                    change_stock(proviaKey);
+                    change("GrainModel", {std::string("film_v1")});
+                    change("CameraFilmFormatMm", {8.0});
+                    change("FilmGrainTexelPitchUm", {0.5});
+                    change("FilmGrainAmountEv", {3.0});
+                    if (eightMmProxy)
+                        set_grain_geometry(host, effect, kEightMmProxy);
+                    const auto off = render(time);
+                    change("GrainActive", {1});
+                    for (const double colour : {0.0, 0.35, 1.0}) {
+                        change("FilmGrainChromaFraction", {colour});
+                        const auto on = render(time);
+                        require(on != off && render(time) == on, "maximum-gain Provia grain must be active and repeatable");
+                    }
+                    routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"width", test.width}, {"format_mm", 8.0}, {"size_um", 0.5}, {"amount_ev", 3.0}, {"colour", {0.0, 0.35, 1.0}}, {"integrated_proxy", eightMmProxy}, {"active_and_repeatable", true}});
+                    require(lifecycle.destroy(effect) == kOfxStatOK, "destroy maximum-gain Provia witness");
+                    device.release_images();
+                    continue;
+                }
+                const auto* negativeRoute = test.routeName == std::string_view("positive-print") ? "NegativePrintScan" : "NegativeDirectScan";
+                change("GlareActive", {0});
+                change("GrainActive", {1});
+                change("GrainModel", {std::string("film_v1")});
+                select_stock("kodak_portra_400", negativeRoute);
+                const auto portra = render(time);
+                const auto positive = check_stock_sampling(time, proviaKey);
+                change("CameraFilmFormatPreset", {2});
+                change("FilmGrainTexelPitchUm", sizeDefault);
+                select_stock("kodak_portra_400", negativeRoute);
+                require(render(time) == portra, "Portra did not recover after the Provia edit");
+                change_stock(proviaKey);
+                require(render(time) == positive, "Provia did not recover after the Portra edit");
+                change_stock("fujifilm_velvia_100");
+                reject_admission(kGrainV2Admission);
+                host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {1});
+                reject_admission(kGrainV2Admission);
+                host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {});
+                change_stock(proviaKey);
+                require(render(time) == positive, "Provia did not recover after unsupported Velvia");
+                change("CameraFilmFormatMm", {8.0});
+                change("FilmGrainTexelPitchUm", {0.5});
+                change("FilmGrainAmountEv", {3.0});
+                set_grain_geometry(host, effect, {{0, 0, 3840, 2160}, {0, 0, 1920, 1080}, {0.5, 0.5}});
+                change("GrainActive", {0});
+                const auto off = render(time);
+                change("GrainActive", {1});
+                for (const double colour : {0.0, 0.35, 1.0}) {
+                    change("FilmGrainChromaFraction", {colour});
+                    const auto on = render(time);
+                    require(on != off && render(time) == on, "maximum-gain calibrated Provia proxy must be active and repeatable");
+                }
+                routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"full_active_and_repeatable", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}, {"portra_provia_portra_provia_word_exact", true}, {"velvia_timeline_and_thumbnail_rejected", true}, {"maximum_gain_calibrated_proxy", true}});
+                require(lifecycle.destroy(effect) == kOfxStatOK, "destroy Provia witness");
+                device.release_images();
+                continue;
+            }
             if (veritaAndVision3) {
                 constexpr double time = 37.375;
                 constexpr std::string_view spectral = "Grain v2 exceeds the scanner and enlarger transmission range";
@@ -2047,7 +2143,7 @@ namespace {
                             // and stock are unchanged so they cannot mask rejection.
                             change("FilmGrainAmountEv", {4.0});
                             const auto reject_film_controls = [&] {
-                                reject(kOfxStatErrFatal, "FilmJuicerRenderAdmission", "Grain v2 requires Kodak Portra 400, Kodak Gold 200, Kodak Ektar 100, Fujifilm C200, Fujifilm Pro 400H, Fujifilm X-Tra 400, Kodak Ultramax 400, Kodak Verita 200D, Kodak Vision3 250D or Kodak Vision3 500T, a supported camera film format, a negative route and valid grain controls");
+                                reject(kOfxStatErrFatal, "FilmJuicerRenderAdmission", kGrainV2Admission);
                             };
                             reject_film_controls();
                             source_flag({});
@@ -2429,8 +2525,8 @@ namespace {
         std::set<std::string> compared;
         for (const auto& row : routes)
             require(compared.insert(row.at("case_id").get<std::string>()).second, "duplicate Grain v2 witness case");
-        const std::size_t cases = veritaAndVision3 ? 6U : (xtraAndUltraMax ? 4U : 23U);
-        require(compared.size() == cases, "incomplete Grain v2 witness cases");
+        const std::size_t expectedCases = provia ? kProviaGrainCases.size() : (veritaAndVision3 ? 6U : (xtraAndUltraMax ? 4U : 23U));
+        require(compared.size() == expectedCases, "incomplete Grain v2 witness cases");
         std::cout << "CTEST_FULL_OUTPUT\n";
         std::cout << Json{{"schema", "film-v1-witness-v1"}, {"routes", routes}, {"context_restored", true}}.dump() << '\n';
         return allPassed && std::cout ? 0 : 1;
@@ -2441,14 +2537,16 @@ namespace {
 
 int main(int argc, char** argv) {
     try {
-        if (argc == 7 && std::string_view(argv[1]) == "--gold-look") {
-            return gold_look({.module = argv[2], .source = argv[3], .destination = argv[4], .width = std::stoi(argv[5]), .height = std::stoi(argv[6])});
+        if (argc == 7 && (std::string_view(argv[1]) == "--gold-look" || std::string_view(argv[1]) == "--provia-look")) {
+            return grain_look({.module = argv[2], .source = argv[3], .destination = argv[4], .width = std::stoi(argv[5]), .height = std::stoi(argv[6]), .provia = std::string_view(argv[1]) == "--provia-look"});
         }
         if (argc == 7 && std::string_view(argv[1]) == "--frame-and-print-edits") {
             return frame_and_print_edits({argv[2], argv[3], argv[4], argv[5], argv[6]});
         }
-        if (argc == 6 && std::string_view(argv[1]) == "--grain-bank-failure") {
-            return grain_bank_failure({.module = argv[2], .artifacts = argv[3], .bankDirectory = argv[4], .profile = argv[5]});
+        if (argc == 7 && std::string_view(argv[1]) == "--grain-bank-failure") {
+            const std::string_view polarity(argv[6]);
+            require(polarity == "negative" || polarity == "positive", "expected a bank capture polarity");
+            return grain_bank_failure({.module = argv[2], .artifacts = argv[3], .bankDirectory = argv[4], .profile = argv[5], .positive = polarity == "positive"});
         }
         if (argc == 3 && std::string_view(argv[1]) == "--portra-print-diffusion") {
             return portra_print_diffusion(argv[2]);
@@ -2462,6 +2560,9 @@ int main(int argc, char** argv) {
         }
         if (argc == 3 && std::string_view(argv[1]) == "--grain-v2-verita-vision3-witness") {
             return grain_v2_witness(argv[2], GrainV2Witness::VeritaAndVision3);
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--grain-v2-provia-witness") {
+            return grain_v2_witness(argv[2], GrainV2Witness::Provia);
         }
         const bool summary = argc == 6 && std::string_view(argv[5]) == "--summary";
         require(argc == 5 || summary, "usage: JuicerProductionPreparedRenderProbe module Resources ordinary-${preset}.json preset [--summary]");

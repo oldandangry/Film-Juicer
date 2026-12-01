@@ -4,7 +4,7 @@ use triomphe::Arc;
 
 use crate::assets::grain::CALIBRATED_MAX_FOOTPRINT;
 use crate::assets::{GrainV2Bank, GrainV2Table};
-use crate::{hash, route::ScanRoute};
+use crate::hash;
 use super::super::{Development, density};
 
 pub const AMOUNT_EV_RANGE: std::ops::RangeInclusive<f32> = -3.0..=3.0;
@@ -240,9 +240,8 @@ impl Raster {
 }
 
 impl Controls {
-    pub(crate) fn valid(self, long_edge_mm: f32, route: ScanRoute) -> bool {
+    pub(crate) fn valid(self, long_edge_mm: f32) -> bool {
         super::super::input::film_format_mm(f64::from(long_edge_mm)).is_ok()
-            && matches!(route, ScanRoute::NegativeDirect | ScanRoute::NegativePrint)
             && AMOUNT_EV_RANGE.contains(&self.amount_ev)
             && TEXEL_PITCH_UM_RANGE.contains(&self.texel_pitch_um)
             && CHROMA_FRACTION_RANGE.contains(&self.chroma_fraction)
@@ -349,7 +348,7 @@ impl Recipe {
 mod tests {
     use super::{
         Axis, Controls, DEFAULT_AMOUNT_EV, DEFAULT_CHROMA_FRACTION, DEFAULT_TEXEL_PITCH_UM,
-        ProxyGrid, Raster, Sampling, ScanRoute, Selection,
+        ProxyGrid, Raster, Sampling, Selection,
     };
 
     #[test]
@@ -359,7 +358,7 @@ mod tests {
             texel_pitch_um: DEFAULT_TEXEL_PITCH_UM,
             chroma_fraction: DEFAULT_CHROMA_FRACTION,
         };
-        let valid = |controls: Controls| controls.valid(36.0, ScanRoute::NegativeDirect);
+        let valid = |controls: Controls| controls.valid(36.0);
         assert!(valid(defaults));
         type SetControl = fn(Controls, f32) -> Controls;
         let controls: [(SetControl, f32, f32); 3] = [

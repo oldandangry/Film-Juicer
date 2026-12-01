@@ -30,6 +30,11 @@ namespace {
     constexpr std::array kIdentity{1.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F};
     constexpr float kCanary = -99.F;
 
+    enum class CapturePolarity : std::uint8_t {
+        Negative,
+        Positive
+    };
+
     struct Aperture {
         std::string name;
         bool print = false;
@@ -141,10 +146,13 @@ namespace {
             dyes[0] = dyes[4] = dyes[8] = 1.F;
         }
 
-        FjPreparedHostData prepare(const Aperture& row, const FjFilmGrain& grain, FjAutoExposure meter) const {
+        FjPreparedHostData prepare(const Aperture& row, const FjFilmGrain& grain, FjAutoExposure meter, CapturePolarity polarity) const {
             FjPreparedHostData value{};
-            value.route = row.print ? FJ_ROUTE_NEGATIVE_PRINT : FJ_ROUTE_NEGATIVE_DIRECT;
-            value.capture_polarity = FJ_POLARITY_NEGATIVE;
+            const bool positive = polarity == CapturePolarity::Positive;
+            value.route = positive
+                              ? (row.print ? FJ_ROUTE_POSITIVE_PRINT : FJ_ROUTE_POSITIVE_DIRECT)
+                              : (row.print ? FJ_ROUTE_NEGATIVE_PRINT : FJ_ROUTE_NEGATIVE_DIRECT);
+            value.capture_polarity = positive ? FJ_POLARITY_POSITIVE : FJ_POLARITY_NEGATIVE;
             value.film_profile_key = {"grain-v2-density-oracle", 23};
             value.film_profile_asset_version = 1;
             value.recipe_hash = 2 + value.route;
@@ -192,7 +200,7 @@ namespace {
         }
     };
 
-    void check_production_apertures(const char* bankDir, const char* tableDir, std::uint64_t bankHash) {
+    void check_production_apertures(const char* bankDir, const char* tableDir, std::uint64_t bankHash, CapturePolarity polarity = CapturePolarity::Negative) {
         ASSERT_EQ(cudaSetDevice(0), cudaSuccess);
         const auto destroyOwner = [](FjCuda* cuda) {
             EXPECT_EQ(fj_cuda_destroy(cuda, nullptr).category, FJ_STATUS_SUCCESS);
@@ -269,19 +277,36 @@ namespace {
             frame.flags = FJ_FRAME_STREAM_PRESENT;
             const auto preview = JuicerCuda::make_auto_exposure_preview_descriptor({x1, y1, x2, y2}, {x1, y1, x2, y2}, {});
             const FjAutoExposure meter{bounds, bounds, preview.previewWidth, preview.previewHeight, 0, preview.hash};
-            const auto prepared = inputs.prepare(row, descriptor, meter);
-            const auto binding = Hash::hash_uint64_values({JuicerCuda::spectral_binding_digest(prepared), 0});
-            const auto keys = JuicerCuda::ResourceManager::make_key_digests(prepared.recipe_hash, 0, binding, meter.hash);
-            const FjSubmission submission{1, 37, cases + 1, keys.uploadCoreHash, keys.dirHash, keys.scannerHash, keys.autoExposureHash};
+            const auto prepared = inputs.prepare(row, descriptor, meter, polarity);
             FjCudaContext context{};
             std::array<char, 1024> text{};
             FjErrorBuffer error{text.data(), text.size(), 0};
             ASSERT_EQ(fj_cuda_inspect(owner.get(), &frame, &context, &error).category, FJ_STATUS_SUCCESS) << text.data();
-            ASSERT_EQ(fj_cuda_render(owner.get(), &context, &frame, &submission, &prepared, nullptr, {}, &error).status.category,
-                      FJ_STATUS_SUCCESS)
-                << text.data();
-            ASSERT_EQ(cudaMemcpyAsync(host.data(), guarded, guardedBytes, cudaMemcpyDeviceToHost, rawStream), cudaSuccess);
-            ASSERT_EQ(cudaStreamSynchronize(rawStream), cudaSuccess);
+            const auto render = [&](const FjPreparedHostData& state, std::uint64_t request, std::vector<float>& pixels) {
+                const auto binding = Hash::hash_uint64_values({JuicerCuda::spectral_binding_digest(state), 0});
+                const auto keys = JuicerCuda::ResourceManager::make_key_digests(state.recipe_hash, 0, binding, meter.hash);
+                const FjSubmission submission{1, 37, request, keys.uploadCoreHash, keys.dirHash, keys.scannerHash, keys.autoExposureHash};
+                ASSERT_EQ(fj_cuda_render(owner.get(), &context, &frame, &submission, &state, nullptr, {}, &error).status.category,
+                          FJ_STATUS_SUCCESS)
+                    << text.data();
+                ASSERT_EQ(cudaMemcpyAsync(pixels.data(), guarded, guardedBytes, cudaMemcpyDeviceToHost, rawStream), cudaSuccess);
+                ASSERT_EQ(cudaStreamSynchronize(rawStream), cudaSuccess);
+            };
+            const auto request = cases * 3 + 1;
+            if (polarity == CapturePolarity::Positive) {
+                auto off = prepared;
+                off.film_grain = nullptr;
+                off.recipe_hash += 8;
+                std::vector<float> clean(host.size());
+                ASSERT_NO_FATAL_FAILURE(render(off, request, clean));
+                std::vector<float> first(host.size());
+                ASSERT_NO_FATAL_FAILURE(render(prepared, request + 1, first));
+                EXPECT_NE(first, clean);
+                ASSERT_NO_FATAL_FAILURE(render(prepared, request + 2, host));
+                EXPECT_EQ(host, first);
+            } else {
+                ASSERT_NO_FATAL_FAILURE(render(prepared, request, host));
+            }
             EXPECT_EQ(host.front(), kCanary);
             EXPECT_EQ(host.back(), kCanary);
             bool changed = false;
@@ -359,6 +384,10 @@ namespace {
         check_production_apertures(JUICER_GRAIN_VISION3_500T_BANK, JUICER_GRAIN_VISION3_500T_REFERENCE, 10);
     }
 
+    TEST(GrainV2Apertures, Provia100FProductionBindingAndSignedDensity) {
+        check_production_apertures(JUICER_GRAIN_PROVIA_100F_BANK, JUICER_GRAIN_PROVIA_100F_REFERENCE, 11, CapturePolarity::Positive);
+    }
+
     void check_independent_sampler(const std::filesystem::path& bankDirectory, const std::filesystem::path& referenceDirectory) {
         auto bank = GrainPrototype::read_film_bank(bankDirectory, 1.F, referenceDirectory);
         std::ifstream input(referenceDirectory / "reference.tsv");
@@ -420,5 +449,9 @@ namespace {
 
     TEST(GrainV2Apertures, Vision3500TIndependentSampler) {
         check_independent_sampler(JUICER_GRAIN_VISION3_500T_BANK, JUICER_GRAIN_VISION3_500T_REFERENCE);
+    }
+
+    TEST(GrainV2Apertures, Provia100FIndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_PROVIA_100F_BANK, JUICER_GRAIN_PROVIA_100F_REFERENCE);
     }
 } // namespace

@@ -53,7 +53,7 @@ pub(super) const GRAIN: &[Descriptor] = &[
         c"Add grain",
         &[
             Int(DEFAULT, 0),
-            Hint(c"Add grain to the negative."),
+            Hint(c"Add grain to the developed camera film."),
             Parent(c"GrainGroup"),
             Int(EVALUATE_ON_CHANGE, 1),
         ],
