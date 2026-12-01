@@ -1023,4 +1023,14 @@ mod tests {
     fn vision3_500t_periodic_bands_cover_frozen_bank() {
         check_periodic_bands(GrainV2Stock::Vision3_500T);
     }
+
+    #[test]
+    fn vision3_50d_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Vision3_50D);
+    }
+
+    #[test]
+    fn vision3_200t_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Vision3_200T);
+    }
 }

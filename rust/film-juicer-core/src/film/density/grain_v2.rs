@@ -28,8 +28,12 @@ mod provia_100f;
 mod ultramax_400;
 #[path = "verita_200d.rs"]
 mod verita_200d;
+#[path = "vision3_200t.rs"]
+mod vision3_200t;
 #[path = "vision3_250d.rs"]
 mod vision3_250d;
+#[path = "vision3_50d.rs"]
+mod vision3_50d;
 #[path = "vision3_500t.rs"]
 mod vision3_500t;
 #[path = "xtra_400.rs"]
@@ -172,6 +176,24 @@ fn certificate(stock: GrainV2Stock) -> Certificate {
             periodic: &provia_100f::PERIODIC,
             strip_limit: provia_100f::PERIODIC_STRIP_LIMIT,
             corner_limit: provia_100f::PERIODIC_CORNER_LIMIT,
+        },
+        GrainV2Stock::Vision3_50D => Certificate {
+            placement: &vision3_50d::PLACEMENT,
+            bright_deficits: &vision3_50d::BRIGHT_PAIR_DEFICITS,
+            scaled: &vision3_50d::SCALED_DELTAS,
+            subtexel: vision3_50d::SUBTEXEL_DELTAS,
+            periodic: &vision3_50d::PERIODIC,
+            strip_limit: vision3_50d::PERIODIC_STRIP_LIMIT,
+            corner_limit: vision3_50d::PERIODIC_CORNER_LIMIT,
+        },
+        GrainV2Stock::Vision3_200T => Certificate {
+            placement: &vision3_200t::PLACEMENT,
+            bright_deficits: &vision3_200t::BRIGHT_PAIR_DEFICITS,
+            scaled: &vision3_200t::SCALED_DELTAS,
+            subtexel: vision3_200t::SUBTEXEL_DELTAS,
+            periodic: &vision3_200t::PERIODIC,
+            strip_limit: vision3_200t::PERIODIC_STRIP_LIMIT,
+            corner_limit: vision3_200t::PERIODIC_CORNER_LIMIT,
         },
     }
 }
@@ -895,6 +917,16 @@ mod tests {
     #[test]
     fn provia_100f_continuous_footprint_certificate() {
         check_placement_certificate(GrainV2Stock::Provia100F);
+    }
+
+    #[test]
+    fn vision3_50d_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::Vision3_50D);
+    }
+
+    #[test]
+    fn vision3_200t_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::Vision3_200T);
     }
 
     #[test]

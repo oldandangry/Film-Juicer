@@ -402,6 +402,14 @@ namespace {
         check_production_apertures(JUICER_GRAIN_PROVIA_100F_BANK, JUICER_GRAIN_PROVIA_100F_REFERENCE, 11, CapturePolarity::Positive);
     }
 
+    TEST(GrainV2Apertures, Vision350DProductionBindingAndSignedDensity) {
+        check_production_apertures(JUICER_GRAIN_VISION3_50D_BANK, JUICER_GRAIN_VISION3_50D_REFERENCE, 12);
+    }
+
+    TEST(GrainV2Apertures, Vision3200TProductionBindingAndSignedDensity) {
+        check_production_apertures(JUICER_GRAIN_VISION3_200T_BANK, JUICER_GRAIN_VISION3_200T_REFERENCE, 13);
+    }
+
     void check_independent_sampler(const std::filesystem::path& bankDirectory, const std::filesystem::path& referenceDirectory) {
         auto bank = GrainPrototype::read_film_bank(bankDirectory, 1.F, referenceDirectory);
         std::ifstream input(referenceDirectory / "reference.tsv");
@@ -467,5 +475,13 @@ namespace {
 
     TEST(GrainV2Apertures, Provia100FIndependentSampler) {
         check_independent_sampler(JUICER_GRAIN_PROVIA_100F_BANK, JUICER_GRAIN_PROVIA_100F_REFERENCE);
+    }
+
+    TEST(GrainV2Apertures, Vision350DIndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_VISION3_50D_BANK, JUICER_GRAIN_VISION3_50D_REFERENCE);
+    }
+
+    TEST(GrainV2Apertures, Vision3200TIndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_VISION3_200T_BANK, JUICER_GRAIN_VISION3_200T_REFERENCE);
     }
 } // namespace

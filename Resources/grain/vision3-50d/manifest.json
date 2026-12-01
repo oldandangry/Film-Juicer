@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "stock": "kodak_vision3_50d",
+  "records": "records.f32",
+  "sums": "sums.f32",
+  "records_sha256": "faeb1a984757b6eef494f6e666235e9efe9a3c92f922b73e52f3dd7f687c4c26",
+  "sums_sha256": "0557431ebc0b12a0c57f5714219eefbe334b12d83ce914a0d3342b9eff07defc",
+  "provenance": {
+    "polarity": "negative",
+    "profile_sha256": "a9534523800ae27e572b8f70c1cec9f790f8824c06a3317029e61123785b550f",
+    "response_sha256": "1caaafacfbfeb84ab4565720d46ade20caf6f4e466a6e52ac14241235bb9bd3f",
+    "calibration": {
+      "strength": 0.0044,
+      "size_mm": 0.004,
+      "layer_weights": [
+        1,
+        1,
+        1.9
+      ],
+      "base_density_offset": 0.1,
+      "fog_density": 0.03,
+      "read_density": "net",
+      "radius_span": 6,
+      "sublayer_shares": [
+        0.25,
+        0.25,
+        0.25,
+        0.25
+      ],
+      "coating_density_scale": 1,
+      "provenance": {
+        "basis": "trial",
+        "source": "Manufacturer-constrained rounded point candidate: Kodak H-1-5203 Nov2011 paired density/granularity graph, each R/G/B record at its own Dmin+1: .004591/.004404/.008289 D. R/G is consistent with unity within plotting uncertainty. Targets map approximately to C/M/Y; spectral cross-talk is not inverted. Other coating settings transferred from accepted Vision3 family. See report for shape residuals and uncertainty."
+      }
+    },
+    "generator": {
+      "fotufilm_revision": "87a3f46af093a9e6bf76acf21aca83d3b9e2c600",
+      "swift_version": "Swift version 6.1.2 (swift-6.1.2-RELEASE)",
+      "capture_sha256": "736d033af679a5c1d3c3d2965a616d5f4b6c65d5ddf878d8df176c6f027c255f",
+      "reference_adapter_sha256": "7da8df6fbadbfde90f7cac84986f0c89c2205eda6921f331538aa45e6574f48d",
+      "probe_adapter_sha256": "d7ae2f8de5652fa091ca915e89a539536e57a41478fb6eca9c70a03cb88bdc81",
+      "coating_seed": "0xA11C40575EED0001",
+      "measurement_seed": "0x5A3F1E1D",
+      "halide_enabled": false
+    }
+  }
+}

@@ -309,6 +309,16 @@ fn vision3_500t_gain_10_guards_cover_reviewed_footprints() {
 }
 
 #[test]
+fn vision3_50d_gain_16_guards_cover_reviewed_footprints() {
+    stock_gain_guards(GrainV2Stock::Vision3_50D, 16.0);
+}
+
+#[test]
+fn vision3_200t_gain_13_guards_cover_reviewed_footprints() {
+    stock_gain_guards(GrainV2Stock::Vision3_200T, 13.0);
+}
+
+#[test]
 fn provia_100f_gain_16_guards_cover_reviewed_footprints() {
     stock_gain_guards(GrainV2Stock::Provia100F, 16.0);
 }
