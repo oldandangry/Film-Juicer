@@ -1025,6 +1025,11 @@ mod tests {
     }
 
     #[test]
+    fn provia_100f_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Provia100F);
+    }
+
+    #[test]
     fn vision3_50d_periodic_bands_cover_frozen_bank() {
         check_periodic_bands(GrainV2Stock::Vision3_50D);
     }
@@ -1032,5 +1037,10 @@ mod tests {
     #[test]
     fn vision3_200t_periodic_bands_cover_frozen_bank() {
         check_periodic_bands(GrainV2Stock::Vision3_200T);
+    }
+
+    #[test]
+    fn portra_160_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Portra160);
     }
 }
