@@ -457,6 +457,7 @@ def bundle_notices(platform):
         "fotufilm/VISION3-500T-NOTICE.md": "Resources/grain/vision3-500t/NOTICE.md",
         "fotufilm/VISION3-50D-NOTICE.md": "Resources/grain/vision3-50d/NOTICE.md",
         "fotufilm/VISION3-200T-NOTICE.md": "Resources/grain/vision3-200t/NOTICE.md",
+        "fotufilm/PORTRA-160-NOTICE.md": "Resources/grain/portra-160/NOTICE.md",
         "fotufilm/PROVIA-100F-NOTICE.md": "Resources/grain/provia-100f/NOTICE.md",
         "fotufilm/GOLD-200-NOTICE.md": "Resources/grain/gold-200/NOTICE.md",
         **{f"ofxs/{name}": f"third_party/ofxs/Legal/{name}" for name in ("OpenFX-LICENSE.txt", "OFXS-LICENSE.txt")},

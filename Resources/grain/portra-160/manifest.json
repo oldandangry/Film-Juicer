@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "stock": "kodak_portra_160",
+  "records": "records.f32",
+  "sums": "sums.f32",
+  "records_sha256": "8262aba8e27dae9172b5e2a4b4f5edae7bbbabe555d2567a4328135efb5a560f",
+  "sums_sha256": "1142235d8ffba54778e74014de57f4e4715541bcef6b11947c821c0721d07a2b",
+  "provenance": {
+    "polarity": "negative",
+    "profile_sha256": "a39036dabbda1227c9ffd1d0fb3cddc18aa7da29ae96b369301fe56516029f9f",
+    "response_sha256": "5bba86468a9bb9354d5c6676844b8b009efa0bbe218ced564fcc94a53fc1d105",
+    "calibration": {
+      "strength": 0.0075,
+      "size_mm": 0.005,
+      "layer_weights": [
+        0.7,
+        1,
+        1.35
+      ],
+      "base_density_offset": 0.1,
+      "fog_density": 0.03,
+      "read_density": "net",
+      "radius_span": 6,
+      "sublayer_shares": [
+        0.25,
+        0.25,
+        0.25,
+        0.25
+      ],
+      "coating_density_scale": 1,
+      "provenance": {
+        "basis": "trial",
+        "source": "Bounded Portra-family prior. Kodak E-4051 PGI and larger-print Ektar/Portra400 comparisons support an intermediate amplitude; no absolute PGI-to-dye-RMS calibration. Size, layer weights, fog and population-control settings transferred from Portra400 at Fotufilm 87a3f46af093a9e6bf76acf21aca83d3b9e2c600."
+      }
+    },
+    "generator": {
+      "fotufilm_revision": "87a3f46af093a9e6bf76acf21aca83d3b9e2c600",
+      "swift_version": "Swift version 6.1.2 (swift-6.1.2-RELEASE)",
+      "capture_sha256": "736d033af679a5c1d3c3d2965a616d5f4b6c65d5ddf878d8df176c6f027c255f",
+      "reference_adapter_sha256": "7da8df6fbadbfde90f7cac84986f0c89c2205eda6921f331538aa45e6574f48d",
+      "probe_adapter_sha256": "d7ae2f8de5652fa091ca915e89a539536e57a41478fb6eca9c70a03cb88bdc81",
+      "coating_seed": "0xA11C40575EED0001",
+      "measurement_seed": "0x5A3F1E1D",
+      "halide_enabled": false
+    }
+  }
+}

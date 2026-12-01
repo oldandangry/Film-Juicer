@@ -248,6 +248,11 @@ add_test(NAME Ffi.Gpu.GrainV2Vision350DAnd200TStaged
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
 set_tests_properties(Ffi.Gpu.GrainV2Vision350DAnd200TStaged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+add_test(NAME Ffi.Gpu.GrainV2Portra160Staged
+    COMMAND JuicerProductionPreparedRenderProbe --grain-v2-portra-160-witness
+        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+set_tests_properties(Ffi.Gpu.GrainV2Portra160Staged PROPERTIES
+    LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 add_test(NAME Ffi.Gpu.PortraPrintDiffusion
     COMMAND JuicerProductionPreparedRenderProbe --portra-print-diffusion
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
@@ -272,6 +277,7 @@ juicer_add_grain_bank_failure_test(Vision3500T vision3-500t kodak_vision3_500t n
 juicer_add_grain_bank_failure_test(Provia100F provia-100f fujifilm_provia_100f positive)
 juicer_add_grain_bank_failure_test(Vision350D vision3-50d kodak_vision3_50d negative)
 juicer_add_grain_bank_failure_test(Vision3200T vision3-200t kodak_vision3_200t negative)
+juicer_add_grain_bank_failure_test(Portra160 portra-160 kodak_portra_160 negative)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME Ofx.SyntheticHostLifecycle
         COMMAND "${Python3_EXECUTABLE}"
@@ -404,6 +410,8 @@ target_compile_definitions(JuicerGrainOfxApertureTests PRIVATE
     JUICER_GRAIN_VISION3_50D_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/vision3-50d-reference"
     JUICER_GRAIN_VISION3_200T_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/vision3-200t"
     JUICER_GRAIN_VISION3_200T_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/vision3-200t-reference"
+    JUICER_GRAIN_PORTRA_160_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/portra-160"
+    JUICER_GRAIN_PORTRA_160_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/portra-160-reference"
     JUICER_GRAIN_APERTURE_WIRE="${CMAKE_CURRENT_SOURCE_DIR}/grain/film-aperture-geometry.txt")
 target_link_libraries(JuicerGrainOfxApertureTests PRIVATE
     juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies
