@@ -1164,7 +1164,10 @@ mod tests {
                     "kodak_portra_400",
                     route.capture_polarity() == CapturePolarity::Negative,
                 ),
-                ("fujifilm_velvia_100", false),
+                (
+                    "fujifilm_velvia_100",
+                    route.capture_polarity() == CapturePolarity::Positive,
+                ),
                 (
                     "kodak_portra_160",
                     route.capture_polarity() == CapturePolarity::Negative,

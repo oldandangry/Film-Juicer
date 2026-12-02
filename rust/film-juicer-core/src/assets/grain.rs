@@ -56,6 +56,7 @@ pub enum GrainV2Stock {
     Provia100F,
     Ektachrome100,
     Kodachrome64,
+    Velvia100,
     Vision3_50D,
     Vision3_200T,
     Portra160,
@@ -73,7 +74,7 @@ struct BankSource {
 }
 
 impl GrainV2Stock {
-    pub(super) const ALL: [Self; 19] = [
+    pub(super) const ALL: [Self; 20] = [
         Self::Portra400,
         Self::Gold200,
         Self::Ektar100,
@@ -87,6 +88,7 @@ impl GrainV2Stock {
         Self::Provia100F,
         Self::Ektachrome100,
         Self::Kodachrome64,
+        Self::Velvia100,
         Self::Vision3_50D,
         Self::Vision3_200T,
         Self::Portra160,
@@ -101,7 +103,7 @@ impl GrainV2Stock {
 
     pub(crate) const fn capture_polarity(self) -> CapturePolarity {
         match self {
-            Self::Provia100F | Self::Ektachrome100 | Self::Kodachrome64 => {
+            Self::Provia100F | Self::Ektachrome100 | Self::Kodachrome64 | Self::Velvia100 => {
                 CapturePolarity::Positive
             }
             _ => CapturePolarity::Negative,
@@ -123,6 +125,7 @@ impl GrainV2Stock {
             Self::Provia100F => "fujifilm_provia_100f",
             Self::Ektachrome100 => "kodak_ektachrome_100",
             Self::Kodachrome64 => "kodak_kodachrome_64",
+            Self::Velvia100 => "fujifilm_velvia_100",
             Self::Vision3_50D => "kodak_vision3_50d",
             Self::Vision3_200T => "kodak_vision3_200t",
             Self::Portra160 => "kodak_portra_160",
@@ -266,6 +269,13 @@ impl GrainV2Stock {
                 sums_sha256: "9ea8da18f99696fefa7bb3371485a9296eac5fdbb98985a83cf010eeb57fdc92",
                 records_hash: 0x6522_1d2e_e01b_9419,
                 sums_hash: 0xead0_4bb7_bfbf_c9a5,
+            },
+            Self::Velvia100 => BankSource {
+                directory: "grain/velvia-100",
+                records_sha256: "c14fe625bc6d64865d0cf968cc6029bbd0e9f62c08c715cfe1be9a5868acfbe0",
+                sums_sha256: "7cd3c88229f0ce8e26c356a94b8de88211a99491b666781c9a236f27616a0a17",
+                records_hash: 0x39c3_49cc_09f7_99f2,
+                sums_hash: 0x326e_7143_9543_7902,
             },
         }
     }
@@ -1406,6 +1416,41 @@ mod tests {
                 std::fs::read(directory.join(format!("footprint-{footprint}.f32"))).unwrap();
             compare_tables(&assets, &bank, &[(footprint, &expected)]);
         }
+    }
+
+    #[test]
+    fn velvia_100_tables_match_swift() {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let assets = Assets::new(package.join("Resources"));
+        let bank = assets.grain_v2_bank(GrainV2Stock::Velvia100).unwrap();
+        assert_eq!(bank.identity(), 0x2d81_c217_68ed_2336);
+        let directory = package.join("tests/grain/velvia-100-reference");
+        for footprint in [1.0, 2.0, 9.375, 32.0, 37.5] {
+            let expected =
+                std::fs::read(directory.join(format!("footprint-{footprint}.f32"))).unwrap();
+            compare_tables(&assets, &bank, &[(footprint, &expected)]);
+        }
+    }
+
+    #[test]
+    fn bundled_capture_catalog_matches_grain_banks() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources");
+        let assets = Assets::new(root);
+        let catalog = assets.catalog().unwrap();
+        assert_eq!(catalog.films().len(), GrainV2Stock::ALL.len());
+        for entry in catalog.films() {
+            let key = entry.key();
+            let stock = GrainV2Stock::for_profile(key)
+                .unwrap_or_else(|| panic!("missing Grain v2 bank for {key}"));
+            assert_eq!(stock.key(), key);
+            assert_eq!(
+                stock.capture_polarity() == CapturePolarity::Positive,
+                entry.polarity() == crate::profile::Polarity::Positive,
+                "{key}"
+            );
+            assert!(assets.grain_v2_bank(stock).is_ok(), "{key}");
+        }
+        assert!(GrainV2Stock::for_profile("unknown_capture_profile").is_none());
     }
 
     fn compare_tables(assets: &Assets, bank: &GrainV2Bank, fixtures: &[(f32, &[u8])]) {

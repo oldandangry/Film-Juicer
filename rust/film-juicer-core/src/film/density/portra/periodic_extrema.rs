@@ -1040,6 +1040,11 @@ mod tests {
     }
 
     #[test]
+    fn velvia_100_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Velvia100);
+    }
+
+    #[test]
     fn vision3_50d_periodic_bands_cover_frozen_bank() {
         check_periodic_bands(GrainV2Stock::Vision3_50D);
     }

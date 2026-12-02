@@ -48,7 +48,8 @@ the Gold example is required. The destination must be a new directory.
 [Vision3 250D calibration](../tests/grain/calibration/vision3-250d.json) ·
 [Vision3 500T calibration](../tests/grain/calibration/vision3-500t.json) ·
 [Provia 100F calibration](../tests/grain/calibration/provia-100f.json) ·
-[Kodachrome 64 calibration](../tests/grain/calibration/kodachrome-64.json)
+[Kodachrome 64 calibration](../tests/grain/calibration/kodachrome-64.json) ·
+[Velvia 100 calibration](../tests/grain/calibration/velvia-100.json)
 
 | Calibration field | Meaning |
 | --- | --- |
@@ -77,8 +78,11 @@ a 0.011 D trial strength estimated from the Portra and Ultramax family
 comparison. Portra 800 Push 1 and Push 2 carry that target into independent
 fits of their pushed density responses. The recovered
 Provia 100F strength carries forward an earlier RMS fit. Kodak Ektachrome
-100 and Kodak Kodachrome 64 each use a stock-specific strength fitted to
-the optical 48 µm RMS at gross visual density 1.0. [Ektachrome 100 calibration](../tests/grain/calibration/ektachrome-100.json)
+100, Kodak Kodachrome 64 and Fujifilm Velvia 100 each use a stock-specific
+strength fitted to the optical 48 µm RMS at gross visual density 1.0.
+Velvia 100 uses its own CDF3 response and borrows Provia 100F's coating
+assumptions. [Ektachrome 100 calibration](../tests/grain/calibration/ektachrome-100.json) ·
+[Velvia 100 notice](../Resources/grain/velvia-100/NOTICE.md)
 
 A catalogue sweep may use explicitly labelled trial parameters, including
 for push variants. Those trials exercise coating generation.

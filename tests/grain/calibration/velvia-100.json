@@ -1,0 +1,24 @@
+{
+  "strength": 0.0138,
+  "size_mm": 0.004,
+  "layer_weights": [
+    0.75,
+    1,
+    1.2
+  ],
+  "base_density_offset": 0.1,
+  "fog_density": 0.03,
+  "read_density": "gross",
+  "radius_span": 6,
+  "sublayer_shares": [
+    0.25,
+    0.25,
+    0.25,
+    0.25
+  ],
+  "coating_density_scale": 1,
+  "provenance": {
+    "basis": "fitted",
+    "source": "Fujifilm AF3-202E specifies RMS 0.008 D at gross diffuse visual D 1.0 through a 48 micrometre aperture. Fit only strength using Velvia 100 CDF3 and spectral base and dyes. The coating assumptions come from the Provia 100F model."
+  }
+}

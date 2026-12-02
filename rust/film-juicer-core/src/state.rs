@@ -1213,8 +1213,9 @@ mod tests {
 
             let invalid = [
                 (
-                    "stock",
+                    "positive stock on negative route",
                     Params {
+                        scan_route: route,
                         film_profile_key: "fujifilm_velvia_100".into(),
                         ..authored()
                     },
