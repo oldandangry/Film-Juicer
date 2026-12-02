@@ -1035,6 +1035,11 @@ mod tests {
     }
 
     #[test]
+    fn kodachrome_64_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Kodachrome64);
+    }
+
+    #[test]
     fn vision3_50d_periodic_bands_cover_frozen_bank() {
         check_periodic_bands(GrainV2Stock::Vision3_50D);
     }

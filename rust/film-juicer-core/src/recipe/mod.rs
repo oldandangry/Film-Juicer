@@ -1157,6 +1157,10 @@ mod tests {
                     route.capture_polarity() == CapturePolarity::Positive,
                 ),
                 (
+                    "kodak_kodachrome_64",
+                    route.capture_polarity() == CapturePolarity::Positive,
+                ),
+                (
                     "kodak_portra_400",
                     route.capture_polarity() == CapturePolarity::Negative,
                 ),

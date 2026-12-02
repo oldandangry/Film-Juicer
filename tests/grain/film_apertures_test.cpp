@@ -406,6 +406,10 @@ namespace {
         check_production_apertures(JUICER_GRAIN_EKTACHROME_100_BANK, JUICER_GRAIN_EKTACHROME_100_REFERENCE, 18, CapturePolarity::Positive);
     }
 
+    TEST(GrainV2Apertures, Kodachrome64ProductionBindingAndSignedDensity) {
+        check_production_apertures(JUICER_GRAIN_KODACHROME_64_BANK, JUICER_GRAIN_KODACHROME_64_REFERENCE, 19, CapturePolarity::Positive);
+    }
+
     TEST(GrainV2Apertures, Vision350DProductionBindingAndSignedDensity) {
         check_production_apertures(JUICER_GRAIN_VISION3_50D_BANK, JUICER_GRAIN_VISION3_50D_REFERENCE, 12);
     }
@@ -499,6 +503,10 @@ namespace {
 
     TEST(GrainV2Apertures, Ektachrome100IndependentSampler) {
         check_independent_sampler(JUICER_GRAIN_EKTACHROME_100_BANK, JUICER_GRAIN_EKTACHROME_100_REFERENCE);
+    }
+
+    TEST(GrainV2Apertures, Kodachrome64IndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_KODACHROME_64_BANK, JUICER_GRAIN_KODACHROME_64_REFERENCE);
     }
 
     TEST(GrainV2Apertures, Vision350DIndependentSampler) {

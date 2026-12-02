@@ -349,6 +349,11 @@ fn ektachrome_100_gain_8_guards_cover_reviewed_footprints() {
 }
 
 #[test]
+fn kodachrome_64_gain_8_guards_cover_reviewed_footprints() {
+    stock_gain_guards(GrainV2Stock::Kodachrome64, 8.0);
+}
+
+#[test]
 fn provia_clean_brackets_enclose_reflected_lookup() {
     let bank = assets().grain_v2_bank(GrainV2Stock::Provia100F).unwrap();
     for (channel, record) in bank.records().iter().enumerate() {
