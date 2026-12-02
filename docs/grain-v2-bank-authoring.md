@@ -75,8 +75,11 @@ grain size and dye weights from the Portra 400 model. Normal Portra 800 uses
 a 0.011 D trial strength estimated from the Portra and Ultramax family
 comparison. Portra 800 Push 1 and Push 2 carry that target into independent
 fits of their pushed density responses. The recovered
-Provia 100F strength carries forward an earlier RMS fit. A
-catalogue sweep may use explicitly labelled trial parameters, including
+Provia 100F strength carries forward an earlier RMS fit. Kodak Ektachrome
+100 uses a stock-specific strength fitted to the optical 48 µm RMS at gross
+visual density 1.0. [Ektachrome 100 calibration](../tests/grain/calibration/ektachrome-100.json)
+
+A catalogue sweep may use explicitly labelled trial parameters, including
 for push variants. Those trials exercise coating generation.
 
 The manifest hashes both payloads, the source profile and the exported response.

@@ -12,6 +12,8 @@ use placement_extrema::Extrema;
 
 #[path = "c200.rs"]
 mod c200;
+#[path = "ektachrome_100.rs"]
+mod ektachrome_100;
 #[path = "ektar.rs"]
 mod ektar;
 #[path = "gold.rs"]
@@ -184,6 +186,15 @@ fn certificate(stock: GrainV2Stock) -> Certificate {
             periodic: &provia_100f::PERIODIC,
             strip_limit: provia_100f::PERIODIC_STRIP_LIMIT,
             corner_limit: provia_100f::PERIODIC_CORNER_LIMIT,
+        },
+        GrainV2Stock::Ektachrome100 => Certificate {
+            placement: &ektachrome_100::PLACEMENT,
+            bright_deficits: &ektachrome_100::BRIGHT_PAIR_DEFICITS,
+            scaled: &ektachrome_100::SCALED_DELTAS,
+            subtexel: ektachrome_100::SUBTEXEL_DELTAS,
+            periodic: &ektachrome_100::PERIODIC,
+            strip_limit: ektachrome_100::PERIODIC_STRIP_LIMIT,
+            corner_limit: ektachrome_100::PERIODIC_CORNER_LIMIT,
         },
         GrainV2Stock::Vision3_50D => Certificate {
             placement: &vision3_50d::PLACEMENT,
@@ -961,6 +972,11 @@ mod tests {
     #[test]
     fn provia_100f_continuous_footprint_certificate() {
         check_placement_certificate(GrainV2Stock::Provia100F);
+    }
+
+    #[test]
+    fn ektachrome_100_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::Ektachrome100);
     }
 
     #[test]

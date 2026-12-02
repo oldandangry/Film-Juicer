@@ -1030,6 +1030,11 @@ mod tests {
     }
 
     #[test]
+    fn ektachrome_100_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Ektachrome100);
+    }
+
+    #[test]
     fn vision3_50d_periodic_bands_cover_frozen_bank() {
         check_periodic_bands(GrainV2Stock::Vision3_50D);
     }

@@ -27,7 +27,7 @@ namespace {
     constexpr std::uint32_t kNextSeed = 195565897U;
     constexpr float kFraction = 0.375F;
     constexpr std::array kNet{0.15F, 0.40F, 0.8F};
-    constexpr std::array kProviaNet{0.25F, 2.F, 1.F};
+    constexpr std::array kPositiveNet{0.25F, 2.F, 1.F};
     constexpr std::array kIdentity{1.F, 0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F};
     constexpr float kCanary = -99.F;
 
@@ -223,7 +223,7 @@ namespace {
         ASSERT_TRUE(static_cast<bool>(input >> schema));
         ASSERT_EQ(schema, "film-aperture-geometry-v1");
         const bool positive = polarity == CapturePolarity::Positive;
-        const auto& net = positive ? kProviaNet : kNet;
+        const auto& net = positive ? kPositiveNet : kNet;
         const CaptureInputs inputs(net);
         std::vector<float> beforeCutoff;
         std::size_t cases = 0;
@@ -402,6 +402,10 @@ namespace {
         check_production_apertures(JUICER_GRAIN_PROVIA_100F_BANK, JUICER_GRAIN_PROVIA_100F_REFERENCE, 11, CapturePolarity::Positive);
     }
 
+    TEST(GrainV2Apertures, Ektachrome100ProductionBindingAndSignedDensity) {
+        check_production_apertures(JUICER_GRAIN_EKTACHROME_100_BANK, JUICER_GRAIN_EKTACHROME_100_REFERENCE, 18, CapturePolarity::Positive);
+    }
+
     TEST(GrainV2Apertures, Vision350DProductionBindingAndSignedDensity) {
         check_production_apertures(JUICER_GRAIN_VISION3_50D_BANK, JUICER_GRAIN_VISION3_50D_REFERENCE, 12);
     }
@@ -491,6 +495,10 @@ namespace {
 
     TEST(GrainV2Apertures, Provia100FIndependentSampler) {
         check_independent_sampler(JUICER_GRAIN_PROVIA_100F_BANK, JUICER_GRAIN_PROVIA_100F_REFERENCE);
+    }
+
+    TEST(GrainV2Apertures, Ektachrome100IndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_EKTACHROME_100_BANK, JUICER_GRAIN_EKTACHROME_100_REFERENCE);
     }
 
     TEST(GrainV2Apertures, Vision350DIndependentSampler) {

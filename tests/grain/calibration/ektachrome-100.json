@@ -1,0 +1,24 @@
+{
+  "strength": 0.017,
+  "size_mm": 0.004,
+  "layer_weights": [
+    0.75,
+    1,
+    1.2
+  ],
+  "base_density_offset": 0.1,
+  "fog_density": 0.03,
+  "read_density": "gross",
+  "radius_span": 6,
+  "sublayer_shares": [
+    0.25,
+    0.25,
+    0.25,
+    0.25
+  ],
+  "coating_density_scale": 1,
+  "provenance": {
+    "basis": "fitted",
+    "source": "Fit to Kodak E-4000 (August 2018), p. 3, 0.008 D RMS at gross diffuse visual D 1.0 through a 48 micrometre circular aperture. The fit uses the Film-Juicer E100 CDF3 curve, its spectral base and dyes, and ISO 5-3 visual weighting. Size, layer weights, fog and population settings retain the pinned Fotufilm model assumptions. The 0.10 D bank offset is a model coordinate."
+  }
+}
