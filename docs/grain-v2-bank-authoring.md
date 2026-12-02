@@ -34,6 +34,8 @@ the Gold example is required. The destination must be a new directory.
 [Portra 160 calibration](../tests/grain/calibration/portra-160.json) ·
 [Portra 400 calibration](../tests/grain/calibration/portra-400.json) ·
 [Portra 800 calibration](../tests/grain/calibration/portra-800.json) ·
+[Portra 800 Push 1 calibration](../tests/grain/calibration/portra-800-push1.json) ·
+[Portra 800 Push 2 calibration](../tests/grain/calibration/portra-800-push2.json) ·
 [Gold calibration](../tests/grain/calibration/gold-200.json) ·
 [Ektar calibration](../tests/grain/calibration/ektar-100.json) ·
 [C200 calibration](../tests/grain/calibration/c200.json) ·
@@ -71,7 +73,8 @@ working offset. Vision3 50D and 200T use trial amplitudes derived from Kodak's
 a trial strength informed by relative print-grain ordering and inherits its
 grain size and dye weights from the Portra 400 model. Normal Portra 800 uses
 a 0.011 D trial strength estimated from the Portra and Ultramax family
-comparison. The recovered
+comparison. Portra 800 Push 1 and Push 2 carry that target into independent
+fits of their pushed density responses. The recovered
 Provia 100F strength carries forward an earlier RMS fit. A
 catalogue sweep may use explicitly labelled trial parameters, including
 for push variants. Those trials exercise coating generation.

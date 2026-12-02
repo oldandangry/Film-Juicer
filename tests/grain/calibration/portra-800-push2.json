@@ -1,0 +1,24 @@
+{
+  "strength": 0.011,
+  "size_mm": 0.005,
+  "layer_weights": [
+    0.7,
+    1,
+    1.35
+  ],
+  "base_density_offset": 0.1,
+  "fog_density": 0.03,
+  "read_density": "net",
+  "radius_span": 6,
+  "sublayer_shares": [
+    0.25,
+    0.25,
+    0.25,
+    0.25
+  ],
+  "coating_density_scale": 1,
+  "provenance": {
+    "basis": "trial",
+    "source": "Same inputs as normal Portra800 trial, using this profile's actual pushed CDF3 curve. Existing authoring independently refits and reanchors the population; it does not hold a normal-process coating fixed. No measured push-specific RMS or arbitrary per-stop multiplier."
+  }
+}

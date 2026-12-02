@@ -418,6 +418,14 @@ namespace {
         check_production_apertures(JUICER_GRAIN_PORTRA_800_BANK, JUICER_GRAIN_PORTRA_800_REFERENCE, 15);
     }
 
+    TEST(GrainV2Apertures, Portra800Push1ProductionBindingAndSignedDensity) {
+        check_production_apertures(JUICER_GRAIN_PORTRA_800_PUSH1_BANK, JUICER_GRAIN_PORTRA_800_PUSH1_REFERENCE, 16);
+    }
+
+    TEST(GrainV2Apertures, Portra800Push2ProductionBindingAndSignedDensity) {
+        check_production_apertures(JUICER_GRAIN_PORTRA_800_PUSH2_BANK, JUICER_GRAIN_PORTRA_800_PUSH2_REFERENCE, 17);
+    }
+
     void check_independent_sampler(const std::filesystem::path& bankDirectory, const std::filesystem::path& referenceDirectory) {
         auto bank = GrainPrototype::read_film_bank(bankDirectory, 1.F, referenceDirectory);
         std::ifstream input(referenceDirectory / "reference.tsv");
@@ -499,5 +507,13 @@ namespace {
 
     TEST(GrainV2Apertures, Portra800IndependentSampler) {
         check_independent_sampler(JUICER_GRAIN_PORTRA_800_BANK, JUICER_GRAIN_PORTRA_800_REFERENCE);
+    }
+
+    TEST(GrainV2Apertures, Portra800Push1IndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_PORTRA_800_PUSH1_BANK, JUICER_GRAIN_PORTRA_800_PUSH1_REFERENCE);
+    }
+
+    TEST(GrainV2Apertures, Portra800Push2IndependentSampler) {
+        check_independent_sampler(JUICER_GRAIN_PORTRA_800_PUSH2_BANK, JUICER_GRAIN_PORTRA_800_PUSH2_REFERENCE);
     }
 } // namespace

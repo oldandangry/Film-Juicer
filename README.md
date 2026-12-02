@@ -241,11 +241,13 @@ Dust and scratches remain under refinement. You can already add enough dirt to s
 
 #### Grain v2 (beta)
 
-In the standard **Juicer** effect, choose **Fujifilm Provia 100F** for **Positive Direct** or **Positive Print**. For **Negative Direct** or **Negative Print**, choose **Kodak Portra 160, 400 or 800 (normal)**, **Kodak Gold 200**, **Kodak Ektar 100**, **Fujifilm C200**, **Fujifilm Pro 400H**, **Fujifilm X-Tra 400**, **Kodak Ultramax 400**, **Kodak Verita 200D** or **Kodak Vision3 50D, 200T, 250D or 500T**.
+In the standard **Juicer** effect, choose **Fujifilm Provia 100F** for **Positive Direct** or **Positive Print**. For **Negative Direct** or **Negative Print**, choose **Kodak Portra 160, 400 or 800 (normal, Push 1 and Push 2)**, **Kodak Gold 200**, **Kodak Ektar 100**, **Fujifilm C200**, **Fujifilm Pro 400H**, **Fujifilm X-Tra 400**, **Kodak Ultramax 400**, **Kodak Verita 200D** or **Kodak Vision3 50D, 200T, 250D or 500T**.
 
 Portra 160 uses its own developed density curves with a **0.0075 D trial RMS target** at a 48 µm aperture. Kodak's Print Grain Index supports the relative ordering of Ektar 100, Portra 160 and Portra 400. The strength is a bounded family estimate, with grain size and dye weights inherited from the Portra 400 model. [Portra 160 calibration and sources](Resources/grain/portra-160/NOTICE.md)
 
 Normal Portra 800 uses its own developed density curves and a **0.011 D trial RMS target** at the same aperture, estimated from the Portra and Ultramax family comparison. [Portra 800 calibration and sources](Resources/grain/portra-800/NOTICE.md)
+
+Portra 800 Push 1 and Push 2 use the same **0.011 D trial RMS target**. Each bank fits its own pushed development curve, so grain varies with dye density and process. [Push 1 calibration](Resources/grain/portra-800-push1/NOTICE.md) · [Push 2 calibration](Resources/grain/portra-800-push2/NOTICE.md)
 
 In **Grain**, enable **Add grain** and switch **Model** from **Legacy** to **Grain v2 (beta)**. The starting values are **Amount 0 EV**, **Size 1 µm** and **Colour 1**. Grain v2 uses the selected 8–120 mm camera format and supports finite frame times from −1,000,000 through +1,000,000 frames, inclusive.
 
@@ -258,6 +260,8 @@ Kodak Ultramax 400 can reach the density or spectral limit at high gain and a na
 Kodak Vision3 500T reaches the same spectral limit at +3 EV in that 4,832-pixel case and renders at +2.5 EV. On a 16,000-pixel Full frame with the same Format, Size and Colour, Vision3 250D and Vision3 500T both reach the spectral limit at +3 EV. The tested recovery settings for that frame are +2.5 EV for 250D and +2 EV for 500T.
 
 At 8 mm and Size 0.5 µm on a 16,000-pixel Full frame, Vision3 200T reaches the spectral limit at +3 EV and Colour 0.35. It renders at +2.75 EV with those controls.
+
+On a 16,000-pixel Full frame at 8 mm, Size 0.5 µm and Colour 0, Kodak Portra 800 Push 1 reaches the spectral limit at Amount +3 EV on both Negative Direct and Negative Print. Reducing Amount to +2.75 EV recovers the render with the other settings held fixed.
 
 Resolve thumbnails explicitly flagged by the host render the film look and any enabled dust and scratches with Grain v2 suppressed. Timeline and proxy frames retain the selected grain, including at the same small dimensions.
 

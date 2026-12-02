@@ -34,6 +34,10 @@ mod vision3_200t;
 mod portra_160;
 #[path = "portra_800.rs"]
 mod portra_800;
+#[path = "portra_800_push1.rs"]
+mod portra_800_push1;
+#[path = "portra_800_push2.rs"]
+mod portra_800_push2;
 #[path = "vision3_250d.rs"]
 mod vision3_250d;
 #[path = "vision3_50d.rs"]
@@ -216,6 +220,24 @@ fn certificate(stock: GrainV2Stock) -> Certificate {
             periodic: &portra_800::PERIODIC,
             strip_limit: portra_800::PERIODIC_STRIP_LIMIT,
             corner_limit: portra_800::PERIODIC_CORNER_LIMIT,
+        },
+        GrainV2Stock::Portra800Push1 => Certificate {
+            placement: &portra_800_push1::PLACEMENT,
+            bright_deficits: &portra_800_push1::BRIGHT_PAIR_DEFICITS,
+            scaled: &portra_800_push1::SCALED_DELTAS,
+            subtexel: portra_800_push1::SUBTEXEL_DELTAS,
+            periodic: &portra_800_push1::PERIODIC,
+            strip_limit: portra_800_push1::PERIODIC_STRIP_LIMIT,
+            corner_limit: portra_800_push1::PERIODIC_CORNER_LIMIT,
+        },
+        GrainV2Stock::Portra800Push2 => Certificate {
+            placement: &portra_800_push2::PLACEMENT,
+            bright_deficits: &portra_800_push2::BRIGHT_PAIR_DEFICITS,
+            scaled: &portra_800_push2::SCALED_DELTAS,
+            subtexel: portra_800_push2::SUBTEXEL_DELTAS,
+            periodic: &portra_800_push2::PERIODIC,
+            strip_limit: portra_800_push2::PERIODIC_STRIP_LIMIT,
+            corner_limit: portra_800_push2::PERIODIC_CORNER_LIMIT,
         },
     }
 }
@@ -959,6 +981,16 @@ mod tests {
     #[test]
     fn portra_800_continuous_footprint_certificate() {
         check_placement_certificate(GrainV2Stock::Portra800);
+    }
+
+    #[test]
+    fn portra_800_push1_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::Portra800Push1);
+    }
+
+    #[test]
+    fn portra_800_push2_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::Portra800Push2);
     }
 
     #[test]

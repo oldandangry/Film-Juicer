@@ -1215,7 +1215,7 @@ mod tests {
                 (
                     "stock",
                     Params {
-                        film_profile_key: "kodak_portra_800_push1".into(),
+                        film_profile_key: "fujifilm_velvia_100".into(),
                         ..authored()
                     },
                 ),

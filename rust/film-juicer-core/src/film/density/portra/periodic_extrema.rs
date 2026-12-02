@@ -1048,4 +1048,14 @@ mod tests {
     fn portra_800_periodic_bands_cover_frozen_bank() {
         check_periodic_bands(GrainV2Stock::Portra800);
     }
+
+    #[test]
+    fn portra_800_push1_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Portra800Push1);
+    }
+
+    #[test]
+    fn portra_800_push2_periodic_bands_cover_frozen_bank() {
+        check_periodic_bands(GrainV2Stock::Portra800Push2);
+    }
 }

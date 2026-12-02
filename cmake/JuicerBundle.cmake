@@ -105,6 +105,10 @@ juicer_install_bundle_files("Legal/fotufilm" RENAME PORTRA-160-NOTICE.md
     Resources/grain/portra-160/NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME PORTRA-800-NOTICE.md
     Resources/grain/portra-800/NOTICE.md)
+juicer_install_bundle_files("Legal/fotufilm" RENAME PORTRA-800-PUSH1-NOTICE.md
+    Resources/grain/portra-800-push1/NOTICE.md)
+juicer_install_bundle_files("Legal/fotufilm" RENAME PORTRA-800-PUSH2-NOTICE.md
+    Resources/grain/portra-800-push2/NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME GOLD-200-NOTICE.md
     Resources/grain/gold-200/NOTICE.md)
 
