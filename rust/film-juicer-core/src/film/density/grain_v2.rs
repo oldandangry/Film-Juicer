@@ -20,6 +20,8 @@ mod ektar;
 mod gold;
 #[path = "kodachrome_64.rs"]
 mod kodachrome_64;
+#[path = "velvia_100.rs"]
+mod velvia_100;
 #[path = "portra/placement_extrema.rs"]
 mod placement_extrema;
 #[path = "portra/periodic_extrema.rs"]
@@ -206,6 +208,15 @@ fn certificate(stock: GrainV2Stock) -> Certificate {
             periodic: &kodachrome_64::PERIODIC,
             strip_limit: kodachrome_64::PERIODIC_STRIP_LIMIT,
             corner_limit: kodachrome_64::PERIODIC_CORNER_LIMIT,
+        },
+        GrainV2Stock::Velvia100 => Certificate {
+            placement: &velvia_100::PLACEMENT,
+            bright_deficits: &velvia_100::BRIGHT_PAIR_DEFICITS,
+            scaled: &velvia_100::SCALED_DELTAS,
+            subtexel: velvia_100::SUBTEXEL_DELTAS,
+            periodic: &velvia_100::PERIODIC,
+            strip_limit: velvia_100::PERIODIC_STRIP_LIMIT,
+            corner_limit: velvia_100::PERIODIC_CORNER_LIMIT,
         },
         GrainV2Stock::Vision3_50D => Certificate {
             placement: &vision3_50d::PLACEMENT,
@@ -993,6 +1004,11 @@ mod tests {
     #[test]
     fn kodachrome_64_continuous_footprint_certificate() {
         check_placement_certificate(GrainV2Stock::Kodachrome64);
+    }
+
+    #[test]
+    fn velvia_100_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::Velvia100);
     }
 
     #[test]

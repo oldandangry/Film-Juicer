@@ -41,6 +41,9 @@ set(JUICER_RUNTIME_RESOURCES
     grain/kodachrome-64/manifest.json
     grain/kodachrome-64/records.f32
     grain/kodachrome-64/sums.f32
+    grain/velvia-100/manifest.json
+    grain/velvia-100/records.f32
+    grain/velvia-100/sums.f32
     grain/vision3-50d/manifest.json
     grain/vision3-50d/records.f32
     grain/vision3-50d/sums.f32
