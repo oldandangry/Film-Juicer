@@ -117,6 +117,12 @@ live here, including the [DIR boundary capture](dir/boundary-fixtures),
 The staged OFX probe opens the preset-named fixture and checks its reference
 preset before reading the shared rows for that operating system.
 
+The [Portra 800 Push 1](grain/portra-800-push1-reference) and
+[Push 2](grain/portra-800-push2-reference) reference sets include frozen
+Swift tables and signed samples. The staged push witness exercises both
+negative routes, profile switching, thumbnails, proxy sampling, and
+spectral guard behavior.
+
 For a matched Gold 200 comparison, the testing-enabled render probe accepts
 `--gold-look MODULE SOURCE_RGBA_F32 OUTPUT_DIRECTORY WIDTH HEIGHT`.
 Use a packed linear BT.2020 Float32 RGBA raster and an unused output directory.

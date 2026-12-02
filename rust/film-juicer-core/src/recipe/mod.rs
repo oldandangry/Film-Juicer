@@ -1165,8 +1165,14 @@ mod tests {
                     "kodak_portra_800",
                     route.capture_polarity() == CapturePolarity::Negative,
                 ),
-                ("kodak_portra_800_push1", false),
-                ("kodak_portra_800_push2", false),
+                (
+                    "kodak_portra_800_push1",
+                    route.capture_polarity() == CapturePolarity::Negative,
+                ),
+                (
+                    "kodak_portra_800_push2",
+                    route.capture_polarity() == CapturePolarity::Negative,
+                ),
             ] {
                 controls.film_profile_key = key.into();
                 for (frame, grain_expected) in [(raster, true), (GrainV2Frame::Thumbnail, false)] {
