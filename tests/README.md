@@ -132,8 +132,9 @@ descriptor defaults and Grain v2 at 0 EV, 1 µm and Colour 1. The four outputs
 have identical framing within each source. Use the Release bundle under
 review as the module argument.
 
-Use `--provia-look` with the same arguments for a grain-off and Grain v2
-pair on each positive route. Positive Print uses Kodak Portra Endura.
+Use `--provia-look` or `--ektachrome-look` with the same arguments for a
+grain-off and Grain v2 pair on each positive route. Positive Print uses
+Kodak Portra Endura.
 
 Fixture manifests record logical preset membership, stored parts and original
 capture provenance. A part can provide complete fields or replace named row

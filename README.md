@@ -241,7 +241,7 @@ Dust and scratches remain under refinement. You can already add enough dirt to s
 
 #### Grain v2 (beta)
 
-In the standard **Juicer** effect, choose **Fujifilm Provia 100F** for **Positive Direct** or **Positive Print**. For **Negative Direct** or **Negative Print**, choose **Kodak Portra 160, 400 or 800 (normal, Push 1 and Push 2)**, **Kodak Gold 200**, **Kodak Ektar 100**, **Fujifilm C200**, **Fujifilm Pro 400H**, **Fujifilm X-Tra 400**, **Kodak Ultramax 400**, **Kodak Verita 200D** or **Kodak Vision3 50D, 200T, 250D or 500T**.
+In the standard **Juicer** effect, choose **Kodak Ektachrome 100** or **Fujifilm Provia 100F** for **Positive Direct** or **Positive Print**. For **Negative Direct** or **Negative Print**, choose **Kodak Portra 160, 400 or 800 (normal, Push 1 and Push 2)**, **Kodak Gold 200**, **Kodak Ektar 100**, **Fujifilm C200**, **Fujifilm Pro 400H**, **Fujifilm X-Tra 400**, **Kodak Ultramax 400**, **Kodak Verita 200D** or **Kodak Vision3 50D, 200T, 250D or 500T**.
 
 Portra 160 uses its own developed density curves with a **0.0075 D trial RMS target** at a 48 µm aperture. Kodak's Print Grain Index supports the relative ordering of Ektar 100, Portra 160 and Portra 400. The strength is a bounded family estimate, with grain size and dye weights inherited from the Portra 400 model. [Portra 160 calibration and sources](Resources/grain/portra-160/NOTICE.md)
 
@@ -251,7 +251,7 @@ Portra 800 Push 1 and Push 2 use the same **0.011 D trial RMS target**. Each ban
 
 In **Grain**, enable **Add grain** and switch **Model** from **Legacy** to **Grain v2 (beta)**. The starting values are **Amount 0 EV**, **Size 1 µm** and **Colour 1**. Grain v2 uses the selected 8–120 mm camera format and supports finite frame times from −1,000,000 through +1,000,000 frames, inclusive.
 
-Grain v2 follows Provia 100F's reversal density response on both positive routes. With the starting controls, grain RMS is higher at 2.0 D than at 0.25 D of net developed dye density.
+Grain v2 follows each positive stock's reversal density response. With the starting controls, both Ektachrome 100 and Provia 100F have higher grain RMS at 2.0 D than at 0.25 D of net developed dye density.
 
 The archived Grain Preview effect had Full-resolution failures at small film formats with Portra 400 at Amount +3 EV, Size 0.5 µm and Colour 1. Grain v2 in the standard Juicer effect passed those settings on Negative Direct and Negative Print at both 8 mm and 11.66 mm, using 3,840 × 96, 4,832 × 96 and 4,832 × 2,016 Full frames in native Windows and Linux CUDA tests. Legacy remains the default grain model.
 
@@ -262,6 +262,8 @@ Kodak Vision3 500T reaches the same spectral limit at +3 EV in that 4,832-pixel 
 At 8 mm and Size 0.5 µm on a 16,000-pixel Full frame, Vision3 200T reaches the spectral limit at +3 EV and Colour 0.35. It renders at +2.75 EV with those controls.
 
 On a 16,000-pixel Full frame at 8 mm, Size 0.5 µm and Colour 0, Kodak Portra 800 Push 1 reaches the spectral limit at Amount +3 EV on both Negative Direct and Negative Print. Reducing Amount to +2.75 EV recovers the render with the other settings held fixed.
+
+At 8 mm and Size 0.5 µm, Kodak Ektachrome 100 reaches the CMY projection limit at Amount +3 EV on 4,832- and 16,000-pixel Full frames. Amount +2.25 EV recovers the fixed frame at Colour 0, 0.35 and 1 on both positive routes.
 
 Resolve thumbnails explicitly flagged by the host render the film look and any enabled dust and scratches with Grain v2 suppressed. Timeline and proxy frames retain the selected grain, including at the same small dimensions.
 

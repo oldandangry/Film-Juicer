@@ -243,6 +243,11 @@ add_test(NAME Ffi.Gpu.GrainV2ProviaStaged
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
 set_tests_properties(Ffi.Gpu.GrainV2ProviaStaged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+add_test(NAME Ffi.Gpu.GrainV2EktachromeStaged
+    COMMAND JuicerProductionPreparedRenderProbe --grain-v2-ektachrome-witness
+        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+set_tests_properties(Ffi.Gpu.GrainV2EktachromeStaged PROPERTIES
+    LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 add_test(NAME Ffi.Gpu.GrainV2Vision350DAnd200TStaged
     COMMAND JuicerProductionPreparedRenderProbe --grain-v2-vision3-50d-200t-witness
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
@@ -285,6 +290,7 @@ juicer_add_grain_bank_failure_test(Verita200D verita-200d kodak_verita_200d nega
 juicer_add_grain_bank_failure_test(Vision3250D vision3-250d kodak_vision3_250d negative)
 juicer_add_grain_bank_failure_test(Vision3500T vision3-500t kodak_vision3_500t negative)
 juicer_add_grain_bank_failure_test(Provia100F provia-100f fujifilm_provia_100f positive)
+juicer_add_grain_bank_failure_test(Ektachrome100 ektachrome-100 kodak_ektachrome_100 positive)
 juicer_add_grain_bank_failure_test(Vision350D vision3-50d kodak_vision3_50d negative)
 juicer_add_grain_bank_failure_test(Vision3200T vision3-200t kodak_vision3_200t negative)
 juicer_add_grain_bank_failure_test(Portra160 portra-160 kodak_portra_160 negative)
@@ -419,6 +425,8 @@ target_compile_definitions(JuicerGrainOfxApertureTests PRIVATE
     JUICER_GRAIN_VISION3_500T_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/vision3-500t-reference"
     JUICER_GRAIN_PROVIA_100F_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/provia-100f"
     JUICER_GRAIN_PROVIA_100F_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/provia-100f-reference"
+    JUICER_GRAIN_EKTACHROME_100_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/ektachrome-100"
+    JUICER_GRAIN_EKTACHROME_100_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/ektachrome-100-reference"
     JUICER_GRAIN_VISION3_50D_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/vision3-50d"
     JUICER_GRAIN_VISION3_50D_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/grain/vision3-50d-reference"
     JUICER_GRAIN_VISION3_200T_BANK="${JUICER_TEST_RESOURCE_DIR}/grain/vision3-200t"

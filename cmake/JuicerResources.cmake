@@ -35,6 +35,9 @@ set(JUICER_RUNTIME_RESOURCES
     grain/provia-100f/manifest.json
     grain/provia-100f/records.f32
     grain/provia-100f/sums.f32
+    grain/ektachrome-100/manifest.json
+    grain/ektachrome-100/records.f32
+    grain/ektachrome-100/sums.f32
     grain/vision3-50d/manifest.json
     grain/vision3-50d/records.f32
     grain/vision3-50d/sums.f32
