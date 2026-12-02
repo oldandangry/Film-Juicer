@@ -99,6 +99,8 @@ juicer_install_bundle_files("Legal/fotufilm" RENAME PROVIA-100F-NOTICE.md
     Resources/grain/provia-100f/NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME EKTACHROME-100-NOTICE.md
     Resources/grain/ektachrome-100/NOTICE.md)
+juicer_install_bundle_files("Legal/fotufilm" RENAME KODACHROME-64-NOTICE.md
+    Resources/grain/kodachrome-64/NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME VISION3-50D-NOTICE.md
     Resources/grain/vision3-50d/NOTICE.md)
 juicer_install_bundle_files("Legal/fotufilm" RENAME VISION3-200T-NOTICE.md

@@ -55,6 +55,7 @@ pub enum GrainV2Stock {
     Vision3_500T,
     Provia100F,
     Ektachrome100,
+    Kodachrome64,
     Vision3_50D,
     Vision3_200T,
     Portra160,
@@ -72,7 +73,7 @@ struct BankSource {
 }
 
 impl GrainV2Stock {
-    pub(super) const ALL: [Self; 18] = [
+    pub(super) const ALL: [Self; 19] = [
         Self::Portra400,
         Self::Gold200,
         Self::Ektar100,
@@ -85,6 +86,7 @@ impl GrainV2Stock {
         Self::Vision3_500T,
         Self::Provia100F,
         Self::Ektachrome100,
+        Self::Kodachrome64,
         Self::Vision3_50D,
         Self::Vision3_200T,
         Self::Portra160,
@@ -99,7 +101,9 @@ impl GrainV2Stock {
 
     pub(crate) const fn capture_polarity(self) -> CapturePolarity {
         match self {
-            Self::Provia100F | Self::Ektachrome100 => CapturePolarity::Positive,
+            Self::Provia100F | Self::Ektachrome100 | Self::Kodachrome64 => {
+                CapturePolarity::Positive
+            }
             _ => CapturePolarity::Negative,
         }
     }
@@ -118,6 +122,7 @@ impl GrainV2Stock {
             Self::Vision3_500T => "kodak_vision3_500t",
             Self::Provia100F => "fujifilm_provia_100f",
             Self::Ektachrome100 => "kodak_ektachrome_100",
+            Self::Kodachrome64 => "kodak_kodachrome_64",
             Self::Vision3_50D => "kodak_vision3_50d",
             Self::Vision3_200T => "kodak_vision3_200t",
             Self::Portra160 => "kodak_portra_160",
@@ -254,6 +259,13 @@ impl GrainV2Stock {
                 sums_sha256: "b9d30e503bbf74d229fd668c0b5ac117bb70deeb876617f1519c0c6a3d81c287",
                 records_hash: 0xfa1c_b36a_a43a_5fe2,
                 sums_hash: 0xa1ac_1ab3_d32b_d68d,
+            },
+            Self::Kodachrome64 => BankSource {
+                directory: "grain/kodachrome-64",
+                records_sha256: "7fddbc79965b88a7c79451e0d3ade16f01b846470f6ae613981ab6603affd8f1",
+                sums_sha256: "9ea8da18f99696fefa7bb3371485a9296eac5fdbb98985a83cf010eeb57fdc92",
+                records_hash: 0x6522_1d2e_e01b_9419,
+                sums_hash: 0xead0_4bb7_bfbf_c9a5,
             },
         }
     }
@@ -1375,6 +1387,20 @@ mod tests {
         let bank = assets.grain_v2_bank(GrainV2Stock::Ektachrome100).unwrap();
         assert_eq!(bank.identity(), 0x9047_22ec_b62b_6bc6);
         let directory = package.join("tests/grain/ektachrome-100-reference");
+        for footprint in [1.0, 2.0, 9.375, 32.0, 37.5] {
+            let expected =
+                std::fs::read(directory.join(format!("footprint-{footprint}.f32"))).unwrap();
+            compare_tables(&assets, &bank, &[(footprint, &expected)]);
+        }
+    }
+
+    #[test]
+    fn kodachrome_64_tables_match_swift() {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let assets = Assets::new(package.join("Resources"));
+        let bank = assets.grain_v2_bank(GrainV2Stock::Kodachrome64).unwrap();
+        assert_eq!(bank.identity(), 0xa1a6_4048_7aed_b7f3);
+        let directory = package.join("tests/grain/kodachrome-64-reference");
         for footprint in [1.0, 2.0, 9.375, 32.0, 37.5] {
             let expected =
                 std::fs::read(directory.join(format!("footprint-{footprint}.f32"))).unwrap();
