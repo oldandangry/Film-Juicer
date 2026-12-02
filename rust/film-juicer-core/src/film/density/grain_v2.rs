@@ -1207,11 +1207,11 @@ mod tests {
             for (k, &mean) in record.mean_light.iter().enumerate() {
                 let complete = f64::from(tiles[17 * r + k][STRIDE * STRIDE - 1]);
                 let light = f64::from(mean) + complete / (TILE * TILE) as f64;
-                // A square of n whole periods has integral nÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â² times the
+                // A square of n whole periods has integral n^2 times the
                 // last SAT word for every placement. Each of the four
-                // prefixes is bounded by 400*(n+1)ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â² and uses exact integer
+                // prefixes is bounded by 400*(n+1)^2 and uses exact integer
                 // coordinates here. With n>=1 the Float64 arithmetic
-                // error divided by nÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â²*256ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â², plus the light addition, is
+                // error divided by n^2*256^2, plus the light addition, is
                 // below 1e-12. Both ends round to the same light word.
                 let [lo, hi] = [(light - 1e-12) as f32, (light + 1e-12) as f32];
                 assert_eq!(lo.to_bits(), hi.to_bits());

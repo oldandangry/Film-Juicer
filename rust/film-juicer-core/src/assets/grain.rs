@@ -15,12 +15,12 @@ use std::{fmt, fs::File, path::Path};
 use triomphe::Arc;
 
 pub(crate) const MIN_RENDERED_FOOTPRINT: f32 = 0.25;
-// The 8 mm, Size 4 Ã‚Âµm proxy of an 8192-pixel Full raster uses this cell pitch.
+// The 8 mm, Size 4 µm proxy of an 8192-pixel Full raster uses this cell pitch.
 // Internal samples use the subtexel convex-light certificate below.
 pub(crate) const MIN_PROXY_SAMPLE_FOOTPRINT: f32 = 8_000.0 / (8_192.0 * 4.0);
 pub(crate) const CALIBRATED_MAX_FOOTPRINT: f32 = 37.5;
 pub(crate) const SINGLE_WRAP_MAX_FOOTPRINT: f32 = 255.0;
-// 120 mm at Size 0.5 Ã‚Âµm on a one-pixel rendered long edge.
+// 120 mm at Size 0.5 µm on a one-pixel rendered long edge.
 pub(crate) const MAX_FOOTPRINT: f32 = 240_000.0;
 
 // Exact bank-texel limits shared with the native Film sampler and raw admission.

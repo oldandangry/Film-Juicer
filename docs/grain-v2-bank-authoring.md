@@ -53,7 +53,7 @@ the Gold example is required. The destination must be a new directory.
 
 | Calibration field | Meaning |
 | --- | --- |
-| `strength` | RMS density target at the pinned 48 µm granularity aperture. Cite the measurement, fitting method, or authored value and its density convention. |
+| `strength` | Coating-model input in density units (D). Cite the measurement, fitting method or authored value and its density convention. |
 | `size_mm` | Physical Fotufilm grain size in millimetres. Supply the value used by the calibration method. |
 | `layer_weights` | Three positive weights in C/M/Y order. |
 | `base_density_offset` | Offset added to net CDF3 for the gross density used to index the coating. The loader removes this offset when interpreting net density. |
@@ -80,9 +80,15 @@ fits of their pushed density responses. The recovered
 Provia 100F strength carries forward an earlier RMS fit. Kodak Ektachrome
 100, Kodak Kodachrome 64 and Fujifilm Velvia 100 each use a stock-specific
 strength fitted to the optical 48 µm RMS at gross visual density 1.0.
+
+For Fujifilm Velvia 100, the published target is 0.008 D optical RMS at
+gross diffuse visual D = 1.0 through a 48 µm aperture. A coating-model
+input of 0.008 D yielded 0.004431 D centered optical RMS. The fitted
+`strength` of 0.0138 D yielded 0.007867 D centered optical RMS in both
+Swift and production CUDA.
 Velvia 100 uses its own CDF3 response and borrows Provia 100F's coating
 assumptions. [Ektachrome 100 calibration](../tests/grain/calibration/ektachrome-100.json) ·
-[Velvia 100 notice](../Resources/grain/velvia-100/NOTICE.md)
+[Velvia 100 bank notice](../Resources/grain/velvia-100/NOTICE.md)
 
 A catalogue sweep may use explicitly labelled trial parameters, including
 for push variants. Those trials exercise coating generation.
