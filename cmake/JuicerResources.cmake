@@ -44,6 +44,9 @@ set(JUICER_RUNTIME_RESOURCES
     grain/portra-160/manifest.json
     grain/portra-160/records.f32
     grain/portra-160/sums.f32
+    grain/portra-800/manifest.json
+    grain/portra-800/records.f32
+    grain/portra-800/sums.f32
     grain/gold-200/manifest.json
     grain/gold-200/records.f32
     grain/gold-200/sums.f32

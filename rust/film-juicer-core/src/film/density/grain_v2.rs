@@ -32,6 +32,8 @@ mod verita_200d;
 mod vision3_200t;
 #[path = "portra_160.rs"]
 mod portra_160;
+#[path = "portra_800.rs"]
+mod portra_800;
 #[path = "vision3_250d.rs"]
 mod vision3_250d;
 #[path = "vision3_50d.rs"]
@@ -205,6 +207,15 @@ fn certificate(stock: GrainV2Stock) -> Certificate {
             periodic: &portra_160::PERIODIC,
             strip_limit: portra_160::PERIODIC_STRIP_LIMIT,
             corner_limit: portra_160::PERIODIC_CORNER_LIMIT,
+        },
+        GrainV2Stock::Portra800 => Certificate {
+            placement: &portra_800::PLACEMENT,
+            bright_deficits: &portra_800::BRIGHT_PAIR_DEFICITS,
+            scaled: &portra_800::SCALED_DELTAS,
+            subtexel: portra_800::SUBTEXEL_DELTAS,
+            periodic: &portra_800::PERIODIC,
+            strip_limit: portra_800::PERIODIC_STRIP_LIMIT,
+            corner_limit: portra_800::PERIODIC_CORNER_LIMIT,
         },
     }
 }
@@ -943,6 +954,11 @@ mod tests {
     #[test]
     fn portra_160_continuous_footprint_certificate() {
         check_placement_certificate(GrainV2Stock::Portra160);
+    }
+
+    #[test]
+    fn portra_800_continuous_footprint_certificate() {
+        check_placement_certificate(GrainV2Stock::Portra800);
     }
 
     #[test]

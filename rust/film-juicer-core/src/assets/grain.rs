@@ -57,6 +57,7 @@ pub enum GrainV2Stock {
     Vision3_50D,
     Vision3_200T,
     Portra160,
+    Portra800,
 }
 
 struct BankSource {
@@ -68,7 +69,7 @@ struct BankSource {
 }
 
 impl GrainV2Stock {
-    pub(super) const ALL: [Self; 14] = [
+    pub(super) const ALL: [Self; 15] = [
         Self::Portra400,
         Self::Gold200,
         Self::Ektar100,
@@ -83,6 +84,7 @@ impl GrainV2Stock {
         Self::Vision3_50D,
         Self::Vision3_200T,
         Self::Portra160,
+        Self::Portra800,
     ];
 
     pub(crate) fn for_profile(key: &str) -> Option<Self> {
@@ -112,6 +114,7 @@ impl GrainV2Stock {
             Self::Vision3_50D => "kodak_vision3_50d",
             Self::Vision3_200T => "kodak_vision3_200t",
             Self::Portra160 => "kodak_portra_160",
+            Self::Portra800 => "kodak_portra_800",
         }
     }
 
@@ -207,6 +210,13 @@ impl GrainV2Stock {
                 sums_sha256: "1142235d8ffba54778e74014de57f4e4715541bcef6b11947c821c0721d07a2b",
                 records_hash: 0xe4d2_1324_5286_a3a6,
                 sums_hash: 0xf743_ee18_d6e0_3a9f,
+            },
+            Self::Portra800 => BankSource {
+                directory: "grain/portra-800",
+                records_sha256: "3c11278ee80a4650dc79bd7997606c2c8e3620b03ecffb08cc12ee40c43a98cb",
+                sums_sha256: "c14563bbe4307a924d910c0daefdb7bc82f5e458367044cfb09d33275c9af1e1",
+                records_hash: 0xa097_0518_ba13_69fd,
+                sums_hash: 0xa7c0_1315_d178_1a23,
             },
             Self::Provia100F => BankSource {
                 directory: "grain/provia-100f",
@@ -1264,6 +1274,41 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(check(), GrainV2Error::Invalid("bank identity")));
+    }
+
+    #[test]
+    fn portra_800_tables_match_swift() {
+        let assets = Assets::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+        let bank = assets.grain_v2_bank(GrainV2Stock::Portra800).unwrap();
+        assert_eq!(bank.identity(), 0x3351_2fff_46f5_7ee9);
+        let fixtures = [
+            (
+                1.0,
+                include_bytes!("../../../../tests/grain/portra-800-reference/footprint-1.f32")
+                    .as_slice(),
+            ),
+            (
+                2.0,
+                include_bytes!("../../../../tests/grain/portra-800-reference/footprint-2.f32")
+                    .as_slice(),
+            ),
+            (
+                9.375,
+                include_bytes!("../../../../tests/grain/portra-800-reference/footprint-9.375.f32")
+                    .as_slice(),
+            ),
+            (
+                32.0,
+                include_bytes!("../../../../tests/grain/portra-800-reference/footprint-32.f32")
+                    .as_slice(),
+            ),
+            (
+                37.5,
+                include_bytes!("../../../../tests/grain/portra-800-reference/footprint-37.5.f32")
+                    .as_slice(),
+            ),
+        ];
+        compare_tables(&assets, &bank, &fixtures);
     }
 
     fn compare_tables(assets: &Assets, bank: &GrainV2Bank, fixtures: &[(f32, &[u8])]) {
