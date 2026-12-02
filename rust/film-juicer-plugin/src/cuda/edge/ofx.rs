@@ -44,11 +44,18 @@ impl Completion<'_> {
     }
 
     pub(crate) fn fatal(&self) -> bool {
-        self.fatal
-            || !matches!(
-                self.outcome.status.category,
-                sys::FJ_STATUS_SUCCESS | sys::FJ_STATUS_CANCELLED
-            )
+        self.fatal || self.native_failed()
+    }
+
+    pub(crate) fn admitted_failure(&self) -> bool {
+        self.outcome.flags & sys::FJ_RENDER_ADMITTED != 0 && self.native_failed()
+    }
+
+    fn native_failed(&self) -> bool {
+        !matches!(
+            self.outcome.status.category,
+            sys::FJ_STATUS_SUCCESS | sys::FJ_STATUS_CANCELLED
+        )
     }
 
     pub(crate) fn trace_failure(&self) {
