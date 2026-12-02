@@ -468,7 +468,8 @@ impl Callback<'_> {
                     if fatal {
                         completion.trace_failure();
                         // Keep existing Grain v2 delivery for preparation and publication failures.
-                        if (completion.admitted_failure() || state.grain_v2().is_some())
+                        if !completion.context_epoch_retiring()
+                            && (completion.admitted_failure() || state.grain_v2().is_some())
                             && !completion.deferred_dir_error()
                             && !completion.context_loss_pending()
                             && !completion.diagnostic().is_empty()

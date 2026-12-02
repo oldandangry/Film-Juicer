@@ -1743,7 +1743,7 @@ namespace {
         ASSERT_EQ(cuCtxGetCurrent(&current), CUDA_SUCCESS);
         EXPECT_EQ(failed.retirement.context.context, reinterpret_cast<std::uintptr_t>(current));
         const auto rejected = render(input, 2);
-        EXPECT_EQ(rejected.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+        EXPECT_EQ(rejected.status.category, FJ_STATUS_CONTEXT_EPOCH_RETIRING) << diagnostic;
         EXPECT_EQ(rejected.flags, 0U);
         EXPECT_NE(diagnostic.find("retiring"), std::string::npos);
         ASSERT_EQ(fj_cuda_retire_context(owner, &failed.retirement, nullptr).category, FJ_STATUS_SUCCESS);
@@ -1780,7 +1780,7 @@ namespace {
         EXPECT_EQ(failed.retirement.submission_id, 2U);
         const auto rejected = render(inactive, 3);
         EXPECT_EQ(rejected.flags, 0U);
-        EXPECT_EQ(rejected.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+        EXPECT_EQ(rejected.status.category, FJ_STATUS_CONTEXT_EPOCH_RETIRING) << diagnostic;
         EXPECT_NE(diagnostic.find("retiring"), std::string::npos);
         ASSERT_EQ(fj_cuda_retire_context(owner, &failed.retirement, nullptr).category, FJ_STATUS_SUCCESS);
         ASSERT_EQ(render(inactive, 4).status.category, FJ_STATUS_SUCCESS) << diagnostic;
@@ -1957,7 +1957,7 @@ namespace {
         EXPECT_EQ(result.retirement.context.epoch, epoch.epoch);
         EXPECT_EQ(result.retirement.instance_token, 1U);
         EXPECT_EQ(result.retirement.submission_id, 2U);
-        EXPECT_EQ(render(reporter, 3).status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+        EXPECT_EQ(render(reporter, 3).status.category, FJ_STATUS_CONTEXT_EPOCH_RETIRING) << diagnostic;
         ASSERT_EQ(fj_cuda_retire_context(owner, &result.retirement, nullptr).category, FJ_STATUS_SUCCESS);
         ASSERT_EQ(render(reporter, 4).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         compare({kFilmDensity, kD50, 0.F});
@@ -2081,7 +2081,7 @@ namespace {
             EXPECT_EQ(release.epochAccepted, std::optional{false})
                 << "producing epoch must reject admission before the native gate releases";
             retirement.armed = false;
-            EXPECT_EQ(render(input, id++).status.category, FJ_STATUS_PREPARATION_FAILURE);
+            EXPECT_EQ(render(input, id++).status.category, FJ_STATUS_CONTEXT_EPOCH_RETIRING);
             ASSERT_EQ(fj_cuda_retire_context(owner, &outcome.retirement, nullptr).category, FJ_STATUS_SUCCESS);
         }
         EXPECT_EQ(render(input, id).status.category, FJ_STATUS_SUCCESS) << diagnostic;
@@ -2214,7 +2214,7 @@ namespace {
                     EXPECT_EQ(outcome.retirement.context.epoch, context.epoch);
                     EXPECT_EQ(outcome.retirement.instance_token, 1U);
                     EXPECT_EQ(outcome.retirement.submission_id, failedId);
-                    EXPECT_EQ(render(input, id++).status.category, FJ_STATUS_PREPARATION_FAILURE);
+                    EXPECT_EQ(render(input, id++).status.category, FJ_STATUS_CONTEXT_EPOCH_RETIRING);
                     ASSERT_EQ(fj_cuda_retire_context(owner, &outcome.retirement, nullptr).category, FJ_STATUS_SUCCESS);
                     const auto selected = submission(input, id++);
                     const auto stale = fj_cuda_render(owner, &context, &frame, &selected, &input, nullptr, {}, nullptr);
@@ -2768,7 +2768,7 @@ namespace {
             EXPECT_EQ(outcome.retirement.instance_token, selected.instance_token);
             EXPECT_EQ(outcome.retirement.submission_id, selected.submission_id);
             // Admission is already closed for this epoch, before retirement.
-            EXPECT_EQ(render(input, id++).status.category, FJ_STATUS_PREPARATION_FAILURE);
+            EXPECT_EQ(render(input, id++).status.category, FJ_STATUS_CONTEXT_EPOCH_RETIRING);
             EXPECT_NE(diagnostic.find("retiring"), std::string::npos) << diagnostic;
             const FjCudaRetirement wrongId{context, selected.instance_token, selected.submission_id + 1};
             EXPECT_NE(fj_cuda_retire_context(owner, &wrongId, nullptr).category, FJ_STATUS_SUCCESS);

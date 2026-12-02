@@ -25,6 +25,7 @@ typedef struct FjCuda FjCuda;
 #define FJ_STATUS_CUFFT_FAILURE 6U
 #define FJ_STATUS_CONTEXT_LOSS 7U
 #define FJ_STATUS_INTERNAL_FAILURE 8U
+#define FJ_STATUS_CONTEXT_EPOCH_RETIRING 9U
 #define FJ_API_NONE 0U
 #define FJ_API_CUDA_RUNTIME 1U
 #define FJ_API_CUDA_DRIVER 2U
@@ -887,7 +888,8 @@ FjStatus fj_cuda_create(FjCuda** out_cuda, FjErrorBuffer* error);
 FjStatus fj_cuda_check_terminal(FjCuda* cuda, FjErrorBuffer* error);
 
 /* Finds or creates an idle context epoch and writes the inspected identity
- * on success. No render transaction begins and admission ends at return. */
+ * on success. A marked epoch returns FJ_STATUS_CONTEXT_EPOCH_RETIRING.
+ * No render transaction begins and admission ends at return. */
 FjStatus fj_cuda_inspect(FjCuda* cuda, const FjFrame* frame, FjCudaContext* out_context, FjErrorBuffer* error);
 
 /* All prepared spans and abort access expire at return, even on failure.

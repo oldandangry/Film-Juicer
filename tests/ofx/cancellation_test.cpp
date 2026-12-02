@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <future>
 #include <mutex>
@@ -466,6 +467,15 @@ namespace {
     class PortraCompletionOfx : public ImplicitStreamOfx {
     protected:
         PortraCompletionOfx() : ImplicitStreamOfx({"negative-direct", "negative-direct", "NegativeDirectScan", 0, 4, 1024, 8}) {}
+
+        void set_grain(const char* model, int active) {
+            host.set_value(effect, "GrainModel", {std::string(model)});
+            host.set_value(effect, "GrainActive", {active});
+            for (const auto* name : {"GrainModel", "GrainActive"}) {
+                auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, name});
+                ASSERT_EQ(plugin->mainEntry(kOfxActionInstanceChanged, effect, change, nullptr), kOfxStatReplyDefault);
+            }
+        }
     };
 
     TEST_F(PortraCompletionOfx, ReportsFailedCompletionThroughTheProductionHost) {
@@ -481,12 +491,7 @@ namespace {
         std::vector<float> actual(source.size());
         for (auto& [name, model, active, expected] : modes) {
             SCOPED_TRACE(name);
-            host.set_value(effect, "GrainModel", {std::string(model)});
-            host.set_value(effect, "GrainActive", {active});
-            auto* change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "GrainModel"});
-            ASSERT_EQ(plugin->mainEntry(kOfxActionInstanceChanged, effect, change, nullptr), kOfxStatReplyDefault);
-            change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "GrainActive"});
-            ASSERT_EQ(plugin->mainEntry(kOfxActionInstanceChanged, effect, change, nullptr), kOfxStatReplyDefault);
+            ASSERT_NO_FATAL_FAILURE(set_grain(model, active));
 
             expected.resize(source.size());
             ASSERT_NO_FATAL_FAILURE(render_and_read(kOfxStatOK, expected));
@@ -533,6 +538,90 @@ namespace {
         EXPECT_NE(modes[2].pixels, modes[0].pixels);
         EXPECT_NE(modes[2].pixels, modes[1].pixels);
     }
+
+    TEST_F(PortraCompletionOfx, GrainV2ReentryOnTheRetiringEpochIsQuiet) {
+        namespace Registry = JuicerCuda::ResourceManager;
+        std::vector<float> off(source.size()), expected(source.size()), actual(source.size());
+        ASSERT_NO_FATAL_FAILURE(render_and_read(kOfxStatOK, off));
+        ASSERT_NO_FATAL_FAILURE(set_grain("film_v1", 1));
+
+        unsigned submissions = 0;
+        FjCudaContext lastContext{};
+        beforeRenderAdmission = [&](FjCuda*, const FjCudaContext& context, const FjSubmission&) {
+            ++submissions;
+            lastContext = context;
+        };
+        render_and_read(kOfxStatOK, expected);
+        EXPECT_EQ(submissions, 1U);
+        EXPECT_NE(expected, off);
+        const auto failedEpoch = lastContext.epoch;
+        const Registry::DeviceContextKey key{lastContext.device_id, reinterpret_cast<void*>(lastContext.context)};
+        const auto registered = [&] {
+            std::vector<Registry::DeviceContextKey> keys;
+            Registry::registry_snapshot_context_keys(keys);
+            return std::ranges::find(keys, key) != keys.end();
+        };
+        EXPECT_NE(failedEpoch, 0U);
+        EXPECT_TRUE(Registry::registry_accepts_epoch(key, failedEpoch));
+
+        unsigned queries = 0;
+        (void)host.set_abort_callback([&] {
+            if (++queries != 5) {
+                return 0;
+            }
+            JuicerTest::calls.nextSynchronization = cudaErrorContextIsDestroyed;
+            return 1;
+        });
+        const auto sourceReleases = host.image_release_count(effect, "Source");
+        const auto outputReleases = host.image_release_count(effect, "Output");
+        const auto waits = JuicerTest::calls.synchronizations;
+        unsigned messages = 0;
+        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): The OFX host fixture fixes the callback argument order.
+        (void)host.set_message_callback([&](std::string_view type, std::string_view id, std::string_view diagnostic) {
+            ++messages;
+            EXPECT_EQ(type, kOfxMessageError);
+            EXPECT_EQ(id, "FilmJuicerCudaContextLoss");
+            EXPECT_EQ(diagnostic, cudaGetErrorString(cudaErrorContextIsDestroyed));
+            if (messages != 1) {
+                return kOfxStatOK;
+            }
+            EXPECT_EQ(submissions, 2U);
+            EXPECT_EQ(lastContext.epoch, failedEpoch);
+            EXPECT_TRUE(registered());
+            EXPECT_FALSE(Registry::registry_accepts_epoch(key, failedEpoch));
+            EXPECT_EQ(host.image_release_count(effect, "Source"), sourceReleases);
+            EXPECT_EQ(host.image_release_count(effect, "Output"), outputReleases);
+            EXPECT_EQ(JuicerTest::calls.synchronizations, waits + 1);
+
+            EXPECT_EQ(plugin->mainEntry(kOfxImageEffectActionRender, effect, host.action_args(), nullptr), kOfxStatErrFatal);
+            EXPECT_EQ(submissions, 2U);
+            EXPECT_EQ(queries, 5U);
+            EXPECT_EQ(JuicerTest::calls.synchronizations, waits + 1);
+            EXPECT_EQ(host.image_release_count(effect, "Source"), sourceReleases + 1);
+            EXPECT_EQ(host.image_release_count(effect, "Output"), outputReleases + 1);
+            EXPECT_TRUE(registered());
+            EXPECT_FALSE(Registry::registry_accepts_epoch(key, failedEpoch));
+            return kOfxStatOK;
+        });
+        EXPECT_EQ(plugin->mainEntry(kOfxImageEffectActionRender, effect, host.action_args(), nullptr), kOfxStatErrFatal);
+        (void)host.set_message_callback({});
+        (void)host.set_abort_callback({});
+        EXPECT_EQ(std::exchange(JuicerTest::calls.nextSynchronization, cudaSuccess), cudaSuccess);
+        EXPECT_EQ(messages, 1U);
+        EXPECT_EQ(host.image_release_count(effect, "Source"), sourceReleases + 2);
+        EXPECT_EQ(host.image_release_count(effect, "Output"), outputReleases + 2);
+        EXPECT_FALSE(host.callback_error());
+        EXPECT_FALSE(registered());
+
+        EXPECT_EQ(cudaStreamSynchronize(nullptr), cudaSuccess);
+        render_and_read(kOfxStatOK, actual);
+        beforeRenderAdmission = {};
+        EXPECT_EQ(std::memcmp(actual.data(), expected.data(), bytes()), 0);
+        EXPECT_EQ(submissions, 3U);
+        EXPECT_NE(lastContext.epoch, failedEpoch);
+        EXPECT_TRUE(Registry::registry_accepts_epoch(key, lastContext.epoch));
+    }
+
     TEST_F(ImplicitStreamOfx, CompletionReentryCannotAdmitTheFailedEpoch) {
         std::vector<float> expected(source.size()), actual(source.size());
         ASSERT_NO_FATAL_FAILURE(render_and_read(kOfxStatOK, expected));

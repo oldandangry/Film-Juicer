@@ -39,6 +39,10 @@ impl Completion<'_> {
         self.outcome.flags & sys::FJ_RENDER_CONTEXT_LOSS_PENDING != 0
     }
 
+    pub(crate) fn context_epoch_retiring(&self) -> bool {
+        self.outcome.status.category == sys::FJ_STATUS_CONTEXT_EPOCH_RETIRING
+    }
+
     pub(crate) fn diagnostic(&self) -> &str {
         self.diagnostic
     }
