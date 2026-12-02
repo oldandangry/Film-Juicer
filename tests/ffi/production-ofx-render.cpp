@@ -1790,43 +1790,61 @@ namespace {
                 constexpr auto* ektachromeKey = "kodak_ektachrome_100";
                 const auto* key = ektachrome ? ektachromeKey : proviaKey;
                 if (!caseId.ends_with("-hd")) {
+                    constexpr double formatMm = 8.0;
+                    constexpr double sizeUm = 0.5;
+                    constexpr double highGainEv = 3.0;
+                    constexpr double recoveryEv = 2.25;
+                    constexpr std::array colours{0.0, 0.35, 1.0};
                     change_stock(key);
                     change("GrainModel", {std::string("film_v1")});
-                    change("CameraFilmFormatMm", {8.0});
-                    change("FilmGrainTexelPitchUm", {0.5});
-                    change("FilmGrainAmountEv", {3.0});
+                    change("CameraFilmFormatMm", {formatMm});
+                    change("FilmGrainTexelPitchUm", {sizeUm});
+                    change("FilmGrainAmountEv", {highGainEv});
                     if (eightMmProxy)
                         set_grain_geometry(host, effect, kEightMmProxy);
                     const auto off = render(time);
                     change("GrainActive", {1});
-                    for (const double colour : {0.0, 0.35, 1.0}) {
+                    for (const double colour : colours) {
                         change("FilmGrainChromaFraction", {colour});
                         if (ektachrome) {
-                            change("FilmGrainAmountEv", {2.25});
+                            change("FilmGrainAmountEv", {recoveryEv});
                             const auto passing = render(time);
                             require(passing != off, "E100 grain was inactive at the recovery setting");
-                            change("FilmGrainAmountEv", {3.0});
+                            change("FilmGrainAmountEv", {highGainEv});
                             reject_admission("Grain v2 projection requires a finite CMY span within 64 D");
-                            change("FilmGrainAmountEv", {2.25});
+                            change("FilmGrainAmountEv", {recoveryEv});
                             require(render(time) == passing, "E100 did not recover its fixed frame after projection rejection");
-                            change("FilmGrainAmountEv", {3.0});
+                            change("FilmGrainAmountEv", {highGainEv});
                         } else {
                             const auto on = render(time);
                             require(on != off && render(time) == on, "maximum-gain positive grain must be active and repeatable");
                         }
                     }
-                    Json result{{"case_id", test.id}, {"route", test.routeName}, {"width", test.width}, {"format_mm", 8.0}, {"size_um", 0.5}, {"amount_ev", 3.0}, {"colour", {0.0, 0.35, 1.0}}, {"integrated_proxy", eightMmProxy}, {"active_and_repeatable", true}};
+                    Json result{{"case_id", test.id}, {"route", test.routeName}, {"width", test.width}, {"format_mm", formatMm}, {"size_um", sizeUm}, {"colour", colours}, {"integrated_proxy", eightMmProxy}};
                     if (ektachrome) {
-                        result["projection_recovered_at_ev"] = 2.25;
+                        result["full_width"] = eightMmProxy ? static_cast<int>(kEightMmProxy.canonical.x2 - kEightMmProxy.canonical.x1) : test.width;
+                        result["projection_rejection"] = {{"amount_ev", highGainEv}, {"ofx_status", kOfxStatErrFatal}};
+                        result["projection_recovery"] = {{"amount_ev", recoveryEv}, {"active_and_word_exact", true}};
                         if (eightMmProxy) {
-                            set_grain_geometry(host, effect, {{0, 0, 128, 64}, {0, 0, 32, 16}, {0.25, 0.25}});
+                            constexpr GrainGeometry wideProxy{{0, 0, 128, 64}, {0, 0, 32, 16}, {0.25, 0.25}};
+                            set_grain_geometry(host, effect, wideProxy);
                             const auto wide = render(time);
                             change("GrainActive", {0});
                             require(render(time) != wide, "E100 grain was inactive at maximum gain with a 125-texel sample");
                             change("GrainActive", {1});
                             require(render(time) == wide, "E100 integrated proxy with a 125-texel sample did not repeat");
-                            result["gain_16_integrated_sample_texels"] = 125.0;
+                            result["integrated_proxy_success"] = {
+                                {"width", wideProxy.bounds.x2 - wideProxy.bounds.x1},
+                                {"full_width", static_cast<int>(wideProxy.canonical.x2 - wideProxy.canonical.x1)},
+                                {"sample_footprint_texels", 125.0},
+                                {"amount_ev", highGainEv},
+                                {"colour", colours.back()},
+                                {"active_and_repeatable", true},
+                            };
                         }
+                    } else {
+                        result["amount_ev"] = highGainEv;
+                        result["active_and_repeatable"] = true;
                     }
                     routes.push_back(std::move(result));
                     require(lifecycle.destroy(effect) == kOfxStatOK, "destroy maximum-gain positive witness");
