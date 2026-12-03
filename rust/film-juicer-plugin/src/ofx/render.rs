@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 use std::fmt::{self, Write};
+use std::sync::atomic::Ordering;
 
 use film_juicer_core::{
     frame::{Bounds, Domain},
@@ -255,8 +256,17 @@ fn cutoff(callback: &Callback<'_>, owner: &super::instance::Owner) -> Result<(),
     diagnostic.extend_from_slice(b" printProfileKey=");
     diagnostic.extend_from_slice(&print);
     // The historical cutoff constructs its diagnostic even when logging is off.
-    // Its owned bytes expire here; no message, capture or image work follows.
     cuda::edge::trace_cutoff(&diagnostic);
+    // Claim delivery before calling the host, which may reenter this instance.
+    if !owner
+        .reported_cuda_requirement
+        .swap(true, Ordering::Relaxed)
+    {
+        callback.message(
+            c"FilmJuicerCudaRequired",
+            "Film-Juicer requires CUDA to render.",
+        );
+    }
     Err(Status::FATAL)
 }
 
@@ -267,6 +277,9 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
     if !args.cuda {
         return cutoff(callback, owner);
     }
+    owner
+        .reported_cuda_requirement
+        .store(false, Ordering::Relaxed);
     // Declaration order makes Output release before Source on every return.
     let source = callback.fetch_image(&owner.handles, 0, args.time)?;
     let destination = callback.fetch_image(&owner.handles, 1, args.time)?;
