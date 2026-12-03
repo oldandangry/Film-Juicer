@@ -254,6 +254,11 @@ impl<'a> InputHull<'a> {
     pub fn new(center: [f32; 2], xy: &'a [[f32; 2]; 1025]) -> Self {
         Self { center, xy }
     }
+
+    pub(crate) fn same_samples(&self, other: &Self) -> bool {
+        self.center.map(f32::to_bits) == other.center.map(f32::to_bits)
+            && std::ptr::eq(self.xy, other.xy)
+    }
 }
 
 #[expect(
