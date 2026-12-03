@@ -290,6 +290,55 @@ pub struct Input<'a> {
     pub input_compression_active: bool,
     pub input_hull: Option<crate::gamut::InputHull<'a>>,
 }
+impl Input<'_> {
+    pub(crate) fn same_table_inputs(&self, other: &Self) -> bool {
+        fn same_bits(left: &[f32], right: &[f32]) -> bool {
+            left.iter()
+                .map(|value| value.to_bits())
+                .eq(right.iter().map(|value| value.to_bits()))
+        }
+
+        let same_method = match (&self.method, &other.method) {
+            (Method::Arctic, Method::Arctic) => true,
+            (
+                Method::Hanatos {
+                    spectral_blur: left,
+                    surface_rgb: left_surface,
+                },
+                Method::Hanatos {
+                    spectral_blur: right,
+                    surface_rgb: right_surface,
+                },
+            ) => {
+                left.to_bits() == right.to_bits()
+                    && match (left_surface, right_surface) {
+                        (None, None) => true,
+                        (Some(left), Some(right)) => {
+                            same_bits(left.as_flattened(), right.as_flattened())
+                        }
+                        _ => false,
+                    }
+            }
+            _ => false,
+        };
+
+        same_method
+            && std::ptr::eq(self.spectra, other.spectra)
+            && same_bits(
+                self.sensitivity_rgb.as_flattened(),
+                other.sensitivity_rgb.as_flattened(),
+            )
+            && same_bits(self.reference_illuminant, other.reference_illuminant)
+            && same_bits(&self.projection_white_xyz, &other.projection_white_xyz)
+            && self.input_compression_active == other.input_compression_active
+            && (!self.input_compression_active
+                || self
+                    .input_hull
+                    .as_ref()
+                    .zip(other.input_hull.as_ref())
+                    .is_some_and(|(left, right)| left.same_samples(right)))
+    }
+}
 pub struct FilmTcLut {
     samples: Vec<f32>,
 }

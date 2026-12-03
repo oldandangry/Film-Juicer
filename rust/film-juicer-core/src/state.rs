@@ -8,8 +8,9 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::assets::Assets;
 use crate::capture::Params;
-use crate::recipe::{PrepareError, RenderState};
+use crate::recipe::{self, PrepareError, RenderState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CaptureFailureKind {
@@ -246,8 +247,11 @@ impl Published {
         identity: u64,
         grain_v2_raster: Option<crate::film::grain::grain_v2::Raster>,
     ) -> bool {
-        let same_geometry = self.state.grain_v2().map(|grain| grain.raster()) == grain_v2_raster;
-        self.identity == identity && same_geometry
+        self.identity == identity && self.matches_raster(grain_v2_raster)
+    }
+
+    fn matches_raster(&self, raster: Option<crate::film::grain::grain_v2::Raster>) -> bool {
+        self.state.grain_v2().map(|grain| grain.raster()) == raster
     }
 
     fn admission(&self) -> Admission {
@@ -613,7 +617,7 @@ impl Publication {
         input: FrameInput<'_>,
         prepare: impl FnOnce(&Params) -> Result<RenderState, PrepareError>,
     ) -> Result<Arc<RenderState>, Error> {
-        self.admit_frame_with(input, prepare, None)
+        self.admit_frame_with(input, |params, _| prepare(params), None)
     }
 
     pub fn admit_grain_v2_frame(
@@ -622,30 +626,47 @@ impl Publication {
         frame: crate::recipe::GrainV2Frame,
         prepare: impl FnOnce(&Params) -> Result<RenderState, PrepareError>,
     ) -> Result<Arc<RenderState>, Error> {
-        self.admit_frame_with(input, prepare, Some(frame))
+        self.admit_frame_with(input, |params, _| prepare(params), Some(frame))
+    }
+
+    pub fn admit_render_frame(
+        &self,
+        input: FrameInput<'_>,
+        assets: &Assets,
+        frame: recipe::GrainV2Frame,
+    ) -> Result<Arc<RenderState>, Error> {
+        self.admit_frame_with(
+            input,
+            |params, previous| {
+                recipe::prepare_for_frame_with_previous(assets, params, frame, previous)
+            },
+            Some(frame),
+        )
     }
 
     fn admit_frame_with(
         &self,
         input: FrameInput<'_>,
-        prepare: impl FnOnce(&Params) -> Result<RenderState, PrepareError>,
+        prepare: impl FnOnce(&Params, Option<&RenderState>) -> Result<RenderState, PrepareError>,
         frame: Option<crate::recipe::GrainV2Frame>,
     ) -> Result<Arc<RenderState>, Error> {
         if !std::ptr::eq(input.publication, self) {
             return Err(Error::InvalidCaptureOperation);
         }
-        let prepare = || {
-            prepare(&input.params).map(Arc::new).map_err(|error| {
-                if error.is_panic() {
-                    self.block();
-                }
-                Error::Preparation(error)
-            })
+        let prepare = |previous: Option<&RenderState>| {
+            prepare(&input.params, previous)
+                .map(Arc::new)
+                .map_err(|error| {
+                    if error.is_panic() {
+                        self.block();
+                    }
+                    Error::Preparation(error)
+                })
         };
         let grain_v2_raster = match frame.filter(|_| input.grain_v2().controls().is_some()) {
             // This render owns the grain-free state. Leave the timeline
             // publication and the geometry it was prepared for in place.
-            Some(crate::recipe::GrainV2Frame::Thumbnail) => return prepare(),
+            Some(crate::recipe::GrainV2Frame::Thumbnail) => return prepare(None),
             Some(crate::recipe::GrainV2Frame::Raster(raster)) => Some(raster),
             None => None,
         };
@@ -655,10 +676,22 @@ impl Publication {
         #[cfg(test)]
         tests::observe_rebuild_contention(&self.rebuild);
         let _rebuild = self.rebuild.lock().map_err(|_| Error::Poisoned)?;
-        if let Some(published) = self.lock()?.published(input.identity, grain_v2_raster) {
-            return Ok(Arc::clone(&published.state));
-        }
-        let candidate = prepare()?;
+        let previous = {
+            let state = self.lock()?;
+            if let Some(published) = state.published(input.identity, grain_v2_raster) {
+                return Ok(Arc::clone(&published.state));
+            }
+            state
+                .published
+                .as_ref()
+                .filter(|published| {
+                    matches!(frame, Some(recipe::GrainV2Frame::Raster(_)))
+                        && published.matches_raster(grain_v2_raster)
+                })
+                .map(|published| Arc::clone(&published.state))
+        };
+        let candidate = prepare(previous.as_deref())?;
+        drop(previous);
         let mut state = self.lock()?;
         if matches!(state.input(), Ok((_, identity)) if identity == input.identity) {
             let Some(build) = state.build.checked_add(1) else {
@@ -945,6 +978,154 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &changed));
         assert_eq!(first.hash(), changed.hash());
     }
+    #[test]
+    fn render_edits_share_only_the_matching_reconstruction_table() {
+        use film::grain::grain_v2::{Controls, Raster, Selection};
+
+        let assets = assets();
+        let full = recipe::GrainV2Frame::Raster(Raster {
+            rendered_long_edge_px: 1920,
+            candidate_full_grid: None,
+        });
+        let other_raster = recipe::GrainV2Frame::Raster(Raster {
+            rendered_long_edge_px: 960,
+            candidate_full_grid: None,
+        });
+        for method in [0, 2] {
+            let publication = Publication::new();
+            let controls = |identity| {
+                let mut authored = params(ScanRoute::NegativeDirect, method);
+                authored.camera_film_format_long_edge_mm = 36.0;
+                authored.grain_v2 = Selection::GrainV2(Controls {
+                    amount_ev: 0.0,
+                    texel_pitch_um: 1.0,
+                    chroma_fraction: 1.0,
+                });
+                match identity {
+                    2 => authored.scanner_unsharp_mask[1] = 1.0,
+                    3 => authored.scanner_lens_blur_sigma_px = 0.5,
+                    4 => authored.output_cctf_encoding = 1 - authored.output_cctf_encoding,
+                    5 => authored.input_compression_enabled = 0,
+                    _ => {}
+                }
+                authored
+            };
+            let admit = |frame| {
+                publication
+                    .admit_render_frame(publication.frame_input().unwrap(), &assets, frame)
+                    .unwrap()
+            };
+            publication.stage(valid(1, controls(1))).unwrap();
+            let held = admit(full);
+            let table = held.reconstruction().tc_lut().unwrap();
+
+            for identity in 2..=4 {
+                publication
+                    .stage(valid(identity, controls(identity)))
+                    .unwrap();
+                let state = admit(full);
+                let reference =
+                    recipe::prepare_for_frame(&assets, &controls(identity), full).unwrap();
+                let reference_table = reference.reconstruction().tc_lut().unwrap();
+                assert!(std::ptr::eq(
+                    state.reconstruction().tc_lut().unwrap(),
+                    table
+                ));
+                assert!(
+                    table
+                        .samples()
+                        .iter()
+                        .zip(reference_table.samples())
+                        .all(|(left, right)| left.to_bits() == right.to_bits())
+                );
+                assert_eq!(state.hash(), reference.hash());
+                assert_eq!(state.scanner().hash(), reference.scanner().hash());
+                assert!(!Arc::ptr_eq(&state, &held));
+            }
+            let initial = controls(1);
+            assert_eq!(
+                held.scanner().params().unsharp_amount,
+                initial.scanner_unsharp_mask[1] as f32
+            );
+            assert_eq!(
+                held.scanner().params().lens_blur_sigma_px,
+                initial.scanner_lens_blur_sigma_px as f32
+            );
+            assert_eq!(
+                held.scanner().params().encode_cctf,
+                initial.output_cctf_encoding != 0
+            );
+
+            let changed_raster = admit(other_raster);
+            let changed_raster_lut = changed_raster.reconstruction().tc_lut().unwrap();
+            assert!(!std::ptr::eq(changed_raster_lut, table));
+
+            publication.stage(valid(5, controls(5))).unwrap();
+            let changed_inputs = admit(other_raster);
+            let rebuilt = changed_inputs.reconstruction().tc_lut().unwrap();
+            assert!(!std::ptr::eq(rebuilt, changed_raster_lut));
+            let reference = recipe::prepare_for_frame(&assets, &controls(5), other_raster).unwrap();
+            assert_eq!(changed_inputs.hash(), reference.hash());
+        }
+    }
+
+    #[test]
+    fn render_edits_rebuild_tc_table_for_different_source_backing() {
+        use film::grain::grain_v2::{Controls, Raster, Selection};
+
+        let initial_assets = assets();
+        let edited_assets = assets();
+        let frame = recipe::GrainV2Frame::Raster(Raster {
+            rendered_long_edge_px: 1920,
+            candidate_full_grid: None,
+        });
+        for method in [0, 2] {
+            let publication = Publication::new();
+            let controls = |unsharp_amount| {
+                let mut authored = params(ScanRoute::NegativeDirect, method);
+                authored.input_compression_enabled = 0;
+                authored.scanner_unsharp_mask = [0.7, unsharp_amount];
+                authored.camera_film_format_long_edge_mm = 36.0;
+                authored.grain_v2 = Selection::GrainV2(Controls {
+                    amount_ev: 0.0,
+                    texel_pitch_um: 1.0,
+                    chroma_fraction: 1.0,
+                });
+                authored
+            };
+            let admit = |assets: &Assets| {
+                publication
+                    .admit_render_frame(publication.frame_input().unwrap(), assets, frame)
+                    .unwrap()
+            };
+
+            publication.stage(valid(1, controls(0.7))).unwrap();
+            let initial = admit(&initial_assets);
+            publication.stage(valid(2, controls(1.0))).unwrap();
+            let edited = admit(&edited_assets);
+
+            let initial_reconstruction = initial.reconstruction();
+            let edited_reconstruction = edited.reconstruction();
+            let initial_source = initial_reconstruction.source_lut().unwrap();
+            let edited_source = edited_reconstruction.source_lut().unwrap();
+            assert_eq!(initial_source.asset_hash(), edited_source.asset_hash());
+            assert_ne!(
+                initial_source.samples().as_ptr(),
+                edited_source.samples().as_ptr()
+            );
+            assert!(!initial.input().input_compression_active());
+            assert!(!edited.input().input_compression_active());
+            assert_eq!(initial.input().tc_hash(), edited.input().tc_hash());
+            assert!(
+                !std::ptr::eq(
+                    initial_reconstruction.tc_lut().unwrap(),
+                    edited_reconstruction.tc_lut().unwrap()
+                ),
+                "method {method} reused a TC table with different source backing"
+            );
+        }
+    }
+
     #[test]
     fn grain_v2_stock_switch_retains_bank_and_table() {
         use film::grain::grain_v2::{Controls, Raster, Selection};

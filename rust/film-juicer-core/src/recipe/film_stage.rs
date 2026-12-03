@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::foundation::{FoundationInput, build_tables, profile_illuminant};
 use super::{
     ControlError, GrainV2FootprintKind, GrainV2Frame, FilmReconstruction, PrepareError,
-    ReconstructionStorage,
+    ReconstructionStorage, RenderState,
 };
 use crate::assets::{Assets, GrainV2Stock, InputHull, SpectraLut};
 use crate::capture::{HalationReflectionSource, Params, legacy_grain};
@@ -53,12 +53,43 @@ fn input_params(params: &Params) -> Result<input::Params, PrepareError> {
     })
 }
 
+fn tc_input<'a>(
+    input: &'a input::Recipe,
+    tables: &'a spectral::Tables,
+    source: &'a SpectraLut,
+    hull: Option<&'a InputHull>,
+) -> reconstruction::Input<'a> {
+    reconstruction::Input {
+        spectra: source
+            .samples()
+            .try_into()
+            .expect("Assets establishes reconstruction shape"),
+        sensitivity_rgb: input.sensitivity().values_rgb(),
+        reference_illuminant: tables.illuminant(),
+        projection_white_xyz: *input.color().projection_white_xyz(),
+        method: if matches!(input.method(), input::Method::Arctic2026Beta04) {
+            reconstruction::Method::Arctic
+        } else {
+            reconstruction::Method::Hanatos {
+                spectral_blur: input.hanatos_spectral_blur(),
+                surface_rgb: input
+                    .apply_hanatos_surface()
+                    .then(|| input.hanatos_surface_rgb()),
+            }
+        },
+        input_compression_active: input.input_compression_active(),
+        input_hull: hull
+            .map(|entry| gamut::InputHull::new(*entry.hull().center(), entry.hull().xy())),
+    }
+}
+
 fn complete_reconstruction(
     input: &input::Recipe,
     tables: &spectral::Tables,
     tc_source: Option<Arc<SpectraLut>>,
     mallett: Option<Arc<[[f32; 3]; 81]>>,
     hull: Option<&InputHull>,
+    previous: Option<&RenderState>,
 ) -> Result<FilmReconstruction, PrepareError> {
     let storage = if matches!(input.method(), input::Method::Mallett2019) {
         let basis = mallett.expect("Mallett source acquired before composition");
@@ -72,29 +103,29 @@ fn complete_reconstruction(
         ReconstructionStorage::Mallett { basis, midgray }
     } else {
         let source = tc_source.expect("TC source acquired before composition");
-        let lut = reconstruction::build_tc_lut(reconstruction::Input {
-            spectra: source
-                .samples()
-                .try_into()
-                .expect("Assets establishes reconstruction shape"),
-            sensitivity_rgb: input.sensitivity().values_rgb(),
-            reference_illuminant: tables.illuminant(),
-            projection_white_xyz: *input.color().projection_white_xyz(),
-            method: if matches!(input.method(), input::Method::Arctic2026Beta04) {
-                reconstruction::Method::Arctic
-            } else {
-                reconstruction::Method::Hanatos {
-                    spectral_blur: input.hanatos_spectral_blur(),
-                    surface_rgb: input
-                        .apply_hanatos_surface()
-                        .then(|| input.hanatos_surface_rgb()),
-                }
-            },
-            input_compression_active: input.input_compression_active(),
-            input_hull: hull
-                .map(|entry| gamut::InputHull::new(*entry.hull().center(), entry.hull().xy())),
-        })
-        .map_err(PrepareError::Tc)?;
+        let request = tc_input(input, tables, &source, hull);
+        let reusable = previous.and_then(|previous| {
+            let ReconstructionStorage::Tc { source, lut, .. } = &previous.reconstruction().storage
+            else {
+                return None;
+            };
+            (input.tc_hash() == previous.input().tc_hash()
+                && request.same_table_inputs(&tc_input(
+                    previous.input(),
+                    previous.exposure_tables(),
+                    source,
+                    previous.input_hull(),
+                )))
+            .then_some(lut)
+        });
+        let lut = match reusable {
+            Some(lut) => triomphe::Arc::clone(lut),
+            None => {
+                let lut = reconstruction::build_tc_lut(request).map_err(PrepareError::Tc)?;
+                triomphe::Arc::try_new(lut)
+                    .map_err(|_| PrepareError::Tc(reconstruction::TcError::AllocationFailure))?
+            }
+        };
         let xyz = color::project_linear_rgb_to_xyz(
             [0.184; 3],
             *input.color().rgb_to_xyz(),
@@ -292,6 +323,7 @@ pub(super) struct ExposureStage {
 pub(super) fn prepare_exposure(
     acquired: &mut FoundationInput,
     input: &input::Recipe,
+    previous: Option<&RenderState>,
 ) -> Result<ExposureStage, PrepareError> {
     let film = acquired.development.profile();
     let film_illuminant = profile_illuminant(
@@ -326,6 +358,7 @@ pub(super) fn prepare_exposure(
         acquired.tc_source.take(),
         acquired.mallett.take(),
         acquired.hull.as_deref(),
+        previous,
     )?;
 
     Ok(ExposureStage {

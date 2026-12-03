@@ -120,11 +120,7 @@ impl Instance {
         assets: &Assets,
         frame: recipe::GrainV2Frame,
     ) -> Result<Arc<recipe::RenderState>, state::Error> {
-        let prepare = |params: &film_juicer_core::capture::Params| {
-            recipe::prepare_for_frame(assets, params, frame)
-        };
-
-        self.publication.admit_grain_v2_frame(input, frame, prepare)
+        self.publication.admit_render_frame(input, assets, frame)
     }
     pub(crate) fn block(&self) {
         self.publication.block();

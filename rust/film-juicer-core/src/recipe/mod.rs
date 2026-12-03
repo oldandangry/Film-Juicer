@@ -463,7 +463,7 @@ pub struct FilmReconstruction {
 enum ReconstructionStorage {
     Tc {
         source: Arc<SpectraLut>,
-        lut: reconstruction::FilmTcLut,
+        lut: triomphe::Arc<reconstruction::FilmTcLut>,
         raw_midgray_rgb: [f32; 3],
         normalization: exposure::MidgrayNormalization,
     },
@@ -784,7 +784,7 @@ fn profile_route_hash(params: &Params, film: &FilmProfile, print: Option<&PrintP
 }
 /// Complete one direct or print host state without frame-dependent grain.
 pub fn prepare(assets: &Assets, params: &Params) -> Result<RenderState, PrepareError> {
-    prepare_state(assets, params, None)
+    prepare_state(assets, params, None, None)
 }
 
 /// Sampling requested for this Grain v2 render.
@@ -798,13 +798,23 @@ pub fn prepare_for_frame(
     params: &Params,
     frame: GrainV2Frame,
 ) -> Result<RenderState, PrepareError> {
-    prepare_state(assets, params, Some(frame))
+    prepare_state(assets, params, Some(frame), None)
+}
+
+pub(crate) fn prepare_for_frame_with_previous(
+    assets: &Assets,
+    params: &Params,
+    frame: GrainV2Frame,
+    previous: Option<&RenderState>,
+) -> Result<RenderState, PrepareError> {
+    prepare_state(assets, params, Some(frame), previous)
 }
 
 fn prepare_state(
     assets: &Assets,
     params: &Params,
     frame: Option<GrainV2Frame>,
+    previous: Option<&RenderState>,
 ) -> Result<RenderState, PrepareError> {
     let profile = assets.film(&params.film_profile_key)?;
     let grain_v2 = film_stage::prepare_grain_v2(assets, params, frame)?;
@@ -847,7 +857,7 @@ fn prepare_state(
         .zip(calibration)
         .map(|(profile, calibration)| print_stage::prepare(params, profile, calibration))
         .transpose()?;
-    let exposure = film_stage::prepare_exposure(&mut acquired, &film_stage.input)?;
+    let exposure = film_stage::prepare_exposure(&mut acquired, &film_stage.input, previous)?;
     let illumination = print
         .as_ref()
         .map(|print| print_stage::illuminate(&acquired.illuminants, print))
