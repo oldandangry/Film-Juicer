@@ -18,12 +18,12 @@ impl std::fmt::Display for CompositionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::DensityBounds => {
-                "MalformedRequiredProfileData phase=4C field=print_density_bounds"
+                "Film-Juicer could not determine the usable print density range."
             }
-            Self::RecipeIdentity => "ResourceDescriptorMismatch phase=4A field=print_recipe_hash",
-            Self::ResourceDescriptors => {
-                "ResourceDescriptorMismatch phase=4B field=print_resource_descriptors"
+            Self::RecipeIdentity => {
+                "Film-Juicer could not establish the identity of the print settings."
             }
+            Self::ResourceDescriptors => "The resources do not match the prepared print settings.",
         })
     }
 }

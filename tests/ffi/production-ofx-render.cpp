@@ -1043,12 +1043,17 @@ namespace {
                     require(host.image_release_count(effect, "Source") == sourceReleases + 1 &&
                                 host.image_release_count(effect, "Output") == outputReleases + 1,
                             "Rust channel rejection did not release both images once");
-                    require(std::ranges::any_of(host.calls(), [](const auto& call) {
-                                return call.operation == "message" && call.values.size() == 2 &&
-                                       call.values[0] == InstanceValue{std::string("FilmJuicerRenderAdmission")} &&
-                                       std::get<std::string>(call.values[1]).find("field=preflash_raw") != std::string::npos;
-                            }),
-                            "the failed stock must reach Rust preflash construction");
+                    constexpr auto kPreflashFailure = "Film-Juicer could not compute the raw print preflash exposure.";
+                    const auto messages = std::ranges::count_if(host.calls(), [&](const auto& call) {
+                        if (call.operation != "message") {
+                            return false;
+                        }
+                        require(call.property == kOfxMessageError && call.status == kOfxStatOK &&
+                                    call.values == std::vector<InstanceValue>{std::string("FilmJuicerRenderAdmission"), std::string(kPreflashFailure)},
+                                "the failed stock must report Rust preflash construction");
+                        return true;
+                    });
+                    require(messages == 1, "the failed Print must deliver one admission message");
                     edit("FilmProfileKey", {std::string("kodak_portra_400")});
                     edit("ScanRoute", {std::string(test.route)});
                     require(render(nullptr, false, "A after rejection") == a, "rejecting the Rust channel changed warm A");

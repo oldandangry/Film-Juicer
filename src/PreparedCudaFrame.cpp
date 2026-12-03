@@ -305,14 +305,14 @@ namespace JuicerProcess {
         if (!identity.grainActive) {
             if (descriptor.has_value()) {
                 outError =
-                    "ResourceDescriptorMismatch phase=grain_descriptor field=inactive_descriptor";
+                    "CUDA received a legacy grain descriptor with legacy grain turned off.";
                 return false;
             }
             return true;
         }
         if (!descriptor.has_value()) {
             outError =
-                "MissingRequiredResource phase=grain_descriptor field=active_descriptor";
+                "CUDA is missing the descriptor for active legacy grain.";
             return false;
         }
         const Spektrafilm::LegacyGrainFrameDescriptor& frame = *descriptor;
@@ -325,7 +325,7 @@ namespace JuicerProcess {
             frame.scratchShape ==
                 Spektrafilm::LegacyGrainScratchShape::None) {
             outError =
-                "ResourceDescriptorMismatch phase=grain_descriptor field=identity";
+                "The legacy grain descriptor does not match the prepared grain settings.";
             return false;
         }
         return true;
@@ -338,21 +338,21 @@ namespace JuicerProcess {
         if (!identity.effectsActive) {
             if (identity.effectsHash != 0 || descriptor.has_value()) {
                 outError =
-                    "ResourceDescriptorMismatch phase=effects_descriptor field=inactive_descriptor";
+                    "CUDA received physical effects data while dust, scratches, and gate weave were disabled.";
                 return false;
             }
             return true;
         }
         if (!descriptor.has_value()) {
             outError =
-                "MissingRequiredResource phase=effects_descriptor field=active_descriptor";
+                "CUDA is missing the descriptor for active dust, scratches, or gate weave.";
             return false;
         }
         const Spektrafilm::FilmJuicerEffectsFrameDescriptor& frame =
             *descriptor;
         if (frame.hash == 0 || frame.recipeHash != identity.effectsHash) {
             outError =
-                "ResourceDescriptorMismatch phase=effects_descriptor field=identity";
+                "The descriptor for dust, scratches, or gate weave does not match the prepared effect settings.";
             return false;
         }
         return true;
@@ -2087,7 +2087,7 @@ namespace JuicerProcess {
             &_state->resources->grainBlurKernelCoarse};
         const bool active = _state->legacyGrainDescriptor.has_value();
         if (active && !noise) {
-            outError.diagnostic = "MissingRequiredResource phase=grain_static field=noise";
+            outError.diagnostic = "CUDA is missing the noise tables required by legacy grain.";
             return false;
         }
 
@@ -2160,7 +2160,7 @@ namespace JuicerProcess {
             staticResources.wangCount <= 0 ||
             staticResources.wangColors <= 0) {
             outError.diagnostic =
-                "ResourceDescriptorMismatch phase=grain_static field=prepared_identity";
+                "The prepared CUDA noise tables do not match the legacy grain settings.";
             return fail_preparation(
                 "validate_grain_static_resources",
                 "CUDA grain-static identity validation failed");
@@ -2176,7 +2176,7 @@ namespace JuicerProcess {
                 }
                 if (gaussian.hash == 0) {
                     outError.diagnostic =
-                        "ResourceDescriptorMismatch phase=grain_gaussian field=descriptor";
+                        "The Gaussian filter descriptor does not match the legacy grain settings.";
                     return false;
                 }
                 JuicerCuda::Resources::DeviceGaussianKernel view;
@@ -2226,7 +2226,7 @@ namespace JuicerProcess {
                 resources.filmDensityLayersHash !=
                     descriptor.densityCurvesLayersHash) {
                 outError.diagnostic =
-                    "MissingRequiredResource phase=grain_density_layers field=prepared_identity";
+                    "CUDA is missing the identity of the prepared legacy grain density layers.";
                 return fail_preparation(
                     "prepare_legacy_grain_density_layers",
                     "CUDA grain density-layer preparation failed");
@@ -2245,7 +2245,7 @@ namespace JuicerProcess {
                     resources.densityCurvesLayersChannelN[channel] !=
                         baseCurve.n) {
                     outError.diagnostic =
-                        "ResourceDescriptorMismatch phase=grain_density_layers field=base_curve";
+                        "The base density curve does not match the prepared legacy grain layers.";
                     return fail_preparation(
                         "prepare_legacy_grain_density_layers",
                         "CUDA grain density-layer preparation failed");
@@ -2264,7 +2264,7 @@ namespace JuicerProcess {
                         resources.densityCurvesLayers[layer][channel];
                     if (!curve) {
                         outError.diagnostic =
-                            "MissingRequiredResource phase=grain_density_layers field=curve";
+                            "CUDA is missing a required legacy grain density layer curve.";
                         return fail_preparation(
                             "prepare_legacy_grain_density_layers",
                             "CUDA grain density-layer preparation failed");
@@ -2567,7 +2567,7 @@ namespace JuicerProcess {
         frame._state->effectsDescriptor = request.effectsDescriptor;
         if (printRoute) {
             if (!request.print) {
-                outError.diagnostic = "MissingRequiredResource phase=4B field=print_preparation_request";
+                outError.diagnostic = "CUDA is missing the print preparation request.";
                 recordFailure(
                     "build_print_resource_descriptors",
                     "CUDA print resource descriptor construction failed");
@@ -2578,7 +2578,7 @@ namespace JuicerProcess {
             frame._state->printNormalizer = request.print->normalizer;
         }
         if (request.identity.grainActive && !request.noise) {
-            outError.diagnostic = "MissingRequiredResource phase=grain_static field=noise";
+            outError.diagnostic = "CUDA is missing the noise tables required by legacy grain.";
             appendRoute();
             frame.abort();
             return frame;

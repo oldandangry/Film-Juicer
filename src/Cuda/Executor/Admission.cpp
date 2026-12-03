@@ -238,10 +238,10 @@ namespace JuicerCuda {
         const bool print = Spektrafilm::scan_route_is_print(input.descriptors.route);
         const ExecutionErrors errors{recovery, input.frame.traceInfo, print ? "CUDA print route blocked" : "CUDA direct route blocked"};
         if (!print && input.frame.autoExposureDescriptor.method == Spektrafilm::AutoExposureMethod::Median) {
-            errors.fail_route(Spektrafilm::kQuantizedMedianNotAcceptedForPhase3);
+            errors.fail_route(Spektrafilm::kUnsupportedDirectMedian);
         }
         if (!(input.frame.components == 3 || input.frame.components == 4)) {
-            errors.fail_route(print ? "UnsupportedPrintComponentCountForPhase4C" : "UnsupportedDirectComponentCountForPhase3C");
+            errors.fail_route(print ? "The Print scan route requires RGB or RGBA images." : "The Direct scan route requires RGB or RGBA images.");
         }
         if (!legacy_grain_full_frame_preflight(input.descriptors.grain, input.frame.renderWindow, input.frame.sourceBounds, input.frame.fullFrameExtent) ||
             !film_juicer_effects_full_frame_preflight(input.descriptors.effects, input.frame.renderWindow, input.frame.sourceBounds, input.frame.fullFrameExtent)) {

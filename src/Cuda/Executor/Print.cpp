@@ -176,7 +176,7 @@ namespace JuicerCuda {
         if (!prepared.active || !preparedPrint.active ||
             prepared.selectedMethod != input.film.method) {
             errors.fail_route(
-                "ResourceDescriptorMismatch phase=4C field=print_prepared_view");
+                "The prepared CUDA resources do not match the Print scan.");
         }
         const auto scannerCorrection = input.correction;
         JuicerCuda::PrintPipelineRunParams run{};
@@ -200,7 +200,7 @@ namespace JuicerCuda {
                 filmPayloads,
                 frame,
                 cameraMeteringMethod,
-                "MissingRequiredResource phase=4C field=auto_exposure_buffers",
+                "CUDA is missing the Print scan auto exposure buffers.",
                 errors);
         }
 

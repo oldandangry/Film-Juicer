@@ -36,12 +36,12 @@ namespace JuicerCuda {
         out = FilmPayloadPack{};
         if (input.sensitivityHash == 0 ||
             prepared.finalSensitivityHash != input.sensitivityHash) {
-            diagnostic = "ResourceDescriptorMismatch phase=3B field=final_sensitivity";
+            diagnostic = "The final film sensitivity does not match the prepared film data.";
             return false;
         }
         if (input.densityCurvesHash == 0 ||
             prepared.normalizedDensityCurvesHash != input.densityCurvesHash) {
-            diagnostic = "ResourceDescriptorMismatch phase=3B field=normalized_density_curves";
+            diagnostic = "The normalized density curves do not match the prepared film data.";
             return false;
         }
         const int densitySamples = static_cast<int>(input.densitySampleCount);
@@ -49,30 +49,30 @@ namespace JuicerCuda {
             if (input.dirHash == 0 ||
                 input.dirAxesHash == 0 ||
                 prepared.dirCouplersHash != input.dirHash) {
-                diagnostic = "ResourceDescriptorMismatch phase=3D-3 field=dirCouplers";
+                diagnostic = "The DIR coupler data does not match the prepared film data.";
                 return false;
             }
             if (!film_curve_ready(prepared.dirDensB, densitySamples) ||
                 !film_curve_ready(prepared.dirDensG, densitySamples) ||
                 !film_curve_ready(prepared.dirDensR, densitySamples)) {
-                diagnostic = "MissingRequiredResource phase=3D-3 field=dir_density_device_curves";
+                diagnostic = "CUDA is missing the DIR density curves.";
                 return false;
             }
         } else if (prepared.dirCouplersHash != 0) {
-            diagnostic = "ResourceDescriptorMismatch phase=3D-3 field=disabled_dir_resources";
+            diagnostic = "CUDA received DIR resources with DIR turned off.";
             return false;
         }
         if (!film_curve_ready(prepared.finalSensB, 81) ||
             !film_curve_ready(prepared.finalSensG, 81) ||
             !film_curve_ready(prepared.finalSensR, 81)) {
-            diagnostic = "MissingRequiredResource phase=3B field=final_sensitivity_device_curves";
+            diagnostic = "CUDA is missing the final film sensitivity curves.";
             return false;
         }
         if (densitySamples <= 0 ||
             !film_curve_ready(prepared.normalizedDensB, densitySamples) ||
             !film_curve_ready(prepared.normalizedDensG, densitySamples) ||
             !film_curve_ready(prepared.normalizedDensR, densitySamples)) {
-            diagnostic = "MissingRequiredResource phase=3B field=normalized_density_device_curves";
+            diagnostic = "CUDA is missing the normalized film density curves.";
             return false;
         }
         const bool tcMethod =
@@ -81,17 +81,17 @@ namespace JuicerCuda {
         if (tcMethod) {
             if (!prepared.filmTcLut ||
                 prepared.filmTcLutExtent != kFilmTcLutExtent) {
-                diagnostic = "MissingRequiredResource phase=3B field=film_tc_lut";
+                diagnostic = "CUDA is missing the film spectral reconstruction lookup table.";
                 return false;
             }
         } else if (input.method == Spektrafilm::RgbToRawMethod::Mallett2019) {
             if (!prepared.tablesIllum || prepared.tablesK != 81 ||
                 !prepared.mallettBasis || prepared.mallettBasisK != 81) {
-                diagnostic = "MissingRequiredResource phase=3B field=mallett_reconstruction";
+                diagnostic = "CUDA is missing the Mallett spectral reconstruction resources.";
                 return false;
             }
         } else {
-            diagnostic = "UnsupportedMode phase=3B field=rgb_to_raw_method";
+            diagnostic = "CUDA does not support the selected method for converting RGB to raw film exposure.";
             return false;
         }
 
@@ -102,14 +102,14 @@ namespace JuicerCuda {
             !std::isfinite(routeCorrectionScale) ||
             !(routeCorrectionScale > 0.0f)) {
             diagnostic =
-                "ResourceDescriptorMismatch phase=3B field=film_exposure_scale";
+                "The film exposure scale does not match the prepared film data.";
             return false;
         }
         if (input.method == Spektrafilm::RgbToRawMethod::Mallett2019 &&
             (!std::isfinite(input.mallettGreenMidgrayScale) ||
              !(input.mallettGreenMidgrayScale > 0.0f))) {
             diagnostic =
-                "ResourceDescriptorMismatch phase=3B field=mallett_midgray_scale";
+                "The Mallett midgray scale does not match the prepared film data.";
             return false;
         }
         out.filmRaw.inputColorSpaceIndex = input.inputColorSpace;
@@ -358,14 +358,14 @@ namespace JuicerCuda {
         if (!active) {
             if (input.recipeHash != 0 || prepared.active || prepared.descriptor) {
                 diagnostic =
-                    "ResourceDescriptorMismatch phase=grain_payload field=inactive_state";
+                    "CUDA received legacy grain resources with legacy grain turned off.";
                 return false;
             }
             return true;
         }
         if (input.recipeHash == 0 || !prepared.active || !prepared.descriptor) {
             diagnostic =
-                "MissingRequiredResource phase=grain_payload field=prepared_view";
+                "CUDA is missing the prepared legacy grain resources.";
             return false;
         }
 
@@ -381,7 +381,7 @@ namespace JuicerCuda {
             descriptor.renderExtent.height <= 0 ||
             !(descriptor.pixelSizeUm > 0.0f) || descriptor.pitchPx <= 0) {
             diagnostic =
-                "ResourceDescriptorMismatch phase=grain_payload field=descriptor";
+                "The legacy grain descriptor does not match its prepared CUDA resources.";
             return false;
         }
 
@@ -389,14 +389,14 @@ namespace JuicerCuda {
         if (!noise.stbn || noise.stbnWidth <= 0 || noise.stbnHeight <= 0 ||
             noise.stbnFrames <= 0) {
             diagnostic =
-                "MissingRequiredResource phase=grain_payload field=stbn";
+                "CUDA is missing the blue noise table for legacy grain.";
             return false;
         }
         if (!noise.wangTiles || !noise.wangLut || noise.wangWidth <= 0 ||
             noise.wangHeight <= 0 || noise.wangCount <= 0 ||
             noise.wangColors <= 0) {
             diagnostic =
-                "ResourceDescriptorMismatch phase=grain_payload field=wang_identity";
+                "The Wang noise tiles do not match the legacy grain settings.";
             return false;
         }
 
@@ -407,7 +407,7 @@ namespace JuicerCuda {
                     descriptor.correlation[index],
                     prepared.correlation[index])) {
                 diagnostic =
-                    "ResourceDescriptorMismatch phase=grain_payload field=correlation_gaussian";
+                    "The Gaussian filter does not match the legacy grain correlation settings.";
                 return false;
             }
         }
@@ -417,7 +417,7 @@ namespace JuicerCuda {
                         descriptor.dyeCloud[layer][channel],
                         prepared.dyeCloud[layer][channel])) {
                     diagnostic =
-                        "ResourceDescriptorMismatch phase=grain_payload field=dye_cloud_gaussian";
+                        "The Gaussian filter does not match the legacy grain dye cloud settings.";
                     return false;
                 }
             }
@@ -431,7 +431,7 @@ namespace JuicerCuda {
                 prepared.densityLayers.hash !=
                     descriptor.densityCurvesLayersHash) {
                 diagnostic =
-                    "MissingRequiredResource phase=grain_payload field=density_layers";
+                    "CUDA is missing the legacy grain density layers.";
                 return false;
             }
             for (std::size_t channel = 0; channel < 3; ++channel) {
@@ -442,7 +442,7 @@ namespace JuicerCuda {
                     baseCurve.domainEnd < baseCurve.domainBegin ||
                     baseCurve.domainEnd >= baseCurve.n) {
                     diagnostic =
-                        "MissingRequiredResource phase=grain_payload field=base_density_curve";
+                        "CUDA is missing the base density curve for legacy grain.";
                     return false;
                 }
             }
@@ -450,7 +450,7 @@ namespace JuicerCuda {
                 for (std::size_t channel = 0; channel < 3; ++channel) {
                     if (!prepared.densityLayers.curves[layer][channel]) {
                         diagnostic =
-                            "MissingRequiredResource phase=grain_payload field=density_layer_curve";
+                            "CUDA is missing a density layer curve for legacy grain.";
                         return false;
                     }
                 }
@@ -459,7 +459,7 @@ namespace JuicerCuda {
                    prepared.densityLayers.active ||
                    prepared.densityLayers.hash != 0) {
             diagnostic =
-                "ResourceDescriptorMismatch phase=grain_payload field=inactive_density_layers";
+                "CUDA received legacy grain density layers with layered grain turned off.";
             return false;
         }
 

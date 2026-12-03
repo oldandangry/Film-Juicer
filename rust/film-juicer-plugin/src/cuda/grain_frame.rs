@@ -84,19 +84,19 @@ pub(super) fn projection(p: &Plan, recipe: &Recipe) -> FjVisualGrain {
 }
 const MESSAGES: [&str; 14] = [
     "",
-    "ResourceDescriptorMismatch phase=grain_descriptor field=frame_input",
-    "ResourceDescriptorMismatch phase=grain_descriptor field=density_layers",
-    "UnsupportedMode phase=grain_descriptor field=frame_time",
-    "UnsupportedMode phase=grain_descriptor field=period_frames",
-    "ResourceDescriptorMismatch phase=grain_descriptor field=pixel_area",
-    "ResourceDescriptorMismatch phase=grain_descriptor field=particle_model",
-    "ResourceDescriptorMismatch phase=grain_descriptor field=particle_count",
-    "ResourceDescriptorMismatch phase=grain_descriptor field=size_mix",
-    "MalformedRequiredProfileData phase=grain_descriptor field=density_layers",
-    "MalformedRequiredProfileData phase=grain_descriptor field=density_layer_total",
-    "ResourceDescriptorMismatch phase=grain_descriptor field=layer_particle_area",
-    "ResourceDescriptorMismatch phase=grain_descriptor field=layer_particle_count",
-    "UnsupportedMode phase=grain_descriptor field=partial_frame",
+    "Legacy grain received invalid frame settings.",
+    "The density layer settings do not match the legacy grain model.",
+    "Legacy grain cannot use the supplied frame time.",
+    "Legacy grain cannot use the supplied animation period.",
+    "The pixel area is invalid for legacy grain.",
+    "The particle model is invalid for legacy grain.",
+    "The particle count is invalid for legacy grain.",
+    "The particle size mix is invalid for legacy grain.",
+    "The film profile has invalid density layers for legacy grain.",
+    "The film profile has an invalid total density for a legacy grain layer.",
+    "The particle area of a legacy grain layer is invalid.",
+    "The particle count of a legacy grain layer is invalid.",
+    "Legacy grain requires the full frame for this render.",
 ];
 
 pub(crate) fn failure_diagnostic(field: Field) -> &'static str {

@@ -722,12 +722,12 @@ namespace JuicerCuda {
                     effectsPayloadDiagnostic)) {
                 errors.fail_route(
                     effectsPayloadDiagnostic.empty()
-                        ? "MissingRequiredResource phase=effects_route field=effects_binding"
+                        ? "CUDA could not bind the resources for dust, scratches, or gate weave."
                         : effectsPayloadDiagnostic.c_str());
             }
         } else if (preparedEffectsDescriptor) {
             errors.fail_route(
-                "ResourceDescriptorMismatch phase=effects_route field=inactive_descriptor");
+                "CUDA received a prepared physical effects descriptor when no effects descriptor was requested.");
         }
 
         return effects;
@@ -762,7 +762,7 @@ namespace JuicerCuda {
             optical.density.m != optical.rgb.g ||
             optical.density.y != optical.rgb.b) {
             errors.fail_route(
-                "MissingRequiredResource phase=grain_route field=focused_triplet");
+                "CUDA is missing the developed film density planes required by legacy grain.");
         }
         optical.scanner =
             preparedFrame.scanner_workspace(focusedWorkspace);
@@ -772,8 +772,9 @@ namespace JuicerCuda {
             (descriptor.has_value() &&
              descriptor->gateTransmittanceActive &&
              !optical.scanner.hasGateTransmittance)) {
-            errors.fail_route(
-                "MissingRequiredResource phase=effects_route field=effects_workspace");
+            errors.fail_route(!optical.scanner.active
+                                  ? "CUDA is missing the scanner workspace."
+                                  : "CUDA is missing the dust and scratches workspace.");
         }
 
         return optical;
@@ -816,7 +817,7 @@ namespace JuicerCuda {
                 grainPayloadDiagnostic)) {
             errors.fail_route(
                 grainPayloadDiagnostic.empty()
-                    ? "MissingRequiredResource phase=grain_route field=grain_binding"
+                    ? "CUDA could not bind the legacy grain resources."
                     : grainPayloadDiagnostic.c_str());
         }
         grain.payload.frameUniforms =
@@ -857,7 +858,7 @@ namespace JuicerCuda {
             preparedFrame.spatial_dir_resources(focusedWorkspace, descriptor.hash);
         if (!scratch.active || !resources.active) {
             errors.fail_route(
-                (route == CaptureRoute::Print ? "MissingRequiredResource phase=4C field=prepared_spatial_dir" : "MissingRequiredResource phase=3D-3 field=prepared_spatial_dir"));
+                (route == CaptureRoute::Print ? "CUDA is missing the prepared spatial DIR resources for the Print route." : "CUDA is missing the prepared spatial DIR resources for the Direct route."));
         }
         const Spektrafilm::DirScratchPlaneRoles& dirAdmittedRoles =
             scratch.planeRoles;
@@ -872,7 +873,7 @@ namespace JuicerCuda {
                 scratch,
                 dirAdmittedRoles.cachedLogRawPlanes)) {
             errors.fail_route(
-                (route == CaptureRoute::Print ? "MissingRequiredResource phase=4C field=spatial_dir_source_build_cached_log_raw" : "MissingRequiredResource phase=3D-3 field=spatial_dir_source_build_cached_log_raw"));
+                (route == CaptureRoute::Print ? "The Print route is missing cached log exposure planes for the spatial DIR build." : "The Direct route is missing cached log exposure planes for the spatial DIR build."));
         }
         float* cachedLogRawB =
             dirUsesSourceBuildCachedLogRaw ? scratch.logRawB : nullptr;
@@ -951,14 +952,14 @@ namespace JuicerCuda {
         if (!finalScratch.filteredCorrectionY || !finalScratch.filteredCorrectionM ||
             !finalScratch.filteredCorrectionC) {
             errors.fail_route(
-                (route == CaptureRoute::Print ? "MissingRequiredResource phase=4C field=spatial_dir_filtered_correction" : "MissingRequiredResource phase=3D-3 field=spatial_dir_filtered_correction"));
+                (route == CaptureRoute::Print ? "The Print route is missing the filtered spatial DIR correction planes." : "The Direct route is missing the filtered spatial DIR correction planes."));
         }
         if (dirRequiresCachedLogRaw &&
             !spatial_dir_required_cached_log_raw_present(
                 finalScratch,
                 dirAdmittedTargetRoles.cachedLogRawPlanes)) {
             errors.fail_route(
-                (route == CaptureRoute::Print ? "MissingRequiredResource phase=4C field=spatial_dir_cached_log_raw" : "MissingRequiredResource phase=3D-3 field=spatial_dir_cached_log_raw"));
+                (route == CaptureRoute::Print ? "The Print route is missing cached spatial DIR log exposure planes for final development." : "The Direct route is missing cached spatial DIR log exposure planes for final development."));
         }
         if (dirRequiresCachedLogRaw && !dirUsesSourceBuildCachedLogRaw) {
             const cudaError_t logRawError = cameraFilmLinearActive

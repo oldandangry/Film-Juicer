@@ -269,7 +269,7 @@ namespace JuicerCuda {
         out = nullptr;
         error = {};
         if (!input.bank_hash || !input.sums.data || input.sums.count != GrainV2::kBankEntries) {
-            error.diagnostic = "MissingRequiredResource phase=grain_v2 field=bank";
+            error.diagnostic = "CUDA is missing the Grain v2 bank for the selected stock.";
             return false;
         }
         std::shared_ptr<Resources::GrainV2Slot> slot;
@@ -616,14 +616,14 @@ namespace JuicerCuda {
             if (!filmDevelop.densityCurvesLayersRequired ||
                 filmDevelop.densityCurvesLayersHash == 0 ||
                 densitySamples <= 0) {
-                outError.diagnostic = "MissingRequiredResource phase=9B field=density_curves_layers";
+                outError.diagnostic = "The film profile is missing the density layer curves required by legacy grain.";
                 return false;
             }
             for (int layer = 0; layer < 3; ++layer) {
                 for (int ch = 0; ch < 3; ++ch) {
                     if (static_cast<int>(filmDevelop.densityCurvesLayers[layer][ch].size()) !=
                         densitySamples) {
-                        outError.diagnostic = "MalformedRequiredProfileData phase=9B field=density_curves_layers shape";
+                        outError.diagnostic = "The film profile has density layer curves of the wrong size for legacy grain.";
                         return false;
                     }
                 }
@@ -1047,13 +1047,13 @@ namespace JuicerCuda {
             !print_curve_ready(prepared.printDcY, prepared.printDcC.n, true) ||
             prepared.printDcC.x != prepared.printDcM.x ||
             prepared.printDcC.x != prepared.printDcY.x) {
-            diagnostic = "ResourceDescriptorMismatch phase=4B field=print_prepared_view";
+            diagnostic = "The prepared print resources do not match the CUDA print settings.";
             return false;
         }
         if (prepared.preflashActive &&
             (!prepared.preflashIlluminant ||
              prepared.preflashIlluminantHash == 0)) {
-            diagnostic = "MissingRequiredResource phase=4B field=preflash_prepared_view";
+            diagnostic = "CUDA is missing the prepared print preflash resources.";
             return false;
         }
         if (!std::isfinite(printExposure) ||
@@ -1063,20 +1063,20 @@ namespace JuicerCuda {
             !std::isfinite(routeCorrectionScale) ||
             !(routeCorrectionScale > 0.0f)) {
             diagnostic =
-                "ResourceDescriptorMismatch phase=4B field=print_exposure_scale";
+                "The print exposure scale does not match the prepared print settings.";
             return false;
         }
         if (prepared.preflashActive) {
             if (!std::isfinite(preflashExposure) ||
                 preflashExposure < 0.0f) {
                 diagnostic =
-                    "ResourceDescriptorMismatch phase=4B field=preflash_exposure";
+                    "The preflash exposure does not match the prepared print settings.";
                 return false;
             }
             for (float raw : prepared.preflashRawCmy) {
                 if (!std::isfinite(raw) || raw < 0.0f) {
                     diagnostic =
-                        "ResourceDescriptorMismatch phase=4B field=preflash_raw";
+                        "The raw preflash exposure does not match the prepared print settings.";
                     return false;
                 }
             }
@@ -1102,7 +1102,7 @@ namespace JuicerCuda {
         out.develop.printDcY = prepared.printDcY;
         const float printRawScale = printExposure * prepared.normalizer;
         if (!(std::isfinite(printRawScale) && printRawScale >= 0.0f)) {
-            diagnostic = "MalformedRequiredResource phase=4B field=print_raw_scale";
+            diagnostic = "The raw print exposure scale is invalid.";
             return false;
         }
         return true;

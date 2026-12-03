@@ -8,7 +8,7 @@ use film_juicer_core::{
 };
 use crate::{instance::Instance, submission};
 use super::{
-    edge::{self, Abort, Failure, Frame, FramePolicy},
+    edge::{self, Abort, Completion, Failure, Frame, FramePolicy},
     sys, Owner,
 };
 
@@ -72,7 +72,7 @@ pub(super) fn preflight_camera_lens_blur(sigma_um: f32) -> Result<(), Failure> {
     if sigma_um > 0.0 {
         return Err(Failure::new(
             sys::FJ_STATUS_PREPARATION_FAILURE,
-            "ExactOpticsNotImplementedForPhase6 component=camera_lens_blur",
+            "Film-Juicer does not support camera lens blur in CUDA renders.",
         ));
     }
     Ok(())
@@ -105,12 +105,12 @@ pub(super) fn render(
     policy: &FramePolicy,
     instance: &Instance,
     abort: &Abort<'_>,
-) -> Result<(sys::FjRenderOutcome, String, bool), Failure> {
+) -> Result<Completion, Failure> {
     let grain_v2 = super::frame::grain_v2(state, frame.raw())?;
     let preview = edge::metering(frame, meter(state.input().meter()))?;
     let context = owner.inspect(frame)?;
     if let Some(outcome) = preflight_with_abort(abort, || preflight(state, frame.raw(), policy))? {
-        return Ok((outcome, String::new(), false));
+        return Ok(Completion::new(outcome, String::new(), Ok(())));
     }
     let selection = instance
         .select_submission(submission::Key {
@@ -161,7 +161,7 @@ pub(super) fn render(
         ..prepared
     };
     let host_preparation = super::host_preparation::Call::new();
-    let (outcome, mut diagnostic) = owner.execute(
+    let (outcome, diagnostic) = owner.execute(
         &context,
         frame,
         &selected,
@@ -169,15 +169,12 @@ pub(super) fn render(
         abort,
         &host_preparation,
     );
-    let mut fatal = false;
-    if outcome.flags & sys::FJ_RENDER_ADMITTED != 0 {
-        if let Err(error) = instance.publish_submission(reservation) {
-            fatal = true;
-            if diagnostic.is_empty() {
-                diagnostic = error.to_string();
-            }
-        }
+    let publication = if outcome.flags & sys::FJ_RENDER_ADMITTED != 0 {
+        let publication = instance.publish_submission(reservation);
         edge::trace_submission(frame, &selected, selection.reused);
-    }
-    Ok((outcome, diagnostic, fatal))
+        publication
+    } else {
+        Ok(())
+    };
+    Ok(Completion::new(outcome, diagnostic, publication))
 }

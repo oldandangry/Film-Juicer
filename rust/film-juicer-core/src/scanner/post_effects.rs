@@ -91,7 +91,7 @@ impl fmt::Display for PostEffectsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.kind {
             PostEffectsErrorKind::Values => {
-                "MalformedRequiredProfileData phase=8C scanner post effects"
+                "Film-Juicer could not prepare the scanner post-effects settings."
             }
             PostEffectsErrorKind::RadiusRange => {
                 "scanner post-effects Gaussian radius outside int32 range"
@@ -337,8 +337,16 @@ mod tests {
                     assert_eq!(row["native"]["success"], false, "{}", row["id"]);
                     assert_eq!(error.kind(), PostEffectsErrorKind::Values);
                     assert_eq!(
+                        row["native"]["diagnostic"],
+                        "MalformedRequiredProfileData phase=8C scanner post effects",
+                        "{}",
+                        row["id"]
+                    );
+                    assert_eq!(
                         error.to_string(),
-                        row["native"]["diagnostic"].as_str().unwrap()
+                        "Film-Juicer could not prepare the scanner post-effects settings.",
+                        "{}",
+                        row["id"]
                     );
                     let attempt = error.rejected_attempt().unwrap();
                     assert_eq!(

@@ -160,27 +160,29 @@ impl CorrectionError {
 impl fmt::Display for CorrectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::DirectInputs => "ResourceDescriptorMismatch phase=8B direct correction inputs",
+            Self::DirectInputs => "The Direct scanner correction inputs do not match.",
             Self::DirectReference => {
-                "ResourceDescriptorMismatch phase=8B direct synthetic reference"
+                "The synthetic film reference does not match the Direct scanner correction."
             }
-            Self::DirectScan => "MalformedRequiredProfileData phase=8B direct reference scan",
+            Self::DirectScan => "Film-Juicer could not compute the Direct scanner reference.",
             Self::DirectMidgray(_) => {
-                "MalformedRequiredProfileData phase=8B direct corrected midgray"
+                "Film-Juicer could not compute corrected midgray for the Direct scan."
             }
-            Self::DirectLookup => "ResourceDescriptorMismatch phase=8B direct density lookup",
-            Self::PrintInputs => "ResourceDescriptorMismatch phase=8B print correction inputs",
+            Self::DirectLookup => {
+                "The density lookup does not match the Direct scanner correction."
+            }
+            Self::PrintInputs => "The Print scanner correction inputs do not match.",
             Self::PrintReferenceLookup => {
-                "ResourceDescriptorMismatch phase=8B print reference density lookup"
+                "The reference density lookup does not match the Print scanner correction."
             }
-            Self::PrintScan => "MalformedRequiredProfileData phase=8B print reference scan",
+            Self::PrintScan => "Film-Juicer could not compute the Print scanner reference.",
             Self::PrintMidgray(_) => {
-                "MalformedRequiredProfileData phase=8B print corrected midgray"
+                "Film-Juicer could not compute corrected midgray for the Print scan."
             }
-            Self::PrintLookup => "ResourceDescriptorMismatch phase=8B print density lookup",
-            Self::Invalid(_) => "MalformedRequiredProfileData phase=8B scanner correction",
+            Self::PrintLookup => "The density lookup does not match the Print scanner correction.",
+            Self::Invalid(_) => "The scanner correction produced invalid values.",
             Self::Identity(_) => {
-                "ResourceDescriptorMismatch phase=8B scanner correction identity is zero"
+                "Film-Juicer could not establish the identity of the scanner correction."
             }
         })
     }
@@ -197,7 +199,7 @@ fn correction_identity_error_names_the_failure() {
     });
     assert_eq!(
         error.to_string(),
-        "ResourceDescriptorMismatch phase=8B scanner correction identity is zero"
+        "Film-Juicer could not establish the identity of the scanner correction."
     );
 }
 
@@ -700,6 +702,42 @@ mod tests {
         }
     }
 
+    fn correction_message(captured: &str) -> &'static str {
+        match captured {
+            "ResourceDescriptorMismatch phase=8B direct correction inputs" => {
+                "The Direct scanner correction inputs do not match."
+            }
+            "ResourceDescriptorMismatch phase=8B direct synthetic reference" => {
+                "The synthetic film reference does not match the Direct scanner correction."
+            }
+            "MalformedRequiredProfileData phase=8B direct reference scan" => {
+                "Film-Juicer could not compute the Direct scanner reference."
+            }
+            "MalformedRequiredProfileData phase=8B direct corrected midgray" => {
+                "Film-Juicer could not compute corrected midgray for the Direct scan."
+            }
+            "ResourceDescriptorMismatch phase=8B direct density lookup" => {
+                "The density lookup does not match the Direct scanner correction."
+            }
+            "ResourceDescriptorMismatch phase=8B print correction inputs" => {
+                "The Print scanner correction inputs do not match."
+            }
+            "ResourceDescriptorMismatch phase=8B print reference density lookup" => {
+                "The reference density lookup does not match the Print scanner correction."
+            }
+            "MalformedRequiredProfileData phase=8B print reference scan" => {
+                "Film-Juicer could not compute the Print scanner reference."
+            }
+            "MalformedRequiredProfileData phase=8B print corrected midgray" => {
+                "Film-Juicer could not compute corrected midgray for the Print scan."
+            }
+            "MalformedRequiredProfileData phase=8B scanner correction" => {
+                "The scanner correction produced invalid values."
+            }
+            _ => panic!("unexpected captured scanner correction diagnostic: {captured}"),
+        }
+    }
+
     // The returned completed result outlives all decoded input storage here.
     fn construct(input: &Value, print: bool) -> Result<Correction, CorrectionError> {
         let flags = input["flags"].as_u64().unwrap();
@@ -849,23 +887,17 @@ mod tests {
                         normative["reason"].as_u64().unwrap(),
                         "{PRESET} {id}: {error}"
                     );
-                    if normative["intentional_exception_replacement"]
+                    let captured = if normative["intentional_exception_replacement"]
                         .as_bool()
                         .unwrap()
                     {
                         assert_eq!(row["native"]["native_outcome"], "exception");
                         assert!(row["native"]["native_bool"].is_null());
-                        assert_eq!(
-                            error.to_string(),
-                            checked["print_byte_diagnostic"].as_str().unwrap()
-                        );
+                        checked["print_byte_diagnostic"].as_str().unwrap()
                     } else {
-                        assert_eq!(
-                            error.to_string(),
-                            row["native"]["diagnostic"].as_str().unwrap(),
-                            "{id}"
-                        );
-                    }
+                        row["native"]["diagnostic"].as_str().unwrap()
+                    };
+                    assert_eq!(error.to_string(), correction_message(captured), "{id}");
                 }
             }
             assert!(

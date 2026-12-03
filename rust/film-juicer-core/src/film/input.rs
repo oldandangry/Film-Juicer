@@ -71,16 +71,16 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::MissingHanatosWindow => "MalformedRequiredProfileData phase=3D-2 field=data.hanatos2025_adaptation_window_params",
-            Self::MissingHanatosSurface => "MalformedRequiredProfileData phase=3D-2 field=data.hanatos2025_adaptation_surface_params",
-            Self::InvalidHanatosBlur => "MalformedRequiredProfileData phase=3D-2 field=settings.spectral_gaussian_blur",
+            Self::MissingHanatosWindow => "The film profile is missing the Hanatos 2025 adaptation window settings.",
+            Self::MissingHanatosSurface => "The film profile is missing the Hanatos 2025 adaptation surface settings.",
+            Self::InvalidHanatosBlur => "The film profile has an invalid spectral Gaussian blur setting.",
             Self::MissingProjectionWhite => "MissingRequiredResource component=film_tc_lut requirement=integrated_projection_white",
             Self::MissingTcSource(Method::Hanatos2025) => "MissingRequiredResource resource=hanatos_2025_spectra_lut.npy requirement=finite_192x192x81",
             Self::MissingTcSource(Method::Arctic2026Beta04) => "MissingRequiredResource resource=arctic2026beta04_reflectance_xy_tc.npy requirement=finite_float16_c_order_192x192x81",
             Self::MissingTcSource(Method::Mallett2019) => "film input boundary integrity failure",
             Self::MissingInputHull => "MissingRequiredResource component=film_tc_lut requirement=input_compression_hull",
             Self::Sensitivity(error) => return error.fmt(f),
-            Self::ZeroIdentity => "MalformedRequiredProfileData phase=3B field=data.log_sensitivity",
+            Self::ZeroIdentity => "Film-Juicer could not establish the identity of the film log sensitivity curves.",
             Self::Panic(Operation::Sensitivity) => "asset boundary panic",
             Self::Panic(_) => "film input boundary panic",
         })

@@ -74,17 +74,20 @@ impl Error {
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if matches!(
-            self.kind,
-            ErrorKind::ReferenceSource | ErrorKind::ReferenceRaw
-        ) {
-            return write!(f, "Exposure preparation failed requirement={:?}", self.kind);
-        }
-        write!(
-            f,
-            "MalformedRequiredProfileData phase=3B field=final_sensitivity requirement={:?}",
-            self.kind
-        )
+        f.write_str(match self.kind {
+            ErrorKind::ReferenceIlluminant => "The reference illuminant is invalid for film sensitivity.",
+            ErrorKind::BandPassResponse => "Film-Juicer could not compute the film sensitivity after band-pass filtering.",
+            ErrorKind::MissingReference => "The reference data required to adapt film sensitivity is missing.",
+            ErrorKind::WindowSample => "The film sensitivity adaptation window produced an invalid sample.",
+            ErrorKind::WindowResponse => "Film-Juicer could not compute the film sensitivity response to the adaptation window.",
+            ErrorKind::AdaptedSensitivity => "The adapted film sensitivity is invalid.",
+            ErrorKind::Hash => "Film-Juicer could not establish the identity of the final film sensitivity.",
+            ErrorKind::MallettResponse => "The Mallett spectral reconstruction produced an invalid film sensitivity response.",
+            ErrorKind::MallettScale => "Film-Juicer could not compute the exposure scale for Mallett spectral reconstruction.",
+            ErrorKind::ReferenceSource | ErrorKind::ReferenceRaw => {
+                return write!(f, "Exposure preparation failed requirement={:?}", self.kind);
+            }
+        })
     }
 }
 impl std::error::Error for Error {}
