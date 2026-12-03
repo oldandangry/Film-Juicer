@@ -34,7 +34,7 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::InactiveIdentity => "inactive physical effects have a recipe identity",
             Self::GeometryOrPolicy => {
-                "The frame geometry or effect settings are invalid for dust and scratches."
+                "The frame geometry, timing, or effect settings are invalid for dust, scratches, or gate weave."
             }
         })
     }

@@ -380,7 +380,7 @@ namespace JuicerProcess {
                 effects->renderExtent.height != requestedHeight ||
                 (!effects->filmActive && !effects->gateOutputActive)) {
                 outError =
-                    "The dust and scratches descriptor does not match the CUDA workspace.";
+                    "The descriptor for dust, scratches, or gate weave does not match the CUDA workspace.";
                 return false;
             }
             attachments.needOptics = true;

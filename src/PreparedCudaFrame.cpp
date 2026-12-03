@@ -338,21 +338,21 @@ namespace JuicerProcess {
         if (!identity.effectsActive) {
             if (identity.effectsHash != 0 || descriptor.has_value()) {
                 outError =
-                    "CUDA received a dust and scratches descriptor with both effects turned off.";
+                    "CUDA received physical effects data while dust, scratches, and gate weave were disabled.";
                 return false;
             }
             return true;
         }
         if (!descriptor.has_value()) {
             outError =
-                "CUDA is missing the descriptor for active dust or scratches.";
+                "CUDA is missing the descriptor for active dust, scratches, or gate weave.";
             return false;
         }
         const Spektrafilm::FilmJuicerEffectsFrameDescriptor& frame =
             *descriptor;
         if (frame.hash == 0 || frame.recipeHash != identity.effectsHash) {
             outError =
-                "The dust and scratches descriptor does not match the prepared effect settings.";
+                "The descriptor for dust, scratches, or gate weave does not match the prepared effect settings.";
             return false;
         }
         return true;

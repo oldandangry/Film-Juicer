@@ -619,6 +619,42 @@ namespace {
         }
     };
 
+    TEST_F(PortraCompletionOfx, GateWeaveAloneReportsInvalidFrameTiming) {
+        host.set_value(effect, "GateWeaveAmount", {1.0});
+        auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "GateWeaveAmount"});
+        ASSERT_EQ(plugin->mainEntry(kOfxActionInstanceChanged, effect, change, nullptr), kOfxStatReplyDefault);
+        ASSERT_NO_FATAL_FAILURE(set_grain("film_v1", 1));
+        std::vector<float> output(source.size());
+        ASSERT_NO_FATAL_FAILURE(render_and_read(kOfxStatOK, output));
+
+        host.set_effect_property(effect, kOfxImageEffectPropFrameRate, {0.0});
+        const auto sourceReleases = host.image_release_count(effect, "Source");
+        const auto outputReleases = host.image_release_count(effect, "Output");
+        unsigned messages = 0;
+        std::string messageId;
+        std::string messageText;
+        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): The OFX host fixture fixes the callback argument order.
+        (void)host.set_message_callback([&](std::string_view type, std::string_view id, std::string_view diagnostic) {
+            ++messages;
+            messageId = id;
+            messageText = diagnostic;
+            EXPECT_EQ(type, kOfxMessageError);
+            EXPECT_EQ(host.image_release_count(effect, "Source"), sourceReleases);
+            EXPECT_EQ(host.image_release_count(effect, "Output"), outputReleases);
+            return kOfxStatOK;
+        });
+        const auto status = plugin->mainEntry(kOfxImageEffectActionRender, effect, host.action_args(), nullptr);
+        (void)host.set_message_callback({});
+        std::printf("Gate weave only, frame rate=0: OFX=%d messages=%u ID=%s text=\"%s\"\n", status, messages, messageId.c_str(), messageText.c_str());
+        EXPECT_EQ(status, kOfxStatErrFatal);
+        EXPECT_EQ(messages, 1U);
+        EXPECT_EQ(messageId, "FilmJuicerFilmRenderFailure");
+        EXPECT_EQ(messageText, "The frame geometry, timing, or effect settings are invalid for dust, scratches, or gate weave.");
+        EXPECT_EQ(host.image_release_count(effect, "Source"), sourceReleases + 1);
+        EXPECT_EQ(host.image_release_count(effect, "Output"), outputReleases + 1);
+        EXPECT_FALSE(host.callback_error());
+    }
+
     TEST_F(PortraCompletionOfx, ReportsFailedCompletionThroughTheProductionHost) {
         struct GrainMode {
             const char* name;

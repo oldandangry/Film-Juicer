@@ -54,7 +54,9 @@ impl fmt::Display for ControlError {
                 "InvalidAuthoredControl component=print_development field=print_gamma_factor"
             }
             Self::PrintStage => "The selected print profile does not match the scan route.",
-            Self::PrintInput => "The film and print settings do not agree for the selected scan route.",
+            Self::PrintInput => {
+                "The Print render has an invalid exposure, filter, glare, or scanner value."
+            }
             Self::ReferenceIlluminant => {
                 "The selected reference illuminant is unavailable."
             }

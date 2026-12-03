@@ -276,24 +276,63 @@ pub struct Error {
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let field = self.field().name();
-        if self.component() == Component::ScatterHalation {
-            return write!(
-                f,
-                "ResourceDescriptorMismatch component=scatter_halation field={field} channel={}",
-                self.channel().unwrap_or(3)
-            );
-        }
-        let component = match self.component() {
-            Component::CameraDiffusion => "camera diffusion",
-            Component::EnlargerDiffusion => "enlarger diffusion",
-            Component::CameraLensBlur => "camera lens blur",
-            Component::ScatterHalation => unreachable!(),
+        let (diffusion, prefix) = match self.component() {
+            Component::CameraDiffusion => ("camera diffusion", "Camera"),
+            Component::EnlargerDiffusion => ("print diffusion", "Print"),
+            Component::CameraLensBlur => {
+                return write!(
+                    f,
+                    "Film-Juicer could not prepare camera lens blur. The {} setting is invalid.",
+                    self.field().name()
+                );
+            }
+            Component::ScatterHalation => {
+                return write!(
+                    f,
+                    "ResourceDescriptorMismatch component=scatter_halation field={} channel={}",
+                    self.field().name(),
+                    self.channel().unwrap_or(3)
+                );
+            }
         };
-        write!(
-            f,
-            "Film-Juicer could not prepare {component}. The {field} setting is invalid."
-        )
+        let control = match self.field() {
+            Field::Family => "Family",
+            Field::Strength => "Strength",
+            Field::SpatialScale => "Spatial Scale",
+            Field::HaloWarmth => "Halo Warmth",
+            Field::CoreIntensity => "Core Intensity",
+            Field::CoreSize => "Core Size",
+            Field::HaloIntensity => "Halo Intensity",
+            Field::HaloSize => "Halo Size",
+            Field::BloomIntensity => "Bloom Intensity",
+            Field::BloomSize => "Bloom Size",
+            Field::ScatterFraction => {
+                return write!(
+                    f,
+                    "Film-Juicer could not compute the {diffusion} scatter fraction."
+                );
+            }
+            Field::GroupWeights => {
+                return write!(
+                    f,
+                    "Film-Juicer could not compute the {diffusion} group weights."
+                );
+            }
+            Field::GroupCenters => {
+                return write!(
+                    f,
+                    "Film-Juicer could not compute the {diffusion} group centers."
+                );
+            }
+            Field::ResolvedHash => {
+                return write!(
+                    f,
+                    "Film-Juicer could not establish the identity of the resolved {diffusion} settings."
+                );
+            }
+            _ => return write!(f, "Film-Juicer could not prepare {diffusion}."),
+        };
+        write!(f, "The {prefix} {control} control is invalid.")
     }
 }
 
@@ -913,6 +952,45 @@ mod tests {
     use serde_json::{Value, json};
     use std::path::PathBuf;
 
+    #[test]
+    fn diffusion_diagnostics_distinguish_controls_from_calculated_values() {
+        let mut params = crate::capture::defaults().camera_diffusion;
+        params.active = true;
+        params.core_size = f64::NAN;
+        for (domain, component, message) in [
+            (
+                Domain::FilmLinearExposure,
+                Component::CameraDiffusion,
+                "The Camera Core Size control is invalid.",
+            ),
+            (
+                Domain::PrintLinearExposure,
+                Component::EnlargerDiffusion,
+                "The Print Core Size control is invalid.",
+            ),
+        ] {
+            let error = Diffusion::new(params, domain, component).unwrap_err();
+            assert_eq!(error.field(), Field::CoreSize);
+            assert_eq!(error.to_string(), message);
+        }
+
+        params.core_size = 1.0e308;
+        let error = Diffusion::new(
+            params,
+            Domain::FilmLinearExposure,
+            Component::CameraDiffusion,
+        )
+        .unwrap_err();
+        assert_eq!(error.field(), Field::GroupCenters);
+        assert_eq!(
+            error.to_string(),
+            "Film-Juicer could not compute the camera diffusion group centers."
+        );
+        assert_eq!(
+            Error::new(Component::EnlargerDiffusion, Field::ResolvedHash).to_string(),
+            "Film-Juicer could not establish the identity of the resolved print diffusion settings."
+        );
+    }
     fn active_halation(shape: HalationShape) -> Halation {
         Halation::new(HalationParams {
             active: true,

@@ -722,12 +722,12 @@ namespace JuicerCuda {
                     effectsPayloadDiagnostic)) {
                 errors.fail_route(
                     effectsPayloadDiagnostic.empty()
-                        ? "CUDA could not bind the film dust and scratches resources."
+                        ? "CUDA could not bind the resources for dust, scratches, or gate weave."
                         : effectsPayloadDiagnostic.c_str());
             }
         } else if (preparedEffectsDescriptor) {
             errors.fail_route(
-                "CUDA received a film dust and scratches descriptor with both effects turned off.");
+                "CUDA received a prepared physical effects descriptor when no effects descriptor was requested.");
         }
 
         return effects;
@@ -772,8 +772,9 @@ namespace JuicerCuda {
             (descriptor.has_value() &&
              descriptor->gateTransmittanceActive &&
              !optical.scanner.hasGateTransmittance)) {
-            errors.fail_route(
-                "CUDA is missing the film dust and scratches workspace.");
+            errors.fail_route(!optical.scanner.active
+                                  ? "CUDA is missing the scanner workspace."
+                                  : "CUDA is missing the dust and scratches workspace.");
         }
 
         return optical;
