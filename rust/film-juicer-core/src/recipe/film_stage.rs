@@ -245,8 +245,11 @@ pub(super) fn prepare(
     })
     .map_err(PrepareError::Optics)?;
     let minimum = density::Minimum::new([0.07, 0.08, 0.12]).map_err(PrepareError::Minimum)?;
-    let grain = grain::Recipe::new(&acquired.development, legacy_grain(params))
-        .map_err(PrepareError::Grain)?;
+    let grain = grain::Recipe::new(
+        &acquired.development,
+        legacy_grain(params.grain, params.grain_v2),
+    )
+    .map_err(PrepareError::Grain)?;
     let effects = effects::Recipe::new(effects::Params {
         film_dust_amount: params.film_dust_amount,
         film_scratch_amount: params.film_scratch_amount,
