@@ -442,12 +442,17 @@ fn derive_certificate(raw: &[f32], sums: &[f32]) -> Result<String, Box<dyn Error
 }
 
 fn publish(output: &Path, certificate: &str) -> io::Result<()> {
-    let mut temporary_name = output
-        .file_name()
-        .expect("validated output name")
-        .to_os_string();
-    temporary_name.push(format!(".{}.tmp", std::process::id()));
-    let temporary = output.with_file_name(temporary_name);
+    // Keep the staging basename short and give it a different extension from the output.
+    let temporary_extension = if output
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("tmp"))
+    {
+        "STG"
+    } else {
+        "TMP"
+    };
+    let process_id = std::process::id();
+    let temporary = output.with_file_name(format!("{process_id:08X}.{temporary_extension}"));
     let mut file = File::create_new(&temporary).map_err(|error| {
         io::Error::new(
             error.kind(),
