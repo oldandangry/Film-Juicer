@@ -107,3 +107,27 @@ Shipping any additional stock also requires its own density and spectral
 qualification, resource attribution, package entry and explicit product
 admission. See the [Gold notice](../Resources/grain/gold-200/NOTICE.md) and
 [Portra certificate](../tests/grain/portra-grain-v2-certificate.md).
+
+## Reproduce a certificate from a frozen bank
+
+From the checkout root, use the pinned Rust toolchain to derive the seven
+compiled Grain v2 certificate declarations. The example reads the bank's
+little-endian Float32 `records.f32` and `sums.f32` in C/M/Y and exposure-level
+order. It needs no bank generation setup.
+
+```sh
+run_dir=$(mktemp -d)
+cargo run --locked --release -p film-juicer-core --example derive_grain_certificate -- \
+  Resources/grain/portra-160 "$run_dir/portra-160.rs"
+```
+
+The command writes `portra-160.rs` to the separate output directory. Choose an
+existing directory on a filesystem that supports hard links and a fresh output
+filename. Publication happens after derivation and preserves any existing file.
+Use the bank's `manifest.json` to verify both input hashes and compare the emitted
+declarations with the [stock module](../rust/film-juicer-core/src/film/density/portra_160.rs)
+when reproducing a shipped certificate.
+
+This procedure covers the 19 shipped banks with derived declarations. Portra 400
+has separately authored placement and periodic tables with their own calibration
+and route proof. See the [Portra 400 certificate and proof](../tests/grain/portra-grain-v2-certificate.md).
