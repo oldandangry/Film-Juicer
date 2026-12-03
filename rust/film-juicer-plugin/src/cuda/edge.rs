@@ -8,7 +8,7 @@ use crate::cuda::geometry::FrameGeometry;
 
 use super::sys;
 mod ofx;
-pub(crate) use ofx::{render_callback, trace_cutoff, trace_flags};
+pub(crate) use ofx::{Completion, render_callback, trace_cutoff, trace_flags};
 
 pub(crate) struct PreparedFramePolicy {
     pub(super) geometry: FrameGeometry,

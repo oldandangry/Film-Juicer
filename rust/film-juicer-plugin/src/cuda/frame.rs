@@ -22,7 +22,7 @@ pub(super) fn grain_v2(
     let Some(recipe) = state.grain_v2() else {
         return Ok(None);
     };
-    let rendered_extent = checked_extent(frame.full_frame_extent, "full_frame_extent")?;
+    let rendered_extent = checked_extent(frame.full_frame_extent, "full frame")?;
     if recipe.raster().rendered_long_edge_px != rendered_extent.width.max(rendered_extent.height) {
         return Err(fail(
             sys::FJ_STATUS_UNSUPPORTED_INPUT,
@@ -128,7 +128,7 @@ fn checked_extent(rect: sys::FjRect, field: &str) -> Result<Domain, edge::Failur
     result.map_err(|_| {
         fail(
             sys::FJ_STATUS_PREPARATION_FAILURE,
-            format!("ResourceDescriptorMismatch phase=frame_descriptor field={field}"),
+            format!("The {field} has invalid dimensions."),
         )
     })
 }
@@ -309,10 +309,9 @@ fn effects_math(
         Err(effects::frame::Error::InactiveIdentity) => {
             Err(fail(sys::FJ_STATUS_PREPARATION_FAILURE, ""))
         }
-        Err(effects::frame::Error::GeometryOrPolicy) => Err(fail(
-            sys::FJ_STATUS_PREPARATION_FAILURE,
-            "ResourceDescriptorMismatch phase=effects_descriptor field=geometry_or_policy",
-        )),
+        Err(error @ effects::frame::Error::GeometryOrPolicy) => {
+            Err(fail(sys::FJ_STATUS_PREPARATION_FAILURE, error.to_string()))
+        }
     }
 }
 
@@ -320,8 +319,8 @@ pub(super) fn prepare(
     state: &recipe::RenderState,
     frame: &sys::FjFrame,
 ) -> Result<edge::FrameDescriptors, edge::Failure> {
-    let render = checked_extent(frame.render_window, "render_extent")?;
-    let full = checked_extent(frame.full_frame_extent, "full_frame_extent")?;
+    let render = checked_extent(frame.render_window, "render window")?;
+    let full = checked_extent(frame.full_frame_extent, "full frame")?;
     Ok(edge::FrameDescriptors {
         spatial_dir: dir_math(state, frame, render, full)?,
         grain: legacy_grain_math(state, frame, render, full)?,

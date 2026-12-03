@@ -1,11 +1,13 @@
 //! Render sequencing over callback-local leases and existing complete owners.
 #![forbid(unsafe_code)]
 
+use std::ffi::CStr;
 use std::fmt::{self, Write};
 use std::sync::atomic::Ordering;
 
 use film_juicer_core::{
     frame::{Bounds, Domain},
+    recipe::PrepareError,
     route::ScanRoute,
     state,
 };
@@ -226,17 +228,68 @@ fn frame_position(time: f64) -> Result<(f64, u64), Status> {
     Ok((time, time.floor() as i64 as u64))
 }
 
-fn allocation_status(error: &state::Error) -> Option<Status> {
-    let allocation = match error {
+fn is_allocation(error: &state::Error) -> bool {
+    use film_juicer_core::assets::{AssetError, GrainV2Error};
+    use film_juicer_core::{film, profile, reconstruction};
+
+    match error {
         state::Error::CaptureFailed(failure) => {
             failure.kind() == state::CaptureFailureKind::Allocation
         }
-        state::Error::Preparation(error) => {
-            failure_category(error) == cuda::sys::FJ_STATUS_ALLOCATION_FAILURE
-        }
+        state::Error::Preparation(error) => matches!(
+            error,
+            PrepareError::ContentsAllocation(_)
+                | PrepareError::Asset(AssetError::GrainV2(
+                    _,
+                    GrainV2Error::Allocation(_) | GrainV2Error::OwnerAllocation,
+                ))
+                | PrepareError::Development(film::Error::Allocation)
+                | PrepareError::ReferenceWhite(reconstruction::Error::AllocationFailure)
+                | PrepareError::Dir {
+                    error: film::dir::Error::Allocation | film::dir::Error::Size,
+                    ..
+                }
+                | PrepareError::Tc(reconstruction::TcError::AllocationFailure)
+                | PrepareError::PrintDevelopment(profile::PrintDensityError::Capacity)
+        ),
         _ => false,
-    };
-    allocation.then_some(Status::MEMORY)
+    }
+}
+
+fn admission_error(
+    error: &state::Error,
+    rendered_extent: Domain,
+    scale: [f64; 2],
+    message: impl FnOnce(&CStr, &str),
+) -> Status {
+    if matches!(
+        error,
+        state::Error::Uninitialized | state::Error::RefreshRequired | state::Error::Capturing
+    ) {
+        return Status::FAILED;
+    }
+    if is_allocation(error) {
+        return Status::MEMORY;
+    }
+    let mut text = AdmissionText(String::new());
+    let diagnostic = write!(text, "{error}").and_then(|()| {
+        if matches!(
+            error,
+            state::Error::Preparation(PrepareError::GrainV2Footprint { .. })
+        ) {
+            write!(
+                text,
+                " (rendered={}x{}, action_scale={scale:?})",
+                rendered_extent.width, rendered_extent.height,
+            )
+        } else {
+            Ok(())
+        }
+    });
+    if diagnostic.is_ok() {
+        message(c"FilmJuicerRenderAdmission", &text.0);
+    }
+    Status::FATAL
 }
 
 fn cutoff(callback: &Callback<'_>, owner: &super::instance::Owner) -> Result<(), Status> {
@@ -359,39 +412,11 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
         Ok(input) => owner.state.admit_frame(input, assets, film_frame),
         Err(error) => Err(error),
     };
-    let admitted = match admitted {
-        Ok(admitted) => admitted,
-        Err(
-            state::Error::Uninitialized | state::Error::RefreshRequired | state::Error::Capturing,
-        ) => return Err(Status::FAILED),
-        Err(error) => {
-            if let Some(status) = allocation_status(&error) {
-                return Err(status);
-            }
-            let mut text = AdmissionText(String::new());
-            let diagnostic = write!(text, "{error}");
-            let diagnostic = diagnostic.and_then(|()| {
-                if matches!(
-                    error,
-                    state::Error::Preparation(
-                        film_juicer_core::recipe::PrepareError::GrainV2Footprint { .. }
-                    )
-                ) {
-                    write!(
-                        text,
-                        " (rendered={}x{}, action_scale={:?})",
-                        rendered_extent.width, rendered_extent.height, args.scale
-                    )
-                } else {
-                    Ok(())
-                }
-            });
-            if diagnostic.is_ok() {
-                callback.message(c"FilmJuicerRenderAdmission", &text.0);
-            }
-            return Err(Status::FATAL);
-        }
-    };
+    let admitted = admitted.map_err(|error| {
+        admission_error(&error, rendered_extent, args.scale, |id, text| {
+            callback.message(id, text);
+        })
+    })?;
     let state = admitted.as_ref();
     let print = matches!(
         state.development().route(),
@@ -487,88 +512,99 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
     )
 }
 
-fn failure_category(error: &film_juicer_core::recipe::PrepareError) -> u32 {
-    use crate::cuda::sys::*;
-    use film_juicer_core::assets::{AssetError, GrainV2Error};
-    use film_juicer_core::recipe::{self, PrepareError as E};
-    match error {
-        E::ContentsAllocation(_) => FJ_STATUS_ALLOCATION_FAILURE,
-        E::Asset(AssetError::GrainV2(
-            _,
-            GrainV2Error::Allocation(_) | GrainV2Error::OwnerAllocation,
-        )) => FJ_STATUS_ALLOCATION_FAILURE,
-        E::Control(recipe::ControlError::GrainV2) | E::GrainV2Footprint { .. } => {
-            FJ_STATUS_UNSUPPORTED_INPUT
-        }
-        E::Control(
-            recipe::ControlError::InputColorSpace
-            | recipe::ControlError::ReconstructionMethod
-            | recipe::ControlError::Meter
-            | recipe::ControlError::OutputColorSpace
-            | recipe::ControlError::PrintStage,
-        ) => FJ_STATUS_UNSUPPORTED_INPUT,
-        E::Development(
-            film_juicer_core::film::Error::InvalidGamma
-            | film_juicer_core::film::Error::RouteMismatch,
-        ) => FJ_STATUS_UNSUPPORTED_INPUT,
-        E::Development(film_juicer_core::film::Error::Allocation)
-        | E::ReferenceWhite(film_juicer_core::reconstruction::Error::AllocationFailure)
-        | E::Dir {
-            error:
-                film_juicer_core::film::dir::Error::Allocation
-                | film_juicer_core::film::dir::Error::Size,
-            ..
-        }
-        | E::Tc(film_juicer_core::reconstruction::TcError::AllocationFailure)
-        | E::PrintDevelopment(film_juicer_core::profile::PrintDensityError::Capacity) => {
-            FJ_STATUS_ALLOCATION_FAILURE
-        }
-        E::Input(film_juicer_core::film::input::Error::Panic(_)) => FJ_STATUS_INTERNAL_FAILURE,
-        // Assets errors are translated through the same existing asset boundary
-        // before being wrapped, retaining their exact classification.
-        E::Asset(_) => FJ_STATUS_INTERNAL_FAILURE,
-        _ => FJ_STATUS_PREPARATION_FAILURE,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn film_input_panic_maps_to_internal_failure() {
-        use film_juicer_core::film::input::{Error, Operation};
-        use film_juicer_core::recipe::PrepareError;
+    use super::{admission_error, domain, frame_position, state};
+    use crate::ofx::sys::{kOfxStatErrFatal, kOfxStatErrMemory, kOfxStatFailed};
+    use film_juicer_core::assets::{AssetError, GrainV2Error, GrainV2Stock};
+    use film_juicer_core::recipe::PrepareError;
+    use film_juicer_core::{film, profile, reconstruction, route::ScanRoute};
 
-        assert_eq!(
-            super::failure_category(&PrepareError::Input(Error::Panic(Operation::Sensitivity))),
-            crate::cuda::sys::FJ_STATUS_INTERNAL_FAILURE
-        );
+    #[test]
+    fn render_admission_allocation_returns_memory_without_a_message() {
+        let reserve = || Vec::<u8>::new().try_reserve_exact(usize::MAX).unwrap_err();
+        let bank = |error| PrepareError::Asset(AssetError::GrainV2(GrainV2Stock::Portra400, error));
+        let dir = |error| PrepareError::Dir {
+            error,
+            route: ScanRoute::NegativeDirect,
+            stock: "kodak_portra_400".to_owned(),
+        };
+        let errors = [
+            PrepareError::ContentsAllocation(reserve()),
+            bank(GrainV2Error::Allocation(reserve())),
+            bank(GrainV2Error::OwnerAllocation),
+            PrepareError::Development(film::Error::Allocation),
+            PrepareError::ReferenceWhite(reconstruction::Error::AllocationFailure),
+            dir(film::dir::Error::Allocation),
+            dir(film::dir::Error::Size),
+            PrepareError::Tc(reconstruction::TcError::AllocationFailure),
+            PrepareError::PrintDevelopment(profile::PrintDensityError::Capacity),
+        ]
+        .into_iter()
+        .map(state::Error::Preparation)
+        .chain(std::iter::once(state::Error::CaptureFailed(
+            state::CaptureFailure::new(
+                state::CaptureFailureKind::Allocation,
+                "parameter capture allocation failed",
+            ),
+        )));
+        let extent = domain([0, 0, 16, 8]).unwrap();
+        for error in errors {
+            let status = admission_error(&error, extent, [1.0; 2], |id, text| {
+                panic!("unexpected message {id:?}: {text}");
+            });
+            assert_eq!(status.code(), kOfxStatErrMemory, "{error}");
+        }
     }
 
-    use super::frame_position;
+    #[test]
+    fn render_admission_failure_reports_malformed_bank_and_contained_panic() {
+        let extent = domain([0, 0, 16, 8]).unwrap();
+        for (error, expected) in [
+            (
+                PrepareError::Asset(AssetError::GrainV2(
+                    GrainV2Stock::Portra400,
+                    GrainV2Error::Invalid("word count"),
+                )),
+                "Grain v2 for kodak_portra_400: invalid word count",
+            ),
+            (
+                PrepareError::Input(film::input::Error::Panic(
+                    film::input::Operation::Sensitivity,
+                )),
+                "asset boundary panic",
+            ),
+        ] {
+            let mut messages = Vec::new();
+            let status = admission_error(
+                &state::Error::Preparation(error),
+                extent,
+                [1.0; 2],
+                |id, text| {
+                    messages.push((id.to_owned(), text.to_owned()));
+                },
+            );
+            assert_eq!(status.code(), kOfxStatErrFatal);
+            assert_eq!(
+                messages,
+                [(c"FilmJuicerRenderAdmission".to_owned(), expected.to_owned())]
+            );
+        }
+    }
 
     #[test]
-    fn portra_allocation_status() {
-        use super::{Status, allocation_status, state};
-        use crate::ofx::sys::kOfxStatErrMemory;
-        use film_juicer_core::assets::{AssetError, GrainV2Error, GrainV2Stock};
-        use film_juicer_core::recipe::PrepareError;
-
-        let status = |error| {
-            allocation_status(&state::Error::Preparation(PrepareError::Asset(
-                AssetError::GrainV2(GrainV2Stock::Portra400, error),
-            )))
-            .map(Status::code)
-        };
-        let reserve = Vec::<u8>::new().try_reserve_exact(usize::MAX).unwrap_err();
-        assert_eq!(
-            status(GrainV2Error::Allocation(reserve)),
-            Some(kOfxStatErrMemory)
-        );
-        assert_eq!(
-            status(GrainV2Error::OwnerAllocation),
-            Some(kOfxStatErrMemory)
-        );
-        assert!(status(GrainV2Error::Invalid("word count")).is_none());
+    fn render_admission_without_a_snapshot_returns_failed_without_a_message() {
+        let extent = domain([0, 0, 16, 8]).unwrap();
+        for error in [
+            state::Error::Uninitialized,
+            state::Error::RefreshRequired,
+            state::Error::Capturing,
+        ] {
+            let status = admission_error(&error, extent, [1.0; 2], |id, text| {
+                panic!("unexpected message {id:?}: {text}");
+            });
+            assert_eq!(status.code(), kOfxStatFailed);
+        }
     }
 
     #[test]

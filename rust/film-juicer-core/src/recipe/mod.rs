@@ -49,20 +49,20 @@ impl fmt::Display for ControlError {
             Self::GrainV2 => {
                 "Grain v2 requires a supported capture stock, a matching scan route (Negative Direct or Negative Print for negative stocks, Positive Direct or Positive Print for positive stocks), a supported camera film format and valid grain controls"
             }
-            Self::DirectScanner => "ResourceDescriptorMismatch phase=8 field=scanner_output",
+            Self::DirectScanner => "Film-Juicer could not prepare the Direct scan output settings.",
             Self::PrintGamma => {
                 "InvalidAuthoredControl component=print_development field=print_gamma_factor"
             }
-            Self::PrintStage => "UnsupportedMode phase=4A selected profile route mismatch",
-            Self::PrintInput => "ResourceDescriptorMismatch phase=4A field=print_recipe_input",
+            Self::PrintStage => "The selected print profile does not match the scan route.",
+            Self::PrintInput => "The film and print settings do not agree for the selected scan route.",
             Self::ReferenceIlluminant => {
-                "MissingRequiredResource phase=3B field=reference_illuminant"
+                "The selected reference illuminant is unavailable."
             }
-            Self::InputColorSpace => "UnsupportedMode phase=3B field=input_color_space",
+            Self::InputColorSpace => "Film-Juicer cannot use the selected input color space.",
             Self::ReconstructionMethod => {
-                "UnsupportedMode phase=3B field=spectral_upsampling_method"
+                "Film-Juicer cannot use the selected spectral upsampling method."
             }
-            Self::Meter => "UnsupportedMode phase=3B field=auto_exposure_method",
+            Self::Meter => "Film-Juicer cannot use the selected auto exposure method.",
             Self::OutputColorSpace => {
                 "ResourceDescriptorMismatch component=output_gamut_recipe field=output_color_space"
             }
@@ -70,12 +70,12 @@ impl fmt::Display for ControlError {
                 "MalformedRequiredResource component=focused_film_payload field=exposure_tables"
             }
             Self::FilmReferenceIlluminant => {
-                "MissingRequiredResource phase=3B field=film_reference_illuminant"
+                "The film reference illuminant is unavailable."
             }
-            Self::PrintIlluminant => "MissingRequiredResource phase=4A field=print_illuminant",
+            Self::PrintIlluminant => "The print illuminant is unavailable.",
             Self::ScannerPayload(route) | Self::Identity(route) => {
-                if print_route(*route) { "ResourceDescriptorMismatch phase=4C focused print publication payload build failed" }
-                else { "ResourceDescriptorMismatch focused direct publication payload build failed" }
+                if print_route(*route) { "Film-Juicer could not assemble render data for the Print route." }
+                else { "Film-Juicer could not assemble render data for the Direct route." }
             },
         })
     }
@@ -106,18 +106,23 @@ impl CalibrationError {
 
 impl fmt::Display for CalibrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let field = match self.cause().kind() {
+        f.write_str(match self.cause().kind() {
             calibration::ErrorKind::Read(_) | calibration::ErrorKind::MissingFile => {
-                "resource_read"
+                "Film-Juicer could not read the neutral print calibration file."
             }
-            calibration::ErrorKind::Malformed(calibration::Field::Root) => "root",
-            calibration::ErrorKind::Malformed(calibration::Field::PrintProfile) => "print_profile",
+            calibration::ErrorKind::Malformed(calibration::Field::Root) => {
+                "The neutral print calibration file must contain an object of print profiles."
+            }
+            calibration::ErrorKind::Malformed(calibration::Field::PrintProfile) => {
+                "The neutral print calibration has an invalid print profile entry."
+            }
             calibration::ErrorKind::Malformed(calibration::Field::PrintIlluminant) => {
-                "print_illuminant"
+                "The neutral print calibration has an invalid print illuminant entry."
             }
-            calibration::ErrorKind::Malformed(calibration::Field::CmyCc) => "cmy_cc",
-        };
-        write!(f, "MalformedNeutralPrintCalibration phase=4A field={field}")
+            calibration::ErrorKind::Malformed(calibration::Field::CmyCc) => {
+                "The neutral print calibration requires three CMY filter values for the selected profiles and illuminant."
+            }
+        })
     }
 }
 
@@ -214,14 +219,14 @@ impl fmt::Display for PrepareError {
             Self::Optics(error) => error.fmt(f),
             Self::HighlightBoost(error) => error.fmt(f),
             Self::Minimum(_) => {
-                f.write_str("MalformedRequiredProfileData phase=9A field=grain_contract")
+                f.write_str("Film-Juicer could not determine the minimum density for legacy grain.")
             }
             Self::Grain(_) => {
-                f.write_str("MalformedRequiredProfileData phase=9A field=legacy_grain")
+                f.write_str("Film-Juicer could not prepare legacy grain from the selected profile.")
             }
-            Self::Effects(_) => {
-                f.write_str("ResourceDescriptorMismatch phase=effects_recipe field=physical_policy")
-            }
+            Self::Effects(_) => f.write_str(
+                "Film-Juicer could not prepare the physical settings for dust and scratches.",
+            ),
             Self::Dir {
                 error,
                 route,
@@ -233,26 +238,26 @@ impl fmt::Display for PrepareError {
                 | density::Error::FilmSpectralRange),
             ) => error.fmt(f),
             Self::Bounds(_) => {
-                f.write_str("MalformedRequiredProfileData phase=3A field=density_bounds")
+                f.write_str("Film-Juicer could not determine the usable film density range.")
             }
             Self::ReferenceWhite(error) => error.fmt(f),
             Self::Tc(error) => error.fmt(f),
             Self::Reference(error) => error.fmt(f),
             Self::PrintDevelopment(_) => {
-                f.write_str("MalformedRequiredProfileData phase=3B field=print_development_table")
+                f.write_str("Film-Juicer could not build the print development table.")
             }
             Self::PrintComposition(error) => error.fmt(f),
             Self::PrintIlluminant(_) => {
-                f.write_str("MalformedRequiredResource phase=4B field=filtered_print_illuminant")
+                f.write_str("Film-Juicer could not prepare the filtered print illuminant.")
             }
             Self::PrintBalance(print::BalanceError::Invalid) => {
-                f.write_str("MalformedRequiredResource phase=4A field=print_balance")
+                f.write_str("Film-Juicer could not compute the neutral print balance.")
             }
-            Self::PrintBalance(_) => {
-                f.write_str("MalformedRequiredResource phase=4A field=print_balance_raw")
-            }
+            Self::PrintBalance(_) => f.write_str(
+                "Film-Juicer could not compute the raw print exposure for neutral balance.",
+            ),
             Self::PrintPreflash(_) => {
-                f.write_str("MalformedRequiredResource phase=4B field=preflash_raw")
+                f.write_str("Film-Juicer could not compute the raw print preflash exposure.")
             }
             Self::Calibration(error) => error.fmt(f),
             Self::OutputTransform(error) => error.fmt(f),
@@ -338,7 +343,9 @@ fn dir_diagnostic(
         ),
         Error::Size | Error::Allocation => return write!(f, "{error}"),
         Error::ZeroIdentity => {
-            return f.write_str("MalformedRequiredProfileData phase=3D-3 field=dirCouplers");
+            return f.write_str(
+                "Film-Juicer could not establish the identity of the DIR coupler data.",
+            );
         }
     };
     write!(

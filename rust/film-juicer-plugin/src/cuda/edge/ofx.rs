@@ -1,7 +1,7 @@
 //! Shipping OFX render sequencing across the flat CUDA boundary.
 
 use super::*;
-use crate::{instance::Instance, runtime::Runtime};
+use crate::{instance::Instance, runtime::Runtime, submission};
 use film_juicer_core::recipe::RenderState;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -24,13 +24,30 @@ fn trace(sink: unsafe extern "C" fn(sys::FjStringView), bytes: &[u8]) {
     };
 }
 
-pub(crate) struct Completion<'call> {
-    outcome: &'call sys::FjRenderOutcome,
-    diagnostic: &'call str,
-    fatal: bool,
+pub(crate) struct Completion {
+    outcome: sys::FjRenderOutcome,
+    diagnostic: String,
+    publication_failed: bool,
 }
 
-impl Completion<'_> {
+impl Completion {
+    pub(crate) fn new(
+        outcome: sys::FjRenderOutcome,
+        mut diagnostic: String,
+        publication: Result<(), submission::Error>,
+    ) -> Self {
+        if let Err(error) = publication
+            && (outcome.status.category == sys::FJ_STATUS_CANCELLED || diagnostic.is_empty())
+        {
+            diagnostic = format!("Film-Juicer could not publish the render submission: {error}.");
+        }
+        Self {
+            outcome,
+            diagnostic,
+            publication_failed: publication.is_err(),
+        }
+    }
+
     pub(crate) fn deferred_dir_error(&self) -> bool {
         self.outcome.flags & sys::FJ_RENDER_DEFERRED_DIR_ERROR != 0
     }
@@ -44,15 +61,18 @@ impl Completion<'_> {
     }
 
     pub(crate) fn diagnostic(&self) -> &str {
-        self.diagnostic
+        &self.diagnostic
     }
 
     pub(crate) fn fatal(&self) -> bool {
-        self.fatal || self.native_failed()
+        self.publication_failed || self.native_failed()
     }
 
     pub(crate) fn admitted_failure(&self) -> bool {
-        self.outcome.flags & sys::FJ_RENDER_ADMITTED != 0 && self.native_failed()
+        self.outcome.flags & sys::FJ_RENDER_ADMITTED != 0
+            && (self.native_failed()
+                || (self.outcome.status.category == sys::FJ_STATUS_CANCELLED
+                    && self.publication_failed))
     }
 
     fn native_failed(&self) -> bool {
@@ -82,9 +102,9 @@ pub(crate) unsafe fn render_callback(
     instance: &Instance,
     frame_token: u64,
     query: sys::FjAbortCallback,
-    complete: impl FnOnce(Completion<'_>) -> bool,
+    complete: impl FnOnce(&Completion) -> bool,
 ) -> bool {
-    let (outcome, diagnostic, fatal) = match catch_unwind(AssertUnwindSafe(|| {
+    let completion = match catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: The caller retains the OFX image leases and abort backing.
         let frame = unsafe { frame(raw, frame_token) }?;
         let abort = abort(query);
@@ -99,27 +119,22 @@ pub(crate) unsafe fn render_callback(
         )
     })) {
         Ok(Ok(result)) => result,
-        Ok(Err(failure)) => (failed_outcome(failure.status), failure.diagnostic, true),
-        Err(_) => (
+        Ok(Err(failure)) => {
+            Completion::new(failed_outcome(failure.status), failure.diagnostic, Ok(()))
+        }
+        Err(_) => Completion::new(
             failed_outcome(status(sys::FJ_STATUS_INTERNAL_FAILURE)),
             "prepared render panicked".to_owned(),
-            true,
+            Ok(()),
         ),
     };
 
     // The native gate and all Rust preparation borrows have ended. The host
     // may reenter while the faulted epoch remains marked in the registry.
-    let fatal = catch_unwind(AssertUnwindSafe(|| {
-        complete(Completion {
-            outcome: &outcome,
-            diagnostic: &diagnostic,
-            fatal,
-        })
-    }))
-    .unwrap_or(true);
+    let fatal = catch_unwind(AssertUnwindSafe(|| complete(&completion))).unwrap_or(true);
 
-    if outcome.flags & sys::FJ_RENDER_CONTEXT_LOSS_PENDING != 0 {
-        let identity = outcome.retirement;
+    if completion.context_loss_pending() {
+        let identity = completion.outcome.retirement;
         if let Err(failure) = runtime.native().retire_context(&identity) {
             trace(sys::fj_cuda_trace_failure, failure.diagnostic.as_bytes());
         }

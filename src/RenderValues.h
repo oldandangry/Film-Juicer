@@ -15,8 +15,8 @@
 // and asynchronous retirement remain Root/context owned.
 namespace Spektrafilm {
 
-    inline constexpr const char kQuantizedMedianNotAcceptedForPhase3[] =
-        "QuantizedMedianNotAcceptedForPhase3";
+    inline constexpr const char kUnsupportedDirectMedian[] =
+        "The Direct scan route does not support the median auto exposure method.";
 
     enum class RgbToRawMethod : std::uint8_t {
         Hanatos2025,

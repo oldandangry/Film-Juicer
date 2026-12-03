@@ -58,7 +58,7 @@ namespace JuicerCuda {
                     post.scratch.rgbG != optical.rgb.g ||
                     post.scratch.rgbB != optical.rgb.b) {
                     errors.fail_route(
-                        "MissingRequiredResource phase=8C field=scanner_post_effects");
+                        "CUDA is missing the scanner post-effects resources.");
                 }
             }
             if (!grainDebugActive) {
@@ -186,7 +186,7 @@ namespace JuicerCuda {
                     post.scratch.rgbG != optical.rgb.g ||
                     post.scratch.rgbB != optical.rgb.b) {
                     errors.fail_route(
-                        "MissingRequiredResource phase=8C field=scanner_post_effects");
+                        "CUDA is missing the scanner post-effects resources.");
                 }
             }
             const std::uint64_t glareSeed = Hash::hash_uint64_values(

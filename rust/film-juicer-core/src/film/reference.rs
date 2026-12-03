@@ -54,11 +54,11 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
             Self::Reconstruction { .. } => {
-                "MalformedRequiredResource phase=3B field=synthetic_reference_raw"
+                "Film-Juicer could not compute the raw exposure of the synthetic film reference."
             }
-            Self::Meter => "MalformedRequiredResource phase=3B field=synthetic_reference_meter",
+            Self::Meter => "Film-Juicer could not meter the synthetic film reference.",
             Self::DensityLookup { .. } => {
-                "ResourceDescriptorMismatch phase=3B field=synthetic_reference_density_lookup"
+                "The density lookup does not match the synthetic film reference."
             }
         };
         f.write_str(message)

@@ -39,7 +39,7 @@ namespace JuicerCuda {
             preparedFrame.focused_resources();
         if (!prepared.active ||
             prepared.selectedMethod != input.film.method) {
-            errors.fail_route("ResourceDescriptorMismatch phase=3C field=direct_prepared_view");
+            errors.fail_route("The prepared CUDA resources do not match the Direct scan.");
         }
 
         JuicerCuda::FilmScanRunParams run{};
@@ -63,7 +63,7 @@ namespace JuicerCuda {
                 directFilmPayloads,
                 frame,
                 cameraMeteringMethod,
-                "MissingRequiredResource phase=3C field=auto_exposure_buffers",
+                "CUDA is missing the Direct scan auto exposure buffers.",
                 errors);
         }
 

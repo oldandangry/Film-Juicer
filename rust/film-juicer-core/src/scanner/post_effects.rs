@@ -91,7 +91,7 @@ impl fmt::Display for PostEffectsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.kind {
             PostEffectsErrorKind::Values => {
-                "MalformedRequiredProfileData phase=8C scanner post effects"
+                "Film-Juicer could not prepare the scanner post-effects settings."
             }
             PostEffectsErrorKind::RadiusRange => {
                 "scanner post-effects Gaussian radius outside int32 range"

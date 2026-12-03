@@ -285,14 +285,14 @@ impl std::fmt::Display for Error {
             );
         }
         let component = match self.component() {
-            Component::CameraDiffusion => "camera_diffusion",
-            Component::EnlargerDiffusion => "enlarger_diffusion",
-            Component::CameraLensBlur => "camera_lens_blur",
+            Component::CameraDiffusion => "camera diffusion",
+            Component::EnlargerDiffusion => "enlarger diffusion",
+            Component::CameraLensBlur => "camera lens blur",
             Component::ScatterHalation => unreachable!(),
         };
         write!(
             f,
-            "ResourceDescriptorMismatch phase=6A component={component} field={field}"
+            "Film-Juicer could not prepare {component}. The {field} setting is invalid."
         )
     }
 }

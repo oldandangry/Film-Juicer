@@ -459,29 +459,191 @@ impl Callback<'_> {
                 frame_token,
                 abort,
                 |completion| {
-                    if completion.deferred_dir_error() {
-                        self.message(c"FilmJuicerDeferredCudaFailure", completion.diagnostic());
-                    } else if completion.context_loss_pending() {
-                        self.message(c"FilmJuicerCudaContextLoss", completion.diagnostic());
-                    }
-                    let fatal = completion.fatal() || access.failed.get();
-                    if fatal {
-                        completion.trace_failure();
-                        // Keep existing Grain v2 delivery for preparation and publication failures.
-                        if !completion.context_epoch_retiring()
-                            && (completion.admitted_failure() || state.grain_v2().is_some())
-                            && !completion.deferred_dir_error()
-                            && !completion.context_loss_pending()
-                            && !completion.diagnostic().is_empty()
-                        {
-                            self.message(c"FilmJuicerFilmRenderFailure", completion.diagnostic());
-                        }
-                    }
-                    fatal
+                    complete_render(
+                        completion,
+                        state.grain_v2().is_some(),
+                        access.failed.get(),
+                        |id, text| self.message(id, text),
+                        cuda::edge::Completion::trace_failure,
+                    )
+                    .is_err()
                 },
             )
         };
         if fatal { Err(Status::FATAL) } else { Ok(()) }
+    }
+}
+
+fn complete_render(
+    completion: &cuda::edge::Completion,
+    grain_v2_active: bool,
+    abort_failed: bool,
+    mut message: impl FnMut(&CStr, &str),
+    trace_failure: impl FnOnce(&cuda::edge::Completion),
+) -> Result<(), Status> {
+    let urgent_message = if completion.deferred_dir_error() {
+        Some(c"FilmJuicerDeferredCudaFailure")
+    } else if completion.context_loss_pending() {
+        Some(c"FilmJuicerCudaContextLoss")
+    } else {
+        None
+    };
+    if let Some(id) = urgent_message {
+        message(id, completion.diagnostic());
+    }
+    if !completion.fatal() && !abort_failed {
+        return Ok(());
+    }
+    trace_failure(completion);
+    if urgent_message.is_none()
+        && !completion.context_epoch_retiring()
+        && (completion.admitted_failure() || grain_v2_active)
+        && !completion.diagnostic().is_empty()
+    {
+        message(c"FilmJuicerFilmRenderFailure", completion.diagnostic());
+    }
+    Err(Status::FATAL)
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+    use crate::ofx::sys::{kOfxStatErrFatal, kOfxStatOK};
+    use crate::submission;
+    use cuda::sys::*;
+
+    #[test]
+    fn render_completion_reports_the_primary_failure_once() {
+        const PUBLICATION: &str =
+            "Film-Juicer could not publish the render submission: submission latch is poisoned.";
+        const RENDER: &CStr = c"FilmJuicerFilmRenderFailure";
+        const DIR: &CStr = c"FilmJuicerDeferredCudaFailure";
+        const CONTEXT: &CStr = c"FilmJuicerCudaContextLoss";
+        const ADMITTED: u32 = FJ_RENDER_ADMITTED;
+        const LOST: u32 = FJ_RENDER_CONTEXT_LOSS_PENDING;
+        let publication_error = Err(submission::Error::Poisoned);
+        for (mode, grain_v2_active) in [("off", false), ("Legacy", false), ("Grain v2", true)] {
+            let cases = [
+                (
+                    FJ_STATUS_CANCELLED,
+                    0,
+                    "CUDA render cancelled",
+                    Ok(()),
+                    None,
+                ),
+                (
+                    FJ_STATUS_CANCELLED,
+                    ADMITTED,
+                    "CUDA render cancelled",
+                    Ok(()),
+                    None,
+                ),
+                (
+                    FJ_STATUS_CANCELLED,
+                    ADMITTED,
+                    "CUDA render cancelled",
+                    publication_error,
+                    Some((RENDER, PUBLICATION)),
+                ),
+                (
+                    FJ_STATUS_CANCELLED,
+                    ADMITTED,
+                    "",
+                    publication_error,
+                    Some((RENDER, PUBLICATION)),
+                ),
+                (
+                    FJ_STATUS_CUDA_FAILURE,
+                    ADMITTED,
+                    "implicit stream wait failed",
+                    publication_error,
+                    Some((RENDER, "implicit stream wait failed")),
+                ),
+                (
+                    FJ_STATUS_CUDA_FAILURE,
+                    ADMITTED,
+                    "",
+                    publication_error,
+                    Some((RENDER, PUBLICATION)),
+                ),
+                (
+                    FJ_STATUS_SUCCESS,
+                    ADMITTED,
+                    "",
+                    publication_error,
+                    grain_v2_active.then_some((RENDER, PUBLICATION)),
+                ),
+                (
+                    FJ_STATUS_CUDA_FAILURE,
+                    ADMITTED | LOST,
+                    "CUDA context lost",
+                    publication_error,
+                    Some((CONTEXT, "CUDA context lost")),
+                ),
+                (
+                    FJ_STATUS_CUDA_FAILURE,
+                    ADMITTED | LOST | FJ_RENDER_DEFERRED_DIR_ERROR,
+                    "deferred DIR failed",
+                    publication_error,
+                    Some((DIR, "deferred DIR failed")),
+                ),
+                (
+                    FJ_STATUS_CONTEXT_EPOCH_RETIRING,
+                    0,
+                    "CUDA context epoch is retiring",
+                    Ok(()),
+                    None,
+                ),
+            ];
+            for (category, flags, diagnostic, publication, expected_message) in cases {
+                let completion = cuda::edge::Completion::new(
+                    FjRenderOutcome {
+                        status: FjStatus {
+                            category,
+                            api: FJ_API_NONE,
+                            native_code: 0,
+                        },
+                        flags,
+                        retirement: FjCudaRetirement {
+                            context: FjCudaContext {
+                                device_id: 0,
+                                context: 0,
+                                epoch: 0,
+                            },
+                            instance_token: 0,
+                            submission_id: 0,
+                        },
+                    },
+                    diagnostic.to_owned(),
+                    publication,
+                );
+                let mut messages = Vec::new();
+                let status = complete_render(
+                    &completion,
+                    grain_v2_active,
+                    false,
+                    |id, text| messages.push((id.to_owned(), text.to_owned())),
+                    |_| {},
+                )
+                .map_or_else(Status::code, |()| kOfxStatOK);
+                let expected_status = if category == FJ_STATUS_CANCELLED && publication.is_ok() {
+                    kOfxStatOK
+                } else {
+                    kOfxStatErrFatal
+                };
+                let case =
+                    format!("{mode}, {category}, flags={flags}, {diagnostic:?}, {publication:?}");
+                assert_eq!(status, expected_status, "{case}");
+                assert_eq!(
+                    messages,
+                    expected_message
+                        .into_iter()
+                        .map(|(id, text)| (id.to_owned(), text.to_owned()))
+                        .collect::<Vec<_>>(),
+                    "{case}",
+                );
+            }
+        }
     }
 }
 

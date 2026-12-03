@@ -281,6 +281,41 @@ namespace {
         }
     }
 
+    void unsupported_input_color_space(OfxPlugin* plugin) {
+        InstanceHost host;
+        plugin->setHost(host.binding());
+        require(action(plugin, kOfxActionLoad) == kOfxStatOK, "input color space load");
+        require(action(plugin, kOfxImageEffectActionDescribeInContext, host.descriptor_handle(), host.context_args()) == kOfxStatOK, "input color space describe");
+        auto* const effect = host.create_effect();
+        host.set_value(effect, "ScanRoute", {std::string("NegativeDirectScan")});
+        host.set_value(effect, "FilmProfileKey", {std::string(kFallbackFilm)});
+        host.set_value(effect, "InputColorSpace", {999});
+        require(action(plugin, kOfxActionCreateInstance, effect) == kOfxStatOK, "input color space create");
+        set_image(host, effect, "Source", ImageSpec{});
+        set_image(host, effect, "Output", ImageSpec{});
+        set_render_args(host, 0.0, true);
+
+        host.clear_calls();
+        const auto status = action(plugin, kOfxImageEffectActionRender, effect, host.action_args());
+        constexpr auto kId = "FilmJuicerRenderAdmission";
+        constexpr auto kText = "Film-Juicer cannot use the selected input color space.";
+        unsigned messages = 0;
+        for (const auto& call : host.calls()) {
+            if (call.operation == "message") {
+                ++messages;
+                require(call.property == kOfxMessageError && call.status == kOfxStatOK &&
+                            call.values == std::vector<InstanceValue>{std::string(kId), std::string(kText)},
+                        "input color space message type, ID and text");
+            }
+        }
+        require(status == kOfxStatErrFatal && messages == 1, "input color space returns Fatal and reports once");
+        require(host.image_release_count(effect, "Source") == 1 && host.image_release_count(effect, "Output") == 1, "input color space releases both images");
+        require(!host.callback_error(), "input color space callback integrity");
+        std::printf("Unsupported input color space: OFX=%d messages=%u ID=%s text=\"%s\"\n", status, messages, kId, kText);
+        require(action(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "input color space destroy");
+        require(action(plugin, kOfxActionUnload) == kOfxStatOK, "input color space unload");
+    }
+
     void advanced_halation_admission(OfxPlugin* plugin) {
         InstanceHost host;
         plugin->setHost(host.binding());
@@ -753,6 +788,7 @@ int main(int argc, char** argv) try {
     require(reference_rows.size() == 85 && reference_cursor == reference_rows.size(), "render reference complete consumption");
     cuda_requirement_episodes(candidate_plugin);
     halation_capture(candidate_plugin);
+    unsupported_input_color_space(candidate_plugin);
     advanced_halation_admission(candidate_plugin);
     return 0;
 } catch (const std::exception& error) {

@@ -49,13 +49,11 @@ impl fmt::Display for Error {
             Self::InvalidGamma => {
                 "InvalidAuthoredControl component=film_development field=film_gamma_factor"
             }
-            Self::RouteMismatch => {
-                "UnsupportedMode phase=3A selected capture profile route mismatch"
-            }
+            Self::RouteMismatch => "The selected capture profile does not match the scan route.",
             Self::Size => "film development normalized table size exceeds addressable storage",
             Self::Allocation => "film development normalized table reservation failed",
             Self::ZeroIdentity => {
-                "MalformedRequiredProfileData phase=3A field=data.density_curves hash"
+                "Film-Juicer could not establish the identity of the film density curves."
             }
         })
     }

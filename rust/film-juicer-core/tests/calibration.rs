@@ -116,11 +116,16 @@ fn print_preparation_retains_calibration_cause() {
     params.enl_ill = 3;
 
     for (input, field, diagnostic, selection) in [
-        ("[]", Field::Root, "root", None),
+        (
+            "[]",
+            Field::Root,
+            "The neutral print calibration file must contain an object of print profiles.",
+            None,
+        ),
         (
             r#"{"kodak_portra_endura":{"TH-KG3":{"kodak_portra_400":[1,2]}}}"#,
             Field::CmyCc,
-            "cmy_cc",
+            "The neutral print calibration requires three CMY filter values for the selected profiles and illuminant.",
             Some(["kodak_portra_endura", "TH-KG3", "kodak_portra_400"]),
         ),
     ] {
@@ -131,10 +136,7 @@ fn print_preparation_retains_calibration_cause() {
         let Err(error @ PrepareError::Calibration(_)) = recipe::prepare(&assets, &params) else {
             panic!("expected calibration to be the first failure");
         };
-        assert_eq!(
-            error.to_string(),
-            format!("MalformedNeutralPrintCalibration phase=4A field={diagnostic}")
-        );
+        assert_eq!(error.to_string(), diagnostic);
         let wrapper = error
             .source()
             .unwrap()
@@ -164,7 +166,7 @@ fn print_preparation_retains_calibration_cause() {
     };
     assert_eq!(
         error.to_string(),
-        "MalformedNeutralPrintCalibration phase=4A field=resource_read"
+        "Film-Juicer could not read the neutral print calibration file."
     );
     let wrapper = error
         .source()

@@ -587,7 +587,7 @@ namespace JuicerProcess {
             contextEpoch == 0 || instanceToken == 0 || snapshotId == 0 ||
             !deviceLedger) {
             outError.diagnostic =
-                "ResourceDescriptorMismatch phase=grain_static field=membership_identity";
+                "The legacy grain resource selection has an invalid instance or submission identity.";
             return false;
         }
 
@@ -617,16 +617,16 @@ namespace JuicerProcess {
                     break;
                 case detail::GrainStaticMembershipResult::StaleSnapshot:
                     outError.diagnostic =
-                        "ResourceDescriptorMismatch phase=grain_static field=stale_snapshot";
+                        "The legacy grain resource selection belongs to an older submission.";
                     return false;
                 case detail::GrainStaticMembershipResult::ConflictingEqualSnapshot:
                     outError.diagnostic =
-                        "ResourceDescriptorMismatch phase=grain_static field=equal_snapshot_conflict";
+                        "The same submission selected conflicting legacy grain resources.";
                     return false;
                 case detail::GrainStaticMembershipResult::InvalidInput:
                 default:
                     outError.diagnostic =
-                        "ResourceDescriptorMismatch phase=grain_static field=membership_update";
+                        "Film-Juicer could not record the selected legacy grain resources.";
                     return false;
             }
 

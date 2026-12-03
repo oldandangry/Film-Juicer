@@ -160,27 +160,29 @@ impl CorrectionError {
 impl fmt::Display for CorrectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::DirectInputs => "ResourceDescriptorMismatch phase=8B direct correction inputs",
+            Self::DirectInputs => "The Direct scanner correction inputs do not match.",
             Self::DirectReference => {
-                "ResourceDescriptorMismatch phase=8B direct synthetic reference"
+                "The synthetic film reference does not match the Direct scanner correction."
             }
-            Self::DirectScan => "MalformedRequiredProfileData phase=8B direct reference scan",
+            Self::DirectScan => "Film-Juicer could not compute the Direct scanner reference.",
             Self::DirectMidgray(_) => {
-                "MalformedRequiredProfileData phase=8B direct corrected midgray"
+                "Film-Juicer could not compute corrected midgray for the Direct scan."
             }
-            Self::DirectLookup => "ResourceDescriptorMismatch phase=8B direct density lookup",
-            Self::PrintInputs => "ResourceDescriptorMismatch phase=8B print correction inputs",
+            Self::DirectLookup => {
+                "The density lookup does not match the Direct scanner correction."
+            }
+            Self::PrintInputs => "The Print scanner correction inputs do not match.",
             Self::PrintReferenceLookup => {
-                "ResourceDescriptorMismatch phase=8B print reference density lookup"
+                "The reference density lookup does not match the Print scanner correction."
             }
-            Self::PrintScan => "MalformedRequiredProfileData phase=8B print reference scan",
+            Self::PrintScan => "Film-Juicer could not compute the Print scanner reference.",
             Self::PrintMidgray(_) => {
-                "MalformedRequiredProfileData phase=8B print corrected midgray"
+                "Film-Juicer could not compute corrected midgray for the Print scan."
             }
-            Self::PrintLookup => "ResourceDescriptorMismatch phase=8B print density lookup",
-            Self::Invalid(_) => "MalformedRequiredProfileData phase=8B scanner correction",
+            Self::PrintLookup => "The density lookup does not match the Print scanner correction.",
+            Self::Invalid(_) => "The scanner correction produced invalid values.",
             Self::Identity(_) => {
-                "ResourceDescriptorMismatch phase=8B scanner correction identity is zero"
+                "Film-Juicer could not establish the identity of the scanner correction."
             }
         })
     }
@@ -197,7 +199,7 @@ fn correction_identity_error_names_the_failure() {
     });
     assert_eq!(
         error.to_string(),
-        "ResourceDescriptorMismatch phase=8B scanner correction identity is zero"
+        "Film-Juicer could not establish the identity of the scanner correction."
     );
 }
 

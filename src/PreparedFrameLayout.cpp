@@ -229,7 +229,7 @@ namespace JuicerProcess {
         JuicerCuda::ResourceManager::ActiveDirScratch::Layout target;
         std::uint64_t dirHash = 0;
         if (requestedWidth <= 0 || requestedHeight <= 0) {
-            outError = "ResourceDescriptorMismatch phase=workspace field=extent";
+            outError = "The CUDA workspace requires positive frame dimensions.";
             return false;
         }
 
@@ -242,7 +242,7 @@ namespace JuicerProcess {
              diffusionFrameSet->fullFrame.width != requestedWidth ||
              diffusionFrameSet->fullFrame.height != requestedHeight)) {
             outError =
-                "ResourceDescriptorMismatch phase=workspace field=diffusion_extent";
+                "The diffusion descriptor has an invalid identity or does not match the CUDA workspace dimensions.";
             return false;
         }
         if (routeDiffusionActive) {
@@ -254,7 +254,7 @@ namespace JuicerProcess {
         if (scatterHalationRecipeHash == 0) {
             if (scatterHalationDescriptor) {
                 outError =
-                    "ResourceDescriptorMismatch phase=scatter_halation_admission field=recipe_hash expected=0 actual=" +
+                    "CUDA received a scatter and halation descriptor when none was expected. Descriptor recipe hash: " +
                     std::to_string(static_cast<unsigned long long>(
                         scatterHalationDescriptor->recipeHash));
                 return false;
@@ -262,7 +262,7 @@ namespace JuicerProcess {
         } else {
             if (!scatterHalationDescriptor) {
                 outError =
-                    "MissingRequiredResource phase=scatter_halation_admission field=descriptor recipe_hash=" +
+                    "CUDA is missing the scatter and halation descriptor for recipe hash " +
                     std::to_string(static_cast<unsigned long long>(
                         scatterHalationRecipeHash));
                 return false;
@@ -271,10 +271,10 @@ namespace JuicerProcess {
                 scatterHalationDescriptor->recipeHash !=
                     scatterHalationRecipeHash) {
                 outError =
-                    "ResourceDescriptorMismatch phase=scatter_halation_admission field=recipe_hash expected=" +
+                    "The scatter and halation descriptor has the wrong recipe hash. Expected " +
                     std::to_string(static_cast<unsigned long long>(
                         scatterHalationRecipeHash)) +
-                    " actual=" +
+                    ", received " +
                     std::to_string(static_cast<unsigned long long>(
                         scatterHalationDescriptor->recipeHash));
                 return false;
@@ -337,7 +337,7 @@ namespace JuicerProcess {
             if (spatialDir->renderExtent.width != requestedWidth ||
                 spatialDir->renderExtent.height != requestedHeight) {
                 outError =
-                    "ResourceDescriptorMismatch phase=workspace field=spatial_dir_extent";
+                    "The spatial DIR dimensions do not match the CUDA workspace.";
                 return false;
             }
             dirHash = spatialDir->hash;
@@ -352,12 +352,12 @@ namespace JuicerProcess {
             if (legacyGrain->renderExtent.width != requestedWidth ||
                 legacyGrain->renderExtent.height != requestedHeight) {
                 outError =
-                    "ResourceDescriptorMismatch phase=workspace field=grain_extent";
+                    "The legacy grain dimensions do not match the CUDA workspace.";
                 return false;
             }
             if (!legacyGrain->active || legacyGrain->hash == 0 ||
                 legacyGrain->scratchShape == Spektrafilm::LegacyGrainScratchShape::None) {
-                outError = "ResourceDescriptorMismatch phase=grain_workspace field=descriptor";
+                outError = "The legacy grain descriptor is invalid for the CUDA workspace.";
                 return false;
             }
             switch (legacyGrain->scratchShape) {
@@ -367,7 +367,7 @@ namespace JuicerProcess {
                 case Spektrafilm::LegacyGrainScratchShape::StreamedLayersShared:
                     break;
                 default:
-                    outError = "ResourceDescriptorMismatch phase=grain_workspace field=scratch_shape";
+                    outError = "CUDA does not support the requested legacy grain workspace layout.";
                     return false;
             }
             grainShape = legacyGrain->scratchShape;
@@ -380,7 +380,7 @@ namespace JuicerProcess {
                 effects->renderExtent.height != requestedHeight ||
                 (!effects->filmActive && !effects->gateOutputActive)) {
                 outError =
-                    "ResourceDescriptorMismatch phase=effects_workspace field=descriptor";
+                    "The dust and scratches descriptor does not match the CUDA workspace.";
                 return false;
             }
             attachments.needOptics = true;
