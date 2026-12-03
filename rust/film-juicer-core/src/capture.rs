@@ -150,14 +150,17 @@ impl HalationReflectionSource {
     }
 }
 
-pub(crate) fn legacy_grain(params: &Params) -> grain::Params {
-    if params.grain_v2.controls().is_some() {
+pub(crate) fn legacy_grain(
+    grain: grain::Params,
+    grain_v2: grain::grain_v2::Selection,
+) -> grain::Params {
+    if grain_v2.controls().is_some() {
         return grain::Params {
             active: false,
-            ..params.grain
+            ..grain
         };
     }
-    params.grain
+    grain
 }
 
 #[cfg(test)]
@@ -166,15 +169,69 @@ pub(crate) fn hash_params(p: &Params, film_key: &[u8], print_key: &[u8]) -> u64 
 }
 
 fn capture_identity(
-    p: &Params,
+    params: &Params,
     film_key: &[u8],
     print_key: &[u8],
     reference_illuminant: i32,
     shadow: ShadowControls,
 ) -> u64 {
+    let &Params {
+        print_exposure,
+        print_preflash_exposure,
+        print_gamma_factor,
+        preflash_m_filter_cc,
+        preflash_y_filter_cc,
+        glare_percent,
+        glare_roughness,
+        glare_blur_sigma_px,
+        camera_exposure_compensation_ev,
+        camera_film_format_long_edge_mm,
+        film_gamma_factor,
+        scanner_lens_blur_sigma_px,
+        scanner_black_level,
+        scanner_white_level,
+        gate_weave_amount,
+        scanner_unsharp_mask: [unsharp_sigma_px, unsharp_amount],
+        print_ui_ymc_cc,
+        camera_filter_uv,
+        camera_filter_ir,
+        camera_diffusion,
+        enlarger_diffusion,
+        dir_couplers,
+        // Admission fills the strings after hashing the original profile-key bytes.
+        film_profile_key: _,
+        print_profile_key: _,
+        spectral_upsampling_mode,
+        enl_ill,
+        normalize_print_exposure,
+        print_exposure_compensation,
+        input_color_space,
+        input_cctf_decoding,
+        input_compression_enabled,
+        hanatos2025_adaptation_window,
+        hanatos2025_adaptation_surface,
+        camera_auto_exposure_enabled,
+        camera_metering_method,
+        scatter_halation,
+        highlight_boost,
+        scanner_black_correction,
+        scanner_white_correction,
+        output_color_space,
+        output_cctf_encoding,
+        output_gamut_compression_enabled,
+        grain,
+        grain_v2,
+        film_dust_amount,
+        film_scratch_amount,
+        gate_dust_amount,
+        gate_scratch_amount,
+        scan_route,
+        glare_active,
+        camera_filter_override,
+    } = params;
     let mut h = Mixer(0);
     h.string(film_key);
-    let route = match p.scan_route {
+    let route = match scan_route {
         ScanRoute::NegativeDirect => 0,
         ScanRoute::NegativePrint => 1,
         ScanRoute::PositiveDirect => 2,
@@ -183,211 +240,287 @@ fn capture_identity(
     h.add(route);
     if route == 1 || route == 3 {
         h.string(print_key);
-        h.int(p.enl_ill);
-        h.retained(p.print_exposure);
-        h.retained(p.print_preflash_exposure);
-        h.add(p.print_gamma_factor.to_bits());
-        h.int(p.normalize_print_exposure);
-        h.int(p.print_exposure_compensation);
-        for v in p.print_ui_ymc_cc {
+        h.int(enl_ill);
+        h.retained(print_exposure);
+        h.retained(print_preflash_exposure);
+        h.add(print_gamma_factor.to_bits());
+        h.int(normalize_print_exposure);
+        h.int(print_exposure_compensation);
+        for v in print_ui_ymc_cc {
             h.canonical_retained(v);
         }
-        h.canonical_retained(p.preflash_m_filter_cc);
-        h.canonical_retained(p.preflash_y_filter_cc);
+        h.canonical_retained(preflash_m_filter_cc);
+        h.canonical_retained(preflash_y_filter_cc);
     }
-    h.int(p.spectral_upsampling_mode);
+    h.int(spectral_upsampling_mode);
     h.int(reference_illuminant);
+    let ShadowControls {
+        factor,
+        density,
+        transition,
+    } = shadow;
     for v in [
-        bounded(shadow.factor, 0.0, 0.0, 1.0),
-        bounded(shadow.density, 1.2, 0.0, 3.0),
-        bounded(shadow.transition, 0.3, 0.0, 2.0),
+        bounded(factor, 0.0, 0.0, 1.0),
+        bounded(density, 1.2, 0.0, 3.0),
+        bounded(transition, 0.3, 0.0, 2.0),
     ] {
         h.add((v * 10000.0) as u64);
     }
-    h.add(p.glare_active as u64);
-    for v in [p.glare_percent, p.glare_roughness, p.glare_blur_sigma_px] {
+    h.add(glare_active as u64);
+    for v in [glare_percent, glare_roughness, glare_blur_sigma_px] {
         h.retained(v);
     }
-    let d = &p.dir_couplers;
-    h.add(d.active as u64);
+    mix_dir_couplers(&mut h, dir_couplers);
     for v in [
-        d.amount,
-        d.inhibition_same_layer,
-        d.inhibition_interlayer,
-        d.diffusion_size_um,
-        d.diffusion_tail_um,
-        d.diffusion_tail_weight,
-    ] {
-        h.float(v);
-    }
-    h.add(d.gamma_use_stock as u64);
-    for v in d
-        .gamma_same_layer_rgb
-        .into_iter()
-        .chain(d.gamma_interlayer_r_to_gb)
-        .chain(d.gamma_interlayer_g_to_rb)
-        .chain(d.gamma_interlayer_b_to_rg)
-        .chain(d.langmuir_donor_k_rgb)
-        .chain(d.langmuir_receiver_k_rgb)
-    {
-        h.float(v);
-    }
-    for v in [
-        p.input_color_space,
-        p.input_cctf_decoding,
-        p.output_color_space,
-        p.output_cctf_encoding,
-        p.output_gamut_compression_enabled,
+        input_color_space,
+        input_cctf_decoding,
+        output_color_space,
+        output_cctf_encoding,
+        output_gamut_compression_enabled,
     ] {
         h.int(v);
     }
-    if p.spectral_upsampling_mode == 0 {
-        h.int(p.hanatos2025_adaptation_window);
-        h.int(p.hanatos2025_adaptation_surface);
+    if spectral_upsampling_mode == 0 {
+        h.int(hanatos2025_adaptation_window);
+        h.int(hanatos2025_adaptation_surface);
     }
-    if p.spectral_upsampling_mode == 0 || p.spectral_upsampling_mode == 2 {
-        h.int(p.input_compression_enabled);
+    if spectral_upsampling_mode == 0 || spectral_upsampling_mode == 2 {
+        h.int(input_compression_enabled);
     }
-    h.add(p.camera_filter_override as u64);
-    if p.camera_filter_override {
-        for v in p.camera_filter_uv.into_iter().chain(p.camera_filter_ir) {
+    h.add(camera_filter_override as u64);
+    if camera_filter_override {
+        for v in camera_filter_uv.into_iter().chain(camera_filter_ir) {
             h.retained(v);
         }
     }
-    h.int(p.camera_auto_exposure_enabled);
-    h.int(p.camera_metering_method);
-    h.retained(p.camera_exposure_compensation_ev);
-    h.float(p.camera_film_format_long_edge_mm);
-    h.float(p.film_gamma_factor);
-    let s = &p.scatter_halation;
-    h.add(s.active as u64);
-    if s.active {
-        for v in [
-            s.scatter_amount,
-            s.scatter_spatial_scale,
-            s.halation_amount,
-            s.halation_spatial_scale,
-        ] {
-            h.float(v);
-        }
-        let shape = s.shape.canonicalize_defaults();
-        if shape != optics::HalationShape::default() {
-            h.add(hash::bytes(b"halation-shape"));
-            for v in shape
-                .scatter_core_um
-                .into_iter()
-                .chain(shape.scatter_tail_um)
-                .chain(shape.scatter_tail_weight)
-            {
-                h.double(v);
-            }
-            h.int(shape.bounce_count);
-            h.double(shape.bounce_decay);
-            h.add(shape.renormalize as u64);
-        }
-        if let HalationReflectionSource::Custom {
-            strength,
-            first_sigma_um,
-        } = s.reflection
-        {
-            h.add(hash::bytes(b"halation-custom"));
-            for v in strength.into_iter().chain(first_sigma_um) {
-                h.double(v);
-            }
-        }
-    }
-    for v in [
-        p.scanner_lens_blur_sigma_px,
-        p.scanner_unsharp_mask[0],
-        p.scanner_unsharp_mask[1],
-    ] {
+    h.int(camera_auto_exposure_enabled);
+    h.int(camera_metering_method);
+    h.retained(camera_exposure_compensation_ev);
+    h.float(camera_film_format_long_edge_mm);
+    h.float(film_gamma_factor);
+    mix_halation(&mut h, scatter_halation);
+    for v in [scanner_lens_blur_sigma_px, unsharp_sigma_px, unsharp_amount] {
         h.retained(v);
     }
-    h.int(p.scanner_black_correction);
-    h.int(p.scanner_white_correction);
-    h.retained(p.scanner_black_level);
-    h.retained(p.scanner_white_level);
+    h.int(scanner_black_correction);
+    h.int(scanner_white_correction);
+    h.retained(scanner_black_level);
+    h.retained(scanner_white_level);
     h.add(0);
-    h.add(optics::hash_diffusion_authored_controls(
-        &p.camera_diffusion,
-    ));
+    h.add(optics::hash_diffusion_authored_controls(&camera_diffusion));
     h.add(3);
     h.add(optics::hash_diffusion_authored_controls(
-        &p.enlarger_diffusion,
+        &enlarger_diffusion,
     ));
     // With grain disabled the prepared photographic state is shared. OFX
     // resolves per-frame dust and scratch geometry from the captured selection.
-    if let Some(controls) = p.grain_v2.controls() {
+    if let Some(grain::grain_v2::Controls {
+        amount_ev,
+        texel_pitch_um,
+        chroma_fraction,
+    }) = grain_v2.controls()
+    {
         // Preserve the capture identity across the model rename.
         h.add(hash::bytes(b"film-v1-grain"));
-        for value in [
-            controls.amount_ev,
-            controls.texel_pitch_um,
-            controls.chroma_fraction,
-        ] {
+        for value in [amount_ev, texel_pitch_um, chroma_fraction] {
             h.add(u64::from(value.to_bits()));
         }
     }
-    let g = legacy_grain(p);
-    if g.active {
-        h.add(1);
-        h.add(g.sublayers_active as u64);
-        for v in [g.particle_area_um2]
-            .into_iter()
-            .chain(g.particle_scale_cmy)
-            .chain(g.particle_scale_layers)
-            .chain(g.particle_density_min_cmy)
-            .chain(g.uniformity_cmy)
-            .chain([g.correlation_sigma_px, g.dye_cloud_blur_um])
-            .chain(g.micro_structure)
-        {
-            h.retained(v as f64);
-        }
-        h.int(g.sublayer_count);
-        for v in [
-            g.amplitude,
-            g.chroma_shared_weight,
-            g.chroma_independent_weight,
-            g.coarse_weight,
-            g.mid_weight,
-            g.size_mix_scale,
-            g.clump_temporal_mix,
-            g.clump_morph_period_sec,
-        ] {
-            h.retained(v as f64);
-        }
-        h.int(g.debug_view);
-    }
+    mix_legacy_grain(&mut h, legacy_grain(grain, grain_v2));
     if [
-        p.film_dust_amount as f64,
-        p.film_scratch_amount as f64,
-        p.gate_dust_amount as f64,
-        p.gate_scratch_amount as f64,
-        p.gate_weave_amount,
+        film_dust_amount as f64,
+        film_scratch_amount as f64,
+        gate_dust_amount as f64,
+        gate_scratch_amount as f64,
+        gate_weave_amount,
     ]
     .into_iter()
     .any(|v| v.is_finite() && v > 0.0)
     {
         h.add(1);
         for v in [
-            p.film_dust_amount,
-            p.film_scratch_amount,
-            p.gate_dust_amount,
-            p.gate_scratch_amount,
+            film_dust_amount,
+            film_scratch_amount,
+            gate_dust_amount,
+            gate_scratch_amount,
         ] {
             h.canonical_retained(v as f64);
         }
-        if p.gate_weave_amount.is_finite() {
-            h.add(p.gate_weave_amount.to_bits());
+        if gate_weave_amount.is_finite() {
+            h.add(gate_weave_amount.to_bits());
         }
     }
-    if p.highlight_boost.boost_ev != 0.0 {
+    let optics::highlight_boost::Controls {
+        boost_ev,
+        protection_ev,
+        range,
+    } = highlight_boost;
+    if boost_ev != 0.0 {
         h.add(hash::bytes(b"highlight-boost"));
-        h.double(p.highlight_boost.boost_ev);
-        h.double(p.highlight_boost.protection_ev);
-        h.double(p.highlight_boost.range);
+        h.double(boost_ev);
+        h.double(protection_ev);
+        h.double(range);
     }
     h.0
+}
+
+fn mix_dir_couplers(h: &mut Mixer, couplers: dir::Params) {
+    let dir::Params {
+        active,
+        amount,
+        inhibition_same_layer,
+        inhibition_interlayer,
+        diffusion_size_um,
+        diffusion_tail_um,
+        diffusion_tail_weight,
+        gamma_use_stock,
+        gamma_same_layer_rgb,
+        gamma_interlayer_r_to_gb,
+        gamma_interlayer_g_to_rb,
+        gamma_interlayer_b_to_rg,
+        langmuir_donor_k_rgb,
+        langmuir_receiver_k_rgb,
+    } = couplers;
+    h.add(active as u64);
+    for v in [
+        amount,
+        inhibition_same_layer,
+        inhibition_interlayer,
+        diffusion_size_um,
+        diffusion_tail_um,
+        diffusion_tail_weight,
+    ] {
+        h.float(v);
+    }
+    h.add(gamma_use_stock as u64);
+    for v in gamma_same_layer_rgb
+        .into_iter()
+        .chain(gamma_interlayer_r_to_gb)
+        .chain(gamma_interlayer_g_to_rb)
+        .chain(gamma_interlayer_b_to_rg)
+        .chain(langmuir_donor_k_rgb)
+        .chain(langmuir_receiver_k_rgb)
+    {
+        h.float(v);
+    }
+}
+
+fn mix_halation(h: &mut Mixer, controls: HalationControls) {
+    let HalationControls {
+        active,
+        scatter_amount,
+        scatter_spatial_scale,
+        halation_amount,
+        halation_spatial_scale,
+        shape,
+        reflection,
+    } = controls;
+    h.add(active as u64);
+    if !active {
+        return;
+    }
+    for v in [
+        scatter_amount,
+        scatter_spatial_scale,
+        halation_amount,
+        halation_spatial_scale,
+    ] {
+        h.float(v);
+    }
+
+    // The exact and host-rounded default shapes share the untagged identity.
+    let shape = shape.canonicalize_defaults();
+    if shape != optics::HalationShape::default() {
+        let optics::HalationShape {
+            scatter_core_um,
+            scatter_tail_um,
+            scatter_tail_weight,
+            bounce_count,
+            bounce_decay,
+            renormalize,
+        } = shape;
+        h.add(hash::bytes(b"halation-shape"));
+        for v in scatter_core_um
+            .into_iter()
+            .chain(scatter_tail_um)
+            .chain(scatter_tail_weight)
+        {
+            h.double(v);
+        }
+        h.int(bounce_count);
+        h.double(bounce_decay);
+        h.add(renormalize as u64);
+    }
+    match reflection {
+        HalationReflectionSource::Profile => {
+            // The film key identifies the profile-supplied reflection.
+        }
+        HalationReflectionSource::Custom {
+            strength,
+            first_sigma_um,
+        } => {
+            h.add(hash::bytes(b"halation-custom"));
+            for v in strength.into_iter().chain(first_sigma_um) {
+                h.double(v);
+            }
+        }
+    }
+}
+
+fn mix_legacy_grain(h: &mut Mixer, grain: grain::Params) {
+    let grain::Params {
+        active,
+        sublayers_active,
+        particle_area_um2,
+        particle_scale_cmy,
+        particle_scale_layers,
+        particle_density_min_cmy,
+        uniformity_cmy,
+        correlation_sigma_px,
+        dye_cloud_blur_um,
+        micro_structure,
+        sublayer_count,
+        amplitude,
+        // The two derived weights below carry the captured Legacy chroma identity.
+        chroma_mix: _,
+        chroma_shared_weight,
+        chroma_independent_weight,
+        coarse_weight,
+        mid_weight,
+        size_mix_scale,
+        clump_temporal_mix,
+        clump_morph_period_sec,
+        debug_view,
+    } = grain;
+    if active {
+        h.add(1);
+        h.add(sublayers_active as u64);
+        for v in [particle_area_um2]
+            .into_iter()
+            .chain(particle_scale_cmy)
+            .chain(particle_scale_layers)
+            .chain(particle_density_min_cmy)
+            .chain(uniformity_cmy)
+            .chain([correlation_sigma_px, dye_cloud_blur_um])
+            .chain(micro_structure)
+        {
+            h.retained(v as f64);
+        }
+        h.int(sublayer_count);
+        for v in [
+            amplitude,
+            chroma_shared_weight,
+            chroma_independent_weight,
+            coarse_weight,
+            mid_weight,
+            size_mix_scale,
+            clump_temporal_mix,
+            clump_morph_period_sec,
+        ] {
+            h.retained(v as f64);
+        }
+        h.int(debug_view);
+    }
 }
 
 /// Completed capture retains host key bytes until the ticket is admitted.

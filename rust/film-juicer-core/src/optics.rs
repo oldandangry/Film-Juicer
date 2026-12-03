@@ -839,21 +839,34 @@ impl Recipe {
 }
 
 /// Identity of host-authored diffusion controls, distinct from the resolved recipe.
-pub fn hash_diffusion_authored_controls(p: &DiffusionParams) -> u64 {
+pub fn hash_diffusion_authored_controls(params: &DiffusionParams) -> u64 {
+    let &DiffusionParams {
+        active,
+        family,
+        strength,
+        spatial_scale,
+        halo_warmth,
+        core_intensity,
+        core_size,
+        halo_intensity,
+        halo_size,
+        bloom_intensity,
+        bloom_size,
+    } = params;
     let mut h = hash::FNV_OFFSET;
     hash::update_bytes(&mut h, b"diffusion-authored\0");
     hash::update_bytes(&mut h, &1_u32.to_le_bytes());
-    hash::update_bytes(&mut h, &[u8::from(p.active), p.family as u8]);
+    hash::update_bytes(&mut h, &[u8::from(active), family as u8]);
     for value in [
-        p.strength,
-        p.spatial_scale,
-        p.halo_warmth,
-        p.core_intensity,
-        p.core_size,
-        p.halo_intensity,
-        p.halo_size,
-        p.bloom_intensity,
-        p.bloom_size,
+        strength,
+        spatial_scale,
+        halo_warmth,
+        core_intensity,
+        core_size,
+        halo_intensity,
+        halo_size,
+        bloom_intensity,
+        bloom_size,
     ] {
         let bits = if value == 0.0 { 0 } else { value.to_bits() };
         hash::update_bytes(&mut h, &bits.to_le_bytes());

@@ -99,7 +99,8 @@ pub(super) fn acquire_foundation(
         profile,
         film::Params {
             gamma_factor: params.film_gamma_factor,
-            layers_required: legacy_grain(params).active && params.grain.sublayers_active,
+            layers_required: legacy_grain(params.grain, params.grain_v2).active
+                && params.grain.sublayers_active,
             requested_route: params.scan_route,
         },
     )
