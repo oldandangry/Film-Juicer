@@ -530,6 +530,7 @@ static FACTS: &[usize] = &[
     FJ_STATUS_CUFFT_FAILURE as usize,
     FJ_STATUS_CONTEXT_LOSS as usize,
     FJ_STATUS_INTERNAL_FAILURE as usize,
+    FJ_STATUS_CONTEXT_EPOCH_RETIRING as usize,
     FJ_API_NONE as usize,
     FJ_API_CUDA_RUNTIME as usize,
     FJ_API_CUDA_DRIVER as usize,
@@ -732,7 +733,7 @@ mod tests {
             })
             .map(|value| value.trim().parse().unwrap())
             .collect();
-        assert_eq!(expected.len(), 680);
+        assert_eq!(expected.len(), 681);
         assert_eq!(FACTS, expected);
     }
 

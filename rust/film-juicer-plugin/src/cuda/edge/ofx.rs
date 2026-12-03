@@ -39,16 +39,27 @@ impl Completion<'_> {
         self.outcome.flags & sys::FJ_RENDER_CONTEXT_LOSS_PENDING != 0
     }
 
+    pub(crate) fn context_epoch_retiring(&self) -> bool {
+        self.outcome.status.category == sys::FJ_STATUS_CONTEXT_EPOCH_RETIRING
+    }
+
     pub(crate) fn diagnostic(&self) -> &str {
         self.diagnostic
     }
 
     pub(crate) fn fatal(&self) -> bool {
-        self.fatal
-            || !matches!(
-                self.outcome.status.category,
-                sys::FJ_STATUS_SUCCESS | sys::FJ_STATUS_CANCELLED
-            )
+        self.fatal || self.native_failed()
+    }
+
+    pub(crate) fn admitted_failure(&self) -> bool {
+        self.outcome.flags & sys::FJ_RENDER_ADMITTED != 0 && self.native_failed()
+    }
+
+    fn native_failed(&self) -> bool {
+        !matches!(
+            self.outcome.status.category,
+            sys::FJ_STATUS_SUCCESS | sys::FJ_STATUS_CANCELLED
+        )
     }
 
     pub(crate) fn trace_failure(&self) {

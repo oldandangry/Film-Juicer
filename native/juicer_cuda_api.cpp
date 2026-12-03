@@ -431,7 +431,7 @@ FjStatus JuicerCuda::NativeCall::inspect(const FjFrame* frame, FjCudaContext* ou
     context.epoch = ResourceManager::registry_inspect_context(
         {context.device_id, reinterpret_cast<void*>(context.context)});
     if (context.epoch == 0) {
-        return status(FJ_STATUS_PREPARATION_FAILURE, error, "CUDA context epoch is retiring");
+        return status(FJ_STATUS_CONTEXT_EPOCH_RETIRING, error, "CUDA context epoch is retiring");
     }
     *outContext = context;
     return result;

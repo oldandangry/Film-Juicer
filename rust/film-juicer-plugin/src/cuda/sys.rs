@@ -9,6 +9,7 @@ pub const FJ_STATUS_CUDA_FAILURE: u32 = 5;
 pub const FJ_STATUS_CUFFT_FAILURE: u32 = 6;
 pub const FJ_STATUS_CONTEXT_LOSS: u32 = 7;
 pub const FJ_STATUS_INTERNAL_FAILURE: u32 = 8;
+pub const FJ_STATUS_CONTEXT_EPOCH_RETIRING: u32 = 9;
 pub const FJ_API_NONE: u32 = 0;
 pub const FJ_API_CUDA_RUNTIME: u32 = 1;
 pub const FJ_API_CUDA_DRIVER: u32 = 2;

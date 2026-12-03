@@ -7,7 +7,7 @@ nextest and doctests without the CUDA toolchain.
 `Ffi.Host.ProductionCudaAbi` checks the frozen size, alignment, offset and
 value facts in [the CUDA inventory](../tests/ffi/cuda_abi_facts.inc), plus the
 flat call and preparation callback signatures and diffusion lane counts.
-Locked nextest also checks 678 size, alignment, offset and value facts against
+Locked nextest also checks 681 size, alignment, offset and value facts against
 the generated Rust bindings. The C11 OFX ABI case
 checks vendored suite field types and signatures. The loaded module and OFX
 host cases exercise discovery, variadic suite calls, reentry, and image leases.
@@ -15,9 +15,10 @@ host cases exercise discovery, variadic suite calls, reentry, and image leases.
 The standard discovery exports in `native/ofx_exports.cpp` delegate to Rust.
 Rust owns OFX callbacks and their image leases. Native Root owns CUDA
 admission, frame resources and retirement. Inspection returns an idle
-context epoch. Render revalidates that epoch, its current context, both
-device images and the stream before submitting work. A context-loss outcome
-identifies the producing epoch for retirement after host completion.
+context epoch or a distinct status for a retiring epoch. Render revalidates the
+inspected epoch, its current context, both device images and the stream before
+submitting work. A context-loss outcome identifies the producing epoch for
+retirement after host completion.
 
 Rust supplies resolved diffusion lanes and a synchronous preparation table.
 A cold DIR request can borrow weights through native render return. Native

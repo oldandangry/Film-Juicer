@@ -467,7 +467,9 @@ impl Callback<'_> {
                     let fatal = completion.fatal() || access.failed.get();
                     if fatal {
                         completion.trace_failure();
-                        if state.grain_v2().is_some()
+                        // Keep existing Grain v2 delivery for preparation and publication failures.
+                        if !completion.context_epoch_retiring()
+                            && (completion.admitted_failure() || state.grain_v2().is_some())
                             && !completion.deferred_dir_error()
                             && !completion.context_loss_pending()
                             && !completion.diagnostic().is_empty()
