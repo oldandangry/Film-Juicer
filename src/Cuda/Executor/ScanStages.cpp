@@ -6,7 +6,8 @@
 #if defined(JUICER_TEST_SEAMS)
 namespace JuicerTest {
     void observe_scanner_lens_weights(void* stream, const float* weights);
-}
+    cudaError_t scanner_launch_status(cudaError_t status) noexcept;
+} // namespace JuicerTest
 #endif
 
 namespace JuicerCuda {
@@ -142,6 +143,9 @@ namespace JuicerCuda {
                 frame.stream,
                 std::get<MonolithicScan>(scannerInput).cameraFilmLinear);
         }
+#if defined(JUICER_TEST_SEAMS)
+        launchError = JuicerTest::scanner_launch_status(launchError);
+#endif
         if (launchError != cudaSuccess) {
             errors.fail_stage("direct_negative_pipeline_launch", "direct negative pipeline launch failed", launchError);
         }
@@ -285,6 +289,9 @@ namespace JuicerCuda {
                 frame.stream,
                 std::get<MonolithicScan>(scannerInput).cameraFilmLinear);
         }
+#if defined(JUICER_TEST_SEAMS)
+        launchError = JuicerTest::scanner_launch_status(launchError);
+#endif
         if (launchError != cudaSuccess) {
             errors.fail_stage(
                 "print_pipeline_launch",
@@ -312,6 +319,7 @@ namespace JuicerCuda {
             errors.fail_submission(print ? "print_scan_error_stage" : "direct_scan_error_stage",
                                    print ? "print scan error stage failed" : "direct scan error stage failed",
                                    failure,
+                                   ExecutionErrors::SubmissionDiagnostic::Producer,
                                    result == Result::DeferredDirFailure);
         }
     }

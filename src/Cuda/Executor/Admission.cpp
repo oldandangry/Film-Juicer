@@ -49,6 +49,16 @@ namespace JuicerCuda {
         JuicerLogging::discard_current_exception();
     }
 
+    static void set_operation_failure(Failure& failure, FjStatus status, const char* operation, const char* detail) noexcept {
+        if (!detail) {
+            set_failure(failure, status, operation);
+            return;
+        }
+        std::array<char, 2048> message{};
+        const auto length = std::snprintf(message.data(), message.size(), "%s: %s", operation, detail);
+        set_failure(failure, status, length < 0 ? operation : message.data());
+    }
+
     bool legacy_grain_full_frame_preflight(
         const std::optional<Spektrafilm::LegacyGrainFrameDescriptor>& descriptor,
         const JuicerCuda::FrameRect& renderWindow,
@@ -303,11 +313,13 @@ namespace JuicerCuda {
     }
 
     [[noreturn]] void ExecutionErrors::fail_stage(const char* stageTag, const char* failurePrefix, cudaError_t errorCode) const {
+        const char* operation = nonempty_cstr_or(failurePrefix, "CUDA stage failed");
         const char* detail = detail_or_unknown(cudaGetErrorString(errorCode));
         Failure failure;
-        set_failure(failure, runtime_failure_status(errorCode), detail);
+        set_operation_failure(failure, runtime_failure_status(errorCode), operation, detail);
         pendingContextLossRecovery.observe(nonempty_cstr_or(stageTag, "cuda_stage"), failure);
-        fail_policy(nonempty_cstr_or(failurePrefix, "CUDA stage failed"), std::move(failure));
+        trace_cuda_fatal_prefixed_if(traceInfo, {operation, detail});
+        throw ExecutionFailure{std::move(failure)};
     }
 
     [[noreturn]] void ExecutionErrors::fail_grain_stage(JuicerCuda::GrainFailureSite site, cudaError_t status) const {
@@ -326,15 +338,17 @@ namespace JuicerCuda {
         throw JuicerCuda::ExecutionFailure{std::move(failure)};
     }
 
-    [[noreturn]] void ExecutionErrors::fail_submission(const char* stageTag, const char* failurePrefix, const JuicerCuda::Failure& failure, bool deferredDirError) const {
+    [[noreturn]] void ExecutionErrors::fail_submission(const char* stageTag, const char* failurePrefix, const JuicerCuda::Failure& failure, SubmissionDiagnostic diagnostic, bool deferredDirError) const {
+        const char* operation = nonempty_cstr_or(failurePrefix, "submission stage failed");
+        const char* detail = cstr_or_null_if_empty(failure.diagnostic);
         pendingContextLossRecovery.observe(nonempty_cstr_or(stageTag, "submission_stage"), failure);
-        trace_cuda_fatal_prefixed_if(
-            traceInfo,
-            CudaFailureTrace{
-                nonempty_cstr_or(failurePrefix, "submission stage failed"),
-                cstr_or_null_if_empty(failure.diagnostic)});
+        trace_cuda_fatal_prefixed_if(traceInfo, {operation, detail});
         Failure raised;
-        set_failure(raised, failure.status, failure.diagnostic);
+        if (diagnostic == SubmissionDiagnostic::OperationAndProducer) {
+            set_operation_failure(raised, failure.status, operation, detail);
+        } else {
+            set_failure(raised, failure.status, failure.diagnostic);
+        }
         raised.cleanupContextLoss = failure.cleanupContextLoss;
         throw ExecutionFailure{std::move(raised), deferredDirError};
     }

@@ -13,6 +13,7 @@
 namespace JuicerTest {
     void observe_diffusion_tile_load(const float* input, std::size_t stride, cudaStream_t stream) noexcept;
     void observe_diffusion_tile_crop(const float* input, const float* output, std::size_t stride, cudaStream_t stream) noexcept;
+    cudaError_t diffusion_kernel_status(const char* stage, cudaError_t status) noexcept;
 } // namespace JuicerTest
 #endif
 
@@ -495,7 +496,10 @@ namespace JuicerCuda::Diffusion::Detail {
 
     JuicerCuda::Diffusion::LaunchResult check_kernel_launch(
         const char* stage) noexcept {
-        const cudaError_t result = cudaPeekAtLastError();
+        cudaError_t result = cudaPeekAtLastError();
+#if defined(JUICER_TEST_SEAMS)
+        result = JuicerTest::diffusion_kernel_status(stage, result);
+#endif
         return result == cudaSuccess ? success() : cuda_failure(stage, result);
     }
 

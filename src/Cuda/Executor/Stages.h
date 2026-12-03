@@ -140,6 +140,11 @@ namespace JuicerCuda {
     }
 
     struct ExecutionErrors {
+        enum class SubmissionDiagnostic : std::uint8_t {
+            Producer,
+            OperationAndProducer
+        };
+
         PendingContextLossRecovery& pendingContextLossRecovery;
         bool traceInfo = false;
         const char* restrictionPrefix = nullptr;
@@ -147,7 +152,7 @@ namespace JuicerCuda {
         [[noreturn]] void fail_policy(const char* prefix, Failure failure) const;
         [[noreturn]] void fail_stage(const char* stageTag, const char* failurePrefix, cudaError_t errorCode) const;
         [[noreturn]] void fail_grain_stage(GrainFailureSite site, cudaError_t status) const;
-        [[noreturn]] void fail_submission(const char* stage, const char* prefix, const Failure& failure, bool deferredDirError = false) const;
+        [[noreturn]] void fail_submission(const char* stage, const char* prefix, const Failure& failure, SubmissionDiagnostic diagnostic = SubmissionDiagnostic::Producer, bool deferredDirError = false) const;
         [[noreturn]] void fail_route(const char* diagnostic) const;
     };
 

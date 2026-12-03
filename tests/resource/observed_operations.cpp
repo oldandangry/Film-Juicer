@@ -5,6 +5,23 @@
 
 namespace JuicerTest {
     thread_local Calls calls;
+
+    const void* meter_source(const void* source) noexcept {
+        return std::exchange(calls.rejectMeterSource, false) ? nullptr : source;
+    }
+
+    cudaError_t scanner_launch_status(cudaError_t status) noexcept {
+        const auto fault = std::exchange(calls.scannerLaunchFault, cudaSuccess);
+        return status == cudaSuccess ? fault : status;
+    }
+
+    cudaError_t diffusion_kernel_status(const char* stage, cudaError_t status) noexcept {
+        if (status == cudaSuccess && calls.diffusionKernelFault == stage) {
+            calls.diffusionKernelFault = {};
+            return cudaErrorInvalidValue;
+        }
+        return status;
+    }
 } // namespace JuicerTest
 
 namespace {
