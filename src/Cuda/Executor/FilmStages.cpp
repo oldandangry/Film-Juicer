@@ -1,7 +1,12 @@
 #include "Cuda/Executor/Stages.h"
-
 #include "Cuda/Film/FilmLaunchers.h"
 #include "Cuda/Scan/PostEffects.h"
+
+#if defined(JUICER_TEST_SEAMS)
+namespace JuicerTest {
+    const void* meter_source(const void* source) noexcept;
+}
+#endif
 
 namespace JuicerCuda {
 
@@ -111,12 +116,7 @@ namespace JuicerCuda {
     void check_diffusion_launch(
         Diffusion::LaunchResult result, const char* prefix, const ExecutionErrors& errors) {
         if (!result.ok()) {
-            if (result.failure.status.api == FJ_API_CUDA_RUNTIME) {
-                const auto* message = cudaGetErrorString(static_cast<cudaError_t>(result.failure.status.native_code));
-                set_failure(result.failure, result.failure.status, detail_or_unknown(message));
-                errors.fail_submission(result.stage, prefix, result.failure);
-            }
-            errors.fail_policy(errors.restrictionPrefix, std::move(result.failure));
+            errors.fail_submission(result.stage, prefix, result.failure, ExecutionErrors::SubmissionDiagnostic::OperationAndProducer);
         }
     }
 
@@ -445,7 +445,7 @@ namespace JuicerCuda {
                     buffers.scratch.weightsY,
                     frame.stream,
                     meterError)) {
-                errors.fail_submission("auto_exposure_weight_tables", "CUDA auto-exposure weight tables failed", meterError);
+                errors.fail_submission("auto_exposure_weight_tables", "CUDA auto-exposure weight tables failed", meterError, ExecutionErrors::SubmissionDiagnostic::OperationAndProducer);
             }
             preparedFrame.mark_auto_exposure_weights_built(
                 JuicerProcess::Root::PreparedCudaFrame::AutoExposureWeightsExtent{
@@ -457,8 +457,12 @@ namespace JuicerCuda {
         autoExposureSourceFormat.filmRaw = filmPayloads.filmRaw;
         autoExposureSourceFormat.reconstruction =
             filmPayloads.filmExposure.reconstruction;
+        const void* source = frame.sourceBase;
+#if defined(JUICER_TEST_SEAMS)
+        source = JuicerTest::meter_source(source);
+#endif
         if (!juicer_cuda_auto_exposure_meter_to_device(
-                frame.sourceBase,
+                source,
                 static_cast<std::size_t>(frame.sourceRowBytes),
                 autoExposureDescriptor,
                 autoExposureSourceFormat,
@@ -466,7 +470,7 @@ namespace JuicerCuda {
                 buffers.deviceState,
                 frame.stream,
                 meterError)) {
-            errors.fail_submission("auto_exposure_meter", "CUDA auto-exposure metering failed", meterError);
+            errors.fail_submission("auto_exposure_meter", "CUDA auto-exposure metering failed", meterError, ExecutionErrors::SubmissionDiagnostic::OperationAndProducer);
         }
         preparedFrame.mark_auto_exposure_metered(
             JuicerProcess::Root::PreparedCudaFrame::AutoExposureMeteredResult{

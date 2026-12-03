@@ -398,7 +398,10 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
         );
         return Err(Status::FATAL);
     }
-    let policy = cuda::FramePolicy::prepare(state, rendered_extent).map_err(|_| Status::FATAL)?;
+    let policy = cuda::FramePolicy::prepare(state, rendered_extent).map_err(|diagnostic| {
+        callback.message(c"FilmJuicerRenderAdmission", &diagnostic);
+        Status::FATAL
+    })?;
     let mut effects = cuda::sys::FjEffectsGeometry {
         pixel_definition: cuda::sys::FjExtent {
             x: 0,

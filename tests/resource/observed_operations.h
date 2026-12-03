@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <string_view>
 #include <cuda_runtime_api.h>
 #include <cufft.h>
 
@@ -16,6 +17,9 @@ namespace JuicerTest {
         std::array<cudaError_t, 2> meterLaunchFaults{};
         std::array<std::size_t, 2> meterLaunches{};
         cudaError_t meterCleanupWaitFault = cudaSuccess;
+        bool rejectMeterSource = false;
+        cudaError_t scannerLaunchFault = cudaSuccess;
+        std::string_view diffusionKernelFault;
         std::size_t uploadAllocations = 0;
         void* lastUploadAllocation = nullptr;
         cudaEvent_t lastUploadEvent = nullptr;

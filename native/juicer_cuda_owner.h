@@ -14,6 +14,7 @@ namespace JuicerProcess {
 namespace JuicerTest {
     void before_render_admission(FjCuda* owner, const FjCudaContext* context, const FjSubmission* submission);
     void after_render_work(const FjFrame& frame, void* stream);
+    void observe_render_outcome(const FjRenderOutcome& outcome, const FjErrorBuffer* error);
     void before_native_gate_release(const FjCuda* owner, bool gateHeld) noexcept;
 } // namespace JuicerTest
 #endif

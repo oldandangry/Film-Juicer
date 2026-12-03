@@ -262,6 +262,62 @@ namespace {
             std::printf("halation capture: %.*s (OFX status %d)\n", static_cast<int>(test.name.size()), test.name.data(), result.status);
         }
     }
+
+    void advanced_halation_admission(OfxPlugin* plugin) {
+        InstanceHost host;
+        plugin->setHost(host.binding());
+        require(action(plugin, kOfxActionLoad) == kOfxStatOK, "advanced halation load");
+        require(action(plugin, kOfxImageEffectActionDescribeInContext, host.descriptor_handle(), host.context_args()) == kOfxStatOK, "advanced halation describe");
+        auto* const effect = host.create_effect();
+        require(action(plugin, kOfxActionCreateInstance, effect) == kOfxStatOK, "advanced halation create");
+        const OfxRectI bounds{0, 0, 16, 8};
+        set_image(host, effect, "Source", ImageSpec{.bounds = bounds});
+        set_image(host, effect, "Output", ImageSpec{.bounds = bounds});
+        set_render_args(host, 0.0, true, bounds);
+        host.set_value(effect, "CameraFilmFormatMm", {8.0});
+        host.set_value(effect, "HalationScatterAmount", {0.0});
+        host.set_value(effect, "HalationReflectionSource", {1});
+        host.set_value(effect, "HalationStrengthRgb", {0.05, 0.0, 0.0});
+        host.set_value(effect, "HalationFirstBounceSigmaUm", {600000.0, 65.0, 65.0});
+
+        unsigned messages = 0;
+        std::string text;
+        bool leasesLive = false;
+        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): The OFX host fixture fixes the callback argument order.
+        (void)host.set_message_callback([&](std::string_view type, std::string_view id, std::string_view diagnostic) {
+            ++messages;
+            require(type == kOfxMessageError && id == "FilmJuicerRenderAdmission", "advanced halation message type and ID");
+            leasesLive = host.image_release_count(effect, "Source") == 0 && host.image_release_count(effect, "Output") == 0;
+            text = diagnostic;
+            return kOfxStatFailed;
+        });
+        std::vector<std::string> releases;
+        host.observe_image_release([&](std::string_view clip) {
+            releases.emplace_back(clip);
+        });
+        host.clear_calls();
+        const auto status = action(plugin, kOfxImageEffectActionRender, effect, host.action_args());
+        std::printf("Advanced halation: OFX=%d messages=%u text=\"%s\"\n", status, messages, text.c_str());
+        const bool reachedFrameRate = std::ranges::any_of(host.calls(), [](const auto& call) {
+            return call.operation == "get_double" && call.property == kOfxImageEffectPropFrameRate;
+        });
+        require(status == kOfxStatErrFatal && !reachedFrameRate, "advanced halation rejects before frame submission");
+        require(releases == std::vector<std::string>{"Output", "Source"}, "advanced halation releases Output then Source");
+
+        host.set_value(effect, "HalationFirstBounceSigmaUm", {65.0, 65.0, 65.0});
+        auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "HalationFirstBounceSigmaUm"});
+        require(action(plugin, kOfxActionInstanceChanged, effect, change) == kOfxStatReplyDefault, "restore advanced halation control");
+        host.fail_next("get_double/OfxImageEffectPropFrameRate", kOfxStatErrMemory);
+        releases.clear();
+        require(action(plugin, kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatErrMemory, "restored halation reaches frame rate before any GPU work");
+        require(releases == std::vector<std::string>{"Output", "Source"}, "restored halation releases both images");
+        require(action(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "advanced halation destroy");
+        require(action(plugin, kOfxActionUnload) == kOfxStatOK, "advanced halation unload");
+        require(!host.callback_error(), "advanced halation callback completed");
+        require(messages == 1 && leasesLive, "advanced halation sends one message with both images live");
+        require(text == "ResourceDescriptorMismatch component=scatter_halation field=back_reflection_bounce channel=0 index=Some(0) sigma_px=1200 reason=advanced_radius",
+                "advanced halation reports the calculated radius failure");
+    }
     void require_getters(const Result& result, ExpectedProfileReads expected, std::string_view id) {
         std::vector<const InstanceCall*> reads;
         for (const auto& call : result.calls)
@@ -622,6 +678,7 @@ int main(int argc, char** argv) try {
     }
     require(reference_rows.size() == 85 && reference_cursor == reference_rows.size(), "render reference complete consumption");
     halation_capture(candidate_plugin);
+    advanced_halation_admission(candidate_plugin);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "render fixture: %s\n", error.what());

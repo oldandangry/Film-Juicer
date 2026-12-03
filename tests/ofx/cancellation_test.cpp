@@ -11,6 +11,8 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -29,6 +31,7 @@
 namespace {
     thread_local std::function<void(FjCuda*, const FjCudaContext&, const FjSubmission&)> beforeRenderAdmission;
     thread_local std::function<void(const FjFrame&, cudaStream_t)> afterRenderWork;
+    thread_local std::function<void(const FjRenderOutcome&, const FjErrorBuffer&)> renderOutcome;
 } // namespace
 
 void JuicerTest::after_render_work(const FjFrame& frame, void* stream) {
@@ -40,6 +43,12 @@ void JuicerTest::after_render_work(const FjFrame& frame, void* stream) {
 void JuicerTest::before_render_admission(FjCuda* owner, const FjCudaContext* context, const FjSubmission* submission) {
     if (beforeRenderAdmission && owner && context && submission) {
         beforeRenderAdmission(owner, *context, *submission);
+    }
+}
+
+void JuicerTest::observe_render_outcome(const FjRenderOutcome& outcome, const FjErrorBuffer* error) {
+    if (renderOutcome && error) {
+        renderOutcome(outcome, *error);
     }
 }
 
@@ -190,6 +199,138 @@ namespace {
         const std::vector<float> canaries = std::vector<float>(source.size(), kDestinationCanary);
         bool loaded = false;
     };
+
+    enum class RenderFault : std::uint8_t {
+        Scanner,
+        Diffusion,
+        MeterArguments,
+        MeterLaunch
+    };
+
+    struct RenderFailureCase {
+        const char* name;
+        const char* route;
+        RenderFault fault;
+        const char* operation;
+        const char* reason;
+        const char* kernel = "";
+        bool enlarger = false;
+    };
+
+    class RenderFailureOfx : public ImplicitStreamOfx, public testing::WithParamInterface<RenderFailureCase> {
+    protected:
+        RenderFailureOfx() : ImplicitStreamOfx({GetParam().name, GetParam().name, GetParam().route, 0, 4, 16, 8}) {}
+    };
+
+    TEST_P(RenderFailureOfx, DiagnosticReachesOfxFromNativeErrorBuffer) {
+        const auto& test = GetParam();
+        const bool invalidMeter = test.fault == RenderFault::MeterArguments;
+        switch (test.fault) {
+            case RenderFault::Scanner:
+                JuicerTest::calls.scannerLaunchFault = cudaErrorInvalidValue;
+                break;
+            case RenderFault::Diffusion:
+                host.set_value(effect, test.enlarger ? "PrintDiffusionEnabled" : "CameraDiffusionEnabled", {1});
+                host.set_property(host.action_args(), kOfxImageEffectPropCudaStream, {static_cast<void*>(cudaStreamLegacy)});
+                JuicerTest::calls.diffusionKernelFault = test.kernel;
+                break;
+            case RenderFault::MeterArguments:
+            case RenderFault::MeterLaunch:
+                host.set_value(effect, "CameraAutoExposure", {1});
+                JuicerTest::calls.rejectMeterSource = invalidMeter;
+                JuicerTest::calls.meterLaunchFaults[1] = invalidMeter ? cudaSuccess : cudaErrorInvalidValue;
+                break;
+        }
+
+        unsigned nativeCalls = 0;
+        unsigned messages = 0;
+        FjRenderOutcome outcome{};
+        std::string nativeText;
+        std::string messageText;
+        renderOutcome = [&](const FjRenderOutcome& result, const FjErrorBuffer& error) {
+            ++nativeCalls;
+            outcome = result;
+            EXPECT_LT(error.length, error.capacity);
+            EXPECT_EQ(error.data[error.length], '\0');
+            nativeText.assign(error.data, error.length);
+        };
+        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): The OFX host fixture fixes the callback argument order.
+        (void)host.set_message_callback([&](std::string_view type, std::string_view id, std::string_view diagnostic) {
+            ++messages;
+            EXPECT_EQ(type, kOfxMessageError);
+            EXPECT_EQ(id, "FilmJuicerFilmRenderFailure");
+            EXPECT_EQ(nativeCalls, 1U);
+            EXPECT_EQ(host.image_release_count(effect, "Source"), 0U);
+            EXPECT_EQ(host.image_release_count(effect, "Output"), 0U);
+            messageText = diagnostic;
+            return kOfxStatOK;
+        });
+        const auto status = plugin->mainEntry(kOfxImageEffectActionRender, effect, host.action_args(), nullptr);
+        renderOutcome = {};
+        (void)host.set_message_callback({});
+        std::printf("%s: FjStatus=(%u,%u,%d) flags=%u C=\"%s\" OFX=%d messages=%u text=\"%s\"\n", test.name, outcome.status.category, outcome.status.api, outcome.status.native_code, outcome.flags, nativeText.c_str(), status, messages, messageText.c_str());
+
+        EXPECT_EQ(status, kOfxStatErrFatal);
+        EXPECT_EQ(nativeCalls, 1U);
+        EXPECT_EQ(messages, 1U);
+        EXPECT_EQ(outcome.status.category, invalidMeter ? FJ_STATUS_PREPARATION_FAILURE : FJ_STATUS_CUDA_FAILURE);
+        EXPECT_EQ(outcome.status.api, invalidMeter ? FJ_API_NONE : FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(outcome.status.native_code, invalidMeter ? 0 : cudaErrorInvalidValue);
+        EXPECT_EQ(outcome.flags, FJ_RENDER_ADMITTED);
+        EXPECT_EQ(nativeText, std::string(test.operation) + ": " + test.reason);
+        EXPECT_EQ(messageText, nativeText);
+        EXPECT_EQ(host.image_release_count(effect, "Output"), 1U);
+        EXPECT_EQ(host.image_release_count(effect, "Source"), 1U);
+        EXPECT_TRUE(JuicerTest::calls.diffusionKernelFault.empty());
+        EXPECT_EQ(JuicerTest::calls.scannerLaunchFault, cudaSuccess);
+        EXPECT_FALSE(JuicerTest::calls.rejectMeterSource);
+        EXPECT_EQ(JuicerTest::calls.meterLaunchFaults[1], cudaSuccess);
+        JuicerTest::calls.diffusionKernelFault = {};
+        JuicerTest::calls.scannerLaunchFault = cudaSuccess;
+        JuicerTest::calls.rejectMeterSource = false;
+        JuicerTest::calls.meterLaunchFaults[1] = cudaSuccess;
+        std::vector<float> output(source.size());
+        render_and_read(kOfxStatOK, output);
+    }
+
+    INSTANTIATE_TEST_SUITE_P(
+        Production, RenderFailureOfx, testing::Values(RenderFailureCase{"DirectScan", "NegativeDirectScan", RenderFault::Scanner, "direct negative pipeline launch failed", "invalid argument"}, RenderFailureCase{"PrintScan", "NegativePrintScan", RenderFault::Scanner, "focused print pipeline launch failed", "invalid argument"}, RenderFailureCase{"DirectCamera", "NegativeDirectScan", RenderFault::Diffusion, "direct camera diffusion launch failed", "DiffusionLaunchFailure api=cuda code=1 stage=launch_multiply_spectrum", "launch_multiply_spectrum"}, RenderFailureCase{"PrintCamera", "NegativePrintScan", RenderFault::Diffusion, "print camera diffusion launch failed", "DiffusionLaunchFailure api=cuda code=1 stage=launch_multiply_spectrum", "launch_multiply_spectrum"}, RenderFailureCase{"PrintEnlarger", "NegativePrintScan", RenderFault::Diffusion, "print enlarger diffusion launch failed", "DiffusionLaunchFailure api=cuda code=1 stage=launch_crop_mix_tile", "launch_crop_mix_tile", true}, RenderFailureCase{"MeterArguments", "NegativeDirectScan", RenderFault::MeterArguments, "CUDA auto-exposure metering failed", "invalid arguments"}, RenderFailureCase{"MeterLaunch", "NegativeDirectScan", RenderFault::MeterLaunch, "CUDA auto-exposure metering failed", "meter_center_weighted partials kernel launch failed"}), [](const testing::TestParamInfo<RenderFailureCase>& info) {
+            return info.param.name;
+        });
+
+    class AdvancedHalationOfx : public ImplicitStreamOfx {
+    protected:
+        AdvancedHalationOfx() : ImplicitStreamOfx({"advanced-halation", "negative-direct", "NegativeDirectScan", 0, 4, 16, 8}) {}
+    };
+
+    TEST_F(AdvancedHalationOfx, RejectedFrameNeverSubmitsAndRestoredControlRenders) {
+        host.set_value(effect, "CameraFilmFormatMm", {8.0});
+        host.set_value(effect, "HalationActive", {1});
+        host.set_value(effect, "HalationScatterAmount", {0.0});
+        host.set_value(effect, "HalationReflectionSource", {1});
+        host.set_value(effect, "HalationStrengthRgb", {0.05, 0.0, 0.0});
+        host.set_value(effect, "HalationFirstBounceSigmaUm", {600000.0, 65.0, 65.0});
+        unsigned submissions = 0;
+        beforeRenderAdmission = [&](FjCuda*, const FjCudaContext&, const FjSubmission&) {
+            ++submissions;
+        };
+        const auto rejected = plugin->mainEntry(kOfxImageEffectActionRender, effect, host.action_args(), nullptr);
+        beforeRenderAdmission = {};
+        std::printf("Advanced halation: OFX=%d native submissions=%u\n", rejected, submissions);
+        EXPECT_EQ(rejected, kOfxStatErrFatal);
+        EXPECT_EQ(submissions, 0U);
+
+        host.set_value(effect, "HalationFirstBounceSigmaUm", {65.0, 65.0, 65.0});
+        auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "HalationFirstBounceSigmaUm"});
+        ASSERT_EQ(plugin->mainEntry(kOfxActionInstanceChanged, effect, change, nullptr), kOfxStatReplyDefault);
+        std::vector<float> output(source.size());
+        beforeRenderAdmission = [&](FjCuda*, const FjCudaContext&, const FjSubmission&) {
+            ++submissions;
+        };
+        render_and_read(kOfxStatOK, output);
+        beforeRenderAdmission = {};
+        EXPECT_EQ(submissions, 1U);
+    }
 
     struct ImageUseGate {
         std::mutex mutex;
