@@ -337,8 +337,16 @@ mod tests {
                     assert_eq!(row["native"]["success"], false, "{}", row["id"]);
                     assert_eq!(error.kind(), PostEffectsErrorKind::Values);
                     assert_eq!(
+                        row["native"]["diagnostic"],
+                        "MalformedRequiredProfileData phase=8C scanner post effects",
+                        "{}",
+                        row["id"]
+                    );
+                    assert_eq!(
                         error.to_string(),
-                        row["native"]["diagnostic"].as_str().unwrap()
+                        "Film-Juicer could not prepare the scanner post-effects settings.",
+                        "{}",
+                        row["id"]
                     );
                     let attempt = error.rejected_attempt().unwrap();
                     assert_eq!(

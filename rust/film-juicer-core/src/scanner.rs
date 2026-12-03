@@ -702,6 +702,42 @@ mod tests {
         }
     }
 
+    fn correction_message(captured: &str) -> &'static str {
+        match captured {
+            "ResourceDescriptorMismatch phase=8B direct correction inputs" => {
+                "The Direct scanner correction inputs do not match."
+            }
+            "ResourceDescriptorMismatch phase=8B direct synthetic reference" => {
+                "The synthetic film reference does not match the Direct scanner correction."
+            }
+            "MalformedRequiredProfileData phase=8B direct reference scan" => {
+                "Film-Juicer could not compute the Direct scanner reference."
+            }
+            "MalformedRequiredProfileData phase=8B direct corrected midgray" => {
+                "Film-Juicer could not compute corrected midgray for the Direct scan."
+            }
+            "ResourceDescriptorMismatch phase=8B direct density lookup" => {
+                "The density lookup does not match the Direct scanner correction."
+            }
+            "ResourceDescriptorMismatch phase=8B print correction inputs" => {
+                "The Print scanner correction inputs do not match."
+            }
+            "ResourceDescriptorMismatch phase=8B print reference density lookup" => {
+                "The reference density lookup does not match the Print scanner correction."
+            }
+            "MalformedRequiredProfileData phase=8B print reference scan" => {
+                "Film-Juicer could not compute the Print scanner reference."
+            }
+            "MalformedRequiredProfileData phase=8B print corrected midgray" => {
+                "Film-Juicer could not compute corrected midgray for the Print scan."
+            }
+            "MalformedRequiredProfileData phase=8B scanner correction" => {
+                "The scanner correction produced invalid values."
+            }
+            _ => panic!("unexpected captured scanner correction diagnostic: {captured}"),
+        }
+    }
+
     // The returned completed result outlives all decoded input storage here.
     fn construct(input: &Value, print: bool) -> Result<Correction, CorrectionError> {
         let flags = input["flags"].as_u64().unwrap();
@@ -851,23 +887,17 @@ mod tests {
                         normative["reason"].as_u64().unwrap(),
                         "{PRESET} {id}: {error}"
                     );
-                    if normative["intentional_exception_replacement"]
+                    let captured = if normative["intentional_exception_replacement"]
                         .as_bool()
                         .unwrap()
                     {
                         assert_eq!(row["native"]["native_outcome"], "exception");
                         assert!(row["native"]["native_bool"].is_null());
-                        assert_eq!(
-                            error.to_string(),
-                            checked["print_byte_diagnostic"].as_str().unwrap()
-                        );
+                        checked["print_byte_diagnostic"].as_str().unwrap()
                     } else {
-                        assert_eq!(
-                            error.to_string(),
-                            row["native"]["diagnostic"].as_str().unwrap(),
-                            "{id}"
-                        );
-                    }
+                        row["native"]["diagnostic"].as_str().unwrap()
+                    };
+                    assert_eq!(error.to_string(), correction_message(captured), "{id}");
                 }
             }
             assert!(
