@@ -20,6 +20,8 @@ namespace {
     using ofx_test::InstanceValue;
     constexpr auto kFallbackFilm = "kodak_portra_400";
     constexpr auto kFallbackPrint = "kodak_portra_endura";
+    constexpr auto kCudaRequirementId = "FilmJuicerCudaRequired";
+    constexpr auto kCudaRequirementText = "Film-Juicer requires CUDA to render.";
     struct Result {
         OfxStatus status = kOfxStatOK;
         std::vector<InstanceCall> calls;
@@ -98,6 +100,22 @@ namespace {
     void require(bool condition, std::string_view message) {
         if (!condition)
             throw std::runtime_error(std::string(message));
+    }
+    void expect_cuda_requirement_messages() {
+        constexpr std::array ids{
+            "non_cuda/keys", "non_cuda/film_empty", "non_cuda/print_empty", "non_cuda/both_empty", "non_cuda/film_status/status_0", "non_cuda/print_status/status_0", "non_cuda/film_status/status_12", "non_cuda/print_status/status_12", "non_cuda/film_status/status_13", "non_cuda/print_status/status_13", "non_cuda/film_status/status_14", "non_cuda/print_status/status_14", "non_cuda/args/stream_dimension_status", "time/non_cuda"};
+        for (const auto* id : ids) {
+            const auto row = std::find_if(reference_rows.begin(), reference_rows.end(), [&](const auto& entry) {
+                return entry.at(0) == id;
+            });
+            require(row != reference_rows.end(), "missing archived CUDA requirement case");
+            auto expected = decode(row->at(1));
+            require(expected.status == kOfxStatErrFatal && !expected.calls.empty() &&
+                        expected.calls.back().operation == "param_get" && expected.calls.back().target == "PrintProfileKey",
+                    "archived CUDA requirement message position");
+            expected.calls.push_back({"message", "effect.0", kOfxMessageError, 0, {std::string(kCudaRequirementId), std::string(kCudaRequirementText)}, {}, kOfxStatOK});
+            row->at(1) = encode(expected);
+        }
     }
     OfxStatus action(OfxPlugin* plugin, const char* name, const void* effect = nullptr, OfxPropertySetHandle input = nullptr, OfxPropertySetHandle output = nullptr) {
         return plugin->mainEntry(name, effect, input, output);
@@ -420,6 +438,61 @@ namespace {
                         std::string(test.id) + ": required argument failure precedes profile getters");
         }
     }
+    void cuda_requirement_episodes(OfxPlugin* plugin) {
+        InstanceHost host;
+        plugin->setHost(host.binding());
+        require(action(plugin, kOfxActionLoad) == kOfxStatOK, "CUDA requirement load");
+        require(action(plugin, kOfxImageEffectActionDescribeInContext, host.descriptor_handle(), host.context_args()) == kOfxStatOK,
+                "CUDA requirement describe");
+        auto* const first = host.create_effect();
+        auto* const fresh = host.create_effect();
+        for (auto* effect : {first, fresh}) {
+            require(action(plugin, kOfxActionCreateInstance, effect) == kOfxStatOK, "CUDA requirement create instance");
+            host.set_value(effect, "FilmProfileKey", {std::string(kFallbackFilm)});
+            host.set_value(effect, "PrintProfileKey", {std::string(kFallbackPrint)});
+        }
+        const auto render = [&](const void* effect) {
+            return action(plugin, kOfxImageEffectActionRender, effect, host.action_args(), host.output_args());
+        };
+        unsigned messages = 0;
+        (void)host.set_message_callback([&](std::string_view type, std::string_view id, std::string_view text) {
+            require(type == kOfxMessageError && id == kCudaRequirementId && text == kCudaRequirementText,
+                    "exact CUDA requirement message");
+            if (++messages == 1)
+                require(render(first) == kOfxStatErrFatal, "reentrant non-CUDA render returns Fatal");
+            return kOfxStatFailed;
+        });
+        const auto non_cuda_render = [&](const void* effect, unsigned expected_messages) {
+            host.clear_calls();
+            require(render(effect) == kOfxStatErrFatal && messages == expected_messages, "CUDA requirement episode delivery");
+            require(std::none_of(host.calls().begin(), host.calls().end(), [](const auto& call) {
+                        return call.operation == "clip_get_image" || call.operation == "clip_release_image";
+                    }),
+                    "CUDA requirement episode avoids image access");
+        };
+        set_render_args(host);
+        host.fail_next("param_get/PrintProfileKey", kOfxStatErrMemory);
+        require(render(first) == kOfxStatErrMemory && messages == 0, "earlier getter failure stays silent");
+        non_cuda_render(first, 1);
+        for (int frame = 1; frame <= 10; ++frame) {
+            set_render_args(host, frame);
+            non_cuda_render(first, 1);
+        }
+        non_cuda_render(fresh, 2);
+
+        host.set_image_available(first, "Source", false);
+        host.set_image_available(first, "Output", false);
+        set_render_args(host, 11.0, true);
+        require(render(first) == kOfxStatOK && messages == 2, "CUDA request ends the episode without another message");
+        set_render_args(host, 12.0);
+        non_cuda_render(first, 3);
+        set_render_args(host, 13.0);
+        non_cuda_render(first, 3);
+        non_cuda_render(fresh, 3);
+        for (const auto* effect : {first, fresh})
+            require(action(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "CUDA requirement destroy instance");
+        require(action(plugin, kOfxActionUnload) == kOfxStatOK && !host.callback_error(), "CUDA requirement unload");
+    }
     void images(OfxPlugin* reference_plugin, OfxPlugin* candidate_plugin) {
         constexpr std::array metadata_faults{
             std::pair{"row_bytes", "get_int/OfxImagePropRowBytes"},
@@ -660,6 +733,7 @@ int main(int argc, char** argv) try {
         require(archived_grid_getters == 12, "archived render scanner grid getter membership");
     }
     expect_grain_v2_capture();
+    expect_cuda_requirement_messages();
     {
         reference_group = "non_cuda";
         non_cuda(reference_plugin, candidate_plugin);
@@ -677,6 +751,7 @@ int main(int argc, char** argv) try {
         time(reference_plugin, candidate_plugin);
     }
     require(reference_rows.size() == 85 && reference_cursor == reference_rows.size(), "render reference complete consumption");
+    cuda_requirement_episodes(candidate_plugin);
     halation_capture(candidate_plugin);
     advanced_halation_admission(candidate_plugin);
     return 0;
