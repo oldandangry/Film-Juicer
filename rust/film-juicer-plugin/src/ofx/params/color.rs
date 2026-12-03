@@ -3,6 +3,9 @@
 use super::*;
 use super::Property::*;
 
+const RETAINED_CONTROL_HINT: &CStr =
+    c"This setting is saved with the project and currently has no effect on the rendered image.";
+
 pub(super) const INPUT: &[Descriptor] = &[
 Descriptor::group(c"InputGroup", c"Input", &[
 ]),
@@ -153,87 +156,139 @@ Descriptor::parameter(ParamId::EnlargerC, c"Enlarger C offset (Kodak CC)", &[
 ];
 
 pub(super) const GLARE: &[Descriptor] = &[
-Descriptor::group(c"GlareGroup", c"Glare", &[
-    Closed,
-]),
-Descriptor::parameter(ParamId::GlareActive, c"Add glare", &[
-    Int(DEFAULT, 1),
-    Hint(c"Add glare to the print (scanner-stage stray light)."),
-    Parent(c"GlareGroup"),
-    Int(EVALUATE_ON_CHANGE, 1),
-]),
-Descriptor::parameter(ParamId::GlarePercent, c"Glare percent", &[
-    Double(DEFAULT, &[0.03]),
-    Double(MIN, &[0.0]),
-    Double(MAX, &[1.0]),
-    Double(DISPLAY_MIN, &[0.0]),
-    Double(DISPLAY_MAX, &[0.5]),
-    Double(INCREMENT, &[0.05]),
-    Hint(c"Percentage of glare light (typ. 0.10-0.25). Value is in percent, not fraction."),
-    Parent(c"GlareGroup"),
-    Int(EVALUATE_ON_CHANGE, 1),
-]),
-Descriptor::parameter(ParamId::GlareRoughness, c"Glare roughness", &[
-    Double(DEFAULT, &[0.7]),
-    Double(MIN, &[0.0]),
-    Double(MAX, &[1.0]),
-    Double(DISPLAY_MIN, &[0.0]),
-    Double(DISPLAY_MAX, &[1.0]),
-    Hint(c"Glare roughness (0-1). Stddev = roughness * percent."),
-    Parent(c"GlareGroup"),
-    Int(EVALUATE_ON_CHANGE, 1),
-]),
-Descriptor::parameter(ParamId::GlareBlurSigmaPx, c"Glare blur sigma (px)", &[
-    Double(DEFAULT, &[0.5]),
-    Double(MIN, &[0.0]),
-    Double(MAX, &[10.0]),
-    Double(DISPLAY_MIN, &[0.0]),
-    Double(DISPLAY_MAX, &[3.0]),
-    Hint(c"Gaussian blur sigma in pixels applied to the glare field."),
-    Parent(c"GlareGroup"),
-    Int(EVALUATE_ON_CHANGE, 1),
-]),
-Descriptor::parameter(ParamId::PrintShadowCompensationFactor, c"Compensation removal factor", &[
-    Double(DEFAULT, &[0.0]),
-    Double(MIN, &[0.0]),
-    Double(MAX, &[1.0]),
-    Double(DISPLAY_MIN, &[0.0]),
-    Double(DISPLAY_MAX, &[0.2]),
-    Double(INCREMENT, &[0.05]),
-    Hint(c"Apply print shadow compensation to density curves. 0.2 = 20% underexposed shadows. Intended as alternative to stochastic glare (set GlarePercent=0)."),
-    Parent(c"GlareGroup"),
-    Int(EVALUATE_ON_CHANGE, 1),
-]),
-Descriptor::parameter(ParamId::PrintShadowCompensationDensity, c"Compensation removal density", &[
-    Double(DEFAULT, &[1.2]),
-    Double(MIN, &[0.0]),
-    Double(MAX, &[3.0]),
-    Double(DISPLAY_MIN, &[0.8]),
-    Double(DISPLAY_MAX, &[2.0]),
-    Hint(c"Density at which the compensation-removal transition is centered (typ. 1.0-1.5)."),
-    Parent(c"GlareGroup"),
-    Int(EVALUATE_ON_CHANGE, 1),
-]),
-Descriptor::parameter(ParamId::PrintShadowCompensationTransition, c"Compensation removal transition", &[
-    Double(DEFAULT, &[0.3]),
-    Double(MIN, &[0.0]),
-    Double(MAX, &[2.0]),
-    Double(DISPLAY_MIN, &[0.0]),
-    Double(DISPLAY_MAX, &[0.8]),
-    Hint(c"Transition density range for compensation removal (typ. 0.1-0.5)."),
-    Parent(c"GlareGroup"),
-    Int(EVALUATE_ON_CHANGE, 1),
-]),
-Descriptor::parameter(ParamId::ReferenceIlluminant, c"Reference illuminant", &[
-    Choices(&[c"D65", c"D55", c"D50", c"TH-KG3-L", c"T", c"K75P", c"Equal energy"]),
-    Int(DEFAULT, 0),
-    Int(EVALUATE_ON_CHANGE, 1),
-]),
-Descriptor::parameter(ParamId::EnlargerIlluminant, c"Enlarger illuminant", &[
-    Choices(&[c"D65", c"D55", c"D50", c"TH-KG3", c"TH-KG3-L", c"T", c"K75P", c"Equal energy"]),
-    Int(DEFAULT, 3),
-    Int(EVALUATE_ON_CHANGE, 1),
-]),
+    Descriptor::group(c"GlareGroup", c"Glare", &[Closed]),
+    Descriptor::parameter(
+        ParamId::GlareActive,
+        c"Add glare",
+        &[
+            Int(DEFAULT, 1),
+            Hint(c"Add glare to the print (scanner-stage stray light)."),
+            Parent(c"GlareGroup"),
+            Int(EVALUATE_ON_CHANGE, 1),
+        ],
+    ),
+    Descriptor::parameter(
+        ParamId::GlarePercent,
+        c"Glare percent",
+        &[
+            Double(DEFAULT, &[0.03]),
+            Double(MIN, &[0.0]),
+            Double(MAX, &[1.0]),
+            Double(DISPLAY_MIN, &[0.0]),
+            Double(DISPLAY_MAX, &[0.5]),
+            Double(INCREMENT, &[0.05]),
+            Hint(c"Percentage of glare light (typ. 0.10-0.25). Value is in percent, not fraction."),
+            Parent(c"GlareGroup"),
+            Int(EVALUATE_ON_CHANGE, 1),
+        ],
+    ),
+    Descriptor::parameter(
+        ParamId::GlareRoughness,
+        c"Glare roughness",
+        &[
+            Double(DEFAULT, &[0.7]),
+            Double(MIN, &[0.0]),
+            Double(MAX, &[1.0]),
+            Double(DISPLAY_MIN, &[0.0]),
+            Double(DISPLAY_MAX, &[1.0]),
+            Hint(c"Glare roughness (0-1). Stddev = roughness * percent."),
+            Parent(c"GlareGroup"),
+            Int(EVALUATE_ON_CHANGE, 1),
+        ],
+    ),
+    Descriptor::parameter(
+        ParamId::GlareBlurSigmaPx,
+        c"Glare blur sigma (px)",
+        &[
+            Double(DEFAULT, &[0.5]),
+            Double(MIN, &[0.0]),
+            Double(MAX, &[10.0]),
+            Double(DISPLAY_MIN, &[0.0]),
+            Double(DISPLAY_MAX, &[3.0]),
+            Hint(c"Gaussian blur sigma in pixels applied to the glare field."),
+            Parent(c"GlareGroup"),
+            Int(EVALUATE_ON_CHANGE, 1),
+        ],
+    ),
+    Descriptor::parameter(
+        ParamId::PrintShadowCompensationFactor,
+        c"Compensation removal factor",
+        &[
+            Double(DEFAULT, &[0.0]),
+            Double(MIN, &[0.0]),
+            Double(MAX, &[1.0]),
+            Double(DISPLAY_MIN, &[0.0]),
+            Double(DISPLAY_MAX, &[0.2]),
+            Double(INCREMENT, &[0.05]),
+            Hint(RETAINED_CONTROL_HINT),
+            Parent(c"GlareGroup"),
+            Int(EVALUATE_ON_CHANGE, 1),
+        ],
+    ),
+    Descriptor::parameter(
+        ParamId::PrintShadowCompensationDensity,
+        c"Compensation removal density",
+        &[
+            Double(DEFAULT, &[1.2]),
+            Double(MIN, &[0.0]),
+            Double(MAX, &[3.0]),
+            Double(DISPLAY_MIN, &[0.8]),
+            Double(DISPLAY_MAX, &[2.0]),
+            Hint(RETAINED_CONTROL_HINT),
+            Parent(c"GlareGroup"),
+            Int(EVALUATE_ON_CHANGE, 1),
+        ],
+    ),
+    Descriptor::parameter(
+        ParamId::PrintShadowCompensationTransition,
+        c"Compensation removal transition",
+        &[
+            Double(DEFAULT, &[0.3]),
+            Double(MIN, &[0.0]),
+            Double(MAX, &[2.0]),
+            Double(DISPLAY_MIN, &[0.0]),
+            Double(DISPLAY_MAX, &[0.8]),
+            Hint(RETAINED_CONTROL_HINT),
+            Parent(c"GlareGroup"),
+            Int(EVALUATE_ON_CHANGE, 1),
+        ],
+    ),
+    Descriptor::parameter(
+        ParamId::ReferenceIlluminant,
+        c"Reference illuminant",
+        &[
+            Choices(&[
+                c"D65",
+                c"D55",
+                c"D50",
+                c"TH-KG3-L",
+                c"T",
+                c"K75P",
+                c"Equal energy",
+            ]),
+            Int(DEFAULT, 0),
+            Hint(RETAINED_CONTROL_HINT),
+            Int(EVALUATE_ON_CHANGE, 1),
+        ],
+    ),
+    Descriptor::parameter(
+        ParamId::EnlargerIlluminant,
+        c"Enlarger illuminant",
+        &[
+            Choices(&[
+                c"D65",
+                c"D55",
+                c"D50",
+                c"TH-KG3",
+                c"TH-KG3-L",
+                c"T",
+                c"K75P",
+                c"Equal energy",
+            ]),
+            Int(DEFAULT, 3),
+            Int(EVALUATE_ON_CHANGE, 1),
+        ],
+    ),
 ];
 
 pub(super) const OUTPUT: &[Descriptor] = &[

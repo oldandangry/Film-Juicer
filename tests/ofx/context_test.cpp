@@ -480,6 +480,31 @@ namespace {
             if (call.target > token)
                 --call.target;
     }
+    void expect_retained_control_hints(ContextHost& reference) {
+        constexpr auto hint = "This setting is saved with the project and currently has no effect on the rendered image.";
+        constexpr int first_definition_token = 7;
+        for (const std::string_view name : {"PrintShadowCompensationFactor", "PrintShadowCompensationDensity", "PrintShadowCompensationTransition", "ReferenceIlluminant"}) {
+            const auto index = &definition(reference, name) - reference.definitions.data();
+            auto& properties = reference.definitions[static_cast<std::size_t>(index)].properties;
+            const auto target = static_cast<int>(index) + first_definition_token;
+            const ofx_test::ContextCall hint_call{"string", kOfxParamPropHint, {}, 0, target, std::string(hint)};
+
+            if (name == "ReferenceIlluminant") {
+                require(!properties.contains(kOfxParamPropHint), "archived Reference illuminant had no hint");
+                const ofx_test::ContextCall evaluate{"int", kOfxParamPropEvaluateOnChange, {}, 0, target, 1};
+                const auto position = std::find(reference.calls.begin(), reference.calls.end(), evaluate);
+                require(position != reference.calls.end(), "archived Reference illuminant hint position");
+                reference.calls.insert(position, hint_call);
+            } else {
+                auto archived_hint = hint_call;
+                archived_hint.value = properties.at(kOfxParamPropHint).at(0);
+                const auto position = std::find(reference.calls.begin(), reference.calls.end(), archived_hint);
+                require(position != reference.calls.end(), "archived hint call for " + std::string(name));
+                *position = hint_call;
+            }
+            properties[kOfxParamPropHint] = {std::string(hint)};
+        }
+    }
     void filter_case(OfxPlugin* plugin, const ContextHost& reference) {
         ContextHost first, second;
         {
@@ -796,6 +821,7 @@ int main(int argc, char** argv) try {
             }) == 1,
             "archived duplicate descriptor acquisition count");
     reference_case(oracle, oracle.startup);
+    expect_retained_control_hints(oracle);
     ContextHost binding;
     candidate->setHost(binding.binding());
     require(call(candidate, kOfxActionLoad) == kOfxStatOK, "candidate load");
