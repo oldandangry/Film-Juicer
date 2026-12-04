@@ -773,40 +773,27 @@ mod tests {
             ("positive_infinity", 0x7ff0_0000_0000_0000, Some(0)),
             ("negative_infinity", 0xfff0_0000_0000_0000, Some(0)),
         ];
-        let rows_ids: Vec<_> = IntoIterator::into_iter(cases.map(|(id, _, _)| id))
-            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
-            .collect();
-        assert!(!rows_ids.is_empty(), "ofx-frame-positions");
-        let rows_count = rows_ids.len();
-        let mut rows_remaining = rows_ids
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(rows_remaining.len(), rows_count, "ofx-frame-positions");
+        let mut completed_cases = std::collections::BTreeSet::new();
         for (id, bits, expected) in cases {
-            let row = AsRef::<str>::as_ref(&(id)).to_owned();
-            {
-                let input = f64::from_bits(bits);
-                let actual = frame_position(input);
-                match expected {
-                    None => assert_eq!(
-                        actual.unwrap_err().code(),
-                        super::super::sys::kOfxStatErrFatal
-                    ),
-                    Some(token) => {
-                        let (time, actual) = actual.unwrap();
-                        assert_eq!(actual, token);
-                        assert_eq!(time.to_bits(), if input.is_finite() { bits } else { 0 });
-                    }
+            let input = f64::from_bits(bits);
+            let position = frame_position(input);
+            match expected {
+                None => assert_eq!(position.expect_err(id).code(), kOfxStatErrFatal, "{id}"),
+                Some(token) => {
+                    let (time, actual_token) = position.expect(id);
+                    assert_eq!(actual_token, token, "frame token for {id}");
+                    assert_eq!(
+                        time.to_bits(),
+                        if input.is_finite() { bits } else { 0 },
+                        "returned time bits for {id}"
+                    );
                 }
             }
             assert!(
-                rows_remaining.remove(&row),
-                "unexpected or repeated comparison: {row}"
+                completed_cases.insert(id),
+                "repeated frame-position case: {id}"
             );
         }
-        assert!(
-            rows_remaining.is_empty(),
-            "missing comparisons: {rows_remaining:?}"
-        );
+        assert_eq!(completed_cases.len(), 16, "completed frame-position cases");
     }
 }
