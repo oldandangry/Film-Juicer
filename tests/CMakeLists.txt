@@ -120,7 +120,7 @@ set_tests_properties(Ffi.Gpu.CudaInspect PROPERTIES LABELS "gpu" TIMEOUT 300 RES
 # remains incomplete evidence on single-device hosts, never an accepted pass.
 add_test(NAME Ffi.Gpu.CudaInspect.MultiDevice COMMAND JuicerCudaInspectGpuTests
     --gtest_fail_if_no_test_selected --gtest_filter=InspectGpu.DeviceMismatchWhenTwoDevicesAreAvailable
-    --gtest_brief=0 --gtest_color=no)
+    --gtest_brief=0 --gtest_color=no --gtest_repeat=1)
 # Match the final summary line so failure output after a skip still fails.
 set_tests_properties(Ffi.Gpu.CudaInspect.MultiDevice PROPERTIES
     LABELS "gpu;multi-gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu
