@@ -119,8 +119,12 @@ set_tests_properties(Ffi.Gpu.CudaInspect PROPERTIES LABELS "gpu" TIMEOUT 300 RES
 # Keep the two-device requirement visible and independently reportable. Its skip
 # remains incomplete evidence on single-device hosts, never an accepted pass.
 add_test(NAME Ffi.Gpu.CudaInspect.MultiDevice COMMAND JuicerCudaInspectGpuTests
-    --gtest_fail_if_no_test_selected --gtest_filter=InspectGpu.DeviceMismatchWhenTwoDevicesAreAvailable)
-set_tests_properties(Ffi.Gpu.CudaInspect.MultiDevice PROPERTIES LABELS "gpu;multi-gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+    --gtest_fail_if_no_test_selected --gtest_filter=InspectGpu.DeviceMismatchWhenTwoDevicesAreAvailable
+    --gtest_brief=0 --gtest_color=no --gtest_repeat=1)
+# Match the final summary line so failure output after a skip still fails.
+set_tests_properties(Ffi.Gpu.CudaInspect.MultiDevice PROPERTIES
+    LABELS "gpu;multi-gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu
+    SKIP_REGULAR_EXPRESSION "\n\\[  SKIPPED \\] InspectGpu\\.DeviceMismatchWhenTwoDevicesAreAvailable\r?\n$")
 
 add_library(juicer_ofx_test_discovery OBJECT "${PROJECT_SOURCE_DIR}/native/ofx_exports.cpp")
 target_link_libraries(juicer_ofx_test_discovery PRIVATE juicer_settings juicer_ofx_headers)
