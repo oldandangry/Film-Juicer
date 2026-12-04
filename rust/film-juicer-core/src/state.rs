@@ -213,6 +213,7 @@ pub enum FrameInstall<'a> {
 }
 
 impl FrameInstall<'_> {
+    #[cfg(test)]
     fn into_update(self) -> Update {
         match self {
             Self::Applied(_) => Update::Applied,
@@ -231,7 +232,8 @@ impl Admission {
     pub fn build(&self) -> u64 {
         self.build
     }
-    pub fn into_state(self) -> Arc<RenderState> {
+    #[cfg(test)]
+    fn into_state(self) -> Arc<RenderState> {
         self.state
     }
 }
@@ -239,6 +241,7 @@ impl Admission {
 struct Published {
     identity: u64,
     state: Arc<RenderState>,
+    #[cfg(test)]
     build: u64,
 }
 impl Published {
@@ -254,6 +257,7 @@ impl Published {
         self.state.grain_v2().map(|grain| grain.raster()) == raster
     }
 
+    #[cfg(test)]
     fn admission(&self) -> Admission {
         Admission {
             state: Arc::clone(&self.state),
@@ -451,7 +455,8 @@ impl Publication {
             write_revision: revision,
         })
     }
-    pub fn install(
+    #[cfg(test)]
+    pub(crate) fn install(
         &self,
         capture: u64,
         write_revision: u64,
@@ -460,6 +465,7 @@ impl Publication {
     ) -> Result<Update, Error> {
         self.install_shared(capture, write_revision, Arc::new(params), input_identity)
     }
+    #[cfg(test)]
     fn install_shared(
         &self,
         capture: u64,
@@ -612,7 +618,8 @@ impl Publication {
         }
         Ok(WriteEnd::Complete)
     }
-    pub fn admit_frame(
+    #[cfg(test)]
+    fn admit_frame(
         &self,
         input: FrameInput<'_>,
         prepare: impl FnOnce(&Params) -> Result<RenderState, PrepareError>,
@@ -704,6 +711,7 @@ impl Publication {
             let retired = state.published.replace(Published {
                 identity: input.identity,
                 state: Arc::clone(&candidate),
+                #[cfg(test)]
                 build,
             });
             drop(state);
@@ -711,7 +719,8 @@ impl Publication {
         }
         Ok(candidate)
     }
-    pub fn admit(
+    #[cfg(test)]
+    fn admit(
         &self,
         mut prepare: impl FnMut(&Params) -> Result<RenderState, PrepareError>,
     ) -> Result<Admission, Error> {
@@ -723,7 +732,6 @@ impl Publication {
                 return Ok(published.admission());
             }
         }
-        #[cfg(test)]
         tests::observe_rebuild_contention(&self.rebuild);
         let _rebuild = self.rebuild.lock().map_err(|_| Error::Poisoned)?;
         loop {

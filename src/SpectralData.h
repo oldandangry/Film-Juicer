@@ -44,14 +44,6 @@ namespace Spectral {
     inline constexpr float gDWG_WhitePoint_XYZ[3] = {
         0.950455f, 1.0f, 1.089058f};
 
-    // Spectral upsampling / SPD reconstruction selection.
-    // "Mallett" identifies the Mallett 2019 sRGB basis reconstruction.
-    enum class SpectralUpsamplingMode : std::uint8_t {
-        PreferHanatos = 0,
-        ForceMallett = 1,
-        Arctic2026beta04 = 2
-    };
-
     inline bool spectral_shape_matches_reference(const SpectralShape& s) {
         for (int i = 0; i < SpectralShape::K; ++i) {
             const float expected = kLambdaMin + static_cast<float>(i) * kDelta;

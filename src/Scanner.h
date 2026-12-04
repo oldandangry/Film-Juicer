@@ -15,19 +15,6 @@
 
 namespace Scanner {
 
-    enum class ScannerMedium : std::uint8_t {
-        Negative = 0,
-        Print = 1
-    };
-
-    struct ScannerIlluminant {
-        Spectral::Curve curve;
-        float normalization = 0.0f;
-        float whiteXYZ[3]{0.0f, 0.0f, 0.0f};
-        float whiteXY[2]{0.0f, 0.0f};
-        std::uint64_t hash = 0;
-    };
-
     struct ColorRuntime {
         float cat02[9]{0.0f};
         float xyzToRgb[9]{0.0f};
