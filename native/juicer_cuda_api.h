@@ -49,16 +49,14 @@ typedef struct FjErrorBuffer {
 
 typedef struct FjStringView {
     /* char[count], length-delimited UTF-8 bytes (no terminator required).
-     * Expiry follows the consuming export: CUDA inputs expire at return;
-     * catalog outputs borrow their retained catalog owner. */
+     * The caller keeps render and trace input bytes valid until the export returns. */
     const char* data;
     size_t count;
 } FjStringView;
 
-/* Native path units excluding any terminator; nonempty and NUL-free.
- * Only the current platform tag is accepted. Input borrows expire at return;
- * catalog outputs borrow their FjCatalog. Wide data is uint16_t-aligned.
- * Checked byte extent must fit PTRDIFF_MAX; no Unicode admission. */
+/* Nonempty, NUL-free native path units, excluding any terminator.
+ * Use the current platform tag. Wide data is uint16_t-aligned.
+ * Byte extent must fit PTRDIFF_MAX. Path units are opaque. */
 #define FJ_PATH_UNIX_BYTES 1U
 #define FJ_PATH_WINDOWS_WIDE 2U
 typedef struct FjPathView {
@@ -914,22 +912,19 @@ void fj_cuda_trace_submission(const FjFrame* frame, const FjSubmission* submissi
 /* Retires only this instance's static-grain membership; borrows the owner. */
 FjStatus fj_cuda_retire_instance(FjCuda* cuda, uint64_t instance_token, FjErrorBuffer* error);
 
-/* Borrows: success leaves a closed caller-owned handle, failure a blocked
- * caller-owned handle retaining the graph. A post-close host-cache failure
- * returns its separate once-published result while native state remains Closed;
- * subsequent shutdown does not repeat CUDA retirement or host-cache release. */
+/* Borrows the registered handle. Native close leaves the caller-owned handle
+ * closed on success or blocked with its graph retained on failure.
+ * Repeated shutdown observes the terminal outcome without retrying CUDA retirement. */
 FjStatus fj_cuda_shutdown(FjCuda* cuda, FjErrorBuffer* error);
 
-/* Legal terminal use excludes ALL host asset/options/profile/rebuild readers,
- * render/preparation calls and outstanding views, independently of GPU drain.
- * Registered reentry retains active host borrows and rejects terminal overlap.
- * Under that host contract, consumes exactly once. Clear the owning pointer before the
- * call. An accepting owner gets one close attempt; blocked/uncertain graphs
- * remain under native quarantine without retry, allocation or destructor walk.
- * Whole-Library host ownership is detached before throwable admission and
- * consumed outside native locks even on native failure. The uncertain graph
- * retains no Library/Rust owner/borrow. Asset access cannot recreate Library.
- * Failed native retention never extends host image/context/module lifetime. */
+/* Consumes the registered handle once. Clear the owning pointer before calling.
+ * Exclude active host asset, option, profile and rebuild readers, render and
+ * preparation calls, and outstanding views, independently of GPU drain.
+ * Registered reentry is rejected with active host borrows intact.
+ * An accepting owner gets one close attempt. Successful close releases native
+ * metadata. Uncertain graphs stay in native quarantine without retry, allocation
+ * or a destructor walk. Rust keeps Assets through the attempt and drops them afterward.
+ * Host image, context and module lifetimes stay independent of quarantine. */
 FjStatus fj_cuda_destroy(FjCuda* cuda, FjErrorBuffer* error);
 
 #ifdef __cplusplus

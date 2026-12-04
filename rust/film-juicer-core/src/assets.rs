@@ -541,16 +541,19 @@ impl Assets {
         derived.and(sources)
     }
 
-    /// Detach derived holds before the retained native conversion layer is cleared.
-    /// Source holds are detached separately after that native phase.
+    /// Detach cached illuminants and output boundaries. Held handles stay valid.
+    /// Successful boundary release advances the generation. Older builds can
+    /// return their results to their callers. Only the current generation can
+    /// refill the cache.
     pub fn release_derived_payloads(&self) -> Result<(), AssetError> {
         let illuminants = self.release_illuminants();
         let boundaries = self.release_output_boundaries();
         illuminants.and(boundaries)
     }
 
-    /// Detach source holds after derived and retained native conversion cleanup.
-    /// Every source is attempted, retaining the first failure and dropping outside locks.
+    /// Detach source cache references and drop them outside their locks.
+    /// Attempt every source and return the first failure. Held handles stay
+    /// valid, and an in-flight load can refill its cache slot.
     pub fn release_source_payloads(&self) -> Result<(), AssetError> {
         let mut first = None;
         let mut record = |result: Result<(), AssetError>| {
