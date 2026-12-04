@@ -48,19 +48,6 @@ struct DiffusionFilterOpticsRecipe {
     std::uint64_t hash = 0;
 };
 
-struct CameraLensBlurOpticsRecipe {
-    float sigmaUm = 0.0f;
-    std::uint64_t hash = 0;
-};
-
-struct SpatialOptics {
-    DiffusionFilterOpticsRecipe cameraDiffusion;
-    CameraLensBlurOpticsRecipe cameraLensBlur;
-    ScatterHalationOpticsRecipe scatterHalation;
-    DiffusionFilterOpticsRecipe enlargerDiffusion;
-    std::uint64_t hash = 0;
-};
-
 namespace Spektrafilm {
 
     enum class DiffusionLinearStage : std::uint8_t {
@@ -363,7 +350,6 @@ namespace Spektrafilm {
     using ::DirNonlinearMode;
     using ::FilmJuicerEffectsRecipe;
     using ::SpatialDirDescriptor;
-    using ::SpatialOptics;
 
     // Native workspace policy for an already resolved nonempty DIR operator plan.
     void resolve_spatial_dir_scratch(SpatialDirDescriptor& descriptor) noexcept;

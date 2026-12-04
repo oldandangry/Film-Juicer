@@ -104,10 +104,6 @@ static __device__ __forceinline__ float sanitize_inf_logE_for_curve_device(float
     return (logE > 0.0f) ? xmax : xmin;
 }
 
-struct Mat3 {
-    float m[9];
-};
-
 struct ChromaticAdaptationDeviceInput {
     const float* xyz = nullptr;
     const float* sourceWhiteXYZ = nullptr;
