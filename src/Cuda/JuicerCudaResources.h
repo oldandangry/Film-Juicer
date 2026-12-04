@@ -407,11 +407,12 @@ namespace JuicerCuda {
         // Focused print resources carry the accepted preparation descriptor identities.
         DeviceFilmDensityTables printFilmDensityTables;
 
-        // Serializes multi-step serving mutations. Always take this mutex before `m`.
+        // Serializes multi-step serving mutations.
         std::mutex servingUpdateMutex;
-        // Serializes only the pointer-to-accounting-token ownership table.
+        // Protects pointer-keyed device allocation records, including context-loss-only records.
         std::mutex deviceAllocationRecordsMutex;
-        // Leaf lock for per-device CUDA resource state. Do not wait on external work while held.
+        // Protects per-device CUDA resource state. Keep waits on external work outside m.
+        // When nested, acquire servingUpdateMutex, then m, then deviceAllocationRecordsMutex.
         std::mutex m;
 
         DeviceOpticsScratch scannerScratch;

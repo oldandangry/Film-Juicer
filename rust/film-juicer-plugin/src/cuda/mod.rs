@@ -6,7 +6,7 @@ use std::fmt::{self, Write};
     unsafe_code,
     dead_code,
     clippy::allow_attributes_without_reason,
-    reason = "bindgen emits foreign declarations, layout assertions with generated lint attributes, and records exercised by ABI tests before production cutover"
+    reason = "bindgen emits foreign declarations and layout assertions with generated lint attributes, and ABI tests exercise the generated records"
 )]
 pub(super) mod sys;
 
