@@ -866,6 +866,11 @@ mod tests {
 
     const DIAGNOSTIC: &str = "InvalidSnapshotControls field=camera_film_format_long_edge_mm";
     const RENDEZVOUS: Duration = Duration::from_secs(10);
+    const ORDINARY_RASTER: recipe::GrainV2Frame =
+        recipe::GrainV2Frame::Raster(film::grain::grain_v2::Raster {
+            rendered_long_edge_px: 1920,
+            candidate_full_grid: None,
+        });
 
     thread_local! {
         static REBUILD_WAITER: Cell<Option<mpsc::SyncSender<()>>> = const { Cell::new(None) };
@@ -900,7 +905,7 @@ mod tests {
         }
     }
 
-    fn assert_invalid(result: Result<Arc<RenderState>, Error>) {
+    fn assert_invalid<T>(result: Result<T, Error>) {
         assert!(
             matches!(result, Err(Error::CaptureFailed(failure)) if failure.kind() == CaptureFailureKind::InvalidControls && failure.diagnostic() == DIAGNOSTIC)
         );
@@ -919,7 +924,7 @@ mod tests {
     fn uninitialized_does_not_build() {
         let publication = Publication::new();
         assert!(matches!(
-            publication.admit_state(|_| panic!("uninitialized input must not build")),
+            publication.frame_input(),
             Err(Error::Uninitialized)
         ));
         assert!(publication.state.lock().unwrap().published.is_none());
@@ -929,11 +934,8 @@ mod tests {
         let assets = assets();
         let publication = Publication::new();
         publication.stage(valid(11, direct())).unwrap();
-        let mut builds = 0;
         let first = publication
-            .admit_state(|input| {
-                builds += 1;
-                assert_eq!(builds, 1, "equivalent pending input must not rebuild");
+            .admit_frame(publication.frame_input().unwrap(), |input| {
                 // Equivalent input after an intervening update still admits this build.
                 publication
                     .stage(valid(12, params(ScanRoute::NegativePrint, 1)))
@@ -942,21 +944,24 @@ mod tests {
                 recipe::prepare(&assets, input)
             })
             .unwrap();
-        assert_eq!(builds, 1);
         let curves = first.development().normalized_curves_cmy().as_ptr();
         let tables = first.scanner().tables().weighted_xyz().as_ptr();
         let boundary = first.scanner().gamut().boundary().unwrap().cmax().as_ptr();
         let words = backing_words(&first);
         publication.stage(valid(11, direct())).unwrap();
         let same = publication
-            .admit_state(|_| panic!("same input rebuilt"))
+            .admit_frame(publication.frame_input().unwrap(), |_| {
+                panic!("same input rebuilt")
+            })
             .unwrap();
         publication
             .stage(valid(12, params(ScanRoute::PositivePrint, 1)))
             .unwrap();
         publication.stage(valid(11, direct())).unwrap();
         let back = publication
-            .admit_state(|_| panic!("equivalent input rebuilt"))
+            .admit_frame(publication.frame_input().unwrap(), |_| {
+                panic!("equivalent input rebuilt")
+            })
             .unwrap();
         assert!(Arc::ptr_eq(&first, &same));
         assert!(Arc::ptr_eq(&first, &back));
@@ -973,7 +978,7 @@ mod tests {
         changed.print_exposure = 2.0;
         publication.stage(valid(13, changed)).unwrap();
         let changed = publication
-            .admit_state(|input| recipe::prepare(&assets, input))
+            .admit_render_frame(publication.frame_input().unwrap(), &assets, ORDINARY_RASTER)
             .unwrap();
         assert!(!Arc::ptr_eq(&first, &changed));
         assert_eq!(first.hash(), changed.hash());
@@ -1599,25 +1604,21 @@ mod tests {
         let assets = assets();
         let publication = Publication::new();
         publication.stage(valid(0, direct())).unwrap();
-        let mut builds = 0;
+        let input = publication.frame_input().unwrap();
+        assert_eq!(input.identity, 0);
         let first = publication
-            .admit_state(|input| {
-                builds += 1;
-                recipe::prepare(&assets, input)
-            })
+            .admit_render_frame(input, &assets, ORDINARY_RASTER)
             .unwrap();
         let second = publication
-            .admit_state(|_| panic!("zero identity rebuilt"))
+            .admit_frame(publication.frame_input().unwrap(), |_| {
+                panic!("zero identity rebuilt")
+            })
             .unwrap();
-        assert_eq!(builds, 1);
         assert!(Arc::ptr_eq(&first, &second));
         publication.stage(invalid()).unwrap();
-        assert_invalid(publication.admit_state(|_| panic!("invalid input built")));
+        assert_invalid(publication.frame_input());
         publication.stage(TestInput::Capturing).unwrap();
-        assert!(matches!(
-            publication.admit_state(|_| panic!("uninitialized input built")),
-            Err(Error::Capturing)
-        ));
+        assert!(matches!(publication.frame_input(), Err(Error::Capturing)));
     }
     #[test]
     fn route_changes_publish_complete_states() {
@@ -1645,7 +1646,7 @@ mod tests {
                 .stage(valid(index as u64, params(route, 1)))
                 .unwrap();
             let state = publication
-                .admit_state(|input| recipe::prepare(&assets, input))
+                .admit_render_frame(publication.frame_input().unwrap(), &assets, ORDINARY_RASTER)
                 .unwrap();
             assert_eq!(state.development().route(), route);
             assert_ne!(state.hash(), 0);
@@ -1692,25 +1693,27 @@ mod tests {
         let publication = Publication::new();
         publication.stage(valid(1, direct())).unwrap();
         let held = publication
-            .admit_state(|input| recipe::prepare(&assets, input))
+            .admit_render_frame(publication.frame_input().unwrap(), &assets, ORDINARY_RASTER)
             .unwrap();
         let words = backing_words(&held);
         publication.stage(invalid()).unwrap();
-        assert_invalid(publication.admit_state(|_| panic!("invalid input built")));
-        assert_invalid(publication.admit_state(|_| panic!("cached failure built")));
+        assert_invalid(publication.frame_input());
+        assert_invalid(publication.frame_input());
         assert_eq!(backing_words(&held), words);
         publication.stage(valid(1, direct())).unwrap();
         assert!(Arc::ptr_eq(
             &held,
             &publication
-                .admit_state(|_| panic!("recovery rebuilt equivalent input"))
+                .admit_frame(publication.frame_input().unwrap(), |_| {
+                    panic!("recovery rebuilt equivalent input")
+                })
                 .unwrap()
         ));
         publication
             .stage(valid(2, params(ScanRoute::NegativePrint, 1)))
             .unwrap();
         let recovered = publication
-            .admit_state(|input| recipe::prepare(&assets, input))
+            .admit_render_frame(publication.frame_input().unwrap(), &assets, ORDINARY_RASTER)
             .unwrap();
         assert_eq!(recovered.development().route(), ScanRoute::NegativePrint);
         assert!(!Arc::ptr_eq(&held, &recovered));
@@ -1721,13 +1724,17 @@ mod tests {
         let publication = Publication::new();
         publication.stage(valid(1, direct())).unwrap();
         let held = publication
-            .admit_state(|input| recipe::prepare(&assets, input))
+            .admit_render_frame(publication.frame_input().unwrap(), &assets, ORDINARY_RASTER)
             .unwrap();
         let mut bad = direct();
         bad.film_gamma_factor = 0.0;
         publication.stage(valid(2, bad)).unwrap();
         assert!(matches!(
-            publication.admit_state(|input| recipe::prepare(&assets, input)),
+            publication.admit_render_frame(
+                publication.frame_input().unwrap(),
+                &assets,
+                ORDINARY_RASTER
+            ),
             Err(Error::Preparation(PrepareError::Development(
                 film::Error::InvalidGamma
             )))
@@ -1745,7 +1752,7 @@ mod tests {
         ));
         publication.stage(valid(3, direct())).unwrap();
         let recovered = publication
-            .admit_state(|input| recipe::prepare(&assets, input))
+            .admit_render_frame(publication.frame_input().unwrap(), &assets, ORDINARY_RASTER)
             .unwrap();
         assert!(!Arc::ptr_eq(&held, &recovered));
         assert_eq!(backing_words(&held), backing_words(&recovered));
@@ -1981,19 +1988,19 @@ mod tests {
         let publication = Publication::new();
         publication.stage(valid(1, direct())).unwrap();
         let held = publication
-            .admit_state(|input| recipe::prepare(&assets, input))
+            .admit_render_frame(publication.frame_input().unwrap(), &assets, ORDINARY_RASTER)
             .unwrap();
         let weak = Arc::downgrade(&held);
         let boundary = output_boundary_weak(&held);
         let words = backing_words(&held);
         let address = held.scanner().gamut().boundary().unwrap().cmax().as_ptr();
         publication.stage(invalid()).unwrap();
-        assert_invalid(publication.admit_state(|_| panic!("invalid input built")));
+        assert_invalid(publication.frame_input());
         publication
             .stage(valid(2, params(ScanRoute::PositivePrint, 1)))
             .unwrap();
         let replacement = publication
-            .admit_state(|input| recipe::prepare(&assets, input))
+            .admit_render_frame(publication.frame_input().unwrap(), &assets, ORDINARY_RASTER)
             .unwrap();
         let replacement_weak = Arc::downgrade(&replacement);
         assets.release_cached_payloads().unwrap();
@@ -2307,6 +2314,7 @@ mod tests {
             let held = publication
                 .admit_state(|input| recipe::prepare(&assets, input))
                 .unwrap();
+            let frame = publication.frame_input().unwrap();
             let words = backing_words(&held);
             let panic = catch_unwind(AssertUnwindSafe(|| match target {
                 "state" => {
@@ -2325,6 +2333,11 @@ mod tests {
             assert!(panic.is_err());
             assert!(matches!(
                 publication.admit_state(|_| panic!("poisoned admission built")),
+                Err(Error::Poisoned)
+            ));
+            assert!(matches!(publication.frame_input(), Err(Error::Poisoned)));
+            assert!(matches!(
+                publication.admit_render_frame(frame, &assets, ORDINARY_RASTER),
                 Err(Error::Poisoned)
             ));
             if target == "state" {
@@ -2967,7 +2980,7 @@ mod tests {
                         .unwrap(),
                     WriteEnd::Complete
                 );
-                match publication.admit(|_| panic!("failed write admitted")) {
+                match publication.frame_input() {
                     Err(Error::CaptureFailed(failure)) => {
                         assert_eq!(failure.diagnostic(), "partial write")
                     }
@@ -2980,7 +2993,7 @@ mod tests {
             } else {
                 assert_eq!(writer.finish(Ok(())).unwrap(), WriteEnd::RefreshRequired);
                 assert!(matches!(
-                    publication.admit(|_| panic!("refresh pending admitted")),
+                    publication.frame_input(),
                     Err(Error::RefreshRequired)
                 ));
                 let refresh = begin(&publication, CaptureMode::Refresh);
@@ -3292,8 +3305,7 @@ mod tests {
             "second failure",
         )))
         .unwrap();
-        let Err(Error::CaptureFailed(failure)) = publication.admit(|_| panic!("failure erased"))
-        else {
+        let Err(Error::CaptureFailed(failure)) = publication.frame_input() else {
             panic!("failure missing")
         };
         assert_eq!(failure.kind(), CaptureFailureKind::Allocation);
@@ -3417,6 +3429,43 @@ mod tests {
         assert!(Arc::ptr_eq(&state.published.as_ref().unwrap().state, &held));
         assert_eq!(state.build, u64::MAX);
         drop(state);
+        assert_eq!(backing_words(&held), words);
+    }
+
+    #[test]
+    fn render_frame_build_counter_exhaustion_preserves_publication() {
+        let assets = assets();
+        let publication = Publication::new();
+        publication.stage(valid(1, direct())).unwrap();
+        let held = publication
+            .admit_render_frame(publication.frame_input().unwrap(), &assets, ORDINARY_RASTER)
+            .unwrap();
+        let words = backing_words(&held);
+        {
+            let state = publication.state.lock().unwrap();
+            let published = state.published.as_ref().unwrap();
+            assert_eq!((published.identity, published.build), (1, 1));
+            assert!(Arc::ptr_eq(&published.state, &held));
+        }
+
+        publication
+            .stage(valid(2, params(ScanRoute::NegativePrint, 1)))
+            .unwrap();
+        let input = publication.frame_input().unwrap();
+        publication.state.lock().unwrap().build = u64::MAX;
+        assert!(matches!(
+            publication.admit_render_frame(input, &assets, ORDINARY_RASTER),
+            Err(Error::Poisoned)
+        ));
+        {
+            let state = publication.state.lock().unwrap();
+            assert!(matches!(state.pending, Pending::Blocked));
+            assert_eq!(state.build, u64::MAX);
+            let published = state.published.as_ref().unwrap();
+            assert_eq!((published.identity, published.build), (1, 1));
+            assert!(Arc::ptr_eq(&published.state, &held));
+        }
+        assert!(matches!(publication.frame_input(), Err(Error::Poisoned)));
         assert_eq!(backing_words(&held), words);
     }
 }
