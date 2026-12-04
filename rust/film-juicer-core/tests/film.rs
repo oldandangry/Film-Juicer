@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use film_juicer_core::assets::Assets;
-use film_juicer_core::film::{Development, Error, Params};
+use film_juicer_core::film::{Development, Error, Params, capture_gamma};
 use film_juicer_core::route::ScanRoute;
 use serde_json::{Value, json};
 
@@ -17,6 +17,43 @@ const PRESET: &str = match (cfg!(windows), cfg!(debug_assertions)) {
     (false, true) => "linux-debug",
     (false, false) => "linux-release",
 };
+
+#[test]
+fn film_gamma_checks_host_precision_before_narrowing() {
+    let assets = Assets::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+    let profile = assets.film("kodak_portra_400").unwrap();
+    for (raw, narrowed) in [(0.05_f64, 0.05_f32), (4.0, 4.0)] {
+        assert_eq!(capture_gamma(raw).unwrap().to_bits(), narrowed.to_bits());
+        assert!(
+            Development::new(
+                profile.clone(),
+                Params {
+                    gamma_factor: narrowed,
+                    layers_required: false,
+                    requested_route: ScanRoute::NegativeDirect,
+                },
+            )
+            .is_ok()
+        );
+    }
+
+    let above_max = 4.0_f64.next_up();
+    assert_eq!((above_max as f32).to_bits(), 4.0_f32.to_bits());
+    for raw in [
+        0.05_f64.next_down(),
+        above_max,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        assert_eq!(
+            capture_gamma(raw),
+            Err("InvalidAuthoredControl component=film_development field=film_gamma_factor"),
+            "gamma={raw} ({:#018x})",
+            raw.to_bits()
+        );
+    }
+}
 
 fn bits(values: &[f32]) -> Value {
     json!(
@@ -168,8 +205,8 @@ fn matches_native_captures_and_retains_the_profile() {
         f32::INFINITY,
         f32::NEG_INFINITY,
         0.0,
-        0.049,
-        4.001,
+        0.05_f32.next_down(),
+        4.0_f32.next_up(),
     ];
     let gamma_ids = [
         "nan",

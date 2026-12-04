@@ -14,6 +14,9 @@ use crate::hash;
 use crate::profile::{FilmProfile, Polarity};
 use crate::route::{self, CapturePolarity, RouteSelection, ScanRoute};
 
+const GAMMA_MIN: f64 = 0.05;
+const GAMMA_MAX: f64 = 4.0;
+
 pub struct Params {
     pub gamma_factor: f32,
     pub layers_required: bool,
@@ -93,7 +96,7 @@ impl Development {
     }
 
     pub fn new(profile: Arc<FilmProfile>, params: Params) -> Result<Self, Error> {
-        if !params.gamma_factor.is_finite() || !(0.05..=4.0).contains(&params.gamma_factor) {
+        if !(GAMMA_MIN as f32..=GAMMA_MAX as f32).contains(&params.gamma_factor) {
             return Err(Error::InvalidGamma);
         }
         let polarity = profile.info().polarity();
@@ -215,7 +218,7 @@ impl Development {
 }
 
 pub fn capture_gamma(raw: f64) -> Result<f32, &'static str> {
-    if !raw.is_finite() || !(0.05..=4.0).contains(&raw) {
+    if !(GAMMA_MIN..=GAMMA_MAX).contains(&raw) {
         Err("InvalidAuthoredControl component=film_development field=film_gamma_factor")
     } else {
         Ok(raw as f32)

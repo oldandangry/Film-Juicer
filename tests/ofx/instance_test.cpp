@@ -7,6 +7,9 @@
 #include <string_view>
 #include <vector>
 
+#include "ofxImageEffectExt.h"
+#include "ofxMessage.h"
+
 #include "instance_host.h"
 #include "host_reference.h"
 
@@ -1042,7 +1045,93 @@ namespace {
             require(capture() == kOfxStatReplyDefault && getters() == expected,
                     std::string("saved getter recovery: ") + name);
         }
+        host.set_value(effect, "SpectralUpsampling", {-1});
+        host.clear_calls();
+        require(change(plugin, host, effect, kOfxChangeUserEdited, "SpectralUpsampling") == kOfxStatReplyDefault,
+                "unknown reconstruction refreshes spectral widgets");
+        const std::vector<std::pair<std::string, int>> expected_widgets{
+            {"InputCompression.presentation", 1},
+            {"Hanatos2025AdaptationWindow.presentation", 0},
+            {"Hanatos2025AdaptationSurface.presentation", 0},
+        };
+        std::vector<std::pair<std::string, int>> widgets;
+        for (const auto& entry : host.calls()) {
+            if (entry.operation == "set_int" && entry.property == kOfxParamPropEnabled &&
+                std::ranges::find(expected_widgets, entry.target, &std::pair<std::string, int>::first) != expected_widgets.end())
+                widgets.emplace_back(entry.target, std::get<int>(entry.values.at(0)));
+        }
+        require(widgets == expected_widgets, "unknown reconstruction enables compression and disables Hanatos widgets");
+        std::puts("PASS unknown reconstruction keeps the spectral widget settings");
         require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "release recovered instance");
+    }
+
+    void gamma_control_getters(OfxPlugin* plugin, InstanceHost& host) {
+        auto* effect = host.create_effect();
+        host.set_value(effect, "ScanRoute", {std::string("NegativeDirectScan")});
+        require(call(plugin, kOfxActionCreateInstance, effect) == kOfxStatOK, "create gamma-control instance");
+        const auto capture = [&] {
+            host.clear_calls();
+            return change(plugin, host, effect, kOfxChangeUserEdited, "Exposure");
+        };
+        require(capture() == kOfxStatReplyDefault, "initialize gamma-control instance");
+        using Getter = std::pair<std::string, OfxStatus>;
+        const auto getters = [&] {
+            std::vector<Getter> reads;
+            for (const auto& entry : host.calls()) {
+                if (entry.operation == "param_get" &&
+                    (entry.target == "FilmGammaFactor" || entry.target == "PrintGammaFactor"))
+                    reads.emplace_back(entry.target, entry.status);
+            }
+            return reads;
+        };
+        const Getter film_ok{"FilmGammaFactor", kOfxStatOK};
+        const Getter print_ok{"PrintGammaFactor", kOfxStatOK};
+        host.set_value(effect, "PrintGammaFactor", {0.25});
+        require(capture() == kOfxStatReplyDefault && getters() == std::vector{film_ok, print_ok},
+                "Direct capture reads Film then Print");
+        require(std::ranges::any_of(host.calls(), [](const auto& entry) {
+                    return entry.operation == "param_get" && entry.target == "CameraDiffusionEnabled";
+                }),
+                "Direct capture continues after an out-of-range Print gamma");
+
+        host.set_value(effect, "FilmGammaFactor", {5.0});
+        host.fail_next("param_get/PrintGammaFactor", kOfxStatErrMemory);
+        require(capture() == kOfxStatErrMemory &&
+                    getters() == std::vector{film_ok, Getter{"PrintGammaFactor", kOfxStatErrMemory}},
+                "Direct reports the failed Print getter before rejecting Film gamma");
+
+        host.set_value(effect, "ScanRoute", {std::string("NegativePrintScan")});
+        require(capture() == kOfxStatReplyDefault && getters() == std::vector{film_ok, print_ok},
+                "Print capture reads both invalid gamma controls in order");
+
+        // The rejected capture reaches render admission without device buffers.
+        auto* args = host.action_args();
+        host.set_property(args, kOfxPropTime, {0.0});
+        host.set_property(args, kOfxImageEffectPropRenderScale, {1.0, 1.0});
+        host.set_property(args, kOfxImageEffectPropRenderWindow, {0, 0, 4, 3});
+        host.set_property(args, kOfxImageEffectPropCudaEnabled, {1});
+        host.set_property(args, kOfxImageEffectPropFieldToRender, {std::string(kOfxImageFieldNone)});
+        for (const auto* clip : {"Source", "Output"}) {
+            host.set_image_property(effect, clip, kOfxImagePropBounds, {0, 0, 4, 3});
+            host.set_image_property(effect, clip, kOfxImagePropRegionOfDefinition, {0, 0, 4, 3});
+            host.set_image_property(effect, clip, kOfxImagePropRowBytes, {16 * static_cast<int>(sizeof(float))});
+        }
+        host.clear_calls();
+        require(call(plugin, kOfxImageEffectActionRender, effect, args) == kOfxStatErrFatal,
+                "both invalid gamma controls fail Print render admission");
+        std::vector<std::vector<ofx_test::InstanceValue>> messages;
+        for (const auto& entry : host.calls()) {
+            if (entry.operation == "message" && entry.property == kOfxMessageError)
+                messages.push_back(entry.values);
+        }
+        const std::vector<ofx_test::InstanceValue> film_diagnostic{
+            std::string("FilmJuicerRenderAdmission"),
+            std::string("InvalidAuthoredControl component=film_development field=film_gamma_factor"),
+        };
+        require(messages.size() == 1 && messages.front() == film_diagnostic,
+                "Film gamma supplies the first diagnostic when both Print-route values are invalid");
+        require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "release gamma-control instance");
+        std::puts("PASS gamma getters read Film then Print on both routes, report the host failure first, and diagnose Film first after successful reads");
     }
 
     void final_instance_check_rollback(OfxPlugin* plugin, InstanceHost& host, const Reference& reference) {
@@ -1306,6 +1395,7 @@ namespace {
         require(contexts.size() == reference.contexts.size(), "context membership");
         acquisition_cases(plugin, host, reference.ordinary_create);
         saved_control_getters(plugin, host);
+        gamma_control_getters(plugin, host);
         require(call(plugin, kOfxActionUnload) == kOfxStatOK && !host.callback_error(), "candidate unload");
         final_instance_check_rollback(plugin, host, reference);
     }

@@ -583,8 +583,12 @@ impl Illuminant {
     }
 }
 
+pub(crate) fn valid_gamma_factor(gamma_factor: f64) -> bool {
+    (0.5..=2.0).contains(&gamma_factor)
+}
+
 pub fn capture_gamma(raw: f64, print_route: bool) -> Result<f64, &'static str> {
-    if print_route && (!raw.is_finite() || !(0.5..=2.0).contains(&raw)) {
+    if print_route && !valid_gamma_factor(raw) {
         Err("InvalidAuthoredControl component=print_development field=print_gamma_factor")
     } else {
         Ok(raw)

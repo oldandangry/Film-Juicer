@@ -1576,9 +1576,28 @@ mod tests {
         assert_eq!(actual.scanner_hash(), expected.scanner_hash());
     }
     #[test]
+    fn unknown_reconstruction_is_rejected_in_input_control_order() {
+        let assets = assets();
+        let mut controls = params(ScanRoute::NegativeDirect, -1);
+        assert!(matches!(
+            prepare(&assets, &controls),
+            Err(PrepareError::Control(ControlError::ReconstructionMethod))
+        ));
+        controls.camera_metering_method = -1;
+        assert!(matches!(
+            prepare(&assets, &controls),
+            Err(PrepareError::Control(ControlError::ReconstructionMethod))
+        ));
+        controls.input_color_space = -1;
+        assert!(matches!(
+            prepare(&assets, &controls),
+            Err(PrepareError::Control(ControlError::InputColorSpace))
+        ));
+    }
+    #[test]
     fn route_prechecks_precede_input_policy_after_development() {
         let assets = assets();
-        let mut direct = params(ScanRoute::NegativeDirect, 1);
+        let mut direct = params(ScanRoute::NegativeDirect, -1);
         direct.scanner_black_level = f64::NAN;
         direct.input_color_space = -1;
         assert!(matches!(
@@ -1590,19 +1609,34 @@ mod tests {
             prepare(&assets, &direct),
             Err(PrepareError::Development(film::Error::InvalidGamma))
         ));
-        let mut print = params(ScanRoute::NegativePrint, 1);
-        print.input_color_space = -1;
-        print.print_gamma_factor = 0.0;
-        assert!(matches!(
-            prepare(&assets, &print),
-            Err(PrepareError::Control(ControlError::PrintGamma))
-        ));
-        print.print_gamma_factor = 1.0;
+        let mut print = params(ScanRoute::NegativePrint, -1);
+        for gamma in [
+            0.5_f64.next_down(),
+            2.0_f64.next_up(),
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            print.print_gamma_factor = gamma;
+            assert!(
+                matches!(
+                    prepare(&assets, &print),
+                    Err(PrepareError::Control(ControlError::PrintGamma))
+                ),
+                "gamma={gamma}"
+            );
+        }
         print.print_exposure = f64::NAN;
-        assert!(matches!(
-            prepare(&assets, &print),
-            Err(PrepareError::Control(ControlError::PrintInput))
-        ));
+        for gamma in [0.5, 2.0] {
+            print.print_gamma_factor = gamma;
+            assert!(
+                matches!(
+                    prepare(&assets, &print),
+                    Err(PrepareError::Control(ControlError::PrintInput))
+                ),
+                "gamma={gamma}"
+            );
+        }
     }
     #[test]
     fn state_holds_derived_backing_after_asset_release_and_drop() {
