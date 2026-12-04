@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
 
 use film_juicer_core::hash;
+use film_juicer_core::print::capture_gamma;
 use film_juicer_core::profile::{
     DensitySampleError, PrintDensityError, PrintProfile, load_print_source,
 };
@@ -284,6 +285,27 @@ fn unusual_coefficients_succeed_through_print_gamma_without_readmission() {
         cases_remaining.is_empty(),
         "missing comparisons: {cases_remaining:?}"
     );
+}
+
+#[test]
+fn print_gamma_capture_checks_the_print_route_only() {
+    for raw in [0.5, 2.0] {
+        assert_eq!(capture_gamma(raw, true), Ok(raw));
+    }
+    for raw in [
+        0.5_f64.next_down(),
+        2.0_f64.next_up(),
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        assert_eq!(
+            capture_gamma(raw, true),
+            Err("InvalidAuthoredControl component=print_development field=print_gamma_factor"),
+            "gamma={raw}"
+        );
+        assert_eq!(capture_gamma(raw, false).unwrap().to_bits(), raw.to_bits());
+    }
 }
 
 #[test]

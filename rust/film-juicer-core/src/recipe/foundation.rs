@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::{ControlError, PrepareError};
 use crate::assets::{AssetError, Assets, Illuminants, InputHull, SpectraLut};
 use crate::capture::{Params, legacy_grain};
+use crate::film::input::Method;
 use crate::profile::{FilmProfile, IlluminantKind};
 use crate::{film, illuminant, reconstruction, spectral};
 
@@ -121,8 +122,8 @@ pub(super) fn acquire_foundation(
     let mut reconstructed_white = None;
     let mut tc_source = None;
     let mut mallett = None;
-    match params.spectral_upsampling_mode {
-        0 => {
+    match Method::from_choice(params.spectral_upsampling_mode) {
+        Some(Method::Hanatos2025) => {
             let source = assets.hanatos()?;
             if params.hanatos2025_adaptation_window != 0
                 && let Some(white) = reference_white
@@ -147,8 +148,8 @@ pub(super) fn acquire_foundation(
             }
             tc_source = Some(source);
         }
-        1 => mallett = Some(assets.mallett()?),
-        2 => {
+        Some(Method::Mallett2019) => mallett = Some(assets.mallett()?),
+        Some(Method::Arctic2026Beta04) => {
             integrated_d65 = illuminants
                 .d65()
                 .map(|samples| optional_white(observer.borrow(), samples))
@@ -156,11 +157,9 @@ pub(super) fn acquire_foundation(
                 .flatten();
             tc_source = Some(assets.arctic()?);
         }
-        _ => (),
+        None => (),
     }
-    let hull = if matches!(params.spectral_upsampling_mode, 0 | 2)
-        && params.input_compression_enabled != 0
-    {
+    let hull = if tc_source.is_some() && params.input_compression_enabled != 0 {
         match assets.input_hull() {
             Ok(hull) => Some(hull),
             Err(AssetError::Derived(
@@ -215,10 +214,113 @@ fn optional_white(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::{Captured, ShadowControls};
     use crate::profile::{Requirement, test_film_source};
     use crate::recipe::test_support::{assets, params};
     use crate::route::ScanRoute;
     use serde_json::{Value, json};
+
+    #[test]
+    fn reconstruction_choices_keep_capture_identity_and_backing() {
+        let assets = assets();
+        // Recorded from step 15 with window on, surface off and compression on.
+        // After the default word, each column toggles just one of those controls.
+        for (choice, expected_hashes) in [
+            (
+                0,
+                [
+                    0x4e80_e99c_3446_e103,
+                    0x6b4b_e997_9780_a272,
+                    0xb1ae_2772_dd25_698c,
+                    0x4615_51a5_5090_b02d,
+                ],
+            ),
+            (1, [0xb8d7_3267_0a69_7b4f; 4]),
+            (
+                2,
+                [
+                    0xb56f_a7cf_85cb_05de,
+                    0xb56f_a7cf_85cb_05de,
+                    0xb56f_a7cf_85cb_05de,
+                    0x140e_627c_c6c9_0a1e,
+                ],
+            ),
+            (-1, [0x211e_4344_9da8_9897; 4]),
+        ] {
+            let controls = || params(ScanRoute::NegativeDirect, choice);
+            let capture_hash = |controls: Params| {
+                let film_key = controls.film_profile_key.as_bytes().to_vec();
+                let print_key = controls.print_profile_key.as_bytes().to_vec();
+                let (admitted, hash) =
+                    Captured::new(controls, film_key, print_key, 0, ShadowControls::default())
+                        .admit()
+                        .unwrap();
+                assert_eq!(admitted.spectral_upsampling_mode, choice);
+                hash
+            };
+            let window = || Params {
+                hanatos2025_adaptation_window: 0,
+                ..controls()
+            };
+            let mut surface = controls();
+            surface.hanatos2025_adaptation_surface = 1;
+            let compression = || Params {
+                input_compression_enabled: 0,
+                ..controls()
+            };
+            let hashes = [
+                capture_hash(controls()),
+                capture_hash(window()),
+                capture_hash(surface),
+                capture_hash(compression()),
+            ];
+            assert_eq!(hashes, expected_hashes, "choice={choice}");
+            let authored = controls();
+            let profile = assets.film(&authored.film_profile_key).unwrap();
+            let acquired = acquire_foundation(&assets, &authored, Arc::clone(&profile)).unwrap();
+            let without_hull =
+                acquire_foundation(&assets, &compression(), Arc::clone(&profile)).unwrap();
+            let without_window = acquire_foundation(&assets, &window(), profile).unwrap();
+            assert!(without_hull.hull.is_none());
+            assert!(without_window.reconstructed_white.is_none());
+            assert_eq!(acquired.hull.is_some(), matches!(choice, 0 | 2));
+            assert_eq!(acquired.reconstructed_white.is_some(), choice == 0);
+            assert_eq!(acquired.integrated_d65.is_some(), choice == 2);
+            let backing = match choice {
+                0 => {
+                    let source = acquired.tc_source.as_ref().unwrap();
+                    assert!(Arc::ptr_eq(source, &assets.hanatos().unwrap()));
+                    assert!(acquired.mallett.is_none());
+                    format!("Hanatos {:016x}", source.asset_hash())
+                }
+                1 => {
+                    assert!(acquired.tc_source.is_none());
+                    assert!(Arc::ptr_eq(
+                        acquired.mallett.as_ref().unwrap(),
+                        &assets.mallett().unwrap()
+                    ));
+                    "Mallett basis".into()
+                }
+                2 => {
+                    let source = acquired.tc_source.as_ref().unwrap();
+                    assert!(Arc::ptr_eq(source, &assets.arctic().unwrap()));
+                    assert!(acquired.mallett.is_none());
+                    format!("Arctic {:016x}", source.asset_hash())
+                }
+                _ => {
+                    assert!(acquired.tc_source.is_none());
+                    assert!(acquired.mallett.is_none());
+                    "none".into()
+                }
+            };
+            println!(
+                "choice={choice} hash/default-window-surface-compression={hashes:016x?} backing={backing} hull={} reconstructed_white={} integrated_d65={}",
+                acquired.hull.is_some(),
+                acquired.reconstructed_white.is_some(),
+                acquired.integrated_d65.is_some()
+            );
+        }
+    }
 
     fn pinned_curve(name: &str) -> [f32; 81] {
         let manifest: Value = serde_json::from_str(include_str!(

@@ -65,9 +65,7 @@ pub(super) fn route_prechecks(
         params.scanner_unsharp_mask[1],
     ];
     if let Some(print) = print {
-        if !params.print_gamma_factor.is_finite()
-            || !(0.5..=2.0).contains(&params.print_gamma_factor)
-        {
+        if !print::valid_gamma_factor(params.print_gamma_factor) {
             return Err(ControlError::PrintGamma.into());
         }
         if print.info().stage() != crate::profile::Stage::Printing {

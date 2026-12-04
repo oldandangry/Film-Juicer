@@ -11,6 +11,18 @@ pub enum Method {
     Mallett2019,
     Arctic2026Beta04,
 }
+
+impl Method {
+    pub(crate) fn from_choice(choice: i32) -> Option<Self> {
+        match choice {
+            0 => Some(Self::Hanatos2025),
+            1 => Some(Self::Mallett2019),
+            2 => Some(Self::Arctic2026Beta04),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Meter {
     CenterWeighted,

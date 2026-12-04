@@ -20,12 +20,8 @@ fn input_params(params: &Params) -> Result<input::Params, PrepareError> {
         3 => color::InputSpace::SrgbRec709,
         _ => return Err(ControlError::InputColorSpace.into()),
     };
-    let method = match params.spectral_upsampling_mode {
-        0 => input::Method::Hanatos2025,
-        1 => input::Method::Mallett2019,
-        2 => input::Method::Arctic2026Beta04,
-        _ => return Err(ControlError::ReconstructionMethod.into()),
-    };
+    let method = input::Method::from_choice(params.spectral_upsampling_mode)
+        .ok_or(ControlError::ReconstructionMethod)?;
     let meter = match params.camera_metering_method {
         0 => input::Meter::CenterWeighted,
         1 => input::Meter::Average,

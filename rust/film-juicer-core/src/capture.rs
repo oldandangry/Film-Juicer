@@ -1,5 +1,5 @@
 //! Identity of completed host controls before preparation admission.
-use crate::film::{dir, grain};
+use crate::film::{dir, grain, input::Method};
 use crate::{hash, optics, route::ScanRoute};
 
 struct Mixer(u64);
@@ -280,11 +280,12 @@ fn capture_identity(
     ] {
         h.int(v);
     }
-    if spectral_upsampling_mode == 0 {
+    let method = Method::from_choice(spectral_upsampling_mode);
+    if matches!(method, Some(Method::Hanatos2025)) {
         h.int(hanatos2025_adaptation_window);
         h.int(hanatos2025_adaptation_surface);
     }
-    if spectral_upsampling_mode == 0 || spectral_upsampling_mode == 2 {
+    if matches!(method, Some(Method::Hanatos2025 | Method::Arctic2026Beta04)) {
         h.int(input_compression_enabled);
     }
     h.add(camera_filter_override as u64);
