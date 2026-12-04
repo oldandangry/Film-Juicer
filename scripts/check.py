@@ -125,9 +125,12 @@ def check_hygiene(args):
 
 
 def check_tooling(args):
-    tests = unittest.TestLoader().discover(str(ROOT / "tests/tooling"))
-    if tests.countTestCases() == 0:
-        raise ValueError("no tooling tests discovered in tests/tooling")
+    tests = unittest.TestSuite()
+    for directory, pattern in (("tests/tooling", "test*.py"), ("tests/grain", "test_generate_film_bank.py")):
+        selection = unittest.TestLoader().discover(str(ROOT / directory), pattern=pattern)
+        if selection.countTestCases() == 0:
+            raise ValueError(f"no tooling tests discovered in {directory} matching {pattern}")
+        tests.addTests(selection)
     if not unittest.TextTestRunner(verbosity=2).run(tests).wasSuccessful():
         raise ValueError("tooling tests failed")
     ruff = pinned(args.ruff, "--version", r"^ruff 0\.15\.22$")
