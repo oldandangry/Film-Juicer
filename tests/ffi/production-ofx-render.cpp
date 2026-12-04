@@ -66,43 +66,106 @@ namespace {
         Case{"positive-print", "positive-print", "PositivePrintScan", 0, 4}};
     constexpr std::array<std::string_view, 8> kCaseIds{
         "negative-direct/cold", "negative-direct/warm", "negative-print/cold", "negative-print/warm", "positive-direct/cold", "positive-direct/warm", "positive-print/cold", "positive-print/warm"};
+    enum class GrainScenario : std::uint8_t {
+        FullRaster,
+        Hd,
+        SmallFormatHighGain,
+        UnitFootprintHighGain,
+        EightMmProxy,
+        ProxySequence,
+        Portrait,
+        SmallerFormats,
+        LargerFormats,
+        Thumbnails,
+        ClippedQuarter,
+        TimeEndpoint,
+    };
+
+    struct GrainCase {
+        constexpr GrainCase(const Case& renderCase, GrainScenario scenario)
+            : render(renderCase), scenario(scenario) {}
+
+        Case render;
+        GrainScenario scenario;
+    };
+
     constexpr std::array kGrainV2Cases{
-        Case{"negative-direct-quarter-size-half", "negative-direct", "NegativeDirectScan", 0, 4, 1208, 504},
-        Case{"negative-print-proxy-sequence", "negative-print", "NegativePrintScan", 0, 4, 1208, 504},
-        Case{"negative-direct-hd", "negative-direct", "NegativeDirectScan", 0, 4, 1920, 1080},
-        Case{"negative-print-hd", "negative-print", "NegativePrintScan", 0, 4, 1920, 1080},
-        Case{"negative-direct-uhd", "negative-direct", "NegativeDirectScan", 0, 4, 3840, 2160},
-        Case{"negative-print-uhd", "negative-print", "NegativePrintScan", 0, 4, 3840, 2160},
-        Case{"negative-direct-4832", "negative-direct", "NegativeDirectScan", 0, 4, 4832, 2016},
-        Case{"negative-print-4832", "negative-print", "NegativePrintScan", 0, 4, 4832, 2016},
-        Case{"negative-print-portrait", "negative-print", "NegativePrintScan", 0, 4, 5299, 7418},
-        Case{"negative-direct-smaller-formats", "negative-direct", "NegativeDirectScan", 0, 4, 4832, 2016},
-        Case{"negative-print-smaller-formats", "negative-print", "NegativePrintScan", 0, 4, 4832, 2016},
-        Case{"negative-direct-larger-formats", "negative-direct", "NegativeDirectScan", 0, 4, 92, 46},
-        Case{"negative-print-larger-formats", "negative-print", "NegativePrintScan", 0, 4, 92, 46},
-        Case{"negative-direct-thumbnails", "negative-direct", "NegativeDirectScan", 0, 4, 92, 46},
-        Case{"negative-print-thumbnails", "negative-print", "NegativePrintScan", 0, 4, 92, 46},
-        Case{"negative-direct-8mm-proxy", "negative-direct", "NegativeDirectScan", 0, 4, 32, 16},
-        Case{"negative-print-8mm-proxy", "negative-print", "NegativePrintScan", 0, 4, 32, 16},
-        Case{"negative-direct-clipped-quarter", "negative-direct", "NegativeDirectScan", 0, 4, 1208, 2},
-        Case{"negative-print-clipped-quarter", "negative-print", "NegativePrintScan", 0, 4, 1208, 2},
-        Case{"negative-direct-time-endpoint", "negative-direct", "NegativeDirectScan", 0, 4, 1920, 1080},
-        Case{"negative-print-time-endpoint", "negative-print", "NegativePrintScan", 0, 4, 1920, 1080},
-        Case{"negative-direct-small-format-high-gain", "negative-direct", "NegativeDirectScan", 0, 4, 4832, 96},
-        Case{"negative-print-small-format-high-gain", "negative-print", "NegativePrintScan", 0, 4, 4832, 96},
-        Case{"negative-direct-unit-footprint-high-gain", "negative-direct", "NegativeDirectScan", 0, 4, 16000, 96},
-        Case{"negative-print-unit-footprint-high-gain", "negative-print", "NegativePrintScan", 0, 4, 16000, 96},
+        GrainCase{{"negative-direct-quarter-size-half", "negative-direct", "NegativeDirectScan", 0, 4, 1208, 504}, GrainScenario::ProxySequence},
+        GrainCase{{"negative-print-proxy-sequence", "negative-print", "NegativePrintScan", 0, 4, 1208, 504}, GrainScenario::ProxySequence},
+        GrainCase{{"negative-direct-hd", "negative-direct", "NegativeDirectScan", 0, 4, 1920, 1080}, GrainScenario::Hd},
+        GrainCase{{"negative-print-hd", "negative-print", "NegativePrintScan", 0, 4, 1920, 1080}, GrainScenario::Hd},
+        GrainCase{{"negative-direct-uhd", "negative-direct", "NegativeDirectScan", 0, 4, 3840, 2160}, GrainScenario::FullRaster},
+        GrainCase{{"negative-print-uhd", "negative-print", "NegativePrintScan", 0, 4, 3840, 2160}, GrainScenario::FullRaster},
+        GrainCase{{"negative-direct-4832", "negative-direct", "NegativeDirectScan", 0, 4, 4832, 2016}, GrainScenario::FullRaster},
+        GrainCase{{"negative-print-4832", "negative-print", "NegativePrintScan", 0, 4, 4832, 2016}, GrainScenario::FullRaster},
+        GrainCase{{"negative-print-portrait", "negative-print", "NegativePrintScan", 0, 4, 5299, 7418}, GrainScenario::Portrait},
+        GrainCase{{"negative-direct-smaller-formats", "negative-direct", "NegativeDirectScan", 0, 4, 4832, 2016}, GrainScenario::SmallerFormats},
+        GrainCase{{"negative-print-smaller-formats", "negative-print", "NegativePrintScan", 0, 4, 4832, 2016}, GrainScenario::SmallerFormats},
+        GrainCase{{"negative-direct-larger-formats", "negative-direct", "NegativeDirectScan", 0, 4, 92, 46}, GrainScenario::LargerFormats},
+        GrainCase{{"negative-print-larger-formats", "negative-print", "NegativePrintScan", 0, 4, 92, 46}, GrainScenario::LargerFormats},
+        GrainCase{{"negative-direct-thumbnails", "negative-direct", "NegativeDirectScan", 0, 4, 92, 46}, GrainScenario::Thumbnails},
+        GrainCase{{"negative-print-thumbnails", "negative-print", "NegativePrintScan", 0, 4, 92, 46}, GrainScenario::Thumbnails},
+        GrainCase{{"negative-direct-8mm-proxy", "negative-direct", "NegativeDirectScan", 0, 4, 32, 16}, GrainScenario::EightMmProxy},
+        GrainCase{{"negative-print-8mm-proxy", "negative-print", "NegativePrintScan", 0, 4, 32, 16}, GrainScenario::EightMmProxy},
+        GrainCase{{"negative-direct-clipped-quarter", "negative-direct", "NegativeDirectScan", 0, 4, 1208, 2}, GrainScenario::ClippedQuarter},
+        GrainCase{{"negative-print-clipped-quarter", "negative-print", "NegativePrintScan", 0, 4, 1208, 2}, GrainScenario::ClippedQuarter},
+        GrainCase{{"negative-direct-time-endpoint", "negative-direct", "NegativeDirectScan", 0, 4, 1920, 1080}, GrainScenario::TimeEndpoint},
+        GrainCase{{"negative-print-time-endpoint", "negative-print", "NegativePrintScan", 0, 4, 1920, 1080}, GrainScenario::TimeEndpoint},
+        GrainCase{{"negative-direct-small-format-high-gain", "negative-direct", "NegativeDirectScan", 0, 4, 4832, 96}, GrainScenario::SmallFormatHighGain},
+        GrainCase{{"negative-print-small-format-high-gain", "negative-print", "NegativePrintScan", 0, 4, 4832, 96}, GrainScenario::SmallFormatHighGain},
+        GrainCase{{"negative-direct-unit-footprint-high-gain", "negative-direct", "NegativeDirectScan", 0, 4, 16000, 96}, GrainScenario::UnitFootprintHighGain},
+        GrainCase{{"negative-print-unit-footprint-high-gain", "negative-print", "NegativePrintScan", 0, 4, 16000, 96}, GrainScenario::UnitFootprintHighGain},
     };
     constexpr std::array kPositiveGrainCases{
-        Case{"positive-direct-hd", "positive-direct", "PositiveDirectScan", 0, 4, 1920, 1080},
-        Case{"positive-print-hd", "positive-print", "PositivePrintScan", 0, 4, 1920, 1080},
-        Case{"positive-direct-small-format-high-gain", "positive-direct", "PositiveDirectScan", 0, 4, 4832, 96},
-        Case{"positive-print-small-format-high-gain", "positive-print", "PositivePrintScan", 0, 4, 4832, 96},
-        Case{"positive-direct-unit-footprint-high-gain", "positive-direct", "PositiveDirectScan", 0, 4, 16000, 96},
-        Case{"positive-print-unit-footprint-high-gain", "positive-print", "PositivePrintScan", 0, 4, 16000, 96},
-        Case{"positive-direct-8mm-proxy", "positive-direct", "PositiveDirectScan", 0, 4, 32, 16},
-        Case{"positive-print-8mm-proxy", "positive-print", "PositivePrintScan", 0, 4, 32, 16},
+        GrainCase{{"positive-direct-hd", "positive-direct", "PositiveDirectScan", 0, 4, 1920, 1080}, GrainScenario::Hd},
+        GrainCase{{"positive-print-hd", "positive-print", "PositivePrintScan", 0, 4, 1920, 1080}, GrainScenario::Hd},
+        GrainCase{{"positive-direct-small-format-high-gain", "positive-direct", "PositiveDirectScan", 0, 4, 4832, 96}, GrainScenario::SmallFormatHighGain},
+        GrainCase{{"positive-print-small-format-high-gain", "positive-print", "PositivePrintScan", 0, 4, 4832, 96}, GrainScenario::SmallFormatHighGain},
+        GrainCase{{"positive-direct-unit-footprint-high-gain", "positive-direct", "PositiveDirectScan", 0, 4, 16000, 96}, GrainScenario::UnitFootprintHighGain},
+        GrainCase{{"positive-print-unit-footprint-high-gain", "positive-print", "PositivePrintScan", 0, 4, 16000, 96}, GrainScenario::UnitFootprintHighGain},
+        GrainCase{{"positive-direct-8mm-proxy", "positive-direct", "PositiveDirectScan", 0, 4, 32, 16}, GrainScenario::EightMmProxy},
+        GrainCase{{"positive-print-8mm-proxy", "positive-print", "PositivePrintScan", 0, 4, 32, 16}, GrainScenario::EightMmProxy},
     };
+
+    const char* grain_scenario_name(GrainScenario scenario) {
+        switch (scenario) {
+            case GrainScenario::FullRaster:
+                return "full raster";
+            case GrainScenario::Hd:
+                return "HD";
+            case GrainScenario::SmallFormatHighGain:
+                return "small-format high gain";
+            case GrainScenario::UnitFootprintHighGain:
+                return "unit-footprint high gain";
+            case GrainScenario::EightMmProxy:
+                return "8 mm proxy";
+            case GrainScenario::ProxySequence:
+                return "proxy sequence";
+            case GrainScenario::Portrait:
+                return "portrait";
+            case GrainScenario::SmallerFormats:
+                return "smaller formats";
+            case GrainScenario::LargerFormats:
+                return "larger formats";
+            case GrainScenario::Thumbnails:
+                return "thumbnails";
+            case GrainScenario::ClippedQuarter:
+                return "clipped quarter";
+            case GrainScenario::TimeEndpoint:
+                return "time endpoint";
+        }
+        return "unknown scenario";
+    }
+
+    // Each positive stock must complete this matrix independently of the cases above.
+    constexpr std::array<std::string_view, 2> kRequiredPositiveRoutes{"PositiveDirectScan", "PositivePrintScan"};
+    constexpr std::array kRequiredPositiveScenarios{
+        GrainScenario::Hd,
+        GrainScenario::SmallFormatHighGain,
+        GrainScenario::UnitFootprintHighGain,
+        GrainScenario::EightMmProxy,
+    };
+
     constexpr std::string_view kGrainV2Admission = "Grain v2 requires a supported capture stock, a matching scan route (Negative Direct or Negative Print for negative stocks, Positive Direct or Positive Print for positive stocks), a supported camera film format and valid grain controls";
     constexpr char kVelvia100Key[] = "fujifilm_velvia_100";
     struct GrainGeometry {
@@ -1401,6 +1464,31 @@ namespace {
         Portra800Pushes
     };
 
+    bool runs_grain_scenario(GrainV2Witness witness, GrainScenario scenario) {
+        switch (witness) {
+            case GrainV2Witness::Baseline:
+                return scenario != GrainScenario::UnitFootprintHighGain;
+            case GrainV2Witness::XtraAndUltraMax:
+                return scenario == GrainScenario::Hd || scenario == GrainScenario::SmallFormatHighGain;
+            case GrainV2Witness::VeritaAndVision3:
+            case GrainV2Witness::Vision3_50DAnd200T:
+                return scenario == GrainScenario::Hd || scenario == GrainScenario::SmallFormatHighGain ||
+                       scenario == GrainScenario::UnitFootprintHighGain;
+            case GrainV2Witness::Portra160:
+            case GrainV2Witness::Portra800:
+                return scenario == GrainScenario::Hd || scenario == GrainScenario::UnitFootprintHighGain ||
+                       scenario == GrainScenario::EightMmProxy;
+            case GrainV2Witness::Portra800Pushes:
+                return scenario == GrainScenario::Hd || scenario == GrainScenario::UnitFootprintHighGain;
+            case GrainV2Witness::Provia:
+            case GrainV2Witness::Ektachrome:
+            case GrainV2Witness::Kodachrome:
+            case GrainV2Witness::Velvia:
+                return true;
+        }
+        return false;
+    }
+
     int grain_v2_witness(const std::filesystem::path& path, GrainV2Witness witness, const std::filesystem::path& captures = {}) {
         require(path.filename() == "juicer.ofx", "expected standard module");
         const auto resources = path.parent_path().parent_path() / "Resources";
@@ -1430,6 +1518,7 @@ namespace {
         DeviceBuffers device;
         require_cuda(cudaStreamCreateWithFlags(&device.stream, cudaStreamNonBlocking), "create preview stream");
         Json routes = Json::array();
+        std::set<std::pair<std::string_view, GrainScenario>> completedPositiveCases;
         bool allPassed = true;
         const bool xtraAndUltraMax = witness == GrainV2Witness::XtraAndUltraMax;
         const bool veritaAndVision3 = witness == GrainV2Witness::VeritaAndVision3;
@@ -1447,22 +1536,14 @@ namespace {
         const bool kodachrome = witness == GrainV2Witness::Kodachrome;
         const bool velvia = witness == GrainV2Witness::Velvia;
         const bool positiveWitness = provia || ektachrome || kodachrome || velvia;
-        const auto cases = positiveWitness ? std::span<const Case>(kPositiveGrainCases) : std::span<const Case>(kGrainV2Cases);
-        for (const auto& test : cases) {
-            const std::string_view caseId(test.id);
-            const bool smallFormatHighGain = caseId.ends_with("-small-format-high-gain");
-            const bool unitFootprintHighGain = caseId.ends_with("-unit-footprint-high-gain");
-            const bool eightMmProxy = caseId.ends_with("-8mm-proxy");
-            if (portraTrial) {
-                if (!caseId.ends_with("-hd") && !unitFootprintHighGain && !eightMmProxy)
-                    continue;
-            } else if (portra800Pushes) {
-                if (!caseId.ends_with("-hd") && !unitFootprintHighGain)
-                    continue;
-            } else if (!positiveWitness && ((unitFootprintHighGain && !veritaAndVision3 && !vision3Trial) ||
-                                            (witness != GrainV2Witness::Baseline && !caseId.ends_with("-hd") && !smallFormatHighGain && !unitFootprintHighGain))) {
+        const auto cases = positiveWitness ? std::span<const GrainCase>(kPositiveGrainCases) : std::span<const GrainCase>(kGrainV2Cases);
+        for (const auto& [test, scenario] : cases) {
+            if (!runs_grain_scenario(witness, scenario))
                 continue;
-            }
+            const bool hd = scenario == GrainScenario::Hd;
+            const bool smallFormatHighGain = scenario == GrainScenario::SmallFormatHighGain;
+            const bool unitFootprintHighGain = scenario == GrainScenario::UnitFootprintHighGain;
+            const bool eightMmProxy = scenario == GrainScenario::EightMmProxy;
             auto* effect = host.create_effect();
             const auto amountDefault = host.value(effect, "FilmGrainAmountEv");
             const auto sizeDefault = host.value(effect, "FilmGrainTexelPitchUm");
@@ -1472,14 +1553,13 @@ namespace {
                         colourDefault == std::vector<InstanceValue>{1.0},
                     "preview descriptor slider defaults");
             author_parameters(host, effect, test);
-            const bool proxy = std::string_view(test.id) == "negative-direct-quarter-size-half" ||
-                               std::string_view(test.id) == "negative-print-proxy-sequence";
-            const bool smallerFormats = std::string_view(test.id).ends_with("-smaller-formats");
-            const bool largerFormats = std::string_view(test.id).ends_with("-larger-formats");
-            const bool thumbnails = std::string_view(test.id).ends_with("-thumbnails");
-            const bool clippedQuarter = std::string_view(test.id).ends_with("-clipped-quarter");
-            const bool timeEndpoint = std::string_view(test.id).ends_with("-time-endpoint");
-            if (proxy || smallerFormats || thumbnails || eightMmProxy || clippedQuarter || timeEndpoint || smallFormatHighGain || unitFootprintHighGain)
+            const bool proxySequence = scenario == GrainScenario::ProxySequence;
+            const bool smallerFormats = scenario == GrainScenario::SmallerFormats;
+            const bool largerFormats = scenario == GrainScenario::LargerFormats;
+            const bool thumbnails = scenario == GrainScenario::Thumbnails;
+            const bool clippedQuarter = scenario == GrainScenario::ClippedQuarter;
+            const bool timeEndpoint = scenario == GrainScenario::TimeEndpoint;
+            if (proxySequence || smallerFormats || thumbnails || eightMmProxy || clippedQuarter || timeEndpoint || smallFormatHighGain || unitFootprintHighGain)
                 host.set_value(effect, "GlareActive", {0});
             host.set_value(effect, "CameraFilmFormatPreset", {2});
             host.set_value(effect, "CameraFilmFormatMm", {36.0});
@@ -1595,7 +1675,7 @@ namespace {
                 require(render(time) == full, stock + " stock did not recover its Full output");
                 return full;
             };
-            if (portraTrial && caseId.ends_with("-hd")) {
+            if (portraTrial && hd) {
                 constexpr double time = 37.375;
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
@@ -1630,7 +1710,7 @@ namespace {
                 device.release_images();
                 continue;
             }
-            if (portra800Pushes && caseId.ends_with("-hd")) {
+            if (portra800Pushes && hd) {
                 constexpr double time = 37.375;
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
@@ -1649,7 +1729,7 @@ namespace {
                 device.release_images();
                 continue;
             }
-            if (vision3Trial && caseId.ends_with("-hd")) {
+            if (vision3Trial && hd) {
                 constexpr double time = 37.375;
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
@@ -1668,7 +1748,7 @@ namespace {
                 device.release_images();
                 continue;
             }
-            if (veritaAndVision3 && !smallFormatHighGain && !unitFootprintHighGain) {
+            if (veritaAndVision3 && hd) {
                 constexpr double time = 37.375;
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
@@ -1688,7 +1768,7 @@ namespace {
                 device.release_images();
                 continue;
             }
-            if (xtraAndUltraMax && !smallFormatHighGain) {
+            if (xtraAndUltraMax && hd) {
                 constexpr double time = 37.375;
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
@@ -1813,7 +1893,14 @@ namespace {
                 const auto* key = velvia ? kVelvia100Key : kodachrome ? "kodak_kodachrome_64"
                                                        : ektachrome   ? ektachromeKey
                                                                       : proviaKey;
-                if (!caseId.ends_with("-hd")) {
+                const auto complete_positive_case = [&](Json row, const char* destroyError) {
+                    routes.push_back(std::move(row));
+                    require(lifecycle.destroy(effect) == kOfxStatOK, destroyError);
+                    device.release_images();
+                    require(completedPositiveCases.emplace(test.route, scenario).second,
+                            "duplicate positive Grain v2 pair: " + std::string(test.route) + "/" + grain_scenario_name(scenario));
+                };
+                if (!hd) {
                     constexpr double formatMm = 8.0;
                     constexpr double sizeUm = 0.5;
                     constexpr double highGainEv = 3.0;
@@ -1882,9 +1969,7 @@ namespace {
                                 {"active_and_repeatable", true},
                             };
                         }
-                        routes.push_back(std::move(result));
-                        require(lifecycle.destroy(effect) == kOfxStatOK, "destroy maximum-gain positive witness");
-                        device.release_images();
+                        complete_positive_case(std::move(result), "destroy maximum-gain positive witness");
                         continue;
                     }
                     for (const double colour : colours) {
@@ -1929,12 +2014,10 @@ namespace {
                         result["amount_ev"] = highGainEv;
                         result["active_and_repeatable"] = true;
                     }
-                    routes.push_back(std::move(result));
-                    require(lifecycle.destroy(effect) == kOfxStatOK, "destroy maximum-gain positive witness");
-                    device.release_images();
+                    complete_positive_case(std::move(result), "destroy maximum-gain positive witness");
                     continue;
                 }
-                const auto* negativeRoute = test.routeName == std::string_view("positive-print") ? "NegativePrintScan" : "NegativeDirectScan";
+                const auto* negativeRoute = std::string_view(test.route) == "PositivePrintScan" ? "NegativePrintScan" : "NegativeDirectScan";
                 change("GlareActive", {0});
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
@@ -1981,19 +2064,18 @@ namespace {
                         require(render(time) == integrated, "integrated proxy did not repeat at the transition");
                         change("CameraFilmFormatMm", {36.0});
                         require(render(time) == cutoff, "calibrated proxy did not recover its exact frame");
-                        routes.push_back({
-                            {"case_id", test.id},
-                            {"route", test.routeName},
-                            {velvia ? "provia_velvia_provia_velvia_word_exact" : "ektachrome_kodachrome_ektachrome_kodachrome_word_exact", true},
-                            {"saved_negative_route_normalized", true},
-                            {velvia ? "negative_switch_and_recovery" : "negative_and_velvia_timeline_thumbnail_recovery", true},
-                            {"legacy_and_grain_off", true},
-                            {"thumbnail_and_fractional_time", true},
-                            {"calibrated_and_integrated_proxy", true},
-                            {"proxy_transition", {{"format_mm", 36.0}, {"next_format_mm", nextFormatMm}, {"width", 1920}, {"full_width", 3840}, {"size_um", 0.5}, {"amount_ev", 3.0}, {"colour", 0.35}, {"calibrated_rendered_texels", 37.5}, {"calibrated_sample_texels", 37.5}, {"integrated_rendered_texels", static_cast<float>(nextFormatMm * 1000.0 / (1920.0 * 0.5))}, {"integrated_sample_texels", static_cast<float>(nextFormatMm * 1000.0 / (3840.0 * 0.5))}, {"both_active_and_word_exact", true}}},
-                        });
-                        require(lifecycle.destroy(effect) == kOfxStatOK, "destroy positive stock witness");
-                        device.release_images();
+                        complete_positive_case({
+                                                   {"case_id", test.id},
+                                                   {"route", test.routeName},
+                                                   {velvia ? "provia_velvia_provia_velvia_word_exact" : "ektachrome_kodachrome_ektachrome_kodachrome_word_exact", true},
+                                                   {"saved_negative_route_normalized", true},
+                                                   {velvia ? "negative_switch_and_recovery" : "negative_and_velvia_timeline_thumbnail_recovery", true},
+                                                   {"legacy_and_grain_off", true},
+                                                   {"thumbnail_and_fractional_time", true},
+                                                   {"calibrated_and_integrated_proxy", true},
+                                                   {"proxy_transition", {{"format_mm", 36.0}, {"next_format_mm", nextFormatMm}, {"width", 1920}, {"full_width", 3840}, {"size_um", 0.5}, {"amount_ev", 3.0}, {"colour", 0.35}, {"calibrated_rendered_texels", 37.5}, {"calibrated_sample_texels", 37.5}, {"integrated_rendered_texels", static_cast<float>(nextFormatMm * 1000.0 / (1920.0 * 0.5))}, {"integrated_sample_texels", static_cast<float>(nextFormatMm * 1000.0 / (3840.0 * 0.5))}, {"both_active_and_word_exact", true}}},
+                                               },
+                                               "destroy positive stock witness");
                         continue;
                     }
                     reject_admission("Grain v2 exceeds the scanner and enlarger transmission range");
@@ -2003,9 +2085,7 @@ namespace {
                     change("CameraFilmFormatMm", {36.0});
                     change("FilmGrainAmountEv", {3.0});
                     require(render(time) == cutoff, "E100 did not recover its exact calibrated proxy frame");
-                    routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"provia_ektachrome_provia_ektachrome_word_exact", true}, {"negative_and_velvia_timeline_thumbnail_recovery", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}, {"proxy_transition_rejection_and_recovery", true}});
-                    require(lifecycle.destroy(effect) == kOfxStatOK, "destroy E100 witness");
-                    device.release_images();
+                    complete_positive_case({{"case_id", test.id}, {"route", test.routeName}, {"provia_ektachrome_provia_ektachrome_word_exact", true}, {"negative_and_velvia_timeline_thumbnail_recovery", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}, {"proxy_transition_rejection_and_recovery", true}}, "destroy E100 witness");
                     continue;
                 }
                 select_stock("kodak_portra_400", negativeRoute);
@@ -2032,9 +2112,7 @@ namespace {
                     const auto on = render(time);
                     require(on != off && render(time) == on, "maximum-gain calibrated Provia proxy must be active and repeatable");
                 }
-                routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"full_active_and_repeatable", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}, {"portra_provia_portra_provia_word_exact", true}, {"velvia_timeline_thumbnail_and_provia_recovery", true}, {"maximum_gain_calibrated_proxy", true}});
-                require(lifecycle.destroy(effect) == kOfxStatOK, "destroy Provia witness");
-                device.release_images();
+                complete_positive_case({{"case_id", test.id}, {"route", test.routeName}, {"full_active_and_repeatable", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}, {"portra_provia_portra_provia_word_exact", true}, {"velvia_timeline_thumbnail_and_provia_recovery", true}, {"maximum_gain_calibrated_proxy", true}}, "destroy Provia witness");
                 continue;
             }
             if (vision3Trial) {
@@ -2402,7 +2480,7 @@ namespace {
                 device.release_images();
                 continue;
             }
-            if (proxy || smallerFormats || largerFormats || thumbnails) {
+            if (proxySequence || smallerFormats || largerFormats || thumbnails) {
                 auto resize = [&](int width, int height) {
                     device.release_images();
                     renderTest.width = width;
@@ -2776,7 +2854,7 @@ namespace {
             }
             const auto off = render(37.0);
             change("GrainActive", {1});
-            if (test.height > test.width) {
+            if (scenario == GrainScenario::Portrait) {
                 change("GrainModel", {std::string("film_v1")});
                 const auto film = render(37.0);
                 require(film != off, "portrait Grain v2 did not change delivered pixels");
@@ -2836,7 +2914,7 @@ namespace {
             change("GrainActive", {0});
             require(render(37.0) == off, "grain-off output changed after model edits");
             Json row{{"case_id", test.id}, {"route", test.routeName}, {"width", test.width}, {"height", test.height}, {"film_changes_output", true}, {"paused_repeat", true}, {"out_of_order_repeat", true}, {"fractional_distinct", true}, {"current_changes_output", true}, {"off_restored", true}};
-            if (std::string_view(test.id).ends_with("-hd")) {
+            if (hd) {
                 constexpr double time = 37.375;
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
@@ -2864,7 +2942,7 @@ namespace {
                 change_stock("kodak_gold_200");
                 require(render(time) == gold, "Gold did not recover its fixed-time words after the Velvia edit");
                 // OFX capture derives polarity from the stock even with a saved negative key.
-                const auto* positiveRoute = test.routeName == std::string_view("negative-print")
+                const auto* positiveRoute = std::string_view(test.route) == "NegativePrintScan"
                                                 ? "PositivePrintScan"
                                                 : "PositiveDirectScan";
                 select_stock("kodak_ektachrome_100", positiveRoute);
@@ -2950,8 +3028,22 @@ namespace {
         std::set<std::string> compared;
         for (const auto& row : routes)
             require(compared.insert(row.at("case_id").get<std::string>()).second, "duplicate Grain v2 witness case");
-        const std::size_t expectedCases = positiveWitness ? kPositiveGrainCases.size() : ((veritaAndVision3 || vision3Trial || portraTrial) ? 6U : (xtraAndUltraMax || portra800Pushes ? 4U : 23U));
-        require(compared.size() == expectedCases, "incomplete Grain v2 witness cases");
+        if (positiveWitness) {
+            for (const auto& [route, scenario] : completedPositiveCases) {
+                require(std::ranges::find(kRequiredPositiveRoutes, route) != kRequiredPositiveRoutes.end() &&
+                            std::ranges::find(kRequiredPositiveScenarios, scenario) != kRequiredPositiveScenarios.end(),
+                        "unexpected positive Grain v2 pair: " + std::string(route) + "/" + grain_scenario_name(scenario));
+            }
+            for (const auto route : kRequiredPositiveRoutes) {
+                for (const auto scenario : kRequiredPositiveScenarios) {
+                    require(completedPositiveCases.contains({route, scenario}),
+                            "missing positive Grain v2 pair: " + std::string(route) + "/" + grain_scenario_name(scenario));
+                }
+            }
+        } else {
+            const std::size_t expectedCases = (veritaAndVision3 || vision3Trial || portraTrial) ? 6U : (xtraAndUltraMax || portra800Pushes ? 4U : 23U);
+            require(compared.size() == expectedCases, "incomplete Grain v2 witness cases");
+        }
         std::cout << "CTEST_FULL_OUTPUT\n";
         std::cout << Json{{"schema", "film-v1-witness-v1"}, {"routes", routes}, {"context_restored", true}}.dump() << '\n';
         return allPassed && std::cout ? 0 : 1;
