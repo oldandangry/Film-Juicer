@@ -31,73 +31,32 @@
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
 #include "Cuda/Scan/JuicerCudaScannerBinding.h"
 
+#if defined(JUICER_TEST_SEAMS)
+namespace JuicerTest {
+    void adjust_dir_scratch_view(JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView&) noexcept;
+}
+#endif
+
 namespace JuicerProcess {
 
     using JuicerCuda::ResourceManager::WorkspaceLayout;
 
-    bool spatial_dir_scratch_has_required_roles(
-        const JuicerCuda::Resources::DeviceSpatialDirScratch& scratch,
-        Spektrafilm::DirScratchTier tier,
-        const Spektrafilm::DirScratchPlaneRoles& roles) noexcept {
-        if (!spatial_dir_roles_match_tier(tier, roles)) {
-            return false;
-        }
-        if (tier == Spektrafilm::DirScratchTier::Tier0) {
-            return true;
-        }
-        const bool hasThreeRaw =
-            scratch.rawCorrectionY && scratch.rawCorrectionM && scratch.rawCorrectionC;
-        const bool rawCorrectionMatch =
-            (roles.rawCorrectionPlanes == 3 && hasThreeRaw) ||
-            (roles.rawCorrectionPlanes == 1 && scratch.rawCorrectionY);
-        const bool filterTempMatch =
-            roles.filterTempPlanes == 0 || scratch.filterTemp;
-        const bool tier1Base =
-            rawCorrectionMatch &&
-            scratch.filteredCorrectionY && scratch.filteredCorrectionM && scratch.filteredCorrectionC &&
-            filterTempMatch;
-        if (!tier1Base) {
-            return false;
-        }
-        const bool hasAliasedForwardTemps =
-            scratch.filterTempM && scratch.filterTempC;
-        const bool channelTempsMatch =
-            roles.filterTempPlanes == 1 ||
-            (roles.filterTempPlanes == 2 && scratch.filterTempM) ||
-            (roles.filterTempPlanes == 3 && hasAliasedForwardTemps);
-        const bool cachedLogRawMatch =
-            roles.cachedLogRawPlanes == 0 ||
-            (roles.cachedLogRawPlanes == 2 &&
-             scratch.logRawB && scratch.logRawG) ||
-            (roles.cachedLogRawPlanes == 3 &&
-             scratch.logRawB && scratch.logRawG && scratch.logRawR);
-        return channelTempsMatch && cachedLogRawMatch;
-    }
-
-    bool spatial_dir_scratch_has_final_develop_roles(
-        const JuicerCuda::Resources::DeviceSpatialDirScratch& scratch,
-        const Spektrafilm::DirScratchPlaneRoles& targetRoles) noexcept {
-        if (!scratch.filteredCorrectionY || !scratch.filteredCorrectionM ||
-            !scratch.filteredCorrectionC) {
-            return false;
-        }
-        const bool cachedLogRawMatch =
-            targetRoles.cachedLogRawPlanes == 0 ||
-            (targetRoles.cachedLogRawPlanes == 2 &&
-             scratch.logRawB && scratch.logRawG) ||
-            (targetRoles.cachedLogRawPlanes == 3 &&
-             scratch.logRawB && scratch.logRawG && scratch.logRawR);
-        if (!cachedLogRawMatch) {
-            return false;
-        }
-        const bool filterTempsCompatible =
-            targetRoles.filterTempPlanes == 3 ||
-            (targetRoles.filterTempPlanes == 2 && scratch.filterTempM) ||
-            targetRoles.filterTempPlanes <= 1;
-        return filterTempsCompatible;
-    }
-
     namespace {
+
+        bool spatial_dir_build_planes_present(
+            const Root::PreparedCudaFrame::SpatialDirScratchView& scratch) noexcept {
+            const auto& roles = scratch.planeRoles;
+            if (!spatial_dir_roles_match_tier(scratch.scratchTier, roles)) {
+                return false;
+            }
+            return scratch.rawCorrectionY &&
+                   (roles.rawCorrectionPlanes == 1 || (scratch.rawCorrectionM && scratch.rawCorrectionC)) &&
+                   scratch.filteredCorrectionY && scratch.filteredCorrectionM && scratch.filteredCorrectionC &&
+                   scratch.filterTemp && (roles.filterTempPlanes < 2 || scratch.filterTempM) &&
+                   (roles.filterTempPlanes < 3 || scratch.filterTempC) &&
+                   (roles.cachedLogRawPlanes == 0 || (scratch.logRawB && scratch.logRawG)) &&
+                   (roles.cachedLogRawPlanes < 3 || scratch.logRawR);
+        }
 
 #if JUICER_DIAGNOSTICS_COMPILED
         void trace_scanner_post_effects_view_inactive(
@@ -650,14 +609,11 @@ namespace JuicerProcess {
 
         const JuicerCuda::Resources::DeviceSpatialDirScratch& scratch =
             _state->resources->spatialDirScratch;
-        const WorkspaceLayout& effectiveRequest =
-            (_state->scratchWorkspace.admittedLayout->allocation().needSpatialDir &&
-             _state->scratchWorkspace.admittedLayout->allocation().spatialDirDescriptorHash ==
-                 workspace.layout().allocation().spatialDirDescriptorHash)
-                ? *_state->scratchWorkspace.admittedLayout
-                : workspace.layout();
-        const Spektrafilm::DirScratchPlaneRoles& roles =
-            effectiveRequest.allocation().spatialDirPlaneRoles;
+        const auto& admitted = _state->scratchWorkspace.admittedLayout->allocation();
+        if (!admitted.needSpatialDir || admitted.spatialDirDescriptorHash != workspace.layout().allocation().spatialDirDescriptorHash) {
+            return view;
+        }
+        const Spektrafilm::DirScratchPlaneRoles& roles = admitted.spatialDirPlaneRoles;
         view.rawCorrectionY =
             roles.rawCorrectionPlanes >= 1 ? scratch.rawCorrectionY : nullptr;
         view.rawCorrectionM =
@@ -682,19 +638,15 @@ namespace JuicerProcess {
             roles.cachedLogRawPlanes >= 2 ? scratch.logRawG : nullptr;
         view.logRawR =
             roles.cachedLogRawPlanes >= 3 ? scratch.logRawR : nullptr;
-        view.descriptorHash = effectiveRequest.allocation().spatialDirDescriptorHash;
-        view.scratchTier = effectiveRequest.allocation().spatialDirScratchTier;
-        view.planeRoles = effectiveRequest.allocation().spatialDirPlaneRoles;
-        view.targetScratchTier = effectiveRequest.allocation().spatialDirTargetScratchTier;
-        view.targetPlaneRoles = effectiveRequest.allocation().spatialDirTargetPlaneRoles;
-        view.active =
-            spatial_dir_scratch_has_required_roles(
-                scratch,
-                view.scratchTier,
-                view.planeRoles) ||
-            spatial_dir_scratch_has_final_develop_roles(
-                scratch,
-                view.targetPlaneRoles);
+        view.descriptorHash = admitted.spatialDirDescriptorHash;
+        view.scratchTier = admitted.spatialDirScratchTier;
+        view.planeRoles = roles;
+        view.targetScratchTier = admitted.spatialDirTargetScratchTier;
+        view.targetPlaneRoles = admitted.spatialDirTargetPlaneRoles;
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::adjust_dir_scratch_view(view);
+#endif
+        view.buildReady = spatial_dir_build_planes_present(view);
         return view;
     }
 

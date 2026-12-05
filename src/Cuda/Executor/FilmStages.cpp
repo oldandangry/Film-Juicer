@@ -5,7 +5,12 @@
 #if defined(JUICER_TEST_SEAMS)
 namespace JuicerTest {
     const void* meter_source(const void* source) noexcept;
-}
+    void observe_dir_build() noexcept;
+    void observe_dir_final(const JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView&,
+                           int width,
+                           int height,
+                           cudaStream_t);
+} // namespace JuicerTest
 #endif
 
 namespace JuicerCuda {
@@ -299,6 +304,11 @@ namespace JuicerCuda {
             return false;
         }
         return true;
+    }
+
+    bool spatial_dir_filtered_planes_present(
+        const JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView& scratch) noexcept {
+        return scratch.filteredCorrectionY && scratch.filteredCorrectionM && scratch.filteredCorrectionC;
     }
 
     const Spektrafilm::DirGaussianComponentPlan& spatial_dir_component_or_empty(
@@ -851,12 +861,10 @@ namespace JuicerCuda {
         void* stream,
         CaptureExecution execution,
         const ExecutionErrors& errors) {
-        bool dirUsesSourceBuildCachedLogRaw = false;
-
         const auto scratch = preparedFrame.spatial_dir_scratch(focusedWorkspace);
         const auto resources =
             preparedFrame.spatial_dir_resources(focusedWorkspace, descriptor.hash);
-        if (!scratch.active || !resources.active) {
+        if (!resources.active || !spatial_dir_filtered_planes_present(scratch)) {
             errors.fail_route(
                 (route == CaptureRoute::Print ? "CUDA is missing the prepared spatial DIR resources for the Print route." : "CUDA is missing the prepared spatial DIR resources for the Direct route."));
         }
@@ -864,7 +872,7 @@ namespace JuicerCuda {
             scratch.planeRoles;
         const Spektrafilm::DirScratchPlaneRoles& dirAdmittedTargetRoles =
             scratch.targetPlaneRoles;
-        dirUsesSourceBuildCachedLogRaw =
+        const bool dirUsesSourceBuildCachedLogRaw =
             spatial_dir_source_build_retains_cached_log_raw(
                 dirAdmittedRoles,
                 dirAdmittedTargetRoles);
@@ -874,6 +882,10 @@ namespace JuicerCuda {
                 dirAdmittedRoles.cachedLogRawPlanes)) {
             errors.fail_route(
                 (route == CaptureRoute::Print ? "The Print route is missing cached log exposure planes for the spatial DIR build." : "The Direct route is missing cached log exposure planes for the spatial DIR build."));
+        }
+        if (!scratch.buildReady) {
+            errors.fail_route(
+                (route == CaptureRoute::Print ? "The Print route is missing required spatial DIR build planes." : "The Direct route is missing required spatial DIR build planes."));
         }
         float* cachedLogRawB =
             dirUsesSourceBuildCachedLogRaw ? scratch.logRawB : nullptr;
@@ -922,6 +934,9 @@ namespace JuicerCuda {
                 resources.boundaries[static_cast<std::size_t>(tailIndex) + 1u]);
         }
         dirBuildRequest.streamOpaque = stream;
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::observe_dir_build();
+#endif
         const cudaError_t dirError = juicer_cuda_build_spatial_dir(
             &run,
             dirBuildRequest);
@@ -949,8 +964,7 @@ namespace JuicerCuda {
             dirUsesSourceBuildCachedLogRaw ||
             (execution != CaptureExecution::FusedDirScanner &&
              dirAdmittedTargetRoles.cachedLogRawPlanes == 3);
-        if (!finalScratch.filteredCorrectionY || !finalScratch.filteredCorrectionM ||
-            !finalScratch.filteredCorrectionC) {
+        if (!spatial_dir_filtered_planes_present(finalScratch)) {
             errors.fail_route(
                 (route == CaptureRoute::Print ? "The Print route is missing the filtered spatial DIR correction planes." : "The Direct route is missing the filtered spatial DIR correction planes."));
         }
@@ -983,6 +997,9 @@ namespace JuicerCuda {
                     logRawError);
             }
         }
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::observe_dir_final(finalScratch, run.width, run.height, static_cast<cudaStream_t>(stream));
+#endif
         bind_spatial_dir_final_develop_to_payload(run.filmDevelop, finalScratch);
 
         return {dirUsesSourceBuildCachedLogRaw

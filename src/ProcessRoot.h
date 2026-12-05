@@ -241,7 +241,7 @@ namespace JuicerProcess {
                 Spektrafilm::DirScratchPlaneRoles planeRoles{};
                 Spektrafilm::DirScratchTier targetScratchTier = Spektrafilm::DirScratchTier::Tier0;
                 Spektrafilm::DirScratchPlaneRoles targetPlaneRoles{};
-                bool active = false;
+                bool buildReady = false;
             };
 
             struct SpatialDirPreparedView {

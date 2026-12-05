@@ -367,16 +367,20 @@ set_tests_properties(Scanner.Gpu.PreGlareXyz PROPERTIES LABELS "gpu" TIMEOUT 300
 add_executable(JuicerScannerRouteTests
     ${juicer_failure_sources}
     "${JUICER_TEST_ROOT}/src/Cuda/Executor/FilmStages.cpp"
+    "${JUICER_TEST_ROOT}/src/Cuda/Film/SpatialDir.cu"
     "${JUICER_TEST_ROOT}/src/Cuda/Executor/ScanStages.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Diffusion/DiffusionCache.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Diffusion/JuicerCudaDiffusion.cu"
     "${JUICER_TEST_ROOT}/src/Cuda/Scan/PrintDevelop.cu"
     "${JUICER_TEST_ROOT}/src/Cuda/Resources/Lifecycle.cpp"
+    "${JUICER_TEST_ROOT}/src/PreparedCudaFrameViews.cpp"
     scanner/routes_test.cpp resource/allocation_fault.cpp resource/observed_operations.cpp
     ofx/cancellation_test.cpp ofx/instance_host.cpp ofx/production_images.cpp)
+target_include_directories(JuicerScannerRouteTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/scanner")
 target_compile_definitions(JuicerScannerRouteTests PRIVATE
     JUICER_FAILURE_TEST_SEAMS=1
     JUICER_TEST_SEAMS=1
+    JUICER_DIR_LAYOUT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/scanner/dir-layouts.json"
     JUICER_DIFFUSION_FRAME_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/diffusion/frame-fixtures/native-payload.json")
 target_link_libraries(JuicerScannerRouteTests PRIVATE
     juicer_core film_juicer_rust juicer_dependencies juicer_ofx_headers CUDA::cuda_driver
@@ -391,9 +395,10 @@ if(JUICER_TEST_CONFIGURATION STREQUAL "debug")
             "-DSCANNER_TRACE=${CMAKE_CURRENT_BINARY_DIR}/scanner-routes.log"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/scanner/check_routes.cmake")
 else()
-    add_test(NAME Scanner.Gpu.Routes COMMAND JuicerScannerRouteTests --gtest_fail_if_no_test_selected)
+    add_test(NAME Scanner.Gpu.Routes COMMAND JuicerScannerRouteTests --gtest_filter=-DirLayouts.* --gtest_fail_if_no_test_selected)
 endif()
-set_tests_properties(Scanner.Gpu.Routes PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+add_test(NAME Scanner.Gpu.DirLayouts COMMAND JuicerScannerRouteTests --gtest_filter=DirLayouts.* --gtest_fail_if_no_test_selected)
+set_tests_properties(Scanner.Gpu.Routes Scanner.Gpu.DirLayouts PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
 add_executable(JuicerPinnedUploadTests
     resource/pinned_upload_test.cpp resource/observed_operations.cpp resource/allocation_fault.cpp)

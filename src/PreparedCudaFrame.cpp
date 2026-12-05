@@ -17,6 +17,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -119,7 +120,8 @@ namespace JuicerProcess {
                    dir_plane_roles_equal(request.spatialDirTargetPlaneRoles, request.spatialDirPlaneRoles);
         }
 
-        [[maybe_unused]] const char* strict_yvv_candidate_label(
+#if JUICER_DIAGNOSTICS_COMPILED
+        const char* strict_yvv_candidate_label(
             const Spektrafilm::DirScratchPlaneRoles& roles) noexcept {
             if (roles.rawCorrectionPlanes == 3 &&
                 roles.filterTempPlanes == 3 &&
@@ -151,7 +153,76 @@ namespace JuicerProcess {
             return "unknown";
         }
 
-#if JUICER_DIAGNOSTICS_COMPILED
+        void append_dir_plane_roles(std::string& msg, std::string_view prefix, const Spektrafilm::DirScratchPlaneRoles& roles) {
+            const auto append = [&](const char* name, int count) {
+                msg += ' ';
+                msg += prefix;
+                msg += name;
+                msg += '=';
+                msg += std::to_string(count);
+            };
+            append("raw_correction_planes", roles.rawCorrectionPlanes);
+            append("filtered_correction_planes", roles.filteredCorrectionPlanes);
+            append("filter_temp_planes", roles.filterTempPlanes);
+            append("cached_log_raw_planes", roles.cachedLogRawPlanes);
+        }
+
+        void append_dir_tiers(std::string& msg, Spektrafilm::DirScratchTier tier, Spektrafilm::DirScratchTier targetTier) {
+            msg += " scratch_tier=";
+            msg += Spektrafilm::to_cstr(tier);
+            msg += " target_scratch_tier=";
+            msg += Spektrafilm::to_cstr(targetTier);
+        }
+
+        void trace_dir_request(const Spektrafilm::SpatialDirDescriptor& descriptor) {
+            std::string msg = "event=spatial_dir_admission descriptor_hash=";
+            msg += std::to_string(descriptor.hash);
+            msg += " dir_recipe_hash=";
+            msg += std::to_string(descriptor.dirRecipeHash);
+            msg += " route=";
+            msg += descriptor.traceRouteLabel ? descriptor.traceRouteLabel : "unknown";
+            append_dir_tiers(msg, descriptor.scratchTier, descriptor.targetScratchTier);
+            msg += " scratch_source=pending component_count=";
+            msg += std::to_string(descriptor.filterPlan.componentCount);
+            append_dir_plane_roles(msg, "", descriptor.planeRoles);
+            append_dir_plane_roles(msg, "target_", descriptor.targetPlaneRoles);
+            const auto append_extent = [&](const char* field, const Spektrafilm::DirFrameExtent& extent) {
+                msg += field;
+                msg += std::to_string(extent.x) + "," + std::to_string(extent.y) + "," +
+                       std::to_string(extent.width) + "x" + std::to_string(extent.height);
+            };
+            append_extent(" render_extent=", descriptor.renderExtent);
+            append_extent(" full_frame_extent=", descriptor.fullFrameExtent);
+            append_extent(" filter_domain_extent=", descriptor.filterDomainExtent);
+            JTRACE("DIR_DESCRIPTOR", msg);
+        }
+
+        void trace_dir_candidate(std::uint64_t descriptorHash, const WorkspaceLayout& candidate, int index) {
+            const auto& allocation = candidate.allocation();
+            std::string msg = "event=spatial_dir_scratch_candidate descriptor_hash=";
+            msg += std::to_string(descriptorHash);
+            msg += " candidate_index=";
+            msg += std::to_string(index);
+            msg += " strict_yvv_shape=";
+            msg += strict_yvv_candidate_label(allocation.spatialDirPlaneRoles);
+            append_dir_tiers(msg, allocation.spatialDirScratchTier, allocation.spatialDirTargetScratchTier);
+            append_dir_plane_roles(msg, "", allocation.spatialDirPlaneRoles);
+            append_dir_plane_roles(msg, "target_", allocation.spatialDirTargetPlaneRoles);
+            JTRACE("DIR_DESCRIPTOR", msg);
+        }
+
+        void trace_dir_admission(std::uint64_t descriptorHash, const WorkspaceLayout& admitted) {
+            const auto& allocation = admitted.allocation();
+            std::string msg = "event=spatial_dir_scratch_admission descriptor_hash=";
+            msg += std::to_string(descriptorHash);
+            msg += " scratch_source=retained scratch_tier=";
+            msg += Spektrafilm::to_cstr(allocation.spatialDirScratchTier);
+            msg += " strict_yvv_shape=";
+            msg += strict_yvv_candidate_label(allocation.spatialDirPlaneRoles);
+            append_dir_plane_roles(msg, "", allocation.spatialDirPlaneRoles);
+            JTRACE("DIR_DESCRIPTOR", msg);
+        }
+
         void append_workspace_request_trace_fields(
             std::string& msg,
             const char* prefix,
@@ -1493,53 +1564,7 @@ namespace JuicerProcess {
         }
 #if JUICER_DIAGNOSTICS_COMPILED
         if (JTRACE_ENABLED(1)) {
-            const Spektrafilm::DirScratchPlaneRoles& roles = descriptor.planeRoles;
-            const Spektrafilm::DirScratchPlaneRoles& targetRoles = descriptor.targetPlaneRoles;
-            std::string msg = "event=spatial_dir_admission descriptor_hash=";
-            msg += std::to_string(static_cast<unsigned long long>(descriptor.hash));
-            msg += " dir_recipe_hash=";
-            msg += std::to_string(static_cast<unsigned long long>(descriptor.dirRecipeHash));
-            msg += " route=";
-            msg += descriptor.traceRouteLabel ? descriptor.traceRouteLabel : "unknown";
-            msg += " scratch_tier=";
-            msg += Spektrafilm::to_cstr(descriptor.scratchTier);
-            msg += " target_scratch_tier=";
-            msg += Spektrafilm::to_cstr(descriptor.targetScratchTier);
-            msg += " scratch_source=pending";
-            msg += " component_count=";
-            msg += std::to_string(descriptor.filterPlan.componentCount);
-            msg += " raw_correction_planes=";
-            msg += std::to_string(roles.rawCorrectionPlanes);
-            msg += " filtered_correction_planes=";
-            msg += std::to_string(roles.filteredCorrectionPlanes);
-            msg += " filter_temp_planes=";
-            msg += std::to_string(roles.filterTempPlanes);
-            msg += " cached_log_raw_planes=";
-            msg += std::to_string(roles.cachedLogRawPlanes);
-            msg += " target_raw_correction_planes=";
-            msg += std::to_string(targetRoles.rawCorrectionPlanes);
-            msg += " target_filtered_correction_planes=";
-            msg += std::to_string(targetRoles.filteredCorrectionPlanes);
-            msg += " target_filter_temp_planes=";
-            msg += std::to_string(targetRoles.filterTempPlanes);
-            msg += " target_cached_log_raw_planes=";
-            msg += std::to_string(targetRoles.cachedLogRawPlanes);
-            msg += " render_extent=";
-            msg += std::to_string(descriptor.renderExtent.x) + "," +
-                   std::to_string(descriptor.renderExtent.y) + "," +
-                   std::to_string(descriptor.renderExtent.width) + "x" +
-                   std::to_string(descriptor.renderExtent.height);
-            msg += " full_frame_extent=";
-            msg += std::to_string(descriptor.fullFrameExtent.x) + "," +
-                   std::to_string(descriptor.fullFrameExtent.y) + "," +
-                   std::to_string(descriptor.fullFrameExtent.width) + "x" +
-                   std::to_string(descriptor.fullFrameExtent.height);
-            msg += " filter_domain_extent=";
-            msg += std::to_string(descriptor.filterDomainExtent.x) + "," +
-                   std::to_string(descriptor.filterDomainExtent.y) + "," +
-                   std::to_string(descriptor.filterDomainExtent.width) + "x" +
-                   std::to_string(descriptor.filterDomainExtent.height);
-            JTRACE("DIR_DESCRIPTOR", msg);
+            trace_dir_request(descriptor);
         }
 #endif
         bool scratchPrepared = false;
@@ -1550,36 +1575,7 @@ namespace JuicerProcess {
                 *scratchCandidates[static_cast<std::size_t>(candidateIndex)];
 #if JUICER_DIAGNOSTICS_COMPILED
             if (JTRACE_ENABLED(1)) {
-                const Spektrafilm::DirScratchPlaneRoles& roles = candidate.allocation().spatialDirPlaneRoles;
-                const Spektrafilm::DirScratchPlaneRoles& targetRoles =
-                    candidate.allocation().spatialDirTargetPlaneRoles;
-                std::string msg = "event=spatial_dir_scratch_candidate descriptor_hash=";
-                msg += std::to_string(static_cast<unsigned long long>(descriptor.hash));
-                msg += " candidate_index=";
-                msg += std::to_string(candidateIndex);
-                msg += " strict_yvv_shape=";
-                msg += strict_yvv_candidate_label(roles);
-                msg += " scratch_tier=";
-                msg += Spektrafilm::to_cstr(candidate.allocation().spatialDirScratchTier);
-                msg += " target_scratch_tier=";
-                msg += Spektrafilm::to_cstr(candidate.allocation().spatialDirTargetScratchTier);
-                msg += " raw_correction_planes=";
-                msg += std::to_string(roles.rawCorrectionPlanes);
-                msg += " filtered_correction_planes=";
-                msg += std::to_string(roles.filteredCorrectionPlanes);
-                msg += " filter_temp_planes=";
-                msg += std::to_string(roles.filterTempPlanes);
-                msg += " cached_log_raw_planes=";
-                msg += std::to_string(roles.cachedLogRawPlanes);
-                msg += " target_raw_correction_planes=";
-                msg += std::to_string(targetRoles.rawCorrectionPlanes);
-                msg += " target_filtered_correction_planes=";
-                msg += std::to_string(targetRoles.filteredCorrectionPlanes);
-                msg += " target_filter_temp_planes=";
-                msg += std::to_string(targetRoles.filterTempPlanes);
-                msg += " target_cached_log_raw_planes=";
-                msg += std::to_string(targetRoles.cachedLogRawPlanes);
-                JTRACE("DIR_DESCRIPTOR", msg);
+                trace_dir_candidate(descriptor.hash, candidate, candidateIndex);
             }
 #endif
             if (!_state->scratchWorkspace.retainedLeaseActive &&
@@ -1634,24 +1630,7 @@ namespace JuicerProcess {
         }
 #if JUICER_DIAGNOSTICS_COMPILED
         if (JTRACE_ENABLED(1)) {
-            const Spektrafilm::DirScratchPlaneRoles& roles = admittedLayout->allocation().spatialDirPlaneRoles;
-            std::string msg = "event=spatial_dir_scratch_admission descriptor_hash=";
-            msg += std::to_string(static_cast<unsigned long long>(descriptor.hash));
-            msg += " scratch_source=";
-            msg += "retained";
-            msg += " scratch_tier=";
-            msg += Spektrafilm::to_cstr(admittedLayout->allocation().spatialDirScratchTier);
-            msg += " strict_yvv_shape=";
-            msg += strict_yvv_candidate_label(roles);
-            msg += " raw_correction_planes=";
-            msg += std::to_string(roles.rawCorrectionPlanes);
-            msg += " filtered_correction_planes=";
-            msg += std::to_string(roles.filteredCorrectionPlanes);
-            msg += " filter_temp_planes=";
-            msg += std::to_string(roles.filterTempPlanes);
-            msg += " cached_log_raw_planes=";
-            msg += std::to_string(roles.cachedLogRawPlanes);
-            JTRACE("DIR_DESCRIPTOR", msg);
+            trace_dir_admission(descriptor.hash, *admittedLayout);
         }
 #endif
         for (int slot = 0;

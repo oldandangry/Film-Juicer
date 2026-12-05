@@ -185,12 +185,4 @@ namespace JuicerProcess {
             JuicerCuda::Failure& outError);
     };
 
-    bool spatial_dir_scratch_has_required_roles(
-        const JuicerCuda::Resources::DeviceSpatialDirScratch& scratch,
-        Spektrafilm::DirScratchTier tier,
-        const Spektrafilm::DirScratchPlaneRoles& roles) noexcept;
-    bool spatial_dir_scratch_has_final_develop_roles(
-        const JuicerCuda::Resources::DeviceSpatialDirScratch& scratch,
-        const Spektrafilm::DirScratchPlaneRoles& targetRoles) noexcept;
-
 } // namespace JuicerProcess
