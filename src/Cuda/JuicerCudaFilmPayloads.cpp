@@ -250,53 +250,6 @@ namespace {
                prepared.sigma == descriptor.sigmaPx;
     }
 
-    JuicerCuda::DefectDustPayload project_dust(const DefectDustRecipe& recipe) {
-        JuicerCuda::DefectDustPayload payload{};
-        payload.cellWidthMm = recipe.cellWidthMm;
-        payload.cellHeightMm = recipe.cellHeightMm;
-        payload.slotProbability = recipe.slotProbability;
-        payload.softnessMinMm = recipe.softnessMinMm;
-        payload.softnessMaxMm = recipe.softnessMaxMm;
-        payload.softnessSizeCapFraction = recipe.softnessSizeCapFraction;
-        payload.supportXMm = recipe.supportXMm;
-        payload.supportYMm = recipe.supportYMm;
-        payload.fiberFraction = recipe.fiberFraction;
-        payload.fiberDriftFraction = recipe.fiberDriftFraction;
-        payload.fiberFirstKnotMin = recipe.fiberFirstKnotMin;
-        payload.fiberFirstKnotMax = recipe.fiberFirstKnotMax;
-        payload.fiberSecondKnotMin = recipe.fiberSecondKnotMin;
-        payload.fiberSecondKnotMax = recipe.fiberSecondKnotMax;
-        payload.fiberInteriorWidthMinFraction = recipe.fiberInteriorWidthMinFraction;
-        payload.fiberInteriorWidthMaxFraction = recipe.fiberInteriorWidthMaxFraction;
-        payload.diameterMinMm = recipe.diameterMinMm;
-        payload.diameterBulkMaxMm = recipe.diameterBulkMaxMm;
-        payload.diameterMaxMm = recipe.diameterMaxMm;
-        payload.diameterTailFraction = recipe.diameterTailFraction;
-        payload.fiberLengthMinMm = recipe.fiberLengthMinMm;
-        payload.fiberLengthMaxMm = recipe.fiberLengthMaxMm;
-        payload.fiberWidthMinMm = recipe.fiberWidthMinMm;
-        payload.fiberWidthMaxMm = recipe.fiberWidthMaxMm;
-        payload.opacityFaintCumulative = recipe.opacityFaintCumulative;
-        payload.opacityIntermediateCumulative = recipe.opacityIntermediateCumulative;
-        payload.compactOpacityMin = recipe.compactOpacityMin;
-        payload.compactOpacityFaintEnd = recipe.compactOpacityFaintEnd;
-        payload.compactOpacityIntermediateEnd = recipe.compactOpacityIntermediateEnd;
-        payload.compactOpacityMax = recipe.compactOpacityMax;
-        payload.fiberOpacityMin = recipe.fiberOpacityMin;
-        payload.fiberOpacityFaintEnd = recipe.fiberOpacityFaintEnd;
-        payload.fiberOpacityIntermediateEnd = recipe.fiberOpacityIntermediateEnd;
-        payload.fiberOpacityMax = recipe.fiberOpacityMax;
-        payload.compactDominantAspectMin = recipe.compactDominantAspectMin;
-        payload.compactDominantAspectMax = recipe.compactDominantAspectMax;
-        payload.compactSubsidiaryScaleMin = recipe.compactSubsidiaryScaleMin;
-        payload.compactSubsidiaryScaleMax = recipe.compactSubsidiaryScaleMax;
-        payload.compactSubsidiaryAspectMin = recipe.compactSubsidiaryAspectMin;
-        payload.compactSubsidiaryAspectMax = recipe.compactSubsidiaryAspectMax;
-        payload.compactSubsidiaryOffsetMax = recipe.compactSubsidiaryOffsetMax;
-        payload.compactSubsidiaryAngleMaxRadians = recipe.compactSubsidiaryAngleMaxRadians;
-        return payload;
-    }
-
     JuicerCuda::DefectScratchPayload project_scratch(const DefectScratchRecipe& recipe) {
         JuicerCuda::DefectScratchPayload payload{};
         payload.cellWidthMm = recipe.cellWidthMm;
@@ -590,9 +543,9 @@ namespace JuicerCuda {
         if (!descriptor.filmActive && !descriptor.gateOutputActive) {
             return true;
         }
-        outDefects.filmDust = project_dust(descriptor.filmDust);
+        outDefects.filmDust = descriptor.filmDust;
         outDefects.filmScratch = project_scratch(descriptor.filmScratch);
-        outDefects.gateDust = project_dust(descriptor.gateDust);
+        outDefects.gateDust = descriptor.gateDust;
         outDefects.gateScratch = project_scratch(descriptor.gateScratch);
         for (int i = 0; i < 4; ++i) {
             const auto& o = descriptor.origins[static_cast<std::size_t>(i)];

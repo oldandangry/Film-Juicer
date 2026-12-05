@@ -105,9 +105,9 @@ namespace Spektrafilm {
     struct FilmJuicerEffectsFrameDescriptor final {
         FilmJuicerEffectsFrameExtent renderExtent{};
         FilmJuicerEffectsFrameExtent fullFrameExtent{};
-        DefectDustRecipe filmDust{};
+        DefectDust filmDust{};
         DefectScratchRecipe filmScratch{};
-        DefectDustRecipe gateDust{};
+        DefectDust gateDust{};
         DefectScratchRecipe gateScratch{};
         std::array<DefectCellOrigin, 4> origins{};
         float sampleStepXMm = 0.0f;

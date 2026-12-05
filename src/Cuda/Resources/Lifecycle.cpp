@@ -413,11 +413,11 @@ namespace JuicerCuda {
         _reservation = {};
     }
 
-    bool TrackedDeviceBuffer::mark_retiring(Failure& failure) noexcept try {
-        if (_reservation.state() == DeviceReservationState::Retiring) {
+    bool TrackedDeviceBuffer::mark_retiring(Failure& failure, const TrackedDeviceBuffer* companion) noexcept try {
+        if (!companion && _reservation.state() == DeviceReservationState::Retiring) {
             return true;
         }
-        return _reservation.mark_retiring(failure.diagnostic);
+        return _reservation.mark_retiring(failure.diagnostic, companion ? &companion->_reservation : nullptr);
     } catch (...) {
         set_failure(failure, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "device retirement bookkeeping failed");
         return false;
@@ -1077,13 +1077,6 @@ namespace JuicerCuda {
                 }
             }
         }
-        for (auto& event : resources.defectRetirementEvents) {
-            if (const auto status = event.destroy(); status != cudaSuccess) {
-                Failure failure;
-                set_failure(failure, runtime_failure_status(status), "defect attachment retirement event destruction failed");
-                retain_first_failure(outError, std::move(failure));
-            }
-        }
         Failure retireError;
         if (!drain_retire_queue_blocking(resources, retireError)) {
             retain_first_failure(outError, std::move(retireError));
@@ -1186,13 +1179,52 @@ namespace JuicerCuda {
         return false;
     }
 
+    bool Resources::drain_defect_transmittance(Failure& outError) {
+        if (_defectTransmittance.filmDust.pixels || _defectTransmittance.gate.pixels) {
+            for (const auto& entry : pendingFrameUseEvents) {
+                if (entry.recorded) {
+                    if (const auto status = cudaEventSynchronize(entry.event.get()); status != cudaSuccess) {
+                        set_failure(outError, runtime_failure_status(status), "context defect attachment completion wait failed");
+                        return false;
+                    }
+                }
+            }
+        }
+        for (auto& event : _defectRetirementEvents) {
+            if (const auto status = event.destroy(); status != cudaSuccess) {
+                set_failure(outError, runtime_failure_status(status), "defect attachment retirement event destruction failed");
+                return false;
+            }
+        }
+        if (!free_owned_device(*this, _defectTransmittance.filmDust.pixels, outError)) {
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(m);
+            _defectTransmittance.filmDust = {};
+        }
+        if (!free_owned_device(*this, _defectTransmittance.gate.pixels, outError)) {
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(m);
+            _defectTransmittance.gate = {};
+            _defectTransmittance.gateWidth = 0;
+            _defectTransmittance.gateHeight = 0;
+        }
+        return true;
+    }
+
     Resources::~Resources() noexcept {
         try {
             if (contextInvalidatedByProvenLoss) {
                 return;
             }
             Failure ignored;
-            if (drain_gaussian_upload(*this, ignored)) {
+            if (drain_gaussian_upload(*this, ignored) &&
+                (!(_defectTransmittance.filmDust.pixels || _defectTransmittance.gate.pixels) ||
+                 validate_resource_owner_locked(*this, ignored)) &&
+                drain_defect_transmittance(ignored)) {
                 (void)drain_all_resource_allocations(*this, ignored);
             }
         } catch (...) {
@@ -1228,23 +1260,8 @@ namespace JuicerCuda {
             std::lock_guard<std::mutex> resourceLock(resources.m);
             resources.frameUseFenceQuarantined = false;
         }
-        if (resources.scannerScratch.filmDustTransmittance || resources.scannerScratch.gateTransmittance) {
-            for (const auto& entry : resources.pendingFrameUseEvents) {
-                if (entry.recorded) {
-                    const auto result = cudaEventSynchronize(entry.event.get());
-                    if (result != cudaSuccess) {
-                        set_failure(outError, runtime_failure_status(result), "context defect attachment completion wait failed");
-                        return false;
-                    }
-                }
-            }
-            for (float** plane : {&resources.scannerScratch.filmDustTransmittance, &resources.scannerScratch.gateTransmittance}) {
-                if (!free_owned_device(resources, *plane, outError)) {
-                    return false;
-                }
-                std::lock_guard<std::mutex> lock(resources.m);
-                *plane = nullptr;
-            }
+        if (!resources.drain_defect_transmittance(outError)) {
+            return false;
         }
         std::lock_guard<std::mutex> resourceLock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
@@ -1317,7 +1334,8 @@ namespace JuicerCuda {
             }
             resources.completionEventPool.clear();
             resources.pendingFrameUseEvents.clear();
-            for (auto& event : resources.defectRetirementEvents) {
+            resources._defectTransmittance = {};
+            for (auto& event : resources._defectRetirementEvents) {
                 (void)event.release();
             }
             resources.pendingScanErrorReadbacks.clear();

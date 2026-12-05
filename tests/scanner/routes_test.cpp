@@ -44,6 +44,7 @@
 #include "Hash.h"
 #include "ProcessRoot.h"
 #include "juicer_cuda_api.h"
+#include "juicer_cuda_descriptors.h"
 #include "juicer_cuda_owner.h"
 #include "juicer_cuda_prepared.h"
 
@@ -994,6 +995,99 @@ namespace {
     TEST_F(ProductionScan, ExposedFilmAndPaperDevelopment) {
         compare_development(false);
         compare_development(true);
+    }
+
+    TEST_F(ProductionScan, FixedSeedFilmAndGateDustOnDirectAndPrint) {
+        const Input backing(true);
+        frame.session_seed = 0x984f2b76;
+        frame.clip_token = 0xb3905ffe;
+        const auto dust = [](float cellMm, float diameterMm) {
+            FjDust value{};
+            value.cell_width_mm = value.cell_height_mm = cellMm;
+            value.slot_probability = 0.75F;
+            value.support_x_mm = value.support_y_mm = diameterMm;
+            value.diameter_min_mm = value.diameter_bulk_max_mm = value.diameter_max_mm = diameterMm;
+            value.opacity_faint_cumulative = 0.5F;
+            value.opacity_intermediate_cumulative = 0.8F;
+            value.compact_opacity_min = value.compact_opacity_faint_end = 0.5F;
+            value.compact_opacity_intermediate_end = value.compact_opacity_max = 0.7F;
+            value.compact_dominant_aspect_min = value.compact_dominant_aspect_max = 0.8F;
+            value.compact_subsidiary_scale_min = value.compact_subsidiary_scale_max = 0.3F;
+            value.compact_subsidiary_aspect_min = value.compact_subsidiary_aspect_max = 1.F;
+            value.compact_subsidiary_offset_max = 0.5F;
+            return value;
+        };
+        std::uint64_t id = 1;
+        for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
+            std::array<std::array<std::uint32_t, kFrameWords>, 4> frames{};
+            const auto render_case = [&](std::size_t index) {
+                SCOPED_TRACE(testing::Message() << "route=" << route << " dust case=" << index);
+                auto input = backing.prepared(route, Schedule::Source);
+                auto& effects = input.effects;
+                if (index != 0) {
+                    effects.render_extent = effects.full_frame_extent = {0, 0, kWidth, kHeight};
+                    effects.sample_step_x_mm = effects.sample_step_y_mm = 1.F;
+                    effects.weave_cos_rot = 1.F;
+                    effects.session_seed = frame.session_seed;
+                    effects.clip_token = frame.clip_token;
+                    effects.recipe_hash = effects.hash = 30 + index;
+                    if ((index & 1U) != 0) {
+                        effects.flags |= FJ_EFFECTS_FILM;
+                        effects.film_dust = dust(2.F, 1.4F);
+                    }
+                    if ((index & 2U) != 0) {
+                        effects.flags |= FJ_EFFECTS_GATE_TRANSMITTANCE | FJ_EFFECTS_GATE_OUTPUT;
+                        effects.gate_width = kWidth / 2;
+                        effects.gate_height = kHeight / 2;
+                        effects.gate_dust = dust(3.F, 1.8F);
+                    }
+                }
+                ASSERT_NO_FATAL_FAILURE(reset());
+                ASSERT_EQ(render(input, id++).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                auto& words = frames[index];
+                ASSERT_EQ(cudaMemcpy(words.data(), output, sizeof(words), cudaMemcpyDeviceToHost), cudaSuccess);
+                for (std::size_t word = 0; word < words.size(); ++word) {
+                    const auto lane = word % kPitch;
+                    if (lane >= std::size_t{kWidth} * 4) {
+                        EXPECT_EQ(words[word], std::bit_cast<std::uint32_t>(kCanary));
+                    } else if (lane % 4 == 3) {
+                        EXPECT_EQ(words[word], std::bit_cast<std::uint32_t>(pixels[word]));
+                    } else {
+                        EXPECT_TRUE(std::isfinite(std::bit_cast<float>(words[word])));
+                    }
+                }
+            };
+            for (std::size_t index = 0; index < frames.size(); ++index) {
+                ASSERT_NO_FATAL_FAILURE(render_case(index));
+                for (std::size_t previous = 0; previous < index; ++previous) {
+                    EXPECT_NE(frames[index], frames[previous]) << "route=" << route << " dust case=" << index;
+                }
+            }
+            RecordProperty(route == FJ_ROUTE_NEGATIVE_DIRECT ? "Direct" : "Print", nlohmann::json(frames).dump());
+        }
+    }
+
+    TEST_F(ProductionScan, GateWeaveRendersWithoutGateTransmittance) {
+        const Input backing(true);
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
+        pixels[4] = 0.75F;
+        ASSERT_EQ(cudaMemcpy(source, pixels.data(), sizeof(pixels), cudaMemcpyHostToDevice), cudaSuccess);
+        const auto read = [&](std::uint64_t id, std::array<float, kFrameWords>& image) {
+            ASSERT_EQ(render(input, id).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            ASSERT_EQ(cudaMemcpy(image.data(), output, sizeof(image), cudaMemcpyDeviceToHost), cudaSuccess);
+        };
+        std::array<float, kFrameWords> clean{}, woven{};
+        ASSERT_NO_FATAL_FAILURE(read(1, clean));
+        auto& effects = input.effects;
+        effects.flags = FJ_EFFECTS_WEAVE | FJ_EFFECTS_GATE_OUTPUT | FJ_EFFECTS_FULL_FRAME;
+        effects.render_extent = effects.full_frame_extent = {0, 0, kWidth, kHeight};
+        effects.weave_dx_px = 0.5F;
+        effects.weave_cos_rot = 1.F;
+        effects.recipe_hash = effects.hash = 34;
+        ASSERT_NO_FATAL_FAILURE(read(2, woven));
+        EXPECT_NE(woven, clean);
     }
 
     TEST_F(ProductionScan, SourcePlanesAndFusedDirForBothPolarities) {
@@ -2128,28 +2222,37 @@ namespace {
         const auto filmScratch = words(std::array<std::uint32_t, 36>{}, 0x3b000000U);
         const auto gateDust = words(std::array<std::uint32_t, 42>{}, 0x3c000000U);
         const auto gateScratch = words(std::array<std::uint32_t, 36>{}, 0x3d000000U);
-        Spektrafilm::FilmJuicerEffectsFrameDescriptor descriptor{};
-        descriptor.filmActive = true;
-        descriptor.gateOutputActive = true;
-        descriptor.filmDust = std::bit_cast<DefectDustRecipe>(filmDust);
-        descriptor.filmScratch = std::bit_cast<DefectScratchRecipe>(filmScratch);
-        descriptor.gateDust = std::bit_cast<DefectDustRecipe>(gateDust);
-        descriptor.gateScratch = std::bit_cast<DefectScratchRecipe>(gateScratch);
+        const Input backing;
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
+        auto& effects = input.effects;
+        effects.flags = FJ_EFFECTS_FILM | FJ_EFFECTS_GATE_TRANSMITTANCE | FJ_EFFECTS_GATE_OUTPUT;
+        effects.render_extent = effects.full_frame_extent = {0, 0, kWidth, kHeight};
+        effects.gate_width = kWidth / 2;
+        effects.gate_height = kHeight / 2;
+        effects.sample_step_x_mm = effects.sample_step_y_mm = 1.F;
+        effects.weave_cos_rot = 1.F;
+        effects.recipe_hash = effects.hash = 31;
+        effects.film_dust = std::bit_cast<FjDust>(filmDust);
+        effects.film_scratch = std::bit_cast<FjScratch>(filmScratch);
+        effects.gate_dust = std::bit_cast<FjDust>(gateDust);
+        effects.gate_scratch = std::bit_cast<FjScratch>(gateScratch);
+        JuicerCuda::PreparedDescriptors descriptors;
+        std::string error;
+        ASSERT_TRUE(JuicerCuda::decode_prepared_descriptors(input, descriptors, error, 1000.F)) << error;
+        ASSERT_TRUE(descriptors.effects);
         JuicerCuda::FilmDefectsPayload payload{};
         JuicerCuda::GateWeavePayload weave{};
-        std::string error;
-        ASSERT_TRUE(JuicerCuda::pack_film_juicer_effects_payload(descriptor, payload, weave, error)) << error;
+        ASSERT_TRUE(JuicerCuda::pack_film_juicer_effects_payload(*descriptors.effects, payload, weave, error)) << error;
         const auto check = [](const char* label, const auto& actual, const auto& expected) {
             using Words = std::remove_cvref_t<decltype(expected)>;
-            EXPECT_EQ(std::bit_cast<Words>(actual), expected) << label;
-            const auto hash = Hash::hash_bytes(&actual, sizeof(actual));
-            EXPECT_EQ(hash, Hash::hash_bytes(expected.data(), sizeof(expected))) << label;
-            std::printf("%s: %zu payload words, byte hash %016llx\n", label, expected.size(), static_cast<unsigned long long>(hash));
+            const auto actualWords = std::bit_cast<Words>(actual);
+            EXPECT_EQ(actualWords, expected) << label;
+            RecordProperty(label, nlohmann::json(actualWords).dump());
         };
-        check("Film dust", payload.filmDust, filmDust);
-        check("Film scratch", payload.filmScratch, filmScratch);
-        check("Gate dust", payload.gateDust, gateDust);
-        check("Gate scratch", payload.gateScratch, gateScratch);
+        check("FilmDust", payload.filmDust, filmDust);
+        check("FilmScratch", payload.filmScratch, filmScratch);
+        check("GateDust", payload.gateDust, gateDust);
+        check("GateScratch", payload.gateScratch, gateScratch);
     }
 
     TEST_F(ProductionScan, CameraDiffusionMatchesConvolutionOfTaggedComponentWords) {

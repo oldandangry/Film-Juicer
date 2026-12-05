@@ -114,10 +114,15 @@ namespace JuicerCuda {
                         : fail(outError, "reservation_not_active");
     }
 
-    bool DeviceByteReservation::mark_retiring(std::string& outError) {
+    bool DeviceByteReservation::mark_retiring(std::string& outError, const DeviceByteReservation* companion) {
         outError.clear();
-        return active() ? _ledger->mark_record_retiring(_recordId, outError)
-                        : fail(outError, "reservation_not_active");
+        if (!active()) {
+            return fail(outError, "reservation_not_active");
+        }
+        if (companion && (!companion->active() || companion->_ledger != _ledger || companion->_recordId == _recordId)) {
+            return fail(outError, "invalid_companion_reservation");
+        }
+        return _ledger->mark_records_retiring(_recordId, companion ? companion->_recordId : 0, outError);
     }
 
     bool DeviceByteReservation::release_after_physical_free(
@@ -327,20 +332,31 @@ namespace JuicerCuda {
         return true;
     }
 
-    bool DeviceAllocationLedger::mark_record_retiring(
+    bool DeviceAllocationLedger::mark_records_retiring(
         std::uint64_t recordId,
+        std::uint64_t companionId,
         std::string& outError) {
         std::scoped_lock lock(_mutex);
-        auto it = _records.find(recordId);
-        if (it == _records.end() ||
-            it->second.state != DeviceReservationState::Committed ||
-            it->second.abandoned) {
+        const auto committed = [&](std::uint64_t id) -> Record* {
+            const auto it = _records.find(id);
+            return it != _records.end() && it->second.state == DeviceReservationState::Committed && !it->second.abandoned
+                       ? &it->second
+                       : nullptr;
+        };
+        auto* record = committed(recordId);
+        auto* companion = companionId == 0 ? nullptr : committed(companionId);
+        if (!record || (companionId != 0 && !companion)) {
             return fail(outError, "record_not_committed");
         }
-        Record& record = it->second;
-        _committedBytes -= record.bytes;
-        _retiringBytes += record.bytes;
-        record.state = DeviceReservationState::Retiring;
+        const auto retire = [&](Record& retiring) {
+            _committedBytes -= retiring.bytes;
+            _retiringBytes += retiring.bytes;
+            retiring.state = DeviceReservationState::Retiring;
+        };
+        retire(*record);
+        if (companion) {
+            retire(*companion);
+        }
         return true;
     }
 

@@ -47,8 +47,8 @@ namespace {
         return {source.x, source.y, source.width, source.height};
     }
 
-    DefectDustRecipe decode_dust(const FjDust& source) {
-        DefectDustRecipe out{};
+    DefectDust decode_dust(const FjDust& source) {
+        DefectDust out{};
         out.cellWidthMm = source.cell_width_mm;
         out.cellHeightMm = source.cell_height_mm;
         out.slotProbability = source.slot_probability;

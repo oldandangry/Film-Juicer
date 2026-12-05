@@ -65,7 +65,7 @@ namespace JuicerCuda {
             DeviceByteReservation& outChild,
             std::string& outError);
         bool commit(std::uint64_t actualBytes, std::string& outError);
-        bool mark_retiring(std::string& outError);
+        bool mark_retiring(std::string& outError, const DeviceByteReservation* companion = nullptr);
         bool release_after_physical_free(bool physicalFreeSucceeded, std::string& outError);
 
     private:
@@ -142,7 +142,7 @@ namespace JuicerCuda {
         bool commit_record(
             const CommitRecordRequest& request,
             std::string& outError);
-        bool mark_record_retiring(std::uint64_t recordId, std::string& outError);
+        bool mark_records_retiring(std::uint64_t recordId, std::uint64_t companionId, std::string& outError);
         bool release_record_after_free(
             std::uint64_t recordId,
             bool physicalFreeSucceeded,

@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -66,6 +67,8 @@ namespace JuicerCuda {
     struct FocusedRouteResourceInput;
     struct PrintResourceInput;
     struct StaticNoiseInput;
+    struct LargeScratchTransitionReclaimStats;
+    struct PostFrameScratchShedStats;
 
     // Rust-derived device identities for one exact-context Print owner.
     struct PrintResourceDescriptors {
@@ -259,16 +262,30 @@ namespace JuicerCuda {
             float* grainTmp = nullptr;
             float* grainTmpShared = nullptr;
             GrainFrameUniforms* grainFrameUniforms = nullptr;
-            float* gateTransmittance = nullptr;
-            float* filmDustTransmittance = nullptr;
             int width = 0;
             int height = 0;
             std::size_t capacityElements = 0;
+        };
+
+        struct DefectTransmittanceView {
+            struct Plane {
+                float* pixels = nullptr;
+                std::size_t capacityElements = 0;
+
+                bool operator==(const Plane&) const = default;
+            };
+
+            Plane filmDust;
+            Plane gate;
             int gateWidth = 0;
             int gateHeight = 0;
-            std::size_t gateTransmittanceCapacityElements = 0;
-            std::size_t filmDustCapacityElements = 0;
+
+            bool operator==(const DefectTransmittanceView&) const = default;
         };
+
+        // The returned pointers borrow storage under the retained scratch lease.
+        // Inventory readers must hold m or exclude preparation and retirement.
+        [[nodiscard]] DefectTransmittanceView defect_transmittance() const noexcept;
 
         struct DeviceSpatialDirScratch {
             float* rawCorrectionY = nullptr;
@@ -368,7 +385,6 @@ namespace JuicerCuda {
         // Deferred frees to avoid blocking synchronize/free in hot paths.
         std::vector<RetireEntry> retireQueue;
         // Scratch attachment preparation owns these under the native call gate.
-        std::array<RetiredEvent, 2> defectRetirementEvents;
         // Completed untimed cudaEvent_t handles available for later completion fences.
         std::vector<RetiredEvent> completionEventPool;
         // Scan-error leases remain pending until their original stream event completes.
@@ -456,6 +472,33 @@ namespace JuicerCuda {
 
     private:
         friend struct DeferredDestroyQueue;
+        friend bool drain_for_context_retire(Resources& resources, Failure& outError) noexcept;
+        friend void invalidate_resources_after_proven_context_loss(Resources& resources) noexcept;
+        friend bool ensure_optics_scratch(Resources& resources,
+                                          const ResourceManager::ScratchRequestDescriptor& request,
+                                          std::uint64_t expectedLease,
+                                          void* streamOpaque,
+                                          Failure& outError);
+        friend bool reclaim_large_scratch_transition(Resources& resources,
+                                                     const ResourceManager::ScratchRequestDescriptor& request,
+                                                     void* streamOpaque,
+                                                     LargeScratchTransitionReclaimStats& stats,
+                                                     Failure& outError);
+        friend bool shed_retained_scratch_after_frame(Resources& resources,
+                                                      void* streamOpaque,
+                                                      PostFrameScratchShedStats& stats,
+                                                      Failure& outError);
+
+        // A zero lease reclaims obsolete storage. Only an active lease publishes replacements.
+        std::optional<std::size_t> update_defect_transmittance(const ResourceManager::ScratchRequestDescriptor& request,
+                                                               std::uint64_t expectedLease,
+                                                               void* streamOpaque,
+                                                               Failure& outError);
+        bool drain_defect_transmittance(Failure& outError);
+
+        DefectTransmittanceView _defectTransmittance;
+        std::array<RetiredEvent, 2> _defectRetirementEvents;
+
         // The existing deferred owner links already allocated Resources; queue
         // transfer and exceptional restoration must not allocate storage.
         Resources* deferredDestroyNext = nullptr;
