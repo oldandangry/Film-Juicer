@@ -17,6 +17,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -33,6 +34,7 @@
 #include "../resource/allocation_fault.h"
 #include "../resource/observed_operations.h"
 #include "../ffi/failure_points.h"
+#include "dir_layout_observation.h"
 
 #include "Cuda/Diffusion/DiffusionInternals.h"
 #include "Cuda/JuicerCudaExecutor.h"
@@ -40,11 +42,139 @@
 #include "Cuda/JuicerCudaResourceOperations.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
 #include "Hash.h"
+#include "ProcessRoot.h"
 #include "juicer_cuda_api.h"
 #include "juicer_cuda_owner.h"
 #include "juicer_cuda_prepared.h"
 
 namespace JuicerTest {
+    enum class DirPlaneFault : std::uint8_t {
+        None,
+        BuildTempC,
+        FinalBuildPlanes,
+        FinalFilteredAndCache,
+        FinalCacheR
+    };
+
+    struct DirObservation {
+        FjDirBoundaryView boundary{};
+        std::string_view unavailablePlane;
+        cudaError_t allocationError = cudaErrorMemoryAllocation;
+        DirPlaneFault planeFault = DirPlaneFault::None;
+        bool invalidBoundary = false;
+        unsigned failedAllocations = 0;
+        unsigned rawAllocations = 0;
+        unsigned cacheStageAllocations = 0;
+        unsigned builds = 0;
+        unsigned components = 0;
+        int rawPlanes = 0;
+        int tempPlanes = 0;
+        int cachedPlanes = 0;
+        bool finalBuildReady = false;
+        std::array<std::vector<float>, 6> planes;
+        cudaError_t readback = cudaSuccess;
+    };
+
+    constinit thread_local DirObservation* dirObservation = nullptr;
+
+    cudaError_t spatial_dir_allocation_fault(const char* label) noexcept {
+        if (!dirObservation) {
+            return cudaSuccess;
+        }
+        const std::string_view plane(label);
+        if (dirObservation->unavailablePlane == plane) {
+            ++dirObservation->failedAllocations;
+            return dirObservation->allocationError;
+        }
+        dirObservation->rawAllocations += plane.starts_with("spatial DIR rawCorrection");
+        dirObservation->cacheStageAllocations += plane.starts_with("retained spatial DIR final logRaw");
+        return cudaSuccess;
+    }
+
+    void adjust_dir_scratch_view(JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView& scratch) noexcept {
+        if (!dirObservation) {
+            return;
+        }
+        if (dirObservation->builds == 0) {
+            if (dirObservation->planeFault == DirPlaneFault::BuildTempC) {
+                scratch.filterTempC = nullptr;
+            }
+            return;
+        }
+        switch (dirObservation->planeFault) {
+            case DirPlaneFault::FinalBuildPlanes:
+                scratch.rawCorrectionY = scratch.rawCorrectionM = scratch.rawCorrectionC = nullptr;
+                scratch.filterTemp = scratch.filterTempM = scratch.filterTempC = nullptr;
+                break;
+            case DirPlaneFault::FinalFilteredAndCache:
+                scratch.filteredCorrectionY = nullptr;
+                scratch.logRawR = nullptr;
+                break;
+            case DirPlaneFault::FinalCacheR:
+                scratch.logRawR = nullptr;
+                break;
+            case DirPlaneFault::None:
+            case DirPlaneFault::BuildTempC:
+                break;
+        }
+    }
+
+    void observe_dir_build() noexcept {
+        if (dirObservation) {
+            ++dirObservation->builds;
+        }
+    }
+
+    void observe_yvv_layout(YvvLayout layout) noexcept {
+        if (!dirObservation) {
+            return;
+        }
+        auto& observation = *dirObservation;
+        ++observation.components;
+        observation.rawPlanes = layout == YvvLayout::Streamed ? 1 : 3;
+        switch (layout) {
+            case YvvLayout::ThreeTemp:
+                observation.tempPlanes = 3;
+                break;
+            case YvvLayout::TwoTempPair:
+                observation.tempPlanes = 2;
+                break;
+            case YvvLayout::Sequential:
+            case YvvLayout::Streamed:
+                observation.tempPlanes = 1;
+                break;
+        }
+    }
+
+    void observe_dir_final(const JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView& scratch,
+                           int width,
+                           int height,
+                           cudaStream_t stream) {
+        if (!dirObservation) {
+            return;
+        }
+        auto& observation = *dirObservation;
+        observation.cachedPlanes = scratch.planeRoles.cachedLogRawPlanes;
+        observation.finalBuildReady = scratch.buildReady;
+        const std::array planes{scratch.filteredCorrectionY, scratch.filteredCorrectionM, scratch.filteredCorrectionC, scratch.logRawB, scratch.logRawG, scratch.logRawR};
+        for (std::size_t channel = 0; channel < planes.size(); ++channel) {
+            if (!planes[channel]) {
+                continue;
+            }
+            auto& host = observation.planes[channel];
+            host.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
+            observation.readback = cudaMemcpyAsync(host.data(), planes[channel], host.size() * sizeof(float), cudaMemcpyDeviceToHost, stream);
+            if (observation.readback != cudaSuccess) {
+                break;
+            }
+        }
+        // The scanner may alias the correction planes immediately after this stage.
+        const auto synchronized = cudaStreamSynchronize(stream);
+        if (observation.readback == cudaSuccess) {
+            observation.readback = synchronized;
+        }
+    }
+
     constinit thread_local decltype(&cudaGetDriverEntryPointByVersion) diffusion_context_lookup = nullptr;
 
     enum class PrintSubmission : std::uint8_t {
@@ -513,14 +643,32 @@ namespace {
 
     FjStatus gaussian(void*, const FjGaussianKernelInput* input, FjGaussianKernelView* output, FjGaussianKernelFailure* failure, FjErrorBuffer*) {
         static constexpr std::array weights{0.25F, 0.5F, 0.25F};
+        static constexpr std::array identity{0.F, 1.F, 0.F};
         if (!input || input->radius != 1) {
             return {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         }
         *failure = {};
         const auto& taps = gaussianObservations && gaussianObservations->observeOverlap
                                ? (input->sigma_px == 0.75F ? kGaussianB : kGaussianA)
-                               : weights;
+                           : JuicerTest::dirObservation ? identity
+                                                        : weights;
         *output = {input->radius, input->sigma_px, span(taps)};
+        return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
+    }
+
+    FjStatus dir_boundary(void*, const FjDirBoundaryInput* input, FjDirBoundaryView* output, FjDirBoundaryFailure* failure, FjErrorBuffer*) {
+        const auto* observation = JuicerTest::dirObservation;
+        if (!observation || !input || observation->boundary.identity != input->component.boundary_identity ||
+            observation->boundary.width != input->width || observation->boundary.height != input->height) {
+            *failure = {};
+            failure->reason = FJ_DIR_BOUNDARY_REQUEST;
+            return {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
+        }
+        *output = observation->boundary;
+        *failure = {};
+        if (observation->invalidBoundary) {
+            output->weights = nullptr;
+        }
         return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
     }
 
@@ -713,7 +861,7 @@ namespace {
                 diagnostic.assign(text.data(), error.length);
                 return {inspected, 0, {}};
             }
-            const FjHostPreparation host{this, gaussian, nullptr};
+            const FjHostPreparation host{this, gaussian, dir_boundary};
             const auto outcome = fj_cuda_render(owner, &context, &frame, &selected, &value, &host, abort, &error);
             diagnostic.assign(text.data(), error.length);
             return outcome;
@@ -985,6 +1133,342 @@ namespace {
                 EXPECT_EQ(guard, kCanary);
             }
         }
+    }
+
+    class DirLayouts : public ProductionScan {
+    protected:
+        using Json = nlohmann::json;
+        using Observation = JuicerTest::DirObservation;
+        using Words = std::array<std::uint32_t, kFrameWords>;
+
+        void SetUp() override {
+            ProductionScan::SetUp();
+            ASSERT_FALSE(HasFatalFailure());
+            std::ifstream fixtureFile(JUICER_DIR_LAYOUT_FIXTURE);
+            ASSERT_TRUE(fixtureFile.is_open());
+            fixtureFile >> fixture;
+        }
+
+        void new_owner() {
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            ASSERT_EQ(fj_cuda_destroy(owner, nullptr).category, FJ_STATUS_SUCCESS);
+            owner = nullptr;
+            ASSERT_EQ(fj_cuda_create(&owner, nullptr).category, FJ_STATUS_SUCCESS);
+        }
+
+        void set_frame(const Json& reference) {
+            const auto width = reference.at("width").get<int>();
+            const auto height = reference.at("height").get<int>();
+            const auto origin = reference.at("origin").get<int>();
+            const FjRect bounds{origin, origin, origin + width, origin + height};
+            frame.source.bounds = frame.destination.bounds = bounds;
+            frame.render_window = frame.full_frame_extent = bounds;
+            frame.effects_geometry.pixel_definition = {origin, origin, width, height};
+            const JuicerCuda::FrameRect sourceBounds{bounds.x1, bounds.y1, bounds.x2, bounds.y2};
+            const auto preview = JuicerCuda::make_auto_exposure_preview_descriptor(sourceBounds, sourceBounds, {});
+            meter = {bounds, bounds, preview.previewWidth, preview.previewHeight, 0, preview.hash};
+            const auto exposures = reference.at("pixels").get<std::vector<float>>();
+            const auto rowPixels = static_cast<std::size_t>(width);
+            for (std::size_t y = 0; y < static_cast<std::size_t>(height); ++y) {
+                for (std::size_t x = 0; x < rowPixels; ++x) {
+                    const auto pixel = y * rowPixels + x;
+                    const auto offset = y * kPitch + 4 * x;
+                    std::fill_n(pixels.data() + offset, 3, exposures[pixel]);
+                }
+            }
+            ASSERT_EQ(cudaMemcpyAsync(source, pixels.data(), sizeof(pixels), cudaMemcpyHostToDevice, stream), cudaSuccess);
+            reset();
+        }
+
+        FjPreparedHostData prepared(const Json& reference, bool fused, Observation& observation) {
+            auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::FusedDir, true);
+            input.scanner_correction = {0, 1.F, 0.F, 1.F};
+            if (!fused) {
+                input.scanner_post = {};
+            }
+            auto& spatial = input.spatial_dir;
+            const auto& bounds = frame.full_frame_extent;
+            spatial.render_extent = spatial.full_frame_extent = spatial.filter_domain_extent =
+                {bounds.x1, bounds.y1, bounds.x2 - bounds.x1, bounds.y2 - bounds.y1};
+            auto& filter = spatial.components[0];
+            filter.reference_operator = FJ_DIR_OPERATOR_YVV_REFLECT;
+            filter.sigma_px = fixture.at("sigma").get<float>();
+            filter.radius = 9;
+            const auto coefficients = fixture.at("coefficients").get<std::array<double, 9>>();
+            filter.feedforward = coefficients[0];
+            std::copy_n(coefficients.begin() + 1, 3, filter.feedback);
+            filter.normalization_denominator = coefficients[4];
+            filter.feedforward_numerator = coefficients[5];
+            std::copy_n(coefficients.begin() + 6, 3, filter.feedback_numerators);
+            filter.boundary_truncation_accuracy = 1e-12;
+            filter.boundary_certification_tolerance = 1e-10;
+            filter.boundary_derivation_version = 1;
+            filter.boundary_identity = reference.at("boundary_key").get<std::uint64_t>();
+            boundaryWeights = reference.at("weights").get<std::vector<double>>();
+            auto& view = observation.boundary;
+            view.weights = boundaryWeights.data();
+            view.count = boundaryWeights.size();
+            view.identity = filter.boundary_identity;
+            view.width = spatial.full_frame_extent.width;
+            view.height = spatial.full_frame_extent.height;
+            view.horizontal_length = reference.at("horizontal_length").get<int>();
+            view.vertical_length = reference.at("vertical_length").get<int>();
+            view.horizontal_terminal_size = view.vertical_terminal_size = 3;
+            reference.at("horizontal_terminal").get_to(view.horizontal_terminal);
+            reference.at("vertical_terminal").get_to(view.vertical_terminal);
+            return input;
+        }
+
+        FjRenderOutcome observe(FjPreparedHostData input, Observation& observation) {
+            auto* const previous = std::exchange(JuicerTest::dirObservation, &observation);
+            const auto outcome = render(input, ++submissionId);
+            JuicerTest::dirObservation = previous;
+            return outcome;
+        }
+
+        void compare_layout(const Json& reference, const Observation& observation, Words& words) {
+            ASSERT_EQ(observation.readback, cudaSuccess);
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            ASSERT_EQ(cudaMemcpy(words.data(), output, sizeof(words), cudaMemcpyDeviceToHost), cudaSuccess);
+            const auto tolerance = fixture.at("tolerance").get<double>();
+            const auto width = reference.at("width").get<std::size_t>();
+            const auto height = reference.at("height").get<std::size_t>();
+            const auto logs = reference.at("log_exposure").get<std::vector<double>>();
+            const auto correction = reference.at("correction").get<std::array<std::vector<double>, 3>>();
+            const auto expected = reference.at("output").get<std::array<std::vector<double>, 3>>();
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                ASSERT_EQ(observation.planes[channel].size(), logs.size());
+                for (std::size_t index = 0; index < logs.size(); ++index) {
+                    // The fixture uses RGB record order and the device stores Y/M/C.
+                    EXPECT_NEAR(observation.planes[channel][index], correction[2 - channel][index], tolerance) << channel << ' ' << index;
+                }
+                const auto& cache = observation.planes[3 + channel];
+                if (channel < static_cast<std::size_t>(observation.cachedPlanes)) {
+                    ASSERT_EQ(cache.size(), logs.size());
+                    for (std::size_t index = 0; index < logs.size(); ++index) {
+                        EXPECT_NEAR(cache[index], logs[index], tolerance) << channel << ' ' << index;
+                    }
+                } else {
+                    EXPECT_TRUE(cache.empty());
+                }
+            }
+            for (std::size_t y = 0; y < kHeight; ++y) {
+                for (std::size_t x = 0; x < kPitch; ++x) {
+                    const auto word = y * kPitch + x;
+                    if (y >= height || x >= 4 * width) {
+                        EXPECT_EQ(words[word], std::bit_cast<std::uint32_t>(kCanary));
+                    } else if (x % 4 == 3) {
+                        EXPECT_EQ(words[word], std::bit_cast<std::uint32_t>(pixels[word]));
+                    } else {
+                        const auto pixel = y * width + x / 4;
+                        EXPECT_NEAR(std::bit_cast<float>(words[word]), expected[x % 4][pixel], tolerance) << x << ' ' << y;
+                    }
+                }
+            }
+            std::printf("DIR layout %zux%zu raw=%d temp=%d cache=%d output words", width, height, observation.rawPlanes, observation.tempPlanes, observation.cachedPlanes);
+            for (const auto word : words) {
+                std::printf(" %08x", word);
+            }
+            std::printf("\n");
+            for (int channel = 0; channel < observation.cachedPlanes; ++channel) {
+                std::printf("DIR cache %d words", channel);
+                for (const auto value : observation.planes[3 + static_cast<std::size_t>(channel)]) {
+                    std::printf(" %08x", std::bit_cast<std::uint32_t>(value));
+                }
+                std::printf("\n");
+            }
+        }
+
+        Json fixture;
+        Input backing{true};
+        std::vector<double> boundaryWeights;
+        std::uint64_t submissionId = 0;
+    };
+
+    TEST_F(DirLayouts, ReflectedYvvAcrossLayouts) {
+        struct Layout {
+            std::string_view unavailablePlane;
+            int raw;
+            int temp;
+            int cache;
+        };
+        constexpr std::array layouts{
+            Layout{"", 3, 3, 3}, Layout{"spatial DIR logRawR", 3, 3, 2}, Layout{"spatial DIR logRawB", 3, 3, 0}, Layout{"spatial DIR filterTempC", 3, 2, 0}, Layout{"spatial DIR filterTempM", 3, 1, 0}, Layout{"spatial DIR rawCorrectionM", 1, 1, 0}};
+        for (const auto& reference : fixture.at("cases")) {
+            ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+            Words baseline{};
+            std::array<std::vector<float>, 3> baselineCache;
+            for (const auto& [unavailable, raw, temp, cache] : layouts) {
+                SCOPED_TRACE(unavailable);
+                ASSERT_NO_FATAL_FAILURE(new_owner());
+                reset();
+                Observation observation;
+                observation.unavailablePlane = unavailable;
+                ASSERT_EQ(observe(prepared(reference, true, observation), observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                ASSERT_EQ(observation.builds, 1u);
+                ASSERT_EQ(observation.components, 1u);
+                EXPECT_EQ(observation.rawPlanes, raw);
+                EXPECT_EQ(observation.tempPlanes, temp);
+                EXPECT_EQ(observation.cachedPlanes, cache);
+                EXPECT_EQ(observation.failedAllocations > 0, !unavailable.empty());
+                Words words{};
+                ASSERT_NO_FATAL_FAILURE(compare_layout(reference, observation, words));
+                if (unavailable.empty()) {
+                    baseline = words;
+                    std::copy_n(observation.planes.begin() + 3, 3, baselineCache.begin());
+                } else {
+                    const auto changed = std::inner_product(words.begin(), words.end(), baseline.begin(), 0u, std::plus<>{}, std::not_equal_to<>{});
+                    std::printf("DIR differing output words %u\n", changed);
+                    for (int channel = 0; channel < cache; ++channel) {
+                        EXPECT_EQ(observation.planes[static_cast<std::size_t>(3 + channel)], baselineCache[static_cast<std::size_t>(channel)]);
+                    }
+                }
+            }
+        }
+    }
+
+    TEST_F(DirLayouts, StagedCacheRefillResizeAndRecovery) {
+        const auto& full = fixture.at("cases").at(0);
+        const auto& crop = fixture.at("cases").at(1);
+        Words fullWords{};
+        unsigned frameIndex = 0;
+        for (const auto* reference : {&full, &full, &crop, &crop, &full}) {
+            ASSERT_NO_FATAL_FAILURE(set_frame(*reference));
+            Observation observation;
+            ASSERT_EQ(observe(prepared(*reference, false, observation), observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            EXPECT_EQ(observation.rawPlanes, 3);
+            EXPECT_EQ(observation.tempPlanes, 3);
+            EXPECT_EQ(observation.cachedPlanes, 3);
+            EXPECT_EQ(observation.cacheStageAllocations, frameIndex++ == 0 ? 3u : 0u);
+            Words words{};
+            ASSERT_NO_FATAL_FAILURE(compare_layout(*reference, observation, words));
+            if (reference == &full) {
+                if (fullWords == Words{}) {
+                    fullWords = words;
+                }
+                EXPECT_EQ(words, fullWords);
+            }
+        }
+
+        ASSERT_NO_FATAL_FAILURE(new_owner());
+        reset();
+        Observation failed;
+        failed.unavailablePlane = "spatial DIR filteredCorrectionM";
+        failed.allocationError = cudaErrorInvalidValue;
+        const auto result = observe(prepared(full, false, failed), failed);
+        EXPECT_EQ(result.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+        EXPECT_EQ(result.status.native_code, cudaErrorInvalidValue);
+        EXPECT_EQ(failed.failedAllocations, 1u);
+        EXPECT_EQ(failed.rawAllocations, 1u);
+        EXPECT_EQ(failed.builds, 0u);
+        Observation recovered;
+        ASSERT_EQ(observe(prepared(full, false, recovered), recovered).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        EXPECT_EQ(recovered.rawAllocations, 3u);
+        EXPECT_EQ(recovered.cacheStageAllocations, 3u);
+        Words words{};
+        ASSERT_NO_FATAL_FAILURE(compare_layout(full, recovered, words));
+        EXPECT_EQ(words, fullWords);
+    }
+
+    TEST_F(DirLayouts, RawCoefficientsAndFirstFailure) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        Observation boundaryFailure;
+        auto input = prepared(reference, true, boundaryFailure);
+        input.spatial_dir.components[0].feedforward += 0.125;
+        boundaryFailure.invalidBoundary = true;
+        const auto first = observe(input, boundaryFailure);
+        EXPECT_EQ(first.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+        EXPECT_NE(diagnostic.find("reflected-boundary"), std::string::npos) << diagnostic;
+        EXPECT_EQ(boundaryFailure.builds, 0u);
+
+        Observation badSum;
+        input = prepared(reference, true, badSum);
+        input.spatial_dir.components[0].feedforward += 0.125;
+        const auto second = observe(input, badSum);
+        EXPECT_EQ(second.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+        EXPECT_EQ(second.status.native_code, cudaErrorInvalidValue);
+        EXPECT_EQ(badSum.builds, 1u);
+        EXPECT_EQ(badSum.components, 0u);
+
+        Observation valid;
+        ASSERT_EQ(observe(prepared(reference, true, valid), valid).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        Words words{};
+        ASSERT_NO_FATAL_FAILURE(compare_layout(reference, valid, words));
+    }
+
+    TEST_F(DirLayouts, RejectsPartialRenderWindow) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        Observation observation;
+        auto input = prepared(reference, true, observation);
+        --frame.render_window.x2;
+        --input.spatial_dir.render_extent.width;
+        const auto outcome = observe(input, observation);
+        EXPECT_EQ(outcome.status.category, FJ_STATUS_UNSUPPORTED_INPUT) << diagnostic;
+        EXPECT_NE(diagnostic.find("spatial_dir.frame"), std::string::npos) << diagnostic;
+        EXPECT_EQ(observation.builds, 0u);
+    }
+
+    TEST_F(DirLayouts, EnforcesBuildAndFinalPlaneRequirements) {
+        using JuicerTest::DirPlaneFault;
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        Observation missingBuildTemp;
+        missingBuildTemp.planeFault = DirPlaneFault::BuildTempC;
+        EXPECT_EQ(observe(prepared(reference, true, missingBuildTemp), missingBuildTemp).status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+        EXPECT_NE(diagnostic.find("missing required spatial DIR build planes"), std::string::npos) << diagnostic;
+        EXPECT_EQ(missingBuildTemp.builds, 0u);
+
+        ASSERT_NO_FATAL_FAILURE(new_owner());
+        Observation smaller;
+        smaller.unavailablePlane = "spatial DIR filterTempC";
+        ASSERT_EQ(observe(prepared(reference, true, smaller), smaller).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        EXPECT_EQ(smaller.tempPlanes, 2);
+        EXPECT_EQ(smaller.builds, 1u);
+        Words words{};
+        ASSERT_NO_FATAL_FAILURE(compare_layout(reference, smaller, words));
+
+        ASSERT_NO_FATAL_FAILURE(new_owner());
+        reset();
+        Observation finalOnly;
+        finalOnly.planeFault = DirPlaneFault::FinalBuildPlanes;
+        ASSERT_EQ(observe(prepared(reference, false, finalOnly), finalOnly).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        EXPECT_FALSE(finalOnly.finalBuildReady);
+        ASSERT_NO_FATAL_FAILURE(compare_layout(reference, finalOnly, words));
+
+        for (const auto& [fault, missing] : std::array{
+                 std::pair{DirPlaneFault::FinalFilteredAndCache, "missing the filtered spatial DIR correction planes"},
+                 std::pair{DirPlaneFault::FinalCacheR, "missing cached spatial DIR log exposure planes for final development"}}) {
+            Observation missingFinal;
+            missingFinal.planeFault = fault;
+            EXPECT_EQ(observe(prepared(reference, false, missingFinal), missingFinal).status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+            EXPECT_NE(diagnostic.find(missing), std::string::npos) << diagnostic;
+            EXPECT_EQ(missingFinal.builds, 1u);
+        }
+    }
+
+    TEST_F(DirLayouts, RefillsRetainedSourceCache) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        Observation bg;
+        bg.unavailablePlane = "spatial DIR logRawR";
+        ASSERT_EQ(observe(prepared(reference, true, bg), bg).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(bg.cachedPlanes, 2);
+        Words bgWords{};
+        ASSERT_NO_FATAL_FAILURE(compare_layout(reference, bg, bgWords));
+
+        reset();
+        Observation bgr;
+        ASSERT_EQ(observe(prepared(reference, true, bgr), bgr).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(bgr.cachedPlanes, 3);
+        EXPECT_EQ(bgr.rawAllocations, 0u);
+        EXPECT_EQ(bgr.cacheStageAllocations, 0u);
+        EXPECT_EQ(bgr.planes[3], bg.planes[3]);
+        EXPECT_EQ(bgr.planes[4], bg.planes[4]);
+        Words bgrWords{};
+        ASSERT_NO_FATAL_FAILURE(compare_layout(reference, bgr, bgrWords));
+        EXPECT_EQ(bgrWords, bgWords);
     }
 
     TEST_F(ProductionScan, ScannerGaussianAllocationsSurvivePendingReadsAcrossABA) {

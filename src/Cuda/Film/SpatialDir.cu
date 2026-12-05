@@ -11,6 +11,10 @@
 
 #include "Cuda/Film/CameraFilmLinear.h"
 
+#if defined(JUICER_TEST_SEAMS)
+#include "dir_layout_observation.h"
+#endif
+
 namespace {
 
     using JuicerCuda::valid_camera_film_linear_planes;
@@ -817,6 +821,7 @@ cudaError_t build_spatial_dir_impl(
                 }
                 break;
             case JuicerCuda::SpatialDirFilterOperator::YvvReflect: {
+                // Raw fj_cuda_render callers can bypass Rust coefficient admission.
                 const double dc = component.iir.feedforward +
                                   component.iir.feedback[0] +
                                   component.iir.feedback[1] +
@@ -1177,6 +1182,9 @@ cudaError_t build_spatial_dir_impl(
         }
         if (component.filterOperator == JuicerCuda::SpatialDirFilterOperator::YvvReflect) {
             if (haveAliasedForwardYvvScratch) {
+#if defined(JUICER_TEST_SEAMS)
+                JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::ThreeTemp);
+#endif
                 return accumulate_yvv_channels(
                     rawCorrectionY,
                     rawCorrectionM,
@@ -1188,10 +1196,16 @@ cudaError_t build_spatial_dir_impl(
                     initialize);
             }
             if (haveLowScratchPairYvvScratch) {
+#if defined(JUICER_TEST_SEAMS)
+                JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::TwoTempPair);
+#endif
                 return accumulate_yvv_low_scratch_pair(
                     component,
                     initialize);
             }
+#if defined(JUICER_TEST_SEAMS)
+            JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::Sequential);
+#endif
             return accumulate_yvv_sequential_single_channel(
                 component,
                 initialize);
@@ -1239,6 +1253,11 @@ cudaError_t build_spatial_dir_impl(
             return cudaGetLastError();
         }
         if (component.filterOperator == JuicerCuda::SpatialDirFilterOperator::YvvReflect) {
+#if defined(JUICER_TEST_SEAMS)
+            if (channel == 0) {
+                JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::Streamed);
+            }
+#endif
             return accumulate_yvv_component_streamed(
                 filteredCorrection,
                 component,

@@ -29,5 +29,5 @@ endif()
 message(STATUS "Observed all 12 scanner selections and the nonuniform materialized DIR case at their CUDA launch sites")
 execute_process(
     COMMAND "${SCANNER_TEST}" --gtest_fail_if_no_test_selected
-        --gtest_filter=-ProductionScan.SourcePlanesAndFusedDirForBothPolarities:ProductionScan.MaterializedDirFiltersNonuniformDensity
+        --gtest_filter=-ProductionScan.SourcePlanesAndFusedDirForBothPolarities:ProductionScan.MaterializedDirFiltersNonuniformDensity:DirLayouts.*
     COMMAND_ERROR_IS_FATAL ANY)

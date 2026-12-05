@@ -41,6 +41,7 @@
 
 #if defined(JUICER_TEST_SEAMS)
 namespace JuicerTest {
+    cudaError_t spatial_dir_allocation_fault(const char* label) noexcept;
     cudaError_t frame_retire_record_fault(void* pointer, const JuicerCuda::TrackedDeviceBuffer& allocation);
     bool reject_frame_adoption() noexcept;
     bool reject_frame_ledger_release(const JuicerCuda::TrackedDeviceBuffer& allocation) noexcept;
@@ -561,6 +562,12 @@ namespace JuicerCuda {
             outError.diagnostic = "invalid owned CUDA allocation request";
             return false;
         }
+#if defined(JUICER_TEST_SEAMS)
+        if (const auto fault = JuicerTest::spatial_dir_allocation_fault(label); fault != cudaSuccess) {
+            set_failure(outError, runtime_failure_status(fault), label);
+            return false;
+        }
+#endif
         TrackedDeviceAllocations::node_type node;
         if (!allocate_tracked_device_buffer(resources, bytes, label, node, outError)) {
             return false;
