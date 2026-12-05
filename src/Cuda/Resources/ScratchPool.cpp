@@ -289,6 +289,15 @@ namespace JuicerCuda {
                scratch.grainFrameUniforms;
     }
 
+    static bool optics_transition_retires_scratch(
+        const Resources::DeviceOpticsScratch& scratch,
+        const ResourceManager::ScratchRequestDescriptor& request,
+        std::size_t requiredElements) noexcept {
+        const bool baseLive = scratch.rgbR && scratch.rgbG && scratch.rgbB;
+        return !request.needOptics || scratch.capacityElements < requiredElements ||
+               (request.aliasScannerRgbFromSpatialDirFiltered ? baseLive : !baseLive);
+    }
+
     static std::size_t optics_stage_live_bytes_locked(
         const Resources::DeviceOpticsScratch& scratch) noexcept {
         const std::size_t planeBytes = scratch.capacityElements * sizeof(float);
@@ -616,19 +625,18 @@ namespace JuicerCuda {
         }
         const std::size_t requiredElements = requestedWidth * requestedHeight;
 
-        if (!scratchRequest.needOptics) {
-            {
-                std::lock_guard<std::mutex> lock(resources.m);
-                if (resources.retainedScratchLeaseGeneration != 0) {
-                    return true;
-                }
-                const auto defects = resources.defect_transmittance();
-                outStats.opticsRetiredBytes =
-                    (defects.filmDust.capacityElements + defects.gate.capacityElements) * sizeof(float);
-            }
-            if (!resources.prepare_defect_transmittance({}, 0, cudaStreamOpaque, outError)) {
+        bool retireOptics = false;
+        {
+            std::lock_guard<std::mutex> lock(resources.m);
+            retireOptics = resources.retainedScratchLeaseGeneration == 0 &&
+                           optics_transition_retires_scratch(resources.scannerScratch, scratchRequest, requiredElements);
+        }
+        if (retireOptics) {
+            const auto retired = resources.update_defect_transmittance(scratchRequest, 0, cudaStreamOpaque, outError);
+            if (!retired) {
                 return false;
             }
+            outStats.opticsRetiredBytes = *retired;
         }
 
         bool syncBeforeReap = false;
@@ -644,23 +652,16 @@ namespace JuicerCuda {
             }
 
             Resources::DeviceOpticsScratch& optics = resources.scannerScratch;
-            if (optics_any_live_locked(optics)) {
-                const bool baseLive = optics.rgbR && optics.rgbG && optics.rgbB;
-                const bool capacityMatch = optics.capacityElements >= requiredElements;
-                const bool retireOptics =
-                    !scratchRequest.needOptics ||
-                    !capacityMatch ||
-                    (scratchRequest.aliasScannerRgbFromSpatialDirFiltered ? baseLive : !baseLive);
-                if (retireOptics) {
-                    outStats.opticsRetiredBytes += optics_stage_live_bytes_locked(optics);
-                    if (!retire_optics_scratch_locked(
-                            resources,
-                            optics,
-                            cudaStreamOpaque,
-                            "large scratch transition optics scratch",
-                            outError)) {
-                        return false;
-                    }
+            if (optics_any_live_locked(optics) &&
+                optics_transition_retires_scratch(optics, scratchRequest, requiredElements)) {
+                outStats.opticsRetiredBytes += optics_stage_live_bytes_locked(optics);
+                if (!retire_optics_scratch_locked(
+                        resources,
+                        optics,
+                        cudaStreamOpaque,
+                        "large scratch transition optics scratch",
+                        outError)) {
+                    return false;
                 }
             }
 
@@ -740,13 +741,12 @@ namespace JuicerCuda {
             if (resources.retainedScratchLeaseGeneration != 0) {
                 return true;
             }
-            const auto defects = resources.defect_transmittance();
-            outStats.opticsRetiredBytes =
-                (defects.filmDust.capacityElements + defects.gate.capacityElements) * sizeof(float);
         }
-        if (!resources.prepare_defect_transmittance({}, 0, cudaStreamOpaque, outError)) {
+        const auto retired = resources.update_defect_transmittance({}, 0, cudaStreamOpaque, outError);
+        if (!retired) {
             return false;
         }
+        outStats.opticsRetiredBytes = *retired;
 
         bool syncBeforeReap = false;
         {
@@ -870,39 +870,51 @@ namespace JuicerCuda {
         return _defectTransmittance;
     }
 
-    bool Resources::prepare_defect_transmittance(
+    std::optional<std::size_t> Resources::update_defect_transmittance(
         const ResourceManager::ScratchRequestDescriptor& request,
         std::uint64_t expectedLease,
         void* streamOpaque,
         Failure& outError) {
         auto& resources = *this;
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
-        if (!validate_resource_owner_locked(resources, outError)) {
-            return false;
-        }
+        const bool reclaim = expectedLease == 0;
         ResourceManager::DeviceContextKey context{};
         std::uint64_t epoch = 0;
         DefectTransmittanceView previousView;
-        const std::size_t desired[2] = {
+        const std::array<std::size_t, 2> desired{
             request.needFilmDustTransmittance ? static_cast<std::size_t>(request.requestedWidth) * request.requestedHeight : 0,
             request.needGateTransmittance ? static_cast<std::size_t>(request.gateWidth) * request.gateHeight : 0};
+        std::array<bool, 2> replace{};
         {
             std::lock_guard<std::mutex> lock(resources.m);
-            if (resources.retainedScratchLeaseGeneration != expectedLease ||
-                (expectedLease == 0 && (desired[0] != 0 || desired[1] != 0))) {
+            if (!validate_resource_owner_locked(resources, outError)) {
+                return std::nullopt;
+            }
+            if (resources.retainedScratchLeaseGeneration != expectedLease) {
                 outError.diagnostic = "defect attachment lease mismatch";
-                return false;
+                return std::nullopt;
             }
             context = resources.ownerContextKey;
             epoch = resources.contextEpoch;
             previousView = _defectTransmittance;
+            const std::array planes{previousView.filmDust, previousView.gate};
+            for (std::size_t i = 0; i < planes.size(); ++i) {
+                replace[i] = desired[i] == 0
+                                 ? planes[i].pixels != nullptr
+                                 : planes[i].capacityElements < desired[i] && (!reclaim || planes[i].pixels);
+            }
+            // A retained lease already orders the stream after prior frames.
+            if (reclaim && (replace[0] || replace[1]) &&
+                !wait_for_frame_use_events_locked(resources, streamOpaque, "defect transmittance", outError)) {
+                return std::nullopt;
+            }
         }
         const std::array previous{previousView.filmDust, previousView.gate};
         auto& events = _defectRetirementEvents;
         for (auto& event : events) {
             if (const auto status = event.destroy(); status != cudaSuccess) {
                 set_failure(outError, runtime_failure_status(status), "defect attachment retirement event destruction failed");
-                return false;
+                return std::nullopt;
             }
         }
         struct PendingAttachments {
@@ -920,18 +932,16 @@ namespace JuicerCuda {
                 }
             }
         } pending{resources, events, outError};
-        bool replace[2]{};
         for (int i = 0; i < 2; ++i) {
-            if (desired[i] > std::numeric_limits<std::size_t>::max() / sizeof(float)) {
-                outError.diagnostic = "defect attachment byte overflow";
-                return false;
-            }
-            replace[i] = desired[i] == 0 ? previous[i].pixels != nullptr : previous[i].capacityElements < desired[i];
-            if (!replace[i]) {
+            if (reclaim || !replace[i] || desired[i] == 0) {
                 continue;
             }
-            if (desired[i] && !allocate_owned_device(resources, &pending.pointers[i], desired[i] * sizeof(float), i == 0 ? "film dust transmittance" : "gate transmittance", outError)) {
-                return false;
+            if (desired[i] > std::numeric_limits<std::size_t>::max() / sizeof(float)) {
+                outError.diagnostic = "defect attachment byte overflow";
+                return std::nullopt;
+            }
+            if (!allocate_owned_device(resources, &pending.pointers[i], desired[i] * sizeof(float), i == 0 ? "film dust transmittance" : "gate transmittance", outError)) {
+                return std::nullopt;
             }
         }
         for (int i = 0; i < 2; ++i) {
@@ -946,24 +956,24 @@ namespace JuicerCuda {
                 }
                 if (status != cudaSuccess) {
                     set_failure(outError, runtime_failure_status(status), "defect attachment retirement fence failed");
-                    return false;
+                    return std::nullopt;
                 }
             }
         }
         if (!validate_resource_owner_locked(resources, outError)) {
-            return false;
+            return std::nullopt;
         }
+        std::size_t retiringBytes = 0;
         {
             std::lock_guard<std::mutex> lock(resources.m);
             if (resources.retainedScratchLeaseGeneration != expectedLease || resources.contextEpoch != epoch ||
                 !(resources.ownerContextKey == context) || _defectTransmittance != previousView ||
                 resources.contextInvalidatedByProvenLoss || resources.frameUseFenceQuarantined) {
                 outError.diagnostic = "defect attachment publication identity mismatch";
-                return false;
+                return std::nullopt;
             }
             // State precedes allocation bookkeeping; no CUDA call occurs under either lock.
             std::lock_guard<std::mutex> recordsLock(resources.deviceAllocationRecordsMutex);
-            std::size_t retiringBytes = 0;
             std::size_t retiringCount = 0;
             std::array<TrackedDeviceAllocations::iterator, 2> retiring;
             for (int i = 0; i < 2; ++i) {
@@ -973,7 +983,7 @@ namespace JuicerCuda {
                         record->second.get() != previous[i].pixels ||
                         record->second.bytes() != previous[i].capacityElements * sizeof(float)) {
                         outError.diagnostic = "defect attachment retirement inventory mismatch";
-                        return false;
+                        return std::nullopt;
                     }
                     retiringBytes += previous[i].capacityElements * sizeof(float);
                     retiring[retiringCount++] = record;
@@ -982,18 +992,18 @@ namespace JuicerCuda {
             if (retiringBytes > std::numeric_limits<std::size_t>::max() - resources.retireBytes ||
                 retiringBytes > std::numeric_limits<std::size_t>::max() - resources.retireScratchBytes) {
                 outError.diagnostic = "defect attachment retirement byte overflow";
-                return false;
+                return std::nullopt;
             }
             try {
                 resources.retireQueue.reserve(resources.retireQueue.size() + retiringCount);
             } catch (...) {
                 JuicerLogging::discard_current_exception();
                 outError.diagnostic = "defect attachment retirement reservation failed";
-                return false;
+                return std::nullopt;
             }
             if (retiringCount != 0 &&
                 !retiring[0]->second.mark_retiring(outError, retiringCount == 2 ? &retiring[1]->second : nullptr)) {
-                return false;
+                return std::nullopt;
             }
             std::size_t retireIndex = 0;
             for (int i = 0; i < 2; ++i) {
@@ -1015,15 +1025,17 @@ namespace JuicerCuda {
                     resources.retireQueue.push_back(std::move(entry));
                 }
                 auto& plane = i == 0 ? _defectTransmittance.filmDust : _defectTransmittance.gate;
-                plane = {static_cast<float*>(pending.pointers[i]), desired[i]};
+                plane = {static_cast<float*>(pending.pointers[i]), reclaim ? 0 : desired[i]};
                 pending.pointers[i] = nullptr;
             }
             resources.retireBytes += retiringBytes;
             resources.retireScratchBytes += retiringBytes;
-            _defectTransmittance.gateWidth = request.needGateTransmittance ? request.gateWidth : 0;
-            _defectTransmittance.gateHeight = request.needGateTransmittance ? request.gateHeight : 0;
+            if (!reclaim || replace[1]) {
+                _defectTransmittance.gateWidth = _defectTransmittance.gate.pixels ? request.gateWidth : 0;
+                _defectTransmittance.gateHeight = _defectTransmittance.gate.pixels ? request.gateHeight : 0;
+            }
         }
-        return true;
+        return retiringBytes;
     }
 
     bool ensure_optics_scratch(
@@ -1053,7 +1065,8 @@ namespace JuicerCuda {
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
-        if (resources.retainedScratchLeaseGeneration != expectedLease) {
+        if (resources.retainedScratchLeaseGeneration != expectedLease ||
+            (expectedLease == 0 && (request.needFilmDustTransmittance || request.needGateTransmittance))) {
             outError.diagnostic = "optics scratch lease mismatch";
             return false;
         }
@@ -1261,7 +1274,7 @@ namespace JuicerCuda {
         }
 
         lock.unlock();
-        return resources.prepare_defect_transmittance(request, expectedLease, cudaStreamOpaque, outError);
+        return resources.update_defect_transmittance(request, expectedLease, cudaStreamOpaque, outError).has_value();
     }
 
     bool ensure_spatial_dir_scratch(

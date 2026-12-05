@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -488,10 +489,11 @@ namespace JuicerCuda {
                                                       PostFrameScratchShedStats& stats,
                                                       Failure& outError);
 
-        bool prepare_defect_transmittance(const ResourceManager::ScratchRequestDescriptor& request,
-                                          std::uint64_t expectedLease,
-                                          void* streamOpaque,
-                                          Failure& outError);
+        // A zero lease reclaims obsolete storage. Only an active lease publishes replacements.
+        std::optional<std::size_t> update_defect_transmittance(const ResourceManager::ScratchRequestDescriptor& request,
+                                                               std::uint64_t expectedLease,
+                                                               void* streamOpaque,
+                                                               Failure& outError);
         bool drain_defect_transmittance(Failure& outError);
 
         DefectTransmittanceView _defectTransmittance;

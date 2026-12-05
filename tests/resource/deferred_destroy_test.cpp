@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 #include <cuda.h>
@@ -39,7 +40,7 @@ namespace {
     cudaEvent_t pendingQuery = nullptr;
     cudaError_t recordFault = cudaSuccess;
     unsigned recordsBeforeFault = 0;
-    void (*onRecordEvent)() = nullptr;
+    thread_local void (*onRecordedEvent)(cudaEvent_t) = nullptr;
     cudaError_t waitFault = cudaSuccess;
     cudaStream_t failWaitStream = nullptr;
     cudaError_t contextWaitFault = cudaSuccess;
@@ -478,6 +479,20 @@ namespace {
         }
     }
 
+    JuicerCuda::ResourceManager::ScratchRequestDescriptor dust_scratch_request(
+        JuicerCuda::ResourceManager::ScratchRequestExtent render,
+        bool film,
+        JuicerCuda::ResourceManager::ScratchRequestExtent gate) {
+        using namespace JuicerCuda::ResourceManager;
+        ScratchRequestAttachments attachments{};
+        attachments.needOptics = true;
+        attachments.needFilmDustTransmittance = film;
+        attachments.needGateTransmittance = gate.requestedWidth != 0;
+        attachments.gateWidth = gate.requestedWidth;
+        attachments.gateHeight = gate.requestedHeight;
+        return make_scratch_request_descriptor(render, {}, attachments).value();
+    }
+
     void check_defect_transmittance(CUcontext context) {
         using namespace JuicerCuda;
         using namespace JuicerCuda::ResourceManager;
@@ -491,15 +506,6 @@ namespace {
         Resources resources({0, context}, epoch, ledger);
         Failure failure;
         auto* const stream = cudaStreamPerThread;
-        const auto request = [](ScratchRequestExtent render, bool film, ScratchRequestExtent gate) {
-            ScratchRequestAttachments attachments{};
-            attachments.needOptics = true;
-            attachments.needFilmDustTransmittance = film;
-            attachments.needGateTransmittance = gate.requestedWidth != 0;
-            attachments.gateWidth = gate.requestedWidth;
-            attachments.gateHeight = gate.requestedHeight;
-            return make_scratch_request_descriptor(render, {}, attachments).value();
-        };
         const auto prepare = [&](const ScratchRequestDescriptor& desired) {
             return ensure_optics_scratch(resources, desired, lease, stream, failure);
         };
@@ -510,8 +516,8 @@ namespace {
             return reclaimed;
         };
         require(acquire_retained_frame_scratch_lease(resources, lease, stream, failure), "acquire dust scratch lease");
-        require(prepare(request({16, 16}, false, {})), "allocate scanner base with no dust");
-        const auto initialRequest = request({8, 8}, true, {2, 2});
+        require(prepare(dust_scratch_request({16, 16}, false, {})), "allocate scanner base with no dust");
+        const auto initialRequest = dust_scratch_request({8, 8}, true, {2, 2});
         require(prepare(initialRequest), "allocate film and gate transmittance");
         const auto initial = resources.defect_transmittance();
         const auto initialBytes = baseBytes + (64 + 4) * sizeof(float);
@@ -524,7 +530,7 @@ namespace {
                 "reuse both dust allocations");
 
         const auto beforeAllocationFault = freeAttempts;
-        require(!prepare(request({12, 10}, true, {12, 10})) &&
+        require(!prepare(dust_scratch_request({12, 10}, true, {12, 10})) &&
                     failure.status.category == FJ_STATUS_ALLOCATION_FAILURE &&
                     resources.defect_transmittance() == initial &&
                     ledger->snapshot().chargedBytes == initialBytes && ledger->snapshot().retiringBytes == 0 &&
@@ -541,7 +547,7 @@ namespace {
                     ledger->snapshot().chargedBytes == initialBytes,
                 "reject same device with wrong context");
 
-        const auto growBoth = request({9, 8}, true, {3, 3});
+        const auto growBoth = dust_scratch_request({9, 8}, true, {3, 3});
         recordFault = cudaErrorInvalidResourceHandle;
         recordsBeforeFault = 1;
         failEventDestroy = true;
@@ -554,7 +560,7 @@ namespace {
 
         static Resources* recordingOwner = nullptr;
         recordingOwner = &resources;
-        onRecordEvent = [] {
+        onRecordedEvent = [](cudaEvent_t) {
             const std::lock_guard lock(recordingOwner->m);
             ++recordingOwner->contextEpoch;
         };
@@ -564,7 +570,7 @@ namespace {
         require(staleEpochRejected && eventDestroys == beforeFenceRetry + 4 &&
                     resources.defect_transmittance() == initial && ledger->snapshot().chargedBytes == initialBytes,
                 "retry discards both failed fence handles and rejects epoch changed during preparation");
-        onRecordEvent = [] {
+        onRecordedEvent = [](cudaEvent_t) {
             const std::lock_guard lock(recordingOwner->m);
             ++recordingOwner->retainedScratchLeaseGeneration;
         };
@@ -575,26 +581,26 @@ namespace {
                     ledger->snapshot().chargedBytes == initialBytes,
                 "reject lease changed before publication");
 
-        require(prepare(request({9, 8}, true, {2, 2})), "resize film while reusing gate");
+        require(prepare(dust_scratch_request({9, 8}, true, {2, 2})), "resize film while reusing gate");
         const auto filmGrown = resources.defect_transmittance();
         require(filmGrown.filmDust.pixels != initial.filmDust.pixels && filmGrown.filmDust.capacityElements == 72 &&
                     filmGrown.gate == initial.gate && reap() == 64 * sizeof(float),
                 "independent film retirement");
-        require(prepare(request({9, 8}, true, {3, 3})), "resize gate while reusing film");
+        require(prepare(dust_scratch_request({9, 8}, true, {3, 3})), "resize gate while reusing film");
         const auto bothGrown = resources.defect_transmittance();
         require(bothGrown.filmDust == filmGrown.filmDust && bothGrown.gate.pixels != initial.gate.pixels &&
                     bothGrown.gate.capacityElements == 9 && bothGrown.gateWidth == 3 && bothGrown.gateHeight == 3 &&
                     reap() == 4 * sizeof(float),
                 "independent gate retirement");
-        require(prepare(request({9, 8}, true, {2, 3})), "shrink gate extent within capacity");
+        require(prepare(dust_scratch_request({9, 8}, true, {2, 3})), "shrink gate extent within capacity");
         const auto smallerGate = resources.defect_transmittance();
         require(smallerGate.gate == bothGrown.gate && smallerGate.gateWidth == 2 && smallerGate.gateHeight == 3,
                 "gate dimensions update on reuse");
-        require(prepare(request({9, 8}, false, {2, 3})) &&
+        require(prepare(dust_scratch_request({9, 8}, false, {2, 3})) &&
                     !resources.defect_transmittance().filmDust.pixels && resources.defect_transmittance().gate == smallerGate.gate &&
                     reap() == 72 * sizeof(float),
                 "disable film while keeping gate");
-        require(prepare(request({9, 8}, true, {})) &&
+        require(prepare(dust_scratch_request({9, 8}, true, {})) &&
                     resources.defect_transmittance().filmDust.capacityElements == 72 &&
                     resources.defect_transmittance().gate == Resources::DefectTransmittanceView::Plane{} &&
                     resources.defect_transmittance().gateWidth == 0 && resources.defect_transmittance().gateHeight == 0 &&
@@ -618,7 +624,7 @@ namespace {
                     "enqueue both GPU reads");
             const auto before = ledger->snapshot();
             const auto beforeReap = freeAttempts;
-            require(prepare(request({9, 8}, false, {})), "retire both allocations with pending GPU reads");
+            require(prepare(dust_scratch_request({9, 8}, false, {})), "retire both allocations with pending GPU reads");
             std::size_t reclaimed = 0;
             require(reap_retired_allocations(resources, reclaimed, failure) && reclaimed == 0 && freeAttempts == beforeReap &&
                         !work.completed.load() && ledger->snapshot().chargedBytes == before.chargedBytes &&
@@ -668,6 +674,155 @@ namespace {
                     drain_for_context_retire(lost, failure) && ledger->snapshot().recordCount == 0 && freeAttempts == beforeLoss,
                 "invalidate both dust planes without submitting frees to another context");
         std::puts("PASS film and gate transmittance: reuse, independent resize and disable, allocation and fence rollback, context/epoch/lease rejection, GPU reads and drain");
+    }
+
+    void check_dust_checkpoint_order(CUcontext context) {
+        using namespace JuicerCuda;
+        constexpr std::uint64_t cap = 7000;
+        constexpr std::uint64_t lease = 1;
+        std::string diagnostic;
+        const auto ledger = DeviceAllocationLedger::create({0, cap}, diagnostic);
+        require(ledger && ledger->bind_or_validate_cap(cap, diagnostic), "bind dust checkpoint ledger");
+        Resources resources({0, context}, 31, ledger);
+        Failure failure;
+        auto* const producer = cudaStreamPerThread;
+        cudaStream_t consumer = nullptr;
+        require(cudaStreamCreateWithFlags(&consumer, cudaStreamNonBlocking) == cudaSuccess, "create independent checkpoint stream");
+        const std::unique_ptr<std::remove_pointer_t<cudaStream_t>, decltype(&cudaStreamDestroy)> consumerStream(consumer, cudaStreamDestroy);
+        require(acquire_retained_frame_scratch_lease(resources, lease, producer, failure) &&
+                    ensure_optics_scratch(resources, dust_scratch_request({16, 16}, true, {4, 4}), lease, producer, failure),
+                "allocate RGB, film and gate scratch");
+        const auto old = resources.defect_transmittance();
+        const std::array expected{0.25F, 0.75F};
+        float* readback = nullptr;
+        require(cudaMallocHost(&readback, sizeof(expected)) == cudaSuccess, "allocate pinned checkpoint readback");
+        const std::unique_ptr<float, decltype(&cudaFreeHost)> pinned(readback, cudaFreeHost);
+        require(cudaMemcpy(old.filmDust.pixels, &expected[0], sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess &&
+                    cudaMemcpy(old.gate.pixels, &expected[1], sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess,
+                "initialize both checkpoint witnesses");
+
+        PendingWork work;
+        require(cudaLaunchHostFunc(producer, PendingWork::hold, &work) == cudaSuccess &&
+                    cudaMemcpyAsync(readback, old.filmDust.pixels, sizeof(float), cudaMemcpyDeviceToHost, producer) == cudaSuccess &&
+                    cudaMemcpyAsync(readback + 1, old.gate.pixels, sizeof(float), cudaMemcpyDeviceToHost, producer) == cudaSuccess &&
+                    cudaLaunchHostFunc(producer, PendingWork::complete, &work) == cudaSuccess,
+                "enqueue both GPU reads on the previous frame stream");
+        require(record_frame_use_event(resources, producer, "dust checkpoint producer", failure) &&
+                    release_retained_frame_scratch_lease(resources, lease, failure),
+                "record producer completion and release its lease");
+
+        const auto initial = ledger->snapshot();
+        const auto beforeFree = freeAttempts;
+        LargeScratchTransitionReclaimStats stats;
+        pendingWork = &work;
+        const auto stopObserving = [](PendingWork*) {
+            pendingWork = nullptr;
+        };
+        const std::unique_ptr<PendingWork, decltype(stopObserving)> observed(&work, stopObserving);
+        auto checkpoint = std::async(std::launch::async, [&] {
+            onRecordedEvent = [](cudaEvent_t event) {
+                // Give an incorrectly independent dust fence time to complete
+                // before the checkpoint's opportunistic reap. An ordered fence
+                // stays pending until the producer is released.
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+                while (cudaEventQuery(event) == cudaErrorNotReady && std::chrono::steady_clock::now() < deadline) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            };
+            const bool reclaimed = cuCtxSetCurrent(context) == CUDA_SUCCESS &&
+                                   reclaim_large_scratch_transition(resources, {}, consumerStream.get(), stats, failure);
+            onRecordedEvent = nullptr;
+            return reclaimed;
+        });
+
+        bool queued = false;
+        unsigned earlyAttempts = 0;
+        DeviceLedgerSnapshot held;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (std::chrono::steady_clock::now() < deadline) {
+            {
+                const std::lock_guard lock(resources.m);
+                if (!resources.scannerScratch.rgbR) {
+                    queued = true;
+                    earlyAttempts = freeAttempts - beforeFree;
+                    held = ledger->snapshot();
+                    break;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const bool heldProducer = !work.completed.load();
+        work.release();
+        const bool reclaimed = checkpoint.get();
+        require(cudaStreamSynchronize(producer) == cudaSuccess, "complete checkpoint producer");
+        require(reclaimed && stats.reclaimedBytes == initial.chargedBytes &&
+                    std::equal(expected.begin(), expected.end(), readback) &&
+                    drain_for_context_retire(resources, failure) && ledger->snapshot().chargedBytes == 0 &&
+                    ledger->snapshot().recordCount == 0,
+                "checkpoint drains both old charges after both GPU reads complete");
+        std::printf("Dust checkpoint while producer held: free attempts=%u charged=%llu retiring=%llu\n",
+                    earlyAttempts,
+                    static_cast<unsigned long long>(held.chargedBytes),
+                    static_cast<unsigned long long>(held.retiringBytes));
+        require(queued && heldProducer && earlyAttempts == 0 && !work.earlyFree.load() &&
+                    held.chargedBytes == initial.chargedBytes && held.retiringBytes == initial.chargedBytes,
+                "checkpoint attempted a free or lost a dust charge before the previous stream completed");
+        std::puts("PASS dust checkpoint orders both masks behind the prior frame stream");
+    }
+
+    void check_dust_checkpoint_budget(CUcontext context) {
+        using namespace JuicerCuda;
+        using namespace JuicerCuda::ResourceManager;
+        constexpr std::uint64_t cap = 7000;
+        constexpr std::uint64_t lease = 1;
+        constexpr ScratchRequestExtent initialGate{4, 4};
+        auto* const stream = cudaStreamPerThread;
+        for (const ScratchRequestExtent gate : {ScratchRequestExtent{5, 5}, initialGate}) {
+            std::string diagnostic;
+            const auto ledger = DeviceAllocationLedger::create({0, cap}, diagnostic);
+            require(ledger && ledger->bind_or_validate_cap(cap, diagnostic), "bind 7,000-byte dust transition ledger");
+            Resources resources({0, context}, 32, ledger);
+            Failure failure;
+            require(acquire_retained_frame_scratch_lease(resources, lease, stream, failure) &&
+                        ensure_optics_scratch(resources, dust_scratch_request({16, 16}, true, initialGate), lease, stream, failure),
+                    "allocate RGB and masks at 16 by 16");
+            const auto initial = resources.defect_transmittance();
+            require(record_frame_use_event(resources, stream, "dust growth producer", failure) &&
+                        release_retained_frame_scratch_lease(resources, lease, failure),
+                    "finish initial dust workspace");
+
+            const auto next = dust_scratch_request({20, 20}, true, gate);
+            LargeScratchTransitionReclaimStats stats;
+            require(reclaim_large_scratch_transition(resources, next, stream, stats, failure), "reclaim before growing RGB");
+            const auto afterCheckpoint = ledger->snapshot();
+            const auto checkpointPlanes = resources.defect_transmittance();
+            require(acquire_retained_frame_scratch_lease(resources, lease + 1, stream, failure), "acquire the next dust workspace lease");
+            const bool prepared = ensure_optics_scratch(resources, next, lease + 1, stream, failure);
+            std::printf("Dust checkpoint budget: cap=%llu checkpoint charge=%llu prepared=%d%s%s\n",
+                        static_cast<unsigned long long>(cap),
+                        static_cast<unsigned long long>(afterCheckpoint.chargedBytes),
+                        static_cast<int>(prepared),
+                        prepared ? "" : " diagnostic=",
+                        prepared ? "" : failure.diagnostic.c_str());
+            require(prepared, "the resized RGB and masks fit the 7,000-byte cap");
+            const auto grown = resources.defect_transmittance();
+            const bool reuseGate = gate.requestedWidth == initialGate.requestedWidth;
+            const auto retainedGate = reuseGate ? initial.gate : Resources::DefectTransmittanceView::Plane{};
+            require(checkpointPlanes.filmDust == Resources::DefectTransmittanceView::Plane{} &&
+                        checkpointPlanes.gate == retainedGate &&
+                        afterCheckpoint.chargedBytes == retainedGate.capacityElements * sizeof(float) &&
+                        afterCheckpoint.retiringBytes == 0,
+                    "checkpoint releases obsolete capacity and keeps a sufficient gate charged");
+            const std::uint64_t expectedCharge = reuseGate ? 6464 : 6500;
+            require(grown.filmDust.capacityElements == 400 && grown.gate.capacityElements == (reuseGate ? 16U : 25U) &&
+                        grown.gateWidth == gate.requestedWidth && grown.gateHeight == gate.requestedHeight &&
+                        (!reuseGate || grown.gate == initial.gate) && ledger->snapshot().chargedBytes == expectedCharge,
+                    "grown workspace has correct capacities, reused gate and ledger charge");
+            require(drain_for_context_retire(resources, failure) && ledger->snapshot().chargedBytes == 0 &&
+                        ledger->snapshot().recordCount == 0,
+                    "grown dust workspace leaves zero residual charge");
+        }
+        std::puts("PASS dust checkpoint fits 6,500 bytes under a 7,000-byte cap and preserves a sufficient gate");
     }
 
     void check_diffusion_retirement() {
@@ -1135,6 +1290,16 @@ namespace {
         check_event_and_host_retirement();
         check_frame_and_scratch_retirement(context);
         check_defect_transmittance(context);
+        bool dustCheckpointPassed = true;
+        for (const auto checkDustCheckpoint : {check_dust_checkpoint_order, check_dust_checkpoint_budget}) {
+            try {
+                checkDustCheckpoint(context);
+            } catch (const std::exception& error) {
+                std::fprintf(stderr, "FAIL dust checkpoint: %s\n", error.what());
+                dustCheckpointPassed = false;
+            }
+        }
+        require(dustCheckpointPassed, "dust checkpoint regressions");
         check_diffusion_retirement();
         check_gaussian_cache(context);
         require(cuCtxDestroy(context) == CUDA_SUCCESS, "destroy regression fixture context");
@@ -1174,15 +1339,17 @@ namespace JuicerCuda::ResourceOperations {
     }
 
     cudaError_t record_event(cudaEvent_t event, cudaStream_t stream) {
-        if (const auto observe = std::exchange(onRecordEvent, nullptr)) {
-            observe();
-        }
+        auto fault = cudaSuccess;
         if (recordsBeforeFault != 0) {
             --recordsBeforeFault;
-            return cudaEventRecord(event, stream);
+        } else {
+            fault = std::exchange(recordFault, cudaSuccess);
         }
-        const auto fault = std::exchange(recordFault, cudaSuccess);
-        return fault == cudaSuccess ? cudaEventRecord(event, stream) : fault;
+        const auto status = fault == cudaSuccess ? cudaEventRecord(event, stream) : fault;
+        if (const auto observe = std::exchange(onRecordedEvent, nullptr); observe && status == cudaSuccess) {
+            observe(event);
+        }
+        return status;
     }
     cudaError_t synchronize_stream(cudaStream_t stream) {
         if (auto* probe = gaussianProbe; probe && !stream) {
