@@ -777,7 +777,8 @@ namespace {
         constexpr std::uint64_t lease = 1;
         constexpr ScratchRequestExtent initialGate{4, 4};
         auto* const stream = cudaStreamPerThread;
-        for (const ScratchRequestExtent gate : {ScratchRequestExtent{5, 5}, initialGate}) {
+        for (const bool reuseGate : {false, true}) {
+            const auto gate = reuseGate ? ScratchRequestExtent{2, 8} : ScratchRequestExtent{5, 5};
             std::string diagnostic;
             const auto ledger = DeviceAllocationLedger::create({0, cap}, diagnostic);
             require(ledger && ledger->bind_or_validate_cap(cap, diagnostic), "bind 7,000-byte dust transition ledger");
@@ -796,6 +797,15 @@ namespace {
             require(reclaim_large_scratch_transition(resources, next, stream, stats, failure), "reclaim before growing RGB");
             const auto afterCheckpoint = ledger->snapshot();
             const auto checkpointPlanes = resources.defect_transmittance();
+            const auto retainedGate = reuseGate ? initial.gate : Resources::DefectTransmittanceView::Plane{};
+            const auto checkpointGate = reuseGate ? initialGate : ScratchRequestExtent{};
+            require(checkpointPlanes.filmDust == Resources::DefectTransmittanceView::Plane{} &&
+                        checkpointPlanes.gate == retainedGate &&
+                        checkpointPlanes.gateWidth == checkpointGate.requestedWidth &&
+                        checkpointPlanes.gateHeight == checkpointGate.requestedHeight &&
+                        afterCheckpoint.chargedBytes == (reuseGate ? 64U : 0U) &&
+                        afterCheckpoint.retiringBytes == 0,
+                    "checkpoint releases obsolete capacity and preserves the retained gate geometry and charge");
             require(acquire_retained_frame_scratch_lease(resources, lease + 1, stream, failure), "acquire the next dust workspace lease");
             const bool prepared = ensure_optics_scratch(resources, next, lease + 1, stream, failure);
             std::printf("Dust checkpoint budget: cap=%llu checkpoint charge=%llu prepared=%d%s%s\n",
@@ -806,13 +816,6 @@ namespace {
                         prepared ? "" : failure.diagnostic.c_str());
             require(prepared, "the resized RGB and masks fit the 7,000-byte cap");
             const auto grown = resources.defect_transmittance();
-            const bool reuseGate = gate.requestedWidth == initialGate.requestedWidth;
-            const auto retainedGate = reuseGate ? initial.gate : Resources::DefectTransmittanceView::Plane{};
-            require(checkpointPlanes.filmDust == Resources::DefectTransmittanceView::Plane{} &&
-                        checkpointPlanes.gate == retainedGate &&
-                        afterCheckpoint.chargedBytes == retainedGate.capacityElements * sizeof(float) &&
-                        afterCheckpoint.retiringBytes == 0,
-                    "checkpoint releases obsolete capacity and keeps a sufficient gate charged");
             const std::uint64_t expectedCharge = reuseGate ? 6464 : 6500;
             require(grown.filmDust.capacityElements == 400 && grown.gate.capacityElements == (reuseGate ? 16U : 25U) &&
                         grown.gateWidth == gate.requestedWidth && grown.gateHeight == gate.requestedHeight &&
@@ -822,7 +825,7 @@ namespace {
                         ledger->snapshot().recordCount == 0,
                     "grown dust workspace leaves zero residual charge");
         }
-        std::puts("PASS dust checkpoint fits 6,500 bytes under a 7,000-byte cap and preserves a sufficient gate");
+        std::puts("PASS dust checkpoint fits the 6,500-byte workspace and preserves the 4 by 4 gate until preparation publishes 2 by 8 on the same allocation");
     }
 
     void check_diffusion_retirement() {
