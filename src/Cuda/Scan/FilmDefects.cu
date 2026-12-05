@@ -146,7 +146,7 @@ namespace {
     }
 
     __device__ float defect_dust_opacity(
-        const JuicerCuda::DefectDustPayload& dust,
+        const DefectDust& dust,
         bool fiber,
         float u) {
         const float minimum = fiber ? dust.fiberOpacityMin : dust.compactOpacityMin;

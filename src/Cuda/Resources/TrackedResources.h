@@ -45,7 +45,7 @@ namespace JuicerCuda {
             return _reservation.active();
         }
         void forget_after_context_loss() noexcept;
-        bool mark_retiring(Failure& failure) noexcept;
+        bool mark_retiring(Failure& failure, const TrackedDeviceBuffer* companion = nullptr) noexcept;
         bool free_after_completion(Failure& failure) noexcept;
         bool free_after_completion(Failure& failure, cudaError_t (*freeDevice)(void*)) noexcept;
 

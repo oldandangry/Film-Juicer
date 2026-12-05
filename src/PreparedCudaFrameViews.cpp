@@ -753,10 +753,11 @@ namespace JuicerProcess {
         view.aux = scratch.aux;
         view.grainTmp = scratch.grainTmp;
         view.grainTmpShared = scratch.grainTmpShared;
-        view.gateTransmittance = scratch.gateTransmittance;
-        view.filmDustTransmittance = scratch.filmDustTransmittance;
-        view.gateTransmittanceWidth = scratch.gateWidth;
-        view.gateTransmittanceHeight = scratch.gateHeight;
+        const auto defects = _state->resources->defect_transmittance();
+        view.gateTransmittance = defects.gate.pixels;
+        view.filmDustTransmittance = defects.filmDust.pixels;
+        view.gateTransmittanceWidth = defects.gateWidth;
+        view.gateTransmittanceHeight = defects.gateHeight;
         view.active = view.rgbR && view.rgbG && view.rgbB;
         view.hasGateTransmittance = view.gateTransmittance && view.gateTransmittanceWidth > 0 && view.gateTransmittanceHeight > 0;
         return view;

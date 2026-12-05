@@ -38,6 +38,8 @@ namespace {
     bool failPlanDestroy = false;
     cudaEvent_t pendingQuery = nullptr;
     cudaError_t recordFault = cudaSuccess;
+    unsigned recordsBeforeFault = 0;
+    void (*onRecordEvent)() = nullptr;
     cudaError_t waitFault = cudaSuccess;
     cudaStream_t failWaitStream = nullptr;
     cudaError_t contextWaitFault = cudaSuccess;
@@ -474,26 +476,198 @@ namespace {
                 return drain_for_context_retire(resources, failure);
             });
         }
+    }
+
+    void check_defect_transmittance(CUcontext context) {
+        using namespace JuicerCuda;
+        using namespace JuicerCuda::ResourceManager;
+        constexpr std::uint64_t epoch = 30;
+        constexpr std::uint64_t lease = 11;
+        constexpr std::uint64_t cap = 4096;
+        constexpr std::size_t baseBytes = sizeof(float) * 16 * 16 * 3;
+        std::string diagnostic;
+        const auto ledger = DeviceAllocationLedger::create({0, cap}, diagnostic);
+        require(ledger && ledger->bind_or_validate_cap(cap, diagnostic), "bind dust fixture ledger");
+        Resources resources({0, context}, epoch, ledger);
+        Failure failure;
+        auto* const stream = cudaStreamPerThread;
+        const auto request = [](ScratchRequestExtent render, bool film, ScratchRequestExtent gate) {
+            ScratchRequestAttachments attachments{};
+            attachments.needOptics = true;
+            attachments.needFilmDustTransmittance = film;
+            attachments.needGateTransmittance = gate.requestedWidth != 0;
+            attachments.gateWidth = gate.requestedWidth;
+            attachments.gateHeight = gate.requestedHeight;
+            return make_scratch_request_descriptor(render, {}, attachments).value();
+        };
+        const auto prepare = [&](const ScratchRequestDescriptor& desired) {
+            return ensure_optics_scratch(resources, desired, lease, stream, failure);
+        };
+        const auto reap = [&] {
+            require(cudaStreamSynchronize(stream) == cudaSuccess, "complete dust retirements");
+            std::size_t reclaimed = 0;
+            require(reap_retired_allocations(resources, reclaimed, failure), "reap dust retirements");
+            return reclaimed;
+        };
+        require(acquire_retained_frame_scratch_lease(resources, lease, stream, failure), "acquire dust scratch lease");
+        require(prepare(request({16, 16}, false, {})), "allocate scanner base with no dust");
+        const auto initialRequest = request({8, 8}, true, {2, 2});
+        require(prepare(initialRequest), "allocate film and gate transmittance");
+        const auto initial = resources.defect_transmittance();
+        const auto initialBytes = baseBytes + (64 + 4) * sizeof(float);
+        require(initial.filmDust.pixels && initial.gate.pixels && initial.filmDust.pixels != initial.gate.pixels &&
+                    initial.filmDust.capacityElements == 64 && initial.gate.capacityElements == 4 &&
+                    initial.gateWidth == 2 && initial.gateHeight == 2 && ledger->snapshot().chargedBytes == initialBytes,
+                "initial dust inventory and charge");
+        require(prepare(initialRequest) && resources.defect_transmittance() == initial &&
+                    ledger->snapshot().chargedBytes == initialBytes,
+                "reuse both dust allocations");
+
+        const auto beforeAllocationFault = freeAttempts;
+        require(!prepare(request({12, 10}, true, {12, 10})) &&
+                    failure.status.category == FJ_STATUS_ALLOCATION_FAILURE &&
+                    resources.defect_transmittance() == initial &&
+                    ledger->snapshot().chargedBytes == initialBytes && ledger->snapshot().retiringBytes == 0 &&
+                    freeAttempts == beforeAllocationFault + 1,
+                "failed gate allocation rolls back only the unpublished film replacement");
+        require(!ensure_optics_scratch(resources, initialRequest, lease + 1, stream, failure) &&
+                    resources.defect_transmittance() == initial,
+                "reject stale scratch lease");
+        CUcontext other = nullptr;
+        require(cuCtxCreate(&other, nullptr, 0, 0) == CUDA_SUCCESS, "create a second context on the same device");
+        const bool wrongContextRejected = !prepare(initialRequest);
+        require(cuCtxDestroy(other) == CUDA_SUCCESS && cuCtxSetCurrent(context) == CUDA_SUCCESS, "restore dust fixture context");
+        require(wrongContextRejected && resources.defect_transmittance() == initial &&
+                    ledger->snapshot().chargedBytes == initialBytes,
+                "reject same device with wrong context");
+
+        const auto growBoth = request({9, 8}, true, {3, 3});
+        recordFault = cudaErrorInvalidResourceHandle;
+        recordsBeforeFault = 1;
+        failEventDestroy = true;
+        const bool fenceRejected = !prepare(growBoth);
+        failEventDestroy = false;
+        require(fenceRejected && failure.status.native_code == cudaErrorInvalidResourceHandle &&
+                    resources.defect_transmittance() == initial && ledger->snapshot().chargedBytes == initialBytes &&
+                    ledger->snapshot().retiringBytes == 0,
+                "failed gate fence rolls back both replacements and retains old charges");
+
+        static Resources* recordingOwner = nullptr;
+        recordingOwner = &resources;
+        onRecordEvent = [] {
+            const std::lock_guard lock(recordingOwner->m);
+            ++recordingOwner->contextEpoch;
+        };
+        const auto beforeFenceRetry = eventDestroys;
+        const bool staleEpochRejected = !prepare(growBoth);
+        resources.contextEpoch = epoch;
+        require(staleEpochRejected && eventDestroys == beforeFenceRetry + 4 &&
+                    resources.defect_transmittance() == initial && ledger->snapshot().chargedBytes == initialBytes,
+                "retry discards both failed fence handles and rejects epoch changed during preparation");
+        onRecordEvent = [] {
+            const std::lock_guard lock(recordingOwner->m);
+            ++recordingOwner->retainedScratchLeaseGeneration;
+        };
+        const bool changedLeaseRejected = !prepare(growBoth);
+        resources.retainedScratchLeaseGeneration = lease;
+        recordingOwner = nullptr;
+        require(changedLeaseRejected && resources.defect_transmittance() == initial &&
+                    ledger->snapshot().chargedBytes == initialBytes,
+                "reject lease changed before publication");
+
+        require(prepare(request({9, 8}, true, {2, 2})), "resize film while reusing gate");
+        const auto filmGrown = resources.defect_transmittance();
+        require(filmGrown.filmDust.pixels != initial.filmDust.pixels && filmGrown.filmDust.capacityElements == 72 &&
+                    filmGrown.gate == initial.gate && reap() == 64 * sizeof(float),
+                "independent film retirement");
+        require(prepare(request({9, 8}, true, {3, 3})), "resize gate while reusing film");
+        const auto bothGrown = resources.defect_transmittance();
+        require(bothGrown.filmDust == filmGrown.filmDust && bothGrown.gate.pixels != initial.gate.pixels &&
+                    bothGrown.gate.capacityElements == 9 && bothGrown.gateWidth == 3 && bothGrown.gateHeight == 3 &&
+                    reap() == 4 * sizeof(float),
+                "independent gate retirement");
+        require(prepare(request({9, 8}, true, {2, 3})), "shrink gate extent within capacity");
+        const auto smallerGate = resources.defect_transmittance();
+        require(smallerGate.gate == bothGrown.gate && smallerGate.gateWidth == 2 && smallerGate.gateHeight == 3,
+                "gate dimensions update on reuse");
+        require(prepare(request({9, 8}, false, {2, 3})) &&
+                    !resources.defect_transmittance().filmDust.pixels && resources.defect_transmittance().gate == smallerGate.gate &&
+                    reap() == 72 * sizeof(float),
+                "disable film while keeping gate");
+        require(prepare(request({9, 8}, true, {})) &&
+                    resources.defect_transmittance().filmDust.capacityElements == 72 &&
+                    resources.defect_transmittance().gate == Resources::DefectTransmittanceView::Plane{} &&
+                    resources.defect_transmittance().gateWidth == 0 && resources.defect_transmittance().gateHeight == 0 &&
+                    reap() == 9 * sizeof(float),
+                "disable gate while retaining film");
+        require(prepare(growBoth), "restore both dust allocations");
+        const auto old = resources.defect_transmittance();
+        const std::array expected{0.25F, 0.75F};
+        float* readback = nullptr;
+        require(cudaMallocHost(&readback, sizeof(expected)) == cudaSuccess, "allocate pinned dust readback");
+        const std::unique_ptr<float, decltype(&cudaFreeHost)> pinned(readback, cudaFreeHost);
+        require(cudaMemcpy(old.filmDust.pixels, &expected[0], sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess &&
+                    cudaMemcpy(old.gate.pixels, &expected[1], sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess,
+                "initialize both dust allocations");
         {
-            Resources resources(key, 30, ledger);
-            void* attachment = nullptr;
-            require(allocate_owned_device(resources, &attachment, 4096, "fixture dust attachment", failure), "allocate tracked attachment");
-            resources.scannerScratch.filmDustTransmittance = static_cast<float*>(attachment);
-            resources.scannerScratch.filmDustCapacityElements = 4096 / sizeof(float);
-            LargeScratchTransitionReclaimStats stats{};
-            recordFault = cudaErrorInvalidResourceHandle;
-            failEventDestroy = true;
-            require(!reclaim_large_scratch_transition(resources, {}, nullptr, stats, failure), "fault the defect attachment fence");
-            require(failure.status.native_code == cudaErrorInvalidResourceHandle &&
-                        resources.defectRetirementEvents.front() &&
-                        resources.scannerScratch.filmDustTransmittance == attachment && ledger->snapshot().chargedBytes == 4096,
-                    "failed defect rollback lost the event, old allocation or charge");
-            const auto beforeRetry = eventDestroys;
-            failEventDestroy = false;
-            require(drain_for_context_retire(resources, failure), "retry defect event and attachment retirement");
-            require(eventDestroys == beforeRetry + 1 && !resources.defectRetirementEvents.front() && ledger->snapshot().recordCount == 0,
-                    "defect retirement did not dispose of its event and allocation exactly once");
+            PendingWork work;
+            require(cudaLaunchHostFunc(stream, PendingWork::hold, &work) == cudaSuccess, "hold consumer stream");
+            require(cudaMemcpyAsync(readback, old.filmDust.pixels, sizeof(float), cudaMemcpyDeviceToHost, stream) == cudaSuccess &&
+                        cudaMemcpyAsync(readback + 1, old.gate.pixels, sizeof(float), cudaMemcpyDeviceToHost, stream) == cudaSuccess &&
+                        cudaLaunchHostFunc(stream, PendingWork::complete, &work) == cudaSuccess,
+                    "enqueue both GPU reads");
+            const auto before = ledger->snapshot();
+            const auto beforeReap = freeAttempts;
+            require(prepare(request({9, 8}, false, {})), "retire both allocations with pending GPU reads");
+            std::size_t reclaimed = 0;
+            require(reap_retired_allocations(resources, reclaimed, failure) && reclaimed == 0 && freeAttempts == beforeReap &&
+                        !work.completed.load() && ledger->snapshot().chargedBytes == before.chargedBytes &&
+                        ledger->snapshot().retiringBytes == (72 + 9) * sizeof(float) &&
+                        resources.defect_transmittance() == Resources::DefectTransmittanceView{},
+                    "pending GPU reads retain both physical allocations and charges");
+            work.release();
+            require(reap() == (72 + 9) * sizeof(float) && std::equal(expected.begin(), expected.end(), readback) &&
+                        work.completed.load() &&
+                        ledger->snapshot().chargedBytes == baseBytes && ledger->snapshot().retiringBytes == 0,
+                    "both old allocations are freed after their GPU reads");
         }
+        require(prepare(growBoth), "restore live dust for context drain");
+        require(record_frame_use_event(resources, stream, "dust drain", failure) &&
+                    release_retained_frame_scratch_lease(resources, lease, failure),
+                "finish dust frame use");
+        const auto draining = resources.defect_transmittance();
+        failBuffer = draining.gate.pixels;
+        const bool drainRejected = !drain_for_context_retire(resources, failure);
+        failBuffer = nullptr;
+        const auto afterFailedDrain = resources.defect_transmittance();
+        require(drainRejected && afterFailedDrain.filmDust == Resources::DefectTransmittanceView::Plane{} &&
+                    afterFailedDrain.gate == draining.gate && afterFailedDrain.gateWidth == 3 && afterFailedDrain.gateHeight == 3 &&
+                    ledger->snapshot().chargedBytes == baseBytes + 9 * sizeof(float),
+                "failed gate free retains its ownership for retry");
+        require(drain_for_context_retire(resources, failure) &&
+                    resources.defect_transmittance() == Resources::DefectTransmittanceView{} &&
+                    ledger->snapshot().recordCount == 0 && ledger->snapshot().chargedBytes == 0,
+                "exact context drain retry clears both planes, gate extent and all charges");
+
+        CUcontext lostContext = nullptr;
+        require(cuCtxCreate(&lostContext, nullptr, 0, 0) == CUDA_SUCCESS, "create context for dust invalidation");
+        const DeviceContextKey lostKey{0, lostContext};
+        Resources lost(lostKey, epoch + 1, ledger);
+        require(acquire_retained_frame_scratch_lease(lost, lease, stream, failure) &&
+                    ensure_optics_scratch(lost, initialRequest, lease, stream, failure),
+                "populate both planes in the context to invalidate");
+        const auto lostBytes = ledger->snapshot().chargedBytes;
+        require(cuCtxDestroy(lostContext) == CUDA_SUCCESS && cuCtxSetCurrent(context) == CUDA_SUCCESS,
+                "destroy dust context and restore the active context");
+        std::uint64_t released = 0;
+        const auto beforeLoss = freeAttempts;
+        require(ledger->release_context_after_proven_loss(lostKey, epoch + 1, released, diagnostic) && released == lostBytes,
+                "release proven-loss dust charges");
+        invalidate_resources_after_proven_context_loss(lost);
+        require(lost.defect_transmittance() == Resources::DefectTransmittanceView{} &&
+                    drain_for_context_retire(lost, failure) && ledger->snapshot().recordCount == 0 && freeAttempts == beforeLoss,
+                "invalidate both dust planes without submitting frees to another context");
+        std::puts("PASS film and gate transmittance: reuse, independent resize and disable, allocation and fence rollback, context/epoch/lease rejection, GPU reads and drain");
     }
 
     void check_diffusion_retirement() {
@@ -960,6 +1134,7 @@ namespace {
         require(cuCtxCreate(&context, nullptr, 0, 0) == CUDA_SUCCESS, "create regression fixture context");
         check_event_and_host_retirement();
         check_frame_and_scratch_retirement(context);
+        check_defect_transmittance(context);
         check_diffusion_retirement();
         check_gaussian_cache(context);
         require(cuCtxDestroy(context) == CUDA_SUCCESS, "destroy regression fixture context");
@@ -999,6 +1174,13 @@ namespace JuicerCuda::ResourceOperations {
     }
 
     cudaError_t record_event(cudaEvent_t event, cudaStream_t stream) {
+        if (const auto observe = std::exchange(onRecordEvent, nullptr)) {
+            observe();
+        }
+        if (recordsBeforeFault != 0) {
+            --recordsBeforeFault;
+            return cudaEventRecord(event, stream);
+        }
         const auto fault = std::exchange(recordFault, cudaSuccess);
         return fault == cudaSuccess ? cudaEventRecord(event, stream) : fault;
     }
