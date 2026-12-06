@@ -600,6 +600,11 @@ namespace JuicerCuda {
     // Reaps deferred retire entries that are ready and returns reclaimed bytes.
     bool reap_retired_allocations(Resources& resources, std::size_t& reclaimedBytes, Failure& outError);
 
+    struct SpatialDirRawPair {
+        float* y = nullptr;
+        float* m = nullptr;
+    };
+
     bool acquire_retained_frame_scratch_lease(
         Resources& resources,
         std::uint64_t leaseGeneration,

@@ -79,11 +79,20 @@ namespace JuicerCuda {
             void* cudaStreamOpaque,
             Failure& outError);
 
+        bool command_prepare_spatial_dir_raw_pair(
+            SubmissionTransaction& transaction,
+            JuicerCuda::Resources& resources,
+            const ScratchRequestDescriptor& scratchRequest,
+            void* cudaStreamOpaque,
+            JuicerCuda::SpatialDirRawPair& out,
+            Failure& outError);
+
         bool command_ensure_spatial_dir_scratch(
             SubmissionTransaction& transaction,
             JuicerCuda::Resources& resources,
             const ScratchRequestDescriptor& scratchRequest,
             void* cudaStreamOpaque,
+            JuicerCuda::SpatialDirRawPair borrowedRaw,
             Failure& outError);
 
 

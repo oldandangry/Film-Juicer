@@ -134,7 +134,7 @@ namespace JuicerCuda {
     void free_wang(Resources& resources) noexcept;
     void free_tables(Resources& resources) noexcept;
     void free_optics_scratch(Resources& resources, Resources::DeviceOpticsScratch& s, void* cudaStreamOpaque = nullptr) noexcept;
-    void free_spatial_dir_scratch(Resources& resources, Resources::DeviceSpatialDirScratch& s, void* cudaStreamOpaque = nullptr) noexcept;
+    void free_spatial_dir_scratch(Resources& resources, Resources::DeviceSpatialDirScratch& s, void* cudaStreamOpaque = nullptr, bool keepRawPair = false) noexcept;
     void free_shared_tmp_plane(Resources& resources) noexcept;
     void clear_gaussian_cache(Resources& resources) noexcept;
 

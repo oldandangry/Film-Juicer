@@ -20,10 +20,18 @@ namespace JuicerCuda {
         std::uint64_t expectedLease,
         void* cudaStreamOpaque,
         Failure& outError);
+    bool prepare_spatial_dir_raw_pair(
+        Resources& resources,
+        const ResourceManager::ScratchRequestDescriptor& request,
+        std::uint64_t expectedLease,
+        void* cudaStreamOpaque,
+        SpatialDirRawPair& out,
+        Failure& outError);
     bool ensure_spatial_dir_scratch(
         Resources& resources,
         const ResourceManager::ScratchRequestDescriptor& request,
         void* cudaStreamOpaque,
+        SpatialDirRawPair borrowedRaw,
         Failure& outError);
     bool validate_resource_owner_locked(Resources& resources, Failure& outError, bool bindIfUnset);
 
@@ -548,7 +556,7 @@ namespace JuicerCuda {
                 return false;
             }
 
-            const Failure firstAllocationError = outError;
+            Failure firstAllocationError = std::move(outError);
             std::size_t reclaimedBytes = 0;
             Failure reclaimError;
             if (!reclaim(
@@ -561,10 +569,15 @@ namespace JuicerCuda {
                     reclaimedBytes,
                     false,
                     commands_error_or_cstr(reclaimError.diagnostic, "reap_failed"));
-                outError = firstAllocationError;
+                outError = std::move(firstAllocationError);
                 outError.status = reclaimError.status;
+                outError.cleanupContextLoss = reclaimError.cleanupContextLoss;
                 if (!reclaimError.diagnostic.empty()) {
-                    outError.diagnostic += " | reclaim_failed: " + reclaimError.diagnostic;
+                    try {
+                        outError.diagnostic += " | reclaim_failed: " + reclaimError.diagnostic;
+                    } catch (...) {
+                        JuicerLogging::discard_current_exception();
+                    }
                 }
                 return false;
             }
@@ -576,7 +589,7 @@ namespace JuicerCuda {
                     0,
                     true,
                     "reap_no_progress");
-                outError = firstAllocationError;
+                outError = std::move(firstAllocationError);
                 return false;
             }
 
@@ -593,10 +606,15 @@ namespace JuicerCuda {
                 return true;
             }
 
-            outError = firstAllocationError;
+            outError = std::move(firstAllocationError);
             outError.status = retryError.status;
+            outError.cleanupContextLoss = retryError.cleanupContextLoss;
             if (!retryError.diagnostic.empty()) {
-                outError.diagnostic += " | allocation_retry_failed: " + retryError.diagnostic;
+                try {
+                    outError.diagnostic += " | allocation_retry_failed: " + retryError.diagnostic;
+                } catch (...) {
+                    JuicerLogging::discard_current_exception();
+                }
             }
             return false;
         }
@@ -818,11 +836,34 @@ namespace JuicerCuda {
                 outError);
         }
 
+        bool command_prepare_spatial_dir_raw_pair(
+            SubmissionTransaction& transaction,
+            JuicerCuda::Resources& resources,
+            const ScratchRequestDescriptor& scratchRequest,
+            void* cudaStreamOpaque,
+            JuicerCuda::SpatialDirRawPair& out,
+            Failure& outError) {
+            constexpr const char* stage = "command_prepare_spatial_dir_raw_pair";
+            out = {};
+            outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
+            if (!ensure_active_for_command(transaction, outError.diagnostic, stage) ||
+                !validate_spatial_dir_scratch_request(scratchRequest, stage, outError.diagnostic)) {
+                return false;
+            }
+            return execute_allocation_with_reclaim_retry(
+                transaction, resources, stage, [&](Failure& actionError) {
+                    return JuicerCuda::prepare_spatial_dir_raw_pair(
+                        resources, scratchRequest, transaction.leaseGeneration, cudaStreamOpaque, out, actionError);
+                },
+                outError);
+        }
+
         bool command_ensure_spatial_dir_scratch(
             SubmissionTransaction& transaction,
             JuicerCuda::Resources& resources,
             const ScratchRequestDescriptor& scratchRequest,
             void* cudaStreamOpaque,
+            JuicerCuda::SpatialDirRawPair borrowedRaw,
             Failure& outError) {
             outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
             if (!ensure_active_for_command(transaction, outError.diagnostic, "command_ensure_spatial_dir_scratch")) {
@@ -843,6 +884,7 @@ namespace JuicerCuda {
                         resources,
                         scratchRequest,
                         cudaStreamOpaque,
+                        borrowedRaw,
                         actionError);
                 },
                 outError);

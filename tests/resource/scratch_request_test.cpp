@@ -1,12 +1,15 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <type_traits>
 #include <variant>
 
 #include "gtest/gtest.h"
 
 #include "Cuda/ResourceManager/JuicerCudaResourceCore.h"
+#include "PreparedFrameLayout.h"
+#include "ScatterHalation.h"
 
 namespace {
     using JuicerCuda::ResourceManager::ActiveDirScratch;
@@ -36,6 +39,40 @@ namespace {
     static_assert(!std::is_default_constructible_v<WorkspaceLayout>);
     static_assert(!std::is_aggregate_v<WorkspaceLayout>);
     static_assert(std::is_same_v<decltype(std::declval<const WorkspaceLayout&>().allocation()), const ScratchRequestDescriptor&>);
+
+    TEST(ScratchRequest, HalationAdmissionDiagnosticUsesDedicatedBlocks) {
+        using JuicerCuda::ScatterHalationCarrierSource;
+        using JuicerProcess::ScatterHalationAllocationShape;
+        constexpr int width = 16;
+        constexpr int height = 16;
+        constexpr std::size_t planeBytes = std::size_t{width} * height * sizeof(float);
+        struct ShapeCase {
+            ScatterHalationCarrierSource carrier;
+            bool dedicatedFilter;
+            const char* failedFact;
+            const char* blocks;
+            std::size_t bytes;
+            unsigned count;
+        };
+        for (const auto& expected : std::array{
+                 ShapeCase{ScatterHalationCarrierSource::DedicatedPreparedPlanes, false, "carrier_allocation_block", "carrier_3_planes", 3 * planeBytes, 1},
+                 ShapeCase{ScatterHalationCarrierSource::CameraDiffusionStagePlanes, false, "camera_diffusion_exact_context_lease", "none", 0, 0},
+                 ShapeCase{ScatterHalationCarrierSource::DedicatedPreparedPlanes, true, "carrier_allocation_block", "filter_2_planes+carrier_3_planes", 5 * planeBytes, 2},
+                 ShapeCase{ScatterHalationCarrierSource::CameraDiffusionStagePlanes, true, "filter_allocation_block", "filter_2_planes", 2 * planeBytes, 1},
+             }) {
+            ScatterHalationAllocationShape shape{};
+            const char* failedFact = nullptr;
+            ASSERT_TRUE(JuicerProcess::derive_scatter_halation_allocation_shape(width, height, expected.carrier, expected.dedicatedFilter, shape, failedFact));
+            const JuicerProcess::Root::PreparationIdentity identity{};
+            ScatterHalationFrameDescriptor descriptor{};
+            descriptor.recipeHash = kDescriptorHash;
+            std::string diagnostic;
+            JuicerProcess::set_scatter_halation_exact_admission_failure(identity, descriptor, width, height, expected.carrier, shape, 0, {}, 1, expected.failedFact, {}, diagnostic);
+            EXPECT_EQ(shape.requestedBytes, expected.bytes);
+            EXPECT_NE(diagnostic.find(std::string("attempted_block_shape=") + expected.blocks + " "), std::string::npos);
+            EXPECT_NE(diagnostic.find("physical_allocation_count=" + std::to_string(expected.count) + " "), std::string::npos);
+        }
+    }
 
     TEST(ScratchRequest, InactiveDirHasNoDependentFields) {
         ScratchRequestAttachments attachments;

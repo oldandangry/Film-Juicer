@@ -157,6 +157,7 @@ namespace JuicerProcess {
             const Spektrafilm::DiffusionFrameSetDescriptor* frameSet,
             int requestedWidth,
             int requestedHeight,
+            void* cudaStreamOpaque,
             JuicerCuda::Failure& outError);
         bool prepare_highlight_boost(
             const JuicerCuda::HighlightBoostDescriptor& descriptor,
