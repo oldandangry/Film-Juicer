@@ -20,13 +20,14 @@
 #include "Cuda/JuicerCudaResourceOperations.h"
 #include "Cuda/Resources/ResourceInternals.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceCore.h"
+#include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
 #include "juicer_host_preparation.h"
 #include "allocation_fault.h"
 #include "../ffi/failure_points.h"
 #include "Cuda/JuicerCudaExecutor.h"
 
 namespace {
-    bool failFree = false;
+    cudaError_t freeFault = cudaSuccess;
     unsigned freeAttempts = 0;
     void* failBuffer = nullptr;
     unsigned bufferFailures = 0;
@@ -245,6 +246,7 @@ namespace {
         std::atomic<bool> completed{false};
         std::promise<void> barrierEntered;
         std::atomic<bool> earlyFree{false};
+        cudaStream_t stream = cudaStreamPerThread;
 
         static void CUDART_CB hold(void* data) {
             auto& work = *static_cast<PendingWork*>(data);
@@ -260,7 +262,7 @@ namespace {
 
         ~PendingWork() {
             release();
-            (void)cudaStreamSynchronize(cudaStreamPerThread);
+            (void)cudaStreamSynchronize(stream);
         }
 
         void release() {
@@ -339,7 +341,7 @@ namespace {
         require(JuicerCuda::drain_deferred_resources(key, 2, failure), "empty successor epoch drain failed");
         require(ledger->snapshot().recordCount == 3 && freeAttempts == 0, "successor epoch drained older ownership");
         // A runtime call fails after the exact-context batch has been detached.
-        failFree = true;
+        freeFault = cudaErrorInvalidValue;
         require(!JuicerCuda::drain_deferred_resources(key, 1, failure), "faulted drain succeeded");
         require(failure.status.category == FJ_STATUS_CUDA_FAILURE &&
                     failure.status.api == FJ_API_CUDA_RUNTIME &&
@@ -492,6 +494,139 @@ namespace {
         attachments.gateHeight = gate.requestedHeight;
         return make_scratch_request_descriptor(render, {}, attachments).value();
     }
+
+    void check_halation_dir_scratch(CUcontext context) {
+        using namespace JuicerCuda;
+        using namespace JuicerCuda::ResourceManager;
+        constexpr std::size_t planeBytes = std::size_t{16} * 16 * sizeof(float);
+        constexpr std::uint64_t epoch = 32;
+        const DeviceContextKey key{0, context};
+        constexpr ActiveDirScratch::Layout layout{Spektrafilm::DirScratchTier::Tier1IChannels, {3, 3, 1, 0}};
+        ScratchRequestAttachments attachments{};
+        attachments.needSharedTmp = true;
+        const auto request = make_scratch_request_descriptor({16, 16}, ActiveDirScratch::create(1, layout, layout).value(), attachments).value();
+        const auto make_ledger = [](std::uint64_t cap) {
+            std::string diagnostic;
+            const auto ledger = DeviceAllocationLedger::create({0, cap}, diagnostic);
+            require(ledger && ledger->bind_or_validate_cap(cap, diagnostic), "bind halation DIR fixture ledger");
+            return ledger;
+        };
+        auto* const producer = cudaStreamPerThread;
+        SubmissionTransaction transaction;
+        transaction.active = true;
+        transaction.leaseGeneration = 1;
+        transaction.contextEpoch = epoch;
+        transaction.snapshot.deviceContextKey = key;
+        transaction.snapshot.contextEpoch = epoch;
+        Failure failure;
+        {
+            const auto ledger = make_ledger(planeBytes + 1);
+            Resources resources(key, epoch, ledger);
+            SpatialDirRawPair raw;
+            require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, producer, failure), "lease one-plane allocation budget");
+            const auto freesBefore = freeAttempts;
+            require(!command_prepare_spatial_dir_raw_pair(transaction, resources, request, producer, raw, failure) &&
+                        allocation_capacity_exhausted(failure) && !raw.y && !raw.m &&
+                        freeAttempts == freesBefore + 1 && ledger->snapshot().chargedBytes == 0,
+                    "second raw allocation rolls back unpublished Y");
+            require(release_retained_frame_scratch_lease(resources, transaction.leaseGeneration, failure), "release failed raw pair admission");
+        }
+        for (const auto fault : {cudaErrorInvalidValue, cudaErrorMemoryAllocation, cudaErrorContextIsDestroyed}) {
+            const auto ledger = make_ledger(planeBytes + 1);
+            Resources resources(key, epoch, ledger);
+            SpatialDirRawPair raw;
+            require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, producer, failure), "lease rollback failure budget");
+            freeFault = fault;
+            const bool prepared = command_prepare_spatial_dir_raw_pair(transaction, resources, request, producer, raw, failure);
+            std::printf("Halation Y rollback: injected CUDA %d, received status %u/%u/%d, retiring %llu bytes (%s)\n",
+                        static_cast<int>(fault),
+                        failure.status.category,
+                        failure.status.api,
+                        failure.status.native_code,
+                        static_cast<unsigned long long>(ledger->snapshot().retiringBytes),
+                        failure.diagnostic.c_str());
+            require(!prepared &&
+                        !allocation_capacity_exhausted(failure) && failure.status.api == FJ_API_CUDA_RUNTIME && failure.status.native_code == fault &&
+                        context_loss(failure) == (fault == cudaErrorContextIsDestroyed) &&
+                        !raw.y && !raw.m && resources.spatialDirScratch.rawCorrectionY &&
+                        ledger->snapshot().retiringBytes == planeBytes,
+                    "failed Y rollback preserves the cleanup result and leaves Y owned without publishing a pair");
+            require(release_retained_frame_scratch_lease(resources, transaction.leaseGeneration, failure), "release the failed preparation lease");
+            LargeScratchTransitionReclaimStats stats;
+            require(reclaim_large_scratch_transition(resources, request, producer, stats, failure) &&
+                        !resources.spatialDirScratch.rawCorrectionY && ledger->snapshot().chargedBytes == 0,
+                    "transition can retire the incomplete pair after the injected release error clears");
+        }
+        {
+            const auto ledger = make_ledger(3 * planeBytes + 1);
+            Resources resources(key, epoch, ledger);
+            SpatialDirRawPair raw;
+            require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, producer, failure) &&
+                        command_prepare_spatial_dir_raw_pair(transaction, resources, request, producer, raw, failure),
+                    "admit early raw pair without admitting the rest of DIR");
+            const auto freesBefore = freeAttempts;
+            require(!command_ensure_spatial_dir_scratch(transaction, resources, request, producer, raw, failure) &&
+                        allocation_capacity_exhausted(failure) && ledger->snapshot().chargedBytes == 2 * planeBytes &&
+                        freeAttempts == freesBefore + 1 &&
+                        resources.spatialDirScratch.rawCorrectionY == raw.y && resources.spatialDirScratch.rawCorrectionM == raw.m,
+                    "late admission rolls back only unpublished DIR planes");
+            require(record_frame_use_event(resources, producer, "halation DIR failed admission", failure) &&
+                        release_retained_frame_scratch_lease(resources, transaction.leaseGeneration, failure) &&
+                        drain_for_context_retire(resources, failure) && ledger->snapshot().chargedBytes == 0,
+                    "abort-style release retires each borrowed plane exactly once");
+        }
+        const auto ledger = make_ledger(12 * planeBytes);
+        Resources resources(key, epoch, ledger);
+        SpatialDirRawPair raw;
+        require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, producer, failure) &&
+                    command_prepare_spatial_dir_raw_pair(transaction, resources, request, producer, raw, failure) &&
+                    raw.y && raw.m && raw.y != raw.m && ledger->snapshot().chargedBytes == 2 * planeBytes,
+                "borrow separate packed planes under the current workspace lease");
+        require(command_ensure_spatial_dir_scratch(transaction, resources, request, producer, raw, failure) &&
+                    resources.spatialDirScratch.rawCorrectionY == raw.y && resources.spatialDirScratch.rawCorrectionM == raw.m &&
+                    resources.spatialDirScratch.rawCorrectionC && ledger->snapshot().chargedBytes == 7 * planeBytes,
+                "complete DIR with the same Y/M allocations");
+        cudaStream_t consumer = nullptr;
+        require(cudaStreamCreateWithFlags(&consumer, cudaStreamNonBlocking) == cudaSuccess, "create next-frame stream");
+        const std::unique_ptr<std::remove_pointer_t<cudaStream_t>, decltype(&cudaStreamDestroy)> consumerStream(consumer, cudaStreamDestroy);
+        PendingWork work;
+        require(cudaLaunchHostFunc(producer, PendingWork::hold, &work) == cudaSuccess &&
+                    cudaMemsetAsync(raw.m, 0, planeBytes, producer) == cudaSuccess &&
+                    record_frame_use_event(resources, producer, "halation DIR previous frame", failure) &&
+                    release_retained_frame_scratch_lease(resources, transaction.leaseGeneration, failure),
+                "fence the previous producer while the borrowed plane is still in use");
+        ++transaction.leaseGeneration;
+        SpatialDirRawPair next;
+        require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, consumer, failure) &&
+                    command_prepare_spatial_dir_raw_pair(transaction, resources, request, consumer, next, failure) &&
+                    next.y == raw.y && next.m == raw.m && cudaStreamQuery(consumer) == cudaErrorNotReady,
+                "the next lease reuses both allocations and waits on the previous producer");
+        PendingWork currentWork;
+        currentWork.stream = consumer;
+        require(cudaLaunchHostFunc(consumer, PendingWork::hold, &currentWork) == cudaSuccess &&
+                    cudaMemsetAsync(next.m, 0, planeBytes, consumer) == cudaSuccess,
+                "hold current producer work that writes M");
+        constexpr ActiveDirScratch::Layout streamed{Spektrafilm::DirScratchTier::Tier1IChannels, {1, 3, 1, 0}};
+        const auto streamedRequest = make_scratch_request_descriptor({16, 16}, ActiveDirScratch::create(1, streamed, streamed).value(), attachments).value();
+        require(command_ensure_spatial_dir_scratch(transaction, resources, streamedRequest, consumer, next, failure) &&
+                    resources.spatialDirScratch.rawCorrectionY == next.y && !resources.spatialDirScratch.rawCorrectionM &&
+                    ledger->snapshot().retiringBytes == planeBytes,
+                "streamed DIR retains Y and retires its unused M behind halation");
+        work.release();
+        require(cudaStreamSynchronize(producer) == cudaSuccess, "drain the previous producer before checking M retirement");
+        std::size_t reclaimed = 0;
+        require(reap_retired_allocations(resources, reclaimed, failure) && reclaimed == 0 &&
+                    ledger->snapshot().retiringBytes == planeBytes,
+                "M remains charged while the current producer is still using it");
+        currentWork.release();
+        require(cudaMemsetAsync(next.y, 0, planeBytes, consumer) == cudaSuccess &&
+                    record_frame_use_event(resources, consumer, "halation DIR next frame", failure) &&
+                    release_retained_frame_scratch_lease(resources, transaction.leaseGeneration, failure) &&
+                    drain_for_context_retire(resources, failure) && ledger->snapshot().chargedBytes == 0,
+                "drain both producers before releasing the workspace");
+        std::puts("PASS halation DIR scratch: partial admission, pointer identity, cross-stream fence, and retirement");
+    }
+
 
     void check_defect_transmittance(CUcontext context) {
         using namespace JuicerCuda;
@@ -1292,6 +1427,7 @@ namespace {
         require(cuCtxCreate(&context, nullptr, 0, 0) == CUDA_SUCCESS, "create regression fixture context");
         check_event_and_host_retirement();
         check_frame_and_scratch_retirement(context);
+        check_halation_dir_scratch(context);
         check_defect_transmittance(context);
         bool dustCheckpointPassed = true;
         for (const auto checkDustCheckpoint : {check_dust_checkpoint_order, check_dust_checkpoint_budget}) {
@@ -1391,7 +1527,8 @@ namespace JuicerCuda::ResourceOperations {
             ++bufferFailures;
             return cudaErrorInvalidValue;
         }
-        const auto result = std::exchange(failFree, false) ? cudaErrorInvalidValue : cudaFree(pointer);
+        const auto fault = std::exchange(freeFault, cudaSuccess);
+        const auto result = fault == cudaSuccess ? cudaFree(pointer) : fault;
         if (gaussianProbe && result == cudaSuccess &&
             (pointer == gaussianProbe->candidates[0] || pointer == gaussianProbe->candidates[1])) {
             ++gaussianProbe->frees;

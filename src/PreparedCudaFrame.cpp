@@ -677,6 +677,7 @@ namespace JuicerProcess {
         const Spektrafilm::DiffusionFrameSetDescriptor* frameSet,
         int requestedWidth,
         int requestedHeight,
+        void* cudaStreamOpaque,
         JuicerCuda::Failure& outError) {
         outError = {};
         if (!descriptor && !boost) {
@@ -697,9 +698,36 @@ namespace JuicerProcess {
                       CameraDiffusionStagePlanes
                 : JuicerCuda::ScatterHalationCarrierSource::
                       DedicatedPreparedPlanes;
+        JuicerCuda::SpatialDirRawPair rawPair;
+        const auto* workspace = std::get_if<WorkspaceLayout>(&requestedWorkspace);
+        if (descriptor && workspace) {
+            const auto& request = workspace->allocation();
+            if (request.needSpatialDir && request.spatialDirPlaneRoles.rawCorrectionPlanes == 3 &&
+                request.requestedWidth == requestedWidth && request.requestedHeight == requestedHeight) {
+                // Reclaim before taking the lease. Its prior-frame fence orders the
+                // first halation write on this producer stream.
+                if (!JuicerCuda::ResourceManager::command_checkpoint_large_scratch_transition(
+                        transaction, *resources, request, cudaStreamOpaque, "halation_large_scratch_transition", outError) ||
+                    !ensure_scratch_workspace(*workspace, cudaStreamOpaque, outError)) {
+                    return false;
+                }
+                if (!JuicerCuda::ResourceManager::command_prepare_spatial_dir_raw_pair(
+                        transaction, *resources, request, cudaStreamOpaque, rawPair, outError)) {
+                    if (!JuicerCuda::allocation_capacity_exhausted(outError)) {
+                        return false;
+                    }
+                    // The dedicated filter leaves the existing lower-memory DIR
+                    // candidates available if early Y/M admission runs out of capacity.
+                    outError = {};
+                }
+            }
+        }
+
+        const bool dedicatedFilter = descriptor && !rawPair.y;
         ScatterHalationAllocationShape shape{};
         const auto fail_admission = [&](const char* fact, std::size_t allocated, const JuicerCuda::Failure& underlying) {
             outError.status = underlying.status;
+            outError.cleanupContextLoss = underlying.cleanupContextLoss;
             if (descriptor) {
                 set_scatter_halation_exact_admission_failure(
                     identity, *descriptor, requestedWidth, requestedHeight, carrierSource, shape, allocated, contextKey, transaction.contextEpoch, fact, underlying.diagnostic, outError.diagnostic);
@@ -711,17 +739,6 @@ namespace JuicerProcess {
             }
             return false;
         };
-        const char* failedFact = nullptr;
-        if (!derive_scatter_halation_allocation_shape(
-                requestedWidth,
-                requestedHeight,
-                carrierSource,
-                descriptor != nullptr,
-                shape,
-                failedFact)) {
-            return fail_admission(failedFact, 0, {});
-        }
-
         if (cameraCarrier) {
             const JuicerCuda::Diffusion::DiffusionPreparedView diffusionView =
                 diffusionLease.view();
@@ -736,13 +753,24 @@ namespace JuicerProcess {
             }
         }
 
+        const char* failedFact = nullptr;
+        if (!derive_scatter_halation_allocation_shape(
+                requestedWidth,
+                requestedHeight,
+                carrierSource,
+                dedicatedFilter,
+                shape,
+                failedFact)) {
+            return fail_admission(failedFact, 0, {});
+        }
+
         void* filterBlock = nullptr;
         JuicerCuda::Failure allocationError;
-        if (descriptor && !allocate_device_bytes(
-                              &filterBlock,
-                              shape.filterBytes,
-                              "scatter halation filter scratch",
-                              allocationError)) {
+        if (dedicatedFilter && !allocate_device_bytes(
+                                   &filterBlock,
+                                   shape.filterBytes,
+                                   "scatter halation filter scratch",
+                                   allocationError)) {
             return fail_admission("filter_allocation_block", 0, allocationError);
         }
 
@@ -758,6 +786,8 @@ namespace JuicerProcess {
             return fail_admission("carrier_allocation_block", shape.filterBytes, allocationError);
         }
 
+        scatterHalationFilterTemp = rawPair.y;
+        scatterHalationWeightedAccumulation = rawPair.m;
         if (filterBlock) {
             auto* filterBytes = static_cast<std::byte*>(filterBlock);
             scatterHalationFilterBlock = filterBlock;
@@ -1570,6 +1600,10 @@ namespace JuicerProcess {
         bool scratchPrepared = false;
         std::optional<WorkspaceLayout> admittedLayout;
         JuicerCuda::Failure scratchAdmissionError;
+        const JuicerCuda::SpatialDirRawPair borrowedRaw =
+            _state->scatterHalationFilterBlock
+                ? JuicerCuda::SpatialDirRawPair{}
+                : JuicerCuda::SpatialDirRawPair{_state->scatterHalationFilterTemp, _state->scatterHalationWeightedAccumulation};
         for (int candidateIndex = 0; candidateIndex < scratchCandidateCount; ++candidateIndex) {
             const WorkspaceLayout& candidate =
                 *scratchCandidates[static_cast<std::size_t>(candidateIndex)];
@@ -1596,6 +1630,7 @@ namespace JuicerProcess {
                 *_state->resources,
                 scratchRequest,
                 cudaStreamOpaque,
+                borrowedRaw,
                 scratchAdmissionError);
             if (!candidateSucceeded) {
                 if (JuicerCuda::allocation_capacity_exhausted(
@@ -1997,6 +2032,10 @@ namespace JuicerProcess {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         if (!validate_workspace_lease_marker(workspace, outError.diagnostic)) {
             return false;
+        }
+        if (_state->scratchWorkspace.retainedLeaseActive) {
+            // Halation already ran this checkpoint before borrowing the raw pair.
+            return true;
         }
 
         _state->remember_stream(cudaStreamOpaque);
@@ -2673,6 +2712,7 @@ namespace JuicerProcess {
                 request.diffusionFrameSetDescriptor,
                 request.requestedWidth,
                 request.requestedHeight,
+                cudaStreamOpaque,
                 outError)) {
             recordFailure(
                 "prepare_scatter_halation_resources",

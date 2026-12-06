@@ -73,12 +73,12 @@ namespace JuicerProcess {
         int width,
         int height,
         JuicerCuda::ScatterHalationCarrierSource carrierSource,
-        bool spatial,
+        bool dedicatedFilter,
         ScatterHalationAllocationShape& out,
         const char*& failedFact) noexcept {
         out = ScatterHalationAllocationShape{};
         failedFact = nullptr;
-        out.physicalAllocationCount = static_cast<std::size_t>(spatial) +
+        out.physicalAllocationCount = static_cast<std::size_t>(dedicatedFilter) +
                                       static_cast<std::size_t>(carrierSource == JuicerCuda::ScatterHalationCarrierSource::DedicatedPreparedPlanes);
 
         std::size_t pixelCount = 0;
@@ -93,7 +93,7 @@ namespace JuicerProcess {
             failedFact = "plane_bytes";
             return false;
         }
-        if (spatial) {
+        if (dedicatedFilter) {
             out.filterSecondPlaneOffset = out.planeBytes;
             if (!checked_size_multiply(2u, out.planeBytes, out.filterBytes)) {
                 failedFact = "filter_bytes";
@@ -190,11 +190,11 @@ namespace JuicerProcess {
                     std::to_string(
                         static_cast<unsigned long long>(contextEpoch));
         outError += " attempted_block_shape=";
-        outError +=
-            carrierSource ==
-                    JuicerCuda::ScatterHalationCarrierSource::DedicatedPreparedPlanes
-                ? "filter_2_planes+carrier_3_planes"
-                : "filter_2_planes";
+        if (shape.filterBytes != 0) {
+            outError += shape.carrierBytes != 0 ? "filter_2_planes+carrier_3_planes" : "filter_2_planes";
+        } else {
+            outError += shape.carrierBytes != 0 ? "carrier_3_planes" : "none";
+        }
         outError += " physical_allocation_count=" +
                     std::to_string(
                         static_cast<unsigned long long>(

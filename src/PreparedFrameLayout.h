@@ -29,7 +29,7 @@ namespace JuicerProcess {
         int width,
         int height,
         JuicerCuda::ScatterHalationCarrierSource carrierSource,
-        bool spatial,
+        bool dedicatedFilter,
         ScatterHalationAllocationShape& out,
         const char*& failedFact) noexcept;
     void set_scatter_halation_exact_admission_failure(

@@ -61,8 +61,10 @@ namespace JuicerTest {
         FjDirBoundaryView boundary{};
         std::string_view unavailablePlane;
         cudaError_t allocationError = cudaErrorMemoryAllocation;
+        cudaError_t rollbackFreeFault = cudaSuccess;
         DirPlaneFault planeFault = DirPlaneFault::None;
         bool invalidBoundary = false;
+        bool failAllocationOnce = false;
         unsigned failedAllocations = 0;
         unsigned rawAllocations = 0;
         unsigned cacheStageAllocations = 0;
@@ -85,6 +87,13 @@ namespace JuicerTest {
         const std::string_view plane(label);
         if (dirObservation->unavailablePlane == plane) {
             ++dirObservation->failedAllocations;
+            if (dirObservation->failAllocationOnce) {
+                dirObservation->unavailablePlane = {};
+            }
+            if (dirObservation->rollbackFreeFault != cudaSuccess) {
+                calls.deviceFreeFaultIndex = 0;
+                calls.deviceFreeFaults = {dirObservation->rollbackFreeFault, cudaSuccess};
+            }
             return dirObservation->allocationError;
         }
         dirObservation->rawAllocations += plane.starts_with("spatial DIR rawCorrection");
@@ -796,6 +805,25 @@ namespace {
             return value;
         }
     };
+
+    FjPreparedHostData halation_dir_input(const Input& backing) {
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::FusedDir, true);
+        input.optics.flags = FJ_OPTICS_SCATTER_HALATION;
+        input.optics.full_frame = {0, 0, kWidth, kHeight};
+        auto& halation = input.optics.scatter_halation;
+        halation.recipe_hash = 19;
+        halation.scatter_amount = 1.F;
+        FjHalationGaussian fir{};
+        fir.kind = FJ_HALATION_FIR_REFLECT;
+        fir.radius = 1;
+        std::ranges::copy(kGaussianA, fir.fir_weights);
+        for (auto& channel : halation.channels) {
+            channel.core = fir;
+            channel.tail[0] = fir;
+            channel.tail_weight = 0.25F;
+        }
+        return input;
+    }
 
     class ProductionScan : public testing::Test {
     protected:
@@ -1563,6 +1591,92 @@ namespace {
         Words bgrWords{};
         ASSERT_NO_FATAL_FAILURE(compare_layout(reference, bgr, bgrWords));
         EXPECT_EQ(bgrWords, bgWords);
+    }
+
+    TEST_F(ProductionScan, HalationUsesDedicatedFilterAfterCleanRawPairCapacityMiss) {
+        const Input backing;
+        const auto input = halation_dir_input(backing);
+        JuicerTest::DirObservation observation;
+        observation.unavailablePlane = "spatial DIR rawCorrectionM";
+        observation.failAllocationOnce = true;
+        JuicerTest::dirObservation = &observation;
+        const auto fallback = render(input, 1);
+        JuicerTest::dirObservation = nullptr;
+        ASSERT_EQ(fallback.status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        EXPECT_EQ(observation.failedAllocations, 1U);
+        // The early Y was rolled back and DIR subsequently allocated Y/M/C.
+        EXPECT_EQ(observation.rawAllocations, 4U);
+        EXPECT_EQ(observation.builds, 1U);
+    }
+
+    TEST_F(ProductionScan, HalationRawPairRollbackFailureStopsBeforeFallback) {
+        const Input backing;
+        const auto input = halation_dir_input(backing);
+        GaussianObservations probe;
+        const ObserveGaussians observe(probe);
+        JuicerTest::DirObservation observation;
+        observation.unavailablePlane = "spatial DIR rawCorrectionM";
+        observation.failAllocationOnce = true;
+        observation.rollbackFreeFault = cudaErrorInvalidValue;
+        JuicerTest::dirObservation = &observation;
+        const auto failed = render(input, 1);
+        JuicerTest::dirObservation = nullptr;
+        EXPECT_EQ(failed.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+        EXPECT_EQ(failed.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(failed.status.native_code, cudaErrorInvalidValue);
+        EXPECT_NE(diagnostic.find("spatial DIR rawCorrectionY rollback failed"), std::string::npos);
+        EXPECT_EQ(observation.failedAllocations, 1U);
+        EXPECT_EQ(observation.rawAllocations, 1U);
+        EXPECT_EQ(observation.builds, 0U);
+        ASSERT_NE(probe.resources, nullptr);
+        EXPECT_EQ(probe.resources->retainedScratchLeaseGeneration, 0U);
+        EXPECT_NE(probe.resources->spatialDirScratch.rawCorrectionY, nullptr);
+        EXPECT_EQ(probe.resources->spatialDirScratch.rawCorrectionM, nullptr);
+        ASSERT_EQ(render(input, 2).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        EXPECT_NE(probe.resources->spatialDirScratch.rawCorrectionM, nullptr);
+    }
+
+    TEST_F(ProductionScan, HalationAbortFencesPendingBorrowedScratch) {
+        const Input backing;
+        const auto input = halation_dir_input(backing);
+        GaussianObservations probe;
+        const ObserveGaussians observe(probe);
+        ASSERT_EQ(render(input, 1).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        ASSERT_NE(probe.resources, nullptr);
+        auto& resources = *probe.resources;
+        const auto* const rawY = resources.spatialDirScratch.rawCorrectionY;
+        const auto* const rawM = resources.spatialDirScratch.rawCorrectionM;
+        ASSERT_NE(rawY, nullptr);
+        ASSERT_NE(rawM, nullptr);
+        ASSERT_NE(rawY, rawM);
+
+        StreamWork work;
+        work.stream = stream;
+        work.cancel = true;
+        const auto result = render(input, 2, {StreamWork::before_scan, &work});
+        ASSERT_EQ(result.status.category, FJ_STATUS_CANCELLED) << diagnostic;
+        ASSERT_EQ(work.queries, 3U);
+        ASSERT_TRUE(work.queued);
+        ASSERT_TRUE(work.wait_until_entered());
+        ASSERT_FALSE(work.finished.load());
+        ASSERT_FALSE(work.timedOut.load());
+        ASSERT_FALSE(resources.pendingFrameUseEvents.empty());
+        const auto& use = resources.pendingFrameUseEvents.back();
+        ASSERT_TRUE(use.recorded);
+        EXPECT_EQ(cudaEventQuery(use.event.get()), cudaErrorNotReady);
+        EXPECT_EQ(resources.retainedScratchLeaseGeneration, 0U);
+        EXPECT_EQ(resources.spatialDirScratch.rawCorrectionY, rawY);
+        EXPECT_EQ(resources.spatialDirScratch.rawCorrectionM, rawM);
+
+        work.release();
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        EXPECT_EQ(cudaEventQuery(use.event.get()), cudaSuccess);
+        const auto ledger = resources.deviceLedger;
+        const auto key = resources.ownerContextKey;
+        const auto epoch = resources.contextEpoch;
+        ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
     }
 
     TEST_F(ProductionScan, ScannerGaussianAllocationsSurvivePendingReadsAcrossABA) {
