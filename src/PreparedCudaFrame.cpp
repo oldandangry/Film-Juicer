@@ -711,9 +711,10 @@ namespace JuicerProcess {
                     !ensure_scratch_workspace(*workspace, cudaStreamOpaque, outError)) {
                     return false;
                 }
+                bool canRetry = false;
                 if (!JuicerCuda::ResourceManager::command_prepare_spatial_dir_raw_pair(
-                        transaction, *resources, request, cudaStreamOpaque, rawPair, outError)) {
-                    if (!JuicerCuda::allocation_capacity_exhausted(outError)) {
+                        transaction, *resources, request, cudaStreamOpaque, rawPair, canRetry, outError)) {
+                    if (!canRetry) {
                         return false;
                     }
                     // The dedicated filter leaves the existing lower-memory DIR
@@ -1007,14 +1008,18 @@ namespace JuicerProcess {
             }
             JuicerCuda::Failure recordError;
             const auto* uses = &target == resources ? &gaussianUses : nullptr;
-            if (JuicerCuda::record_frame_use_event(target, cudaStreamOpaque, label, recordError, uses)) {
+            const auto recording = JuicerCuda::record_frame_use_event(target, cudaStreamOpaque, label, recordError, uses);
+            if (recording.recorded) {
                 fenced = true;
+                if (recording.retirementFailed) {
+                    JuicerCuda::retain_first_failure(outError, std::move(recordError));
+                }
                 return;
             }
             const auto syncError = JuicerCuda::ResourceOperations::synchronize_stream(
                 reinterpret_cast<cudaStream_t>(cudaStreamOpaque));
             fenced = syncError == cudaSuccess;
-            if (fenced && !JuicerCuda::context_loss(recordError)) {
+            if (fenced && !recording.retirementFailed && !JuicerCuda::context_loss(recordError)) {
 #if JUICER_DIAGNOSTICS_COMPILED
                 if (JTRACE_ENABLED(1)) {
                     try {
@@ -1449,13 +1454,9 @@ namespace JuicerProcess {
                 scratchRequest,
                 cudaStreamOpaque,
                 outError)) {
-            const bool nonCapacityFailure =
-                !JuicerCuda::allocation_capacity_exhausted(outError);
             _state->set_failure(
                 PreparedCudaFailureStage{"command_ensure_optics_scratch"},
-                nonCapacityFailure
-                    ? "CUDA optics scratch allocation failed"
-                    : "CUDA optics scratch allocation capacity exhausted");
+                "CUDA optics scratch preparation failed");
             return false;
         }
         _state->scratchWorkspace.admittedLayout = activeRequest;
@@ -1466,6 +1467,7 @@ namespace JuicerProcess {
     bool Root::PreparedCudaFrame::prepare_spatial_dir_resources(
         const Spektrafilm::SpatialDirDescriptor& descriptor,
         const WorkspaceLeaseMarker& workspace,
+        bool allowDirGlareBlur,
         void* cudaStreamOpaque,
         JuicerCuda::Failure& outError,
         const FjHostPreparation* hostPreparation) {
@@ -1528,7 +1530,8 @@ namespace JuicerProcess {
             scratchCandidates[static_cast<std::size_t>(scratchCandidateCount)] = candidate;
             ++scratchCandidateCount;
         };
-        if (spatial_dir_descriptor_has_strict_yvv(descriptor)) {
+        const bool strictYvv = spatial_dir_descriptor_has_strict_yvv(descriptor);
+        if (strictYvv) {
             const bool aliasTarget =
                 spatial_dir_alias_target_uses_build_roles(workspace.layout());
             if (aliasTarget) {
@@ -1597,9 +1600,9 @@ namespace JuicerProcess {
             trace_dir_request(descriptor);
         }
 #endif
-        bool scratchPrepared = false;
         std::optional<WorkspaceLayout> admittedLayout;
         JuicerCuda::Failure scratchAdmissionError;
+        bool canRetry = false;
         const JuicerCuda::SpatialDirRawPair borrowedRaw =
             _state->scatterHalationFilterBlock
                 ? JuicerCuda::SpatialDirRawPair{}
@@ -1614,11 +1617,7 @@ namespace JuicerProcess {
 #endif
             if (!_state->scratchWorkspace.retainedLeaseActive &&
                 !_state->ensure_scratch_workspace(candidate, cudaStreamOpaque, scratchAdmissionError)) {
-                if (JuicerCuda::allocation_capacity_exhausted(
-                        scratchAdmissionError) &&
-                    candidateIndex + 1 < scratchCandidateCount) {
-                    continue;
-                }
+                canRetry = false;
                 outError = scratchAdmissionError;
                 break;
             }
@@ -1631,36 +1630,34 @@ namespace JuicerProcess {
                 scratchRequest,
                 cudaStreamOpaque,
                 borrowedRaw,
+                canRetry,
                 scratchAdmissionError);
             if (!candidateSucceeded) {
-                if (JuicerCuda::allocation_capacity_exhausted(
-                        scratchAdmissionError) &&
-                    candidateIndex + 1 < scratchCandidateCount) {
+                if (canRetry && candidateIndex + 1 < scratchCandidateCount) {
                     continue;
                 }
                 outError = scratchAdmissionError;
                 break;
             }
-            admittedLayout = candidate;
-            _state->scratchWorkspace.admittedLayout = candidate;
-            _state->scratchWorkspace.postFrameLayout = candidate;
-            scratchPrepared = true;
+            // This lease now owns the packed DIR temps. Materialized negative
+            // print can borrow C after the DIR builds on its producer stream.
+            admittedLayout = allowDirGlareBlur && strictYvv ? candidate.with_dir_glare_blur() : candidate;
+            _state->scratchWorkspace.admittedLayout = admittedLayout;
+            _state->scratchWorkspace.postFrameLayout = admittedLayout;
             outError = {};
             break;
         }
-        if (!scratchPrepared) {
+        if (!admittedLayout) {
             if (outError.diagnostic.empty()) {
                 outError.diagnostic = scratchAdmissionError.diagnostic.empty()
                                           ? "spatial DIR scratch admission failed"
                                           : scratchAdmissionError.diagnostic;
             }
-            const bool nonCapacityFailure =
-                !JuicerCuda::allocation_capacity_exhausted(outError);
             _state->set_failure(
                 PreparedCudaFailureStage{"command_ensure_spatial_dir_scratch"},
-                nonCapacityFailure
-                    ? "CUDA spatial DIR scratch allocation failed"
-                    : "CUDA spatial DIR scratch allocation capacity exhausted");
+                canRetry
+                    ? "CUDA spatial DIR scratch allocation capacity exhausted"
+                    : "CUDA spatial DIR scratch allocation failed");
             return false;
         }
 #if JUICER_DIAGNOSTICS_COMPILED
@@ -1778,15 +1775,13 @@ namespace JuicerProcess {
             stageStats,
             outError);
         if (ok) {
-            const auto& target = effectiveRequest.allocation();
-            const auto staged = effectiveRequest.with_dir_layout(
-                {target.spatialDirTargetScratchTier, target.spatialDirTargetPlaneRoles},
-                {target.spatialDirTargetScratchTier, target.spatialDirTargetPlaneRoles});
+            const auto staged = effectiveRequest.with_target_dir_layout();
             if (!staged) {
                 outError.diagnostic = "invalid frame scratch request";
                 return false;
             }
             _state->scratchWorkspace.admittedLayout = *staged;
+            _state->scratchWorkspace.postFrameLayout = *staged;
         }
 
 #if JUICER_DIAGNOSTICS_COMPILED
@@ -2152,7 +2147,7 @@ namespace JuicerProcess {
                 contextKey,
                 membershipChange);
             _state->grainStaticResources = nullptr;
-            _state->grainStaticOwner.reset();
+            Root::release_cuda_resources(_state->grainStaticOwner, outError);
             _state->set_failure(PreparedCudaFailureStage{stageTag}, failurePrefix);
             return false;
         };
@@ -2531,6 +2526,7 @@ namespace JuicerProcess {
             }
         };
         const auto recordFailure = [&](const char* stageTag, const char* prefix) {
+            frame._state->recovery.observe(stageTag, outError);
             frame._state->set_failure(
                 PreparedCudaFailureStage{stageTag},
                 prefix);
@@ -2814,6 +2810,7 @@ namespace JuicerProcess {
                 cudaStreamOpaque,
                 outError,
                 hostPreparation)) {
+            frame._state->recovery.observe(frame.failure_stage_tag(), outError);
             appendRoute();
             frame.abort();
             return frame;

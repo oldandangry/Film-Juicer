@@ -86,6 +86,16 @@ namespace JuicerCuda::ResourceOperations {
         return result;
     }
 
+    cudaError_t copy_grain_v2_bank(void* destination, const void* source, std::size_t bytes) {
+        const auto fault = std::exchange(calls.nextGrainBankCopy, cudaSuccess);
+        return fault != cudaSuccess ? fault : cudaMemcpy(destination, source, bytes, cudaMemcpyHostToDevice);
+    }
+
+    cudaError_t allocate_scan_error_host(int** destination) {
+        const auto fault = std::exchange(calls.nextScanErrorHostAllocation, cudaSuccess);
+        return fault != cudaSuccess ? fault : cudaMallocHost(reinterpret_cast<void**>(destination), sizeof(int));
+    }
+
     cudaError_t read_scan_error(int* host, const int* device, cudaStream_t stream) {
         // The production event and pinned lease still fence the injected readback.
         const auto result = std::exchange(calls.nextScanDirFailure, false)
@@ -98,12 +108,23 @@ namespace JuicerCuda::ResourceOperations {
     }
 
     cudaError_t query_event(cudaEvent_t event) noexcept {
+        if (event == calls.queryFaultEvent) {
+            if (calls.pendingQueriesBeforeFault != 0) {
+                --calls.pendingQueriesBeforeFault;
+                return cudaErrorNotReady;
+            }
+            const auto fault = std::exchange(calls.nextQuery, cudaSuccess);
+            if (fault != cudaSuccess) {
+                return fault;
+            }
+        }
         return cudaEventQuery(event);
     }
 
     cudaError_t record_event(cudaEvent_t event, cudaStream_t stream) {
         const auto fault = std::exchange(calls.nextRecord, cudaSuccess);
         if (fault != cudaSuccess) {
+            calls.failedRecordEvent = event;
             return fault;
         }
         const auto result = cudaEventRecord(event, stream);
@@ -144,6 +165,12 @@ namespace JuicerCuda::ResourceOperations {
     }
 
     cudaError_t free_device(void* pointer) {
+        if (pointer == calls.deviceFreeFaultPointer) {
+            calls.deviceFreeFaultPointer = nullptr;
+            if (const auto fault = std::exchange(calls.targetedDeviceFreeFault, cudaSuccess); fault != cudaSuccess) {
+                return fault;
+            }
+        }
         if (calls.deviceFreeFaultIndex < calls.deviceFreeFaults.size()) {
             const auto fault = calls.deviceFreeFaults[calls.deviceFreeFaultIndex++];
             if (fault != cudaSuccess) {
@@ -171,11 +198,13 @@ namespace JuicerCuda::ResourceOperations {
     }
 
     cudaError_t destroy_event(cudaEvent_t event) noexcept {
-        const auto fault = std::exchange(calls.nextDestroyEvent, cudaSuccess);
+        const bool observed = event == calls.observedDestroyEvent;
+        const auto fault = !calls.observedDestroyEvent || observed ? std::exchange(calls.nextDestroyEvent, cudaSuccess) : cudaSuccess;
         const auto result = fault == cudaSuccess ? cudaEventDestroy(event) : fault;
         calls.successfulEventDestroys += result == cudaSuccess;
         if (result == cudaSuccess) {
             calls.lastDestroyedEvent = event;
+            calls.observedEventDestroys += observed;
         }
         return result;
     }

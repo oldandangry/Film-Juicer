@@ -70,7 +70,7 @@ namespace JuicerCuda {
         bind_run_film(run, directFilmPayloads);
         auto directCameraFilmLinear = expose_camera(CaptureRoute::Direct, run, preparedFrame, input.identity, frame, snapshot, cameraDiffusionActive, directCameraDiffusion, directHalation, errors);
         const auto execution = select_capture_execution(spatialOpticsActive, descriptors, captureDensityConsumerActive, gateOutputActive);
-        auto focusedWorkspace = prepare_capture_workspace(CaptureRoute::Direct, preparedFrame, input, errors);
+        auto focusedWorkspace = prepare_capture_workspace(CaptureRoute::Direct, false, preparedFrame, input, errors);
         std::optional<DirBuildResult> dirBuild;
         const EffectsPayloads effects = pack_effects_payloads(preparedFrame, descriptors.effects, errors);
         OpticalWorkspace optical;

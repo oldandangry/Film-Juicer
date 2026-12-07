@@ -85,6 +85,7 @@ namespace JuicerCuda {
             const ScratchRequestDescriptor& scratchRequest,
             void* cudaStreamOpaque,
             JuicerCuda::SpatialDirRawPair& out,
+            bool& outCanRetry,
             Failure& outError);
 
         bool command_ensure_spatial_dir_scratch(
@@ -93,6 +94,7 @@ namespace JuicerCuda {
             const ScratchRequestDescriptor& scratchRequest,
             void* cudaStreamOpaque,
             JuicerCuda::SpatialDirRawPair borrowedRaw,
+            bool& outCanRetry,
             Failure& outError);
 
 

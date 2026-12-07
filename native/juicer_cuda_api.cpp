@@ -481,7 +481,7 @@ FjRenderOutcome fj_cuda_render(FjCuda* cuda, const FjCudaContext* context, const
 #endif
         JuicerCuda::write_status(outcome.status, diagnostic, error);
 #if defined(JUICER_TEST_SEAMS)
-        JuicerTest::observe_render_outcome(outcome, error);
+        JuicerTest::observe_render_outcome(outcome, error, recovery.lossStage);
 #endif
         return outcome;
     } catch (const JuicerCuda::ExecutionFailure& failure) {

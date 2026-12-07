@@ -21,6 +21,14 @@ namespace JuicerCuda::ResourceOperations {
         return cudaMemcpy(destination, source, bytes, cudaMemcpyHostToDevice);
     }
 
+    cudaError_t copy_grain_v2_bank(void* destination, const void* source, std::size_t bytes) {
+        return cudaMemcpy(destination, source, bytes, cudaMemcpyHostToDevice);
+    }
+
+    cudaError_t allocate_scan_error_host(int** destination) {
+        return cudaMallocHost(reinterpret_cast<void**>(destination), sizeof(int));
+    }
+
     cudaError_t read_scan_error(int* host, const int* device, cudaStream_t stream) {
         return cudaMemcpyAsync(host, device, sizeof(*host), cudaMemcpyDeviceToHost, stream);
     }

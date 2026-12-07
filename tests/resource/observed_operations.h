@@ -17,7 +17,6 @@ namespace JuicerTest {
         std::array<cudaError_t, 2> meterLaunchFaults{};
         std::array<std::size_t, 2> meterLaunches{};
         cudaError_t meterCleanupWaitFault = cudaSuccess;
-        bool rejectMeterSource = false;
         cudaError_t scannerLaunchFault = cudaSuccess;
         std::string_view diffusionKernelFault;
         std::size_t uploadAllocations = 0;
@@ -32,15 +31,23 @@ namespace JuicerTest {
         cudaError_t nextCreateUploadEvent = cudaSuccess;
         cudaError_t nextFreeHost = cudaSuccess;
         cudaError_t nextDestroyEvent = cudaSuccess;
+        cudaEvent_t observedDestroyEvent = nullptr;
+        std::size_t observedEventDestroys = 0;
         std::size_t successfulHostFrees = 0;
         std::size_t successfulEventDestroys = 0;
         cudaError_t nextCopy = cudaSuccess;
+        cudaError_t nextGrainBankCopy = cudaSuccess;
+        cudaError_t nextScanErrorHostAllocation = cudaSuccess;
+        cufftResult nextSpectrumTransform = CUFFT_SUCCESS;
         void (*beforeCopy)(cudaStream_t, void*) = nullptr;
         void* beforeCopyUser = nullptr;
-        cufftResult nextSpectrumTransform = CUFFT_SUCCESS;
-        bool nextScanDirFailure = false;
         std::size_t scanErrorReadbacks = 0;
         cudaError_t nextRecord = cudaSuccess;
+        cudaError_t nextQuery = cudaSuccess;
+        cudaEvent_t failedRecordEvent = nullptr;
+        cudaEvent_t queryFaultEvent = nullptr;
+        std::size_t pendingQueriesBeforeFault = 0;
+        const char* lossStage = nullptr;
         cudaError_t nextSynchronization = cudaSuccess;
         void (*beforeSynchronization)(cudaStream_t, void*) = nullptr;
         void* beforeSynchronizationUser = nullptr;
@@ -52,6 +59,8 @@ namespace JuicerTest {
         void (*beforeContextSynchronization)(void*) = nullptr;
         void* beforeContextSynchronizationUser = nullptr;
         std::array<cudaError_t, 2> deviceFreeFaults{};
+        void* deviceFreeFaultPointer = nullptr;
+        cudaError_t targetedDeviceFreeFault = cudaSuccess;
         std::size_t deviceFreeFaultIndex = 0;
         void (*beforeLastDeviceFreeFault)() noexcept = nullptr;
         void (*afterDeviceFree)(void*) = nullptr;
@@ -59,6 +68,8 @@ namespace JuicerTest {
         std::size_t eventRecords = 0;
         cudaEvent_t lastEvent = nullptr;
         void* lastStaging = nullptr;
+        bool rejectMeterSource = false;
+        bool nextScanDirFailure = false;
     };
     extern thread_local Calls calls;
 } // namespace JuicerTest

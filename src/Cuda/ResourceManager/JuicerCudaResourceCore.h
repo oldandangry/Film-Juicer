@@ -137,6 +137,12 @@ namespace JuicerCuda {
             DirRaw
         };
 
+        enum class GlareBlurStorage : unsigned char {
+            Absent,
+            Dedicated,
+            DirTempC
+        };
+
         // A resolved native value, scoped by its consumer's frame lease. It owns no resources.
         class WorkspaceLayout final {
         public:
@@ -150,6 +156,7 @@ namespace JuicerCuda {
             const ScratchRequestDescriptor& allocation() const noexcept;
             ScannerStorage scanner_storage() const noexcept;
             GrainStorage grain_storage() const noexcept;
+            GlareBlurStorage glare_blur_storage() const noexcept;
             Spektrafilm::LegacyGrainScratchShape grain_shape() const noexcept;
             bool grain_uses_layers() const noexcept;
             bool grain_uses_shared() const noexcept;
@@ -158,14 +165,18 @@ namespace JuicerCuda {
             std::optional<WorkspaceLayout> with_dir_layout(
                 const ActiveDirScratch::Layout& source,
                 const ActiveDirScratch::Layout& target) const noexcept;
+            std::optional<WorkspaceLayout> with_target_dir_layout() const noexcept;
+            WorkspaceLayout with_dir_glare_blur() const noexcept;
 
         private:
-            WorkspaceLayout(ScratchRequestDescriptor allocation, ScannerStorage scanner, GrainStorage grain, Spektrafilm::LegacyGrainScratchShape shape) noexcept;
+            WorkspaceLayout(ScratchRequestDescriptor allocation, ScannerStorage scanner, GrainStorage grain, Spektrafilm::LegacyGrainScratchShape shape, GlareBlurStorage glareBlur) noexcept;
+            void use_dir_glare_blur() noexcept;
 
             ScratchRequestDescriptor _allocation;
             ScannerStorage _scanner;
             GrainStorage _grain;
             Spektrafilm::LegacyGrainScratchShape _grainShape;
+            GlareBlurStorage _glareBlur;
         };
 
         std::optional<ScratchRequestDescriptor> make_scratch_request_descriptor(

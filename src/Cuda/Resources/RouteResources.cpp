@@ -38,13 +38,13 @@
 
 namespace JuicerCuda {
 
-    void free_curve(Resources& resources, DeviceCurve& c) noexcept {
+    void free_curve(Resources& resources, DeviceCurve& c, Failure* firstFailure) noexcept {
         if (c.x) {
-            free_owned_device_noexcept(resources, c.x);
+            free_owned_device_noexcept(resources, c.x, firstFailure);
             c.x = nullptr;
         }
         if (c.y) {
-            free_owned_device_noexcept(resources, c.y);
+            free_owned_device_noexcept(resources, c.y, firstFailure);
             c.y = nullptr;
         }
         c.n = 0;
@@ -73,13 +73,14 @@ namespace JuicerCuda {
         return true;
     }
 
-    void free_density_layers(Resources& resources) noexcept {
+    void free_density_layers(Resources& resources, Failure& failure) noexcept {
         for (int layer = 0; layer < 3; ++layer) {
             for (int ch = 0; ch < 3; ++ch) {
                 if (resources.densityCurvesLayers[layer][ch]) {
                     free_owned_device_noexcept(
                         resources,
-                        resources.densityCurvesLayers[layer][ch]);
+                        resources.densityCurvesLayers[layer][ch],
+                        &failure);
                     resources.densityCurvesLayers[layer][ch] = nullptr;
                 }
             }
@@ -112,27 +113,27 @@ namespace JuicerCuda {
         return true;
     }
 
-    void free_film_tc_lut(Resources& resources) noexcept {
+    void free_film_tc_lut(Resources& resources, Failure& failure) noexcept {
         if (resources.filmTcLut) {
-            free_owned_device_noexcept(resources, resources.filmTcLut);
+            free_owned_device_noexcept(resources, resources.filmTcLut, &failure);
             resources.filmTcLut = nullptr;
         }
         resources.filmTcLutExtent = 0;
         resources.filmTcLutKeyHash = 0;
     }
 
-    void free_output_gamut_table(Resources& resources) noexcept {
+    void free_output_gamut_table(Resources& resources, Failure& failure) noexcept {
         if (resources.outputGamutCmax) {
-            free_owned_device_noexcept(resources, resources.outputGamutCmax);
+            free_owned_device_noexcept(resources, resources.outputGamutCmax, &failure);
             resources.outputGamutCmax = nullptr;
         }
         resources.outputGamutTableHash = 0;
         resources.outputGamutRecipeHash = 0;
     }
 
-    void free_mallett_basis(Resources& resources) noexcept {
+    void free_mallett_basis(Resources& resources, Failure& failure) noexcept {
         if (resources.mallettBasis) {
-            free_owned_device_noexcept(resources, resources.mallettBasis);
+            free_owned_device_noexcept(resources, resources.mallettBasis, &failure);
             resources.mallettBasis = nullptr;
         }
         resources.mallettBasisK = 0;
@@ -141,25 +142,27 @@ namespace JuicerCuda {
 
     static void free_film_density_tables(
         Resources& resources,
-        Resources::DeviceFilmDensityTables& t) noexcept;
+        Resources::DeviceFilmDensityTables& t,
+        Failure& failure) noexcept;
 
-    void free_print_payloads(Resources& resources) noexcept {
-        free_curve(resources, resources.printDcC);
-        free_curve(resources, resources.printDcM);
-        free_curve(resources, resources.printDcY);
-        free_curve(resources, resources.printSensC);
-        free_curve(resources, resources.printSensM);
-        free_curve(resources, resources.printSensY);
-        free_film_density_tables(resources, resources.printFilmDensityTables);
+    void free_print_payloads(Resources& resources, Failure& failure) noexcept {
+        free_curve(resources, resources.printDcC, &failure);
+        free_curve(resources, resources.printDcM, &failure);
+        free_curve(resources, resources.printDcY, &failure);
+        free_curve(resources, resources.printSensC, &failure);
+        free_curve(resources, resources.printSensM, &failure);
+        free_curve(resources, resources.printSensY, &failure);
+        free_film_density_tables(resources, resources.printFilmDensityTables, failure);
 
         if (resources.printIllumFiltered) {
-            free_owned_device_noexcept(resources, resources.printIllumFiltered);
+            free_owned_device_noexcept(resources, resources.printIllumFiltered, &failure);
             resources.printIllumFiltered = nullptr;
         }
         if (resources.printPreflashIllumFiltered) {
             free_owned_device_noexcept(
                 resources,
-                resources.printPreflashIllumFiltered);
+                resources.printPreflashIllumFiltered,
+                &failure);
             resources.printPreflashIllumFiltered = nullptr;
         }
         resources.printIllumK = 0;
@@ -230,7 +233,7 @@ namespace JuicerCuda {
                     cudaStreamOpaque,
                     "replaced output gamut Cmax",
                     outError)) {
-                free_owned_device_noexcept(resources, candidate);
+                free_owned_device_noexcept(resources, candidate, &outError);
                 return false;
             }
         }
@@ -240,9 +243,9 @@ namespace JuicerCuda {
         return true;
     }
 
-    void free_stbn(Resources& resources) noexcept {
+    void free_stbn(Resources& resources, Failure& failure) noexcept {
         if (resources.stbnData) {
-            free_owned_device_noexcept(resources, resources.stbnData);
+            free_owned_device_noexcept(resources, resources.stbnData, &failure);
             resources.stbnData = nullptr;
         }
         resources.stbnWidth = 0;
@@ -250,13 +253,13 @@ namespace JuicerCuda {
         resources.stbnFrames = 0;
     }
 
-    void free_wang(Resources& resources) noexcept {
+    void free_wang(Resources& resources, Failure& failure) noexcept {
         if (resources.wangTilesData) {
-            free_owned_device_noexcept(resources, resources.wangTilesData);
+            free_owned_device_noexcept(resources, resources.wangTilesData, &failure);
             resources.wangTilesData = nullptr;
         }
         if (resources.wangLutData) {
-            free_owned_device_noexcept(resources, resources.wangLutData);
+            free_owned_device_noexcept(resources, resources.wangLutData, &failure);
             resources.wangLutData = nullptr;
         }
         resources.wangWidth = 0;
@@ -324,14 +327,14 @@ namespace JuicerCuda {
                     }
                 }
             }
-            cudaError_t status = cudaMemcpy(device, packed.data(), bytes, cudaMemcpyHostToDevice);
+            cudaError_t status = ResourceOperations::copy_grain_v2_bank(device, packed.data(), bytes);
             if (status == cudaSuccess) {
                 // Publish only after the copy is visible to other streams.
                 status = cudaStreamSynchronize(nullptr);
             }
             if (status != cudaSuccess) {
                 set_failure(error, runtime_failure_status(status), "CUDA Grain v2 bank upload failed");
-                free_owned_device_noexcept(resources, device);
+                free_owned_device_noexcept(resources, device, &error);
                 publish(nullptr);
                 return false;
             }
@@ -340,13 +343,13 @@ namespace JuicerCuda {
             out = quads;
             return true;
         } catch (const std::bad_alloc&) {
-            free_owned_device_noexcept(resources, device);
             set_failure(error, {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, "Grain v2 bank packing allocation failed");
+            free_owned_device_noexcept(resources, device, &error);
             publish(nullptr);
             return false;
         } catch (...) {
-            free_owned_device_noexcept(resources, device);
             set_failure(error, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "Grain v2 bank packing failed");
+            free_owned_device_noexcept(resources, device, &error);
             publish(nullptr);
             return false;
         }
@@ -371,7 +374,9 @@ namespace JuicerCuda {
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
-        reap_retire_queue_locked(resources);
+        if (!reap_retire_queue_checked_locked(resources, outError)) {
+            return false;
+        }
 
         const bool needStbnUpload = !resources.stbnData;
         const bool needWangUpload =
@@ -402,7 +407,7 @@ namespace JuicerCuda {
                     "STBN",
                     stbnError)) {
                 stbnFailed = true;
-                free_stbn(resources);
+                free_stbn(resources, stbnError);
             } else if (!resources.stbnData) {
                 resources.stbnData =
                     reinterpret_cast<std::uint8_t*>(stbnData);
@@ -410,26 +415,30 @@ namespace JuicerCuda {
                 resources.stbnHeight = input.stbnHeight;
                 resources.stbnFrames = input.stbnFrames;
             } else if (stbnData) {
-                free_owned_device_noexcept(resources, stbnData);
+                stbnError.status = {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
+                free_owned_device_noexcept(resources, stbnData, &stbnError);
+                stbnFailed = stbnError.status.category != FJ_STATUS_SUCCESS;
             }
         }
 
-        Failure wangError;
-        if (!resources.wangTilesData || !resources.wangLutData) {
+        Failure wangError{{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
+        if ((!stbnFailed || !context_loss(stbnError)) &&
+            (!resources.wangTilesData || !resources.wangLutData)) {
             if (resources.wangTilesData || resources.wangLutData) {
-                free_wang(resources);
+                free_wang(resources, wangError);
+                wangFailed = wangError.status.category != FJ_STATUS_SUCCESS;
             }
             void* wangTilesData = nullptr;
             void* wangLutData = nullptr;
-            const bool tilesOk = alloc_and_upload_bytes_locked(
-                resources,
-                wangTilesData,
-                input.wangTiles.data(),
-                input.wangTiles.size(),
-                cudaStreamOpaque,
-                &lock,
-                "Wang.tiles",
-                wangError);
+            const bool tilesOk = !wangFailed && alloc_and_upload_bytes_locked(
+                                                    resources,
+                                                    wangTilesData,
+                                                    input.wangTiles.data(),
+                                                    input.wangTiles.size(),
+                                                    cudaStreamOpaque,
+                                                    &lock,
+                                                    "Wang.tiles",
+                                                    wangError);
             const bool lutOk = tilesOk && alloc_and_upload_bytes_locked(
                                               resources,
                                               wangLutData,
@@ -442,12 +451,12 @@ namespace JuicerCuda {
             if (!tilesOk || !lutOk) {
                 wangFailed = true;
                 if (wangTilesData) {
-                    free_owned_device_noexcept(resources, wangTilesData);
+                    free_owned_device_noexcept(resources, wangTilesData, &wangError);
                 }
                 if (wangLutData) {
-                    free_owned_device_noexcept(resources, wangLutData);
+                    free_owned_device_noexcept(resources, wangLutData, &wangError);
                 }
-                free_wang(resources);
+                free_wang(resources, wangError);
             } else if (!resources.wangTilesData && !resources.wangLutData) {
                 resources.wangTilesData =
                     reinterpret_cast<std::uint8_t*>(wangTilesData);
@@ -458,12 +467,10 @@ namespace JuicerCuda {
                 resources.wangCount = input.wangCount;
                 resources.wangColors = input.wangColors;
             } else {
-                if (wangTilesData) {
-                    free_owned_device_noexcept(resources, wangTilesData);
-                }
-                if (wangLutData) {
-                    free_owned_device_noexcept(resources, wangLutData);
-                }
+                wangError.status = {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
+                free_owned_device_noexcept(resources, wangTilesData, &wangError);
+                free_owned_device_noexcept(resources, wangLutData, &wangError);
+                wangFailed = wangError.status.category != FJ_STATUS_SUCCESS;
             }
         }
 
@@ -473,21 +480,25 @@ namespace JuicerCuda {
             resources.wangTilesData && resources.wangLutData &&
             resources.wangWidth > 0 && resources.wangHeight > 0 &&
             resources.wangCount > 0 && resources.wangColors > 0;
-        if (!ready) {
-            outError.status = stbnFailed ? stbnError.status : wangFailed ? wangError.status
-                                                                         : FjStatus{FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
-            // Either upload can invalidate the shared context, even after an ordinary failure.
-            if (wangFailed && context_loss(wangError) && !context_loss(outError)) {
-                outError.status = wangError.status;
+        if (!ready || stbnFailed || wangFailed) {
+            if (stbnFailed) {
+                outError = std::move(stbnError);
+                if (wangFailed) {
+                    if (const auto loss = context_loss_status(wangError)) {
+                        record_cleanup_context_loss(outError, *loss);
+                    }
+                    if (outError.diagnostic.empty()) {
+                        outError.diagnostic = std::move(wangError.diagnostic);
+                    } else if (!wangError.diagnostic.empty()) {
+                        outError.diagnostic += " | Wang upload failed: ";
+                        outError.diagnostic += wangError.diagnostic;
+                    }
+                }
+            } else if (wangFailed) {
+                outError = std::move(wangError);
             }
-            outError.diagnostic = !stbnError.diagnostic.empty()
-                                      ? stbnError.diagnostic
-                                      : (!wangError.diagnostic.empty()
-                                             ? wangError.diagnostic
-                                             : "grain static resource upload incomplete");
-            if (!stbnError.diagnostic.empty() && !wangError.diagnostic.empty()) {
-                outError.diagnostic += " | Wang upload failed: ";
-                outError.diagnostic += wangError.diagnostic;
+            if (outError.diagnostic.empty()) {
+                outError.diagnostic = "grain static resource upload incomplete";
             }
             return false;
         }
@@ -541,7 +552,9 @@ namespace JuicerCuda {
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
-        reap_retire_queue_locked(resources);
+        if (!reap_retire_queue_checked_locked(resources, outError)) {
+            return false;
+        }
 
         const bool coreAlreadyPrepared =
             resources.filmFinalSensitivityHash == filmRaw.finalSensitivityHash &&
@@ -837,7 +850,9 @@ namespace JuicerCuda {
             if (!validate_resource_owner_locked(resources, outError)) {
                 return false;
             }
-            reap_retire_queue_locked(resources);
+            if (!reap_retire_queue_checked_locked(resources, outError)) {
+                return false;
+            }
             const bool filmDensityHit =
                 resources.printFilmDensityTablesDescriptorHash != 0 &&
                 resources.printFilmDensityTablesDescriptorHash == descriptors.filmDensityTablesHash &&
@@ -1108,9 +1123,9 @@ namespace JuicerCuda {
         return true;
     }
 
-    void free_tables(Resources& resources) noexcept {
+    void free_tables(Resources& resources, Failure& failure) noexcept {
         if (resources.tablesIllum) {
-            free_owned_device_noexcept(resources, resources.tablesIllum);
+            free_owned_device_noexcept(resources, resources.tablesIllum, &failure);
             resources.tablesIllum = nullptr;
         }
         resources.tablesK = 0;
@@ -1118,21 +1133,22 @@ namespace JuicerCuda {
 
     static void free_film_density_tables(
         Resources& resources,
-        Resources::DeviceFilmDensityTables& t) noexcept {
+        Resources::DeviceFilmDensityTables& t,
+        Failure& failure) noexcept {
         if (t.epsC) {
-            free_owned_device_noexcept(resources, t.epsC);
+            free_owned_device_noexcept(resources, t.epsC, &failure);
             t.epsC = nullptr;
         }
         if (t.epsM) {
-            free_owned_device_noexcept(resources, t.epsM);
+            free_owned_device_noexcept(resources, t.epsM, &failure);
             t.epsM = nullptr;
         }
         if (t.epsY) {
-            free_owned_device_noexcept(resources, t.epsY);
+            free_owned_device_noexcept(resources, t.epsY, &failure);
             t.epsY = nullptr;
         }
         if (t.baseDensityMin) {
-            free_owned_device_noexcept(resources, t.baseDensityMin);
+            free_owned_device_noexcept(resources, t.baseDensityMin, &failure);
             t.baseDensityMin = nullptr;
         }
         t.K = 0;

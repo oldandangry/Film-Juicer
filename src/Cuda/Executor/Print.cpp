@@ -219,7 +219,10 @@ namespace JuicerCuda {
         run.printDevelop = printPayloads.develop;
         auto printCameraFilmLinear = expose_camera(CaptureRoute::Print, run, preparedFrame, input.identity, frame, snapshot, cameraDiffusionActive, printCameraDiffusion, printHalation, errors);
         const auto execution = select_capture_execution(routeDiffusionActive || halationExecutable, descriptors, captureDensityConsumerActive, gateOutputActive);
-        auto focusedWorkspace = prepare_capture_workspace(CaptureRoute::Print, preparedFrame, input, errors);
+        const bool allowDirGlareBlur = execution == CaptureExecution::MaterializedDensity &&
+                                       grainModel == GrainModel::GrainV2 &&
+                                       input.identity.capturePolarity == Spektrafilm::ProfilePolarity::Negative;
+        auto focusedWorkspace = prepare_capture_workspace(CaptureRoute::Print, allowDirGlareBlur, preparedFrame, input, errors);
         std::optional<DirBuildResult> dirBuild;
         const EffectsPayloads effects = pack_effects_payloads(preparedFrame, descriptors.effects, errors);
         OpticalWorkspace optical;

@@ -54,16 +54,20 @@ namespace JuicerCuda {
         std::size_t bytes,
         const char* label,
         Failure& outError);
-    void free_owned_device_noexcept(Resources& resources, void* ptr) noexcept;
+    void free_owned_device_noexcept(Resources& resources, void* ptr, Failure* firstFailure) noexcept;
     bool free_owned_device(Resources& resources, void* ptr, Failure& outError) noexcept;
-    void reap_retire_queue_locked(Resources& resources) noexcept;
-    void reap_frame_use_events_locked(Resources& resources) noexcept;
+    bool free_unpublished_scratch_plane(Resources& resources, std::unique_lock<std::mutex>& lock, float* plane, Failure& outError);
+    void reap_retire_queue_locked(Resources& resources, Failure& failure) noexcept;
+    bool reap_retire_queue_checked_locked(Resources& resources, Failure& outError) noexcept;
+    void reap_frame_use_events_locked(Resources& resources, Failure& failure) noexcept;
     bool wait_for_frame_use_events_locked(
         Resources& resources,
         void* cudaStreamOpaque,
         const char* label,
         Failure& outError);
     bool retire_ptr_locked(Resources& resources, void* ptr, std::size_t bytes, Resources::RetireKind kind, void* cudaStreamOpaque, const char* label, Failure& outError, bool scratchTier = false, TrackedDeviceBuffer* externalAllocation = nullptr);
+    bool retire_leased_scratch_plane(
+        Resources& resources, std::unique_lock<std::mutex>& lock, float*& plane, std::size_t bytes, void* streamOpaque, const char* label, Failure& outError);
     bool stage_host_to_device_copy(
         const PinnedUploadContextKey& key,
         const HostToDeviceCopyRequest& request,
@@ -123,19 +127,19 @@ namespace JuicerCuda {
         std::unique_lock<std::mutex>& resourcesLock,
         const char* label,
         Failure& outError);
-    void free_curve(Resources& resources, DeviceCurve& c) noexcept;
+    void free_curve(Resources& resources, DeviceCurve& c, Failure* firstFailure) noexcept;
     bool retire_curve_locked(Resources& resources, DeviceCurve& c, void* cudaStreamOpaque, const char* label, Failure& outError);
-    void free_density_layers(Resources& resources) noexcept;
-    void free_film_tc_lut(Resources& resources) noexcept;
-    void free_output_gamut_table(Resources& resources) noexcept;
-    void free_mallett_basis(Resources& resources) noexcept;
-    void free_print_payloads(Resources& resources) noexcept;
-    void free_stbn(Resources& resources) noexcept;
-    void free_wang(Resources& resources) noexcept;
-    void free_tables(Resources& resources) noexcept;
-    void free_optics_scratch(Resources& resources, Resources::DeviceOpticsScratch& s, void* cudaStreamOpaque = nullptr) noexcept;
-    void free_spatial_dir_scratch(Resources& resources, Resources::DeviceSpatialDirScratch& s, void* cudaStreamOpaque = nullptr, bool keepRawPair = false) noexcept;
-    void free_shared_tmp_plane(Resources& resources) noexcept;
+    void free_density_layers(Resources& resources, Failure& failure) noexcept;
+    void free_film_tc_lut(Resources& resources, Failure& failure) noexcept;
+    void free_output_gamut_table(Resources& resources, Failure& failure) noexcept;
+    void free_mallett_basis(Resources& resources, Failure& failure) noexcept;
+    void free_print_payloads(Resources& resources, Failure& failure) noexcept;
+    void free_stbn(Resources& resources, Failure& failure) noexcept;
+    void free_wang(Resources& resources, Failure& failure) noexcept;
+    void free_tables(Resources& resources, Failure& failure) noexcept;
+    void free_optics_scratch(Resources& resources, Resources::DeviceOpticsScratch& scratch, Failure& failure) noexcept;
+    void free_spatial_dir_scratch(Resources& resources, Resources::DeviceSpatialDirScratch& scratch, Failure& failure) noexcept;
+    void free_shared_tmp_plane(Resources& resources, Failure& failure) noexcept;
     void clear_gaussian_cache(Resources& resources) noexcept;
 
 } // namespace JuicerCuda

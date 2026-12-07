@@ -38,26 +38,9 @@
 
 namespace JuicerCuda {
 
-    static void free_tracked_device_ptr_locked(
-        Resources& resources,
-        void*& ptr,
-        void* cudaStreamOpaque) noexcept {
-        (void)cudaStreamOpaque;
-        if (!ptr) {
-            return;
-        }
-        free_owned_device_noexcept(resources, ptr);
-        ptr = nullptr;
-    }
-
     template <typename T>
-    static void free_tracked_device_ptr_locked(
-        Resources& resources,
-        T*& ptr,
-        void* cudaStreamOpaque) noexcept {
-        void* raw = reinterpret_cast<void*>(ptr);
-        free_tracked_device_ptr_locked(resources, raw, cudaStreamOpaque);
-        ptr = reinterpret_cast<T*>(raw);
+    static void free_tracked_device_ptr_locked(Resources& resources, T*& pointer, Failure& failure) noexcept {
+        free_owned_device_noexcept(resources, std::exchange(pointer, nullptr), &failure);
     }
 
     static bool allocate_scratch_device_ptr_locked(
@@ -104,18 +87,18 @@ namespace JuicerCuda {
         return ok;
     }
 
-    void free_optics_scratch(Resources& resources, Resources::DeviceOpticsScratch& s, void* cudaStreamOpaque) noexcept {
-        free_tracked_device_ptr_locked(resources, s.rgbR, cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.rgbG, cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.rgbB, cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.blurred, cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.aux, cudaStreamOpaque);
+    void free_optics_scratch(Resources& resources, Resources::DeviceOpticsScratch& s, Failure& failure) noexcept {
+        free_tracked_device_ptr_locked(resources, s.rgbR, failure);
+        free_tracked_device_ptr_locked(resources, s.rgbG, failure);
+        free_tracked_device_ptr_locked(resources, s.rgbB, failure);
+        free_tracked_device_ptr_locked(resources, s.blurred, failure);
+        free_tracked_device_ptr_locked(resources, s.aux, failure);
         free_tracked_device_ptr_locked(
             resources,
             s.grainFrameUniforms,
-            cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.grainTmp, cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.grainTmpShared, cudaStreamOpaque);
+            failure);
+        free_tracked_device_ptr_locked(resources, s.grainTmp, failure);
+        free_tracked_device_ptr_locked(resources, s.grainTmpShared, failure);
         s.tmp = nullptr;
         s.width = 0;
         s.height = 0;
@@ -182,98 +165,55 @@ namespace JuicerCuda {
         return true;
     }
 
-    void free_spatial_dir_scratch(Resources& resources, Resources::DeviceSpatialDirScratch& s, void* cudaStreamOpaque, bool keepRawPair) noexcept {
-        if (!keepRawPair) {
-            free_tracked_device_ptr_locked(resources, s.rawCorrectionY, cudaStreamOpaque);
-            free_tracked_device_ptr_locked(resources, s.rawCorrectionM, cudaStreamOpaque);
-            s.width = 0;
-            s.height = 0;
-            s.capacityElements = 0;
-        }
-        free_tracked_device_ptr_locked(resources, s.rawCorrectionC, cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.filteredCorrectionY, cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.filteredCorrectionM, cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.filteredCorrectionC, cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.filterTempM, cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.filterTempC, cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.logRawB, cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.logRawG, cudaStreamOpaque);
-        free_tracked_device_ptr_locked(resources, s.logRawR, cudaStreamOpaque);
+    void free_spatial_dir_scratch(Resources& resources, Resources::DeviceSpatialDirScratch& s, Failure& failure) noexcept {
+        free_tracked_device_ptr_locked(resources, s.rawCorrectionY, failure);
+        free_tracked_device_ptr_locked(resources, s.rawCorrectionM, failure);
+        s.width = 0;
+        s.height = 0;
+        s.capacityElements = 0;
+        free_tracked_device_ptr_locked(resources, s.rawCorrectionC, failure);
+        free_tracked_device_ptr_locked(resources, s.filteredCorrectionY, failure);
+        free_tracked_device_ptr_locked(resources, s.filteredCorrectionM, failure);
+        free_tracked_device_ptr_locked(resources, s.filteredCorrectionC, failure);
+        free_tracked_device_ptr_locked(resources, s.filterTempM, failure);
+        free_tracked_device_ptr_locked(resources, s.filterTempC, failure);
+        free_tracked_device_ptr_locked(resources, s.logRawB, failure);
+        free_tracked_device_ptr_locked(resources, s.logRawG, failure);
+        free_tracked_device_ptr_locked(resources, s.logRawR, failure);
         s.filterTemp = nullptr;
     }
 
-    static bool retire_spatial_dir_scratch_locked(Resources& resources, Resources::DeviceSpatialDirScratch& s, void* cudaStreamOpaque, const char* label, Failure& outError, bool keepRawPair = false) {
-        outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
-        const size_t bytes = s.capacityElements * sizeof(float);
-        if (!keepRawPair && s.rawCorrectionY) {
-            if (!retire_ptr_locked(resources, s.rawCorrectionY, bytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
+    static bool retire_spatial_dir_scratch_locked(
+        Resources& resources, Resources::DeviceSpatialDirScratch& scratch, void* streamOpaque, const char* label, Failure& outError, bool keepRawPair = false, std::unique_lock<std::mutex>* leaseLock = nullptr) {
+        const auto bytes = scratch.capacityElements * sizeof(float);
+        const std::array planes{
+            &scratch.rawCorrectionY, &scratch.rawCorrectionM, &scratch.rawCorrectionC, &scratch.filteredCorrectionY, &scratch.filteredCorrectionM, &scratch.filteredCorrectionC, &scratch.filterTempM, &scratch.filterTempC, &scratch.logRawB, &scratch.logRawG, &scratch.logRawR};
+        for (auto** plane : std::span(planes).subspan(keepRawPair ? 2 : 0)) {
+            if (!*plane) {
+                continue;
+            }
+            const bool retired = leaseLock
+                                     ? retire_leased_scratch_plane(resources, *leaseLock, *plane, bytes, streamOpaque, label, outError)
+                                     : retire_ptr_locked(resources, *plane, bytes, Resources::RetireKind::DeviceFree, streamOpaque, label, outError, true);
+            if (!retired) {
                 return false;
-            s.rawCorrectionY = nullptr;
+            }
+            *plane = nullptr;
         }
-        if (!keepRawPair && s.rawCorrectionM) {
-            if (!retire_ptr_locked(resources, s.rawCorrectionM, bytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
-                return false;
-            s.rawCorrectionM = nullptr;
-        }
-        if (s.rawCorrectionC) {
-            if (!retire_ptr_locked(resources, s.rawCorrectionC, bytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
-                return false;
-            s.rawCorrectionC = nullptr;
-        }
-        if (s.filteredCorrectionY) {
-            if (!retire_ptr_locked(resources, s.filteredCorrectionY, bytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
-                return false;
-            s.filteredCorrectionY = nullptr;
-        }
-        if (s.filteredCorrectionM) {
-            if (!retire_ptr_locked(resources, s.filteredCorrectionM, bytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
-                return false;
-            s.filteredCorrectionM = nullptr;
-        }
-        if (s.filteredCorrectionC) {
-            if (!retire_ptr_locked(resources, s.filteredCorrectionC, bytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
-                return false;
-            s.filteredCorrectionC = nullptr;
-        }
-        if (s.filterTempM) {
-            if (!retire_ptr_locked(resources, s.filterTempM, bytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
-                return false;
-            s.filterTempM = nullptr;
-        }
-        if (s.filterTempC) {
-            if (!retire_ptr_locked(resources, s.filterTempC, bytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
-                return false;
-            s.filterTempC = nullptr;
-        }
-        if (s.logRawB) {
-            if (!retire_ptr_locked(resources, s.logRawB, bytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
-                return false;
-            s.logRawB = nullptr;
-        }
-        if (s.logRawG) {
-            if (!retire_ptr_locked(resources, s.logRawG, bytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
-                return false;
-            s.logRawG = nullptr;
-        }
-        if (s.logRawR) {
-            if (!retire_ptr_locked(resources, s.logRawR, bytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
-                return false;
-            s.logRawR = nullptr;
-        }
-        s.filterTemp = nullptr;
+        scratch.filterTemp = nullptr;
         if (!keepRawPair) {
-            s.width = 0;
-            s.height = 0;
-            s.capacityElements = 0;
+            scratch.width = 0;
+            scratch.height = 0;
+            scratch.capacityElements = 0;
         }
         return true;
     }
 
-    void free_shared_tmp_plane(Resources& resources) noexcept {
+    void free_shared_tmp_plane(Resources& resources, Failure& failure) noexcept {
         free_tracked_device_ptr_locked(
             resources,
             resources.sharedTmpPlane,
-            nullptr);
+            failure);
         resources.sharedTmpPlane = nullptr;
         resources.sharedTmpWidth = 0;
         resources.sharedTmpHeight = 0;
@@ -477,7 +417,9 @@ namespace JuicerCuda {
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
-        reap_retire_queue_locked(resources);
+        if (!reap_retire_queue_checked_locked(resources, outError)) {
+            return false;
+        }
 
         if (resources.retainedScratchLeaseGeneration == leaseGeneration) {
             return true;
@@ -520,14 +462,19 @@ namespace JuicerCuda {
         return true;
     }
 
+    static bool rollback_dir_acquisition(
+        Resources& resources, std::unique_lock<std::mutex>& lock, std::span<float* const> acquired, const char* label, Failure& outError);
+
     bool ensure_retained_spatial_dir_cached_log_raw_stage(
         Resources& resources,
         std::uint64_t leaseGeneration,
         const ResourceManager::ScratchRequestDescriptor& scratchRequest,
         void* cudaStreamOpaque,
         SpatialDirCachedLogRawStageStats& outStats,
+        bool& outCanRetry,
         Failure& outError) {
         outStats = SpatialDirCachedLogRawStageStats{};
+        outCanRetry = false;
         outError = {};
         if (leaseGeneration == 0) {
             outError.diagnostic = "retained spatial DIR cached log raw stage lease generation is invalid";
@@ -554,15 +501,15 @@ namespace JuicerCuda {
             outError.diagnostic = "retained spatial DIR cached log raw stage byte count overflow";
             return false;
         }
-        const std::size_t bytes = requiredElements * sizeof(float);
-
-        std::lock_guard<std::mutex> lock(resources.m);
+        std::unique_lock<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
-        reap_retire_queue_locked(resources);
         if (resources.retainedScratchLeaseGeneration != leaseGeneration) {
             outError.diagnostic = "retained spatial DIR cached log raw stage lease generation mismatch";
+            return false;
+        }
+        if (!reap_retire_queue_checked_locked(resources, outError)) {
             return false;
         }
 
@@ -580,31 +527,32 @@ namespace JuicerCuda {
             return true;
         }
 
-        auto ensure_plane = [&](float*& ptr, const char* label) {
-            if (ptr) {
+        const std::size_t bytes = scratch.capacityElements * sizeof(float);
+        std::array<float**, 3> acquired{};
+        std::size_t count = 0;
+        const auto ensure_plane = [&](float*& plane, const char* label) {
+            if (plane) {
                 return true;
             }
-            if (!allocate_scratch_device_ptr_locked(
-                    resources,
-                    ptr,
-                    bytes,
-                    cudaStreamOpaque,
-                    label,
-                    outError)) {
+            if (!allocate_scratch_device_ptr_locked(resources, plane, bytes, cudaStreamOpaque, label, outError)) {
                 return false;
             }
-            outStats.cachedLogRawAllocatedBytes += bytes;
+            acquired[count++] = &plane;
             return true;
         };
 
         if (!ensure_plane(scratch.logRawB, "retained spatial DIR final logRawB") ||
             !ensure_plane(scratch.logRawG, "retained spatial DIR final logRawG") ||
             !ensure_plane(scratch.logRawR, "retained spatial DIR final logRawR")) {
-            free_tracked_device_ptr_locked(resources, scratch.logRawB, cudaStreamOpaque);
-            free_tracked_device_ptr_locked(resources, scratch.logRawG, cudaStreamOpaque);
-            free_tracked_device_ptr_locked(resources, scratch.logRawR, cudaStreamOpaque);
+            std::array<float*, 3> pending{};
+            for (std::size_t i = 0; i < count; ++i) {
+                pending[i] = std::exchange(*acquired[i], nullptr);
+            }
+            outCanRetry = rollback_dir_acquisition(resources, lock, std::span(pending).first(count), "spatial DIR cached log raw rollback failed: ", outError) &&
+                          allocation_capacity_exhausted(outError);
             return false;
         }
+        outStats.cachedLogRawAllocatedBytes = count * bytes;
         return true;
     }
 
@@ -649,7 +597,9 @@ namespace JuicerCuda {
             if (!validate_resource_owner_locked(resources, outError)) {
                 return false;
             }
-            reap_retire_queue_locked(resources);
+            if (!reap_retire_queue_checked_locked(resources, outError)) {
+                return false;
+            }
             outStats.pendingScratchBytesBefore = resources.retireScratchBytes;
             if (resources.retainedScratchLeaseGeneration != 0) {
                 return true;
@@ -758,7 +708,9 @@ namespace JuicerCuda {
             if (!validate_resource_owner_locked(resources, outError)) {
                 return false;
             }
-            reap_retire_queue_locked(resources);
+            if (!reap_retire_queue_checked_locked(resources, outError)) {
+                return false;
+            }
             outStats.pendingScratchBytesBefore = resources.retireScratchBytes;
             if (resources.retainedScratchLeaseGeneration != 0) {
                 return true;
@@ -826,10 +778,12 @@ namespace JuicerCuda {
         return reap_retired_allocations(resources, outStats.reclaimedBytes, outError);
     }
 
-    static bool ensure_shared_tmp_plane_locked(Resources& resources, int width, int height, void* cudaStreamOpaque, const char* label, Failure& outError) {
+    static bool ensure_shared_tmp_plane_locked(Resources& resources, int width, int height, void* cudaStreamOpaque, bool& outCanRetry, Failure& outError) {
+        outCanRetry = false;
+        constexpr const char* label = "shared tmp plane";
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         if (width <= 0 || height <= 0) {
-            outError.diagnostic = std::string(label ? label : "shared tmp") + " dimensions invalid";
+            outError.diagnostic = "shared tmp plane dimensions invalid";
             return false;
         }
 
@@ -843,7 +797,7 @@ namespace JuicerCuda {
 
         if (resources.sharedTmpPlane) {
             const size_t oldBytes = resources.sharedTmpCapacityElements * sizeof(float);
-            if (!retire_ptr_locked(resources, resources.sharedTmpPlane, oldBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label ? label : "shared tmp", outError, true)) {
+            if (!retire_ptr_locked(resources, resources.sharedTmpPlane, oldBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true)) {
                 return false;
             }
             resources.sharedTmpPlane = nullptr;
@@ -858,9 +812,10 @@ namespace JuicerCuda {
                 resources.sharedTmpPlane,
                 bytes,
                 cudaStreamOpaque,
-                label ? label : "shared tmp",
+                label,
                 outError)) {
             resources.sharedTmpPlane = nullptr;
+            outCanRetry = allocation_capacity_exhausted(outError);
             return false;
         }
 
@@ -874,12 +829,38 @@ namespace JuicerCuda {
         return _defectTransmittance;
     }
 
+    static void report_optics_rollback_failure(Failure& first, const Failure& cleanup, bool* outCanRetry) noexcept {
+        if (outCanRetry) {
+            *outCanRetry = false;
+        }
+        if (const auto loss = context_loss_status(cleanup)) {
+            record_cleanup_context_loss(first, *loss);
+        }
+        try {
+            first.diagnostic += " | optics rollback failed: ";
+            first.diagnostic += cleanup.diagnostic;
+        } catch (...) {
+            JuicerLogging::discard_current_exception();
+        }
+    }
+
+    static void rollback_optics_plane(Resources& resources, std::unique_lock<std::mutex>& lock, float* plane, Failure& first, bool* outCanRetry) noexcept {
+        Failure cleanup;
+        if (plane && !free_unpublished_scratch_plane(resources, lock, plane, cleanup)) {
+            report_optics_rollback_failure(first, cleanup, outCanRetry);
+        }
+    }
+
     std::optional<std::size_t> Resources::update_defect_transmittance(
         const ResourceManager::ScratchRequestDescriptor& request,
         std::uint64_t expectedLease,
         void* streamOpaque,
-        Failure& outError) {
+        Failure& outError,
+        bool* outCanRetry) {
         auto& resources = *this;
+        if (outCanRetry) {
+            *outCanRetry = false;
+        }
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         const bool reclaim = expectedLease == 0;
         ResourceManager::DeviceContextKey context{};
@@ -925,17 +906,22 @@ namespace JuicerCuda {
             Resources& owner;
             std::array<RetiredEvent, 2>& events;
             Failure& failure;
+            bool* outCanRetry = nullptr;
             void* pointers[2]{};
             ~PendingAttachments() {
                 for (int i = 0; i < 2; ++i) {
                     if (pointers[i]) {
-                        free_owned_device_noexcept(owner, pointers[i]);
+                        std::unique_lock lock(owner.m);
+                        rollback_optics_plane(owner, lock, static_cast<float*>(pointers[i]), failure, outCanRetry);
                     }
-                    const auto status = events[i].destroy();
-                    record_cleanup_context_loss(failure, runtime_failure_status(status));
+                    if (const auto status = events[i].destroy(); status != cudaSuccess) {
+                        Failure cleanup;
+                        set_failure(cleanup, runtime_failure_status(status), "defect attachment retirement event destruction failed");
+                        report_optics_rollback_failure(failure, cleanup, outCanRetry);
+                    }
                 }
             }
-        } pending{resources, events, outError};
+        } pending{resources, events, outError, outCanRetry};
         for (int i = 0; i < 2; ++i) {
             if (reclaim || !replace[i] || desired[i] == 0) {
                 continue;
@@ -945,6 +931,9 @@ namespace JuicerCuda {
                 return std::nullopt;
             }
             if (!allocate_owned_device(resources, &pending.pointers[i], desired[i] * sizeof(float), i == 0 ? "film dust transmittance" : "gate transmittance", outError)) {
+                if (outCanRetry) {
+                    *outCanRetry = allocation_capacity_exhausted(outError);
+                }
                 return std::nullopt;
             }
         }
@@ -1047,8 +1036,10 @@ namespace JuicerCuda {
         const ResourceManager::ScratchRequestDescriptor& request,
         std::uint64_t expectedLease,
         void* cudaStreamOpaque,
+        bool& outCanRetry,
         Failure& outError) {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
+        outCanRetry = false;
         const int width = request.requestedWidth;
         const int height = request.requestedHeight;
         const bool needBlurredScratch = request.needBlurred;
@@ -1083,46 +1074,39 @@ namespace JuicerCuda {
             (resources.scannerScratch.rgbR && resources.scannerScratch.rgbG &&
              resources.scannerScratch.rgbB);
 
-        if (!capacityMatch || !haveBase) {
+        const bool replaceBase = !capacityMatch || !haveBase;
+        auto& scratch = resources.scannerScratch;
+        const std::array rgb{&scratch.rgbR, &scratch.rgbG, &scratch.rgbB};
+        const auto acquire = [&](auto*& plane, std::size_t bytes, const char* label) {
+            if (allocate_scratch_device_ptr_locked(resources, plane, bytes, cudaStreamOpaque, label, outError)) {
+                return true;
+            }
+            outCanRetry = allocation_capacity_exhausted(outError);
+            return false;
+        };
+        const auto rollbackBase = [&] {
+            for (auto* plane : rgb) {
+                rollback_optics_plane(resources, lock, std::exchange(*plane, nullptr), outError, &outCanRetry);
+            }
+            scratch = {};
+        };
+        if (replaceBase) {
             if (optics_any_live_locked(resources.scannerScratch)) {
                 if (!retire_optics_scratch_locked(resources, resources.scannerScratch, cudaStreamOpaque, "optics scratch", outError)) {
                     return false;
                 }
             } else {
-                free_optics_scratch(resources, resources.scannerScratch, cudaStreamOpaque);
+                scratch = {};
             }
 
             const size_t bytes = requiredElements * sizeof(float);
             if (needScannerRgbScratch) {
-                if (!allocate_scratch_device_ptr_locked(
-                        resources,
-                        resources.scannerScratch.rgbR,
-                        bytes,
-                        cudaStreamOpaque,
-                        "scannerScratch.rgbR",
-                        outError)) {
-                    free_optics_scratch(resources, resources.scannerScratch, cudaStreamOpaque);
-                    return false;
-                }
-                if (!allocate_scratch_device_ptr_locked(
-                        resources,
-                        resources.scannerScratch.rgbG,
-                        bytes,
-                        cudaStreamOpaque,
-                        "scannerScratch.rgbG",
-                        outError)) {
-                    free_optics_scratch(resources, resources.scannerScratch, cudaStreamOpaque);
-                    return false;
-                }
-                if (!allocate_scratch_device_ptr_locked(
-                        resources,
-                        resources.scannerScratch.rgbB,
-                        bytes,
-                        cudaStreamOpaque,
-                        "scannerScratch.rgbB",
-                        outError)) {
-                    free_optics_scratch(resources, resources.scannerScratch, cudaStreamOpaque);
-                    return false;
+                constexpr std::array labels{"scannerScratch.rgbR", "scannerScratch.rgbG", "scannerScratch.rgbB"};
+                for (std::size_t i = 0; i < rgb.size(); ++i) {
+                    if (!acquire(*rgb[i], bytes, labels[i])) {
+                        rollbackBase();
+                        return false;
+                    }
                 }
             }
 
@@ -1132,8 +1116,10 @@ namespace JuicerCuda {
         resources.scannerScratch.height = height;
 
         if (needSharedTmpScratch) {
-            if (!ensure_shared_tmp_plane_locked(resources, width, height, cudaStreamOpaque, "shared tmp plane", outError)) {
-                free_optics_scratch(resources, resources.scannerScratch, cudaStreamOpaque);
+            if (!ensure_shared_tmp_plane_locked(resources, width, height, cudaStreamOpaque, outCanRetry, outError)) {
+                if (replaceBase) {
+                    rollbackBase();
+                }
                 return false;
             }
         }
@@ -1168,13 +1154,7 @@ namespace JuicerCuda {
 
         if (needBlurredScratch) {
             if (!resources.scannerScratch.blurred) {
-                if (!allocate_scratch_device_ptr_locked(
-                        resources,
-                        resources.scannerScratch.blurred,
-                        planeBytes,
-                        cudaStreamOpaque,
-                        "scannerScratch.blurred",
-                        outError)) {
+                if (!acquire(scratch.blurred, planeBytes, "scannerScratch.blurred")) {
                     return false;
                 }
             }
@@ -1189,13 +1169,7 @@ namespace JuicerCuda {
 
         if (needAuxScratch) {
             if (!resources.scannerScratch.aux) {
-                if (!allocate_scratch_device_ptr_locked(
-                        resources,
-                        resources.scannerScratch.aux,
-                        planeBytes,
-                        cudaStreamOpaque,
-                        "scannerScratch.aux",
-                        outError)) {
+                if (!acquire(scratch.aux, planeBytes, "scannerScratch.aux")) {
                     return false;
                 }
             }
@@ -1210,13 +1184,7 @@ namespace JuicerCuda {
 
         if (needGrainFrameUniforms) {
             if (!resources.scannerScratch.grainFrameUniforms) {
-                if (!allocate_scratch_device_ptr_locked(
-                        resources,
-                        resources.scannerScratch.grainFrameUniforms,
-                        sizeof(GrainFrameUniforms),
-                        cudaStreamOpaque,
-                        "scannerScratch.grainFrameUniforms",
-                        outError)) {
+                if (!acquire(scratch.grainFrameUniforms, sizeof(GrainFrameUniforms), "scannerScratch.grainFrameUniforms")) {
                     return false;
                 }
             }
@@ -1237,13 +1205,7 @@ namespace JuicerCuda {
 
         if (needGrainLayerWorkScratch) {
             if (!resources.scannerScratch.grainTmp) {
-                if (!allocate_scratch_device_ptr_locked(
-                        resources,
-                        resources.scannerScratch.grainTmp,
-                        planeBytes,
-                        cudaStreamOpaque,
-                        "scannerScratch.grainTmp",
-                        outError)) {
+                if (!acquire(scratch.grainTmp, planeBytes, "scannerScratch.grainTmp")) {
                     return false;
                 }
             }
@@ -1258,13 +1220,7 @@ namespace JuicerCuda {
 
         if (needGrainSharedScratch) {
             if (!resources.scannerScratch.grainTmpShared) {
-                if (!allocate_scratch_device_ptr_locked(
-                        resources,
-                        resources.scannerScratch.grainTmpShared,
-                        planeBytes,
-                        cudaStreamOpaque,
-                        "scannerScratch.grainTmpShared",
-                        outError)) {
+                if (!acquire(scratch.grainTmpShared, planeBytes, "scannerScratch.grainTmpShared")) {
                     return false;
                 }
             }
@@ -1278,7 +1234,50 @@ namespace JuicerCuda {
         }
 
         lock.unlock();
-        return resources.update_defect_transmittance(request, expectedLease, cudaStreamOpaque, outError).has_value();
+        return resources.update_defect_transmittance(request, expectedLease, cudaStreamOpaque, outError, &outCanRetry).has_value();
+    }
+
+    // These allocations never fed GPU work. Detach their views while the lease
+    // excludes another admission, then release through Root's tracked records.
+    // On failure the records remain reachable at exact-context drain, even when
+    // only the ledger charge remains after a successful physical free.
+    static bool rollback_dir_acquisition(
+        Resources& resources, std::unique_lock<std::mutex>& lock, std::span<float* const> acquired, const char* label, Failure& outError) {
+        const auto context = resources.ownerContextKey;
+        const auto epoch = resources.contextEpoch;
+        const auto lease = resources.retainedScratchLeaseGeneration;
+        Failure cleanup{{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
+        for (auto* plane : acquired) {
+            Failure release;
+            if (!free_unpublished_scratch_plane(resources, lock, plane, release)) {
+                if (release.status.category == FJ_STATUS_ALLOCATION_FAILURE && release.status.api == FJ_API_CUDA_RUNTIME) {
+                    release.status.category = FJ_STATUS_CUDA_FAILURE;
+                }
+                retain_first_failure(cleanup, std::move(release));
+            }
+        }
+        if (cleanup.status.category != FJ_STATUS_SUCCESS) {
+            if (const auto loss = context_loss_status(outError)) {
+                record_cleanup_context_loss(cleanup, *loss);
+            }
+            outError = std::move(cleanup);
+            try {
+                outError.diagnostic.insert(0, label);
+            } catch (...) {
+                JuicerLogging::discard_current_exception();
+            }
+            return false;
+        }
+        if (resources.ownerContextKey != context || resources.contextEpoch != epoch ||
+            resources.retainedScratchLeaseGeneration != lease || resources.frameUseFenceQuarantined) {
+            const auto loss = context_loss_status(outError);
+            set_failure(outError, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "DIR rollback lease identity changed");
+            if (loss) {
+                record_cleanup_context_loss(outError, *loss);
+            }
+            return false;
+        }
+        return true;
     }
 
     bool prepare_spatial_dir_raw_pair(
@@ -1287,8 +1286,10 @@ namespace JuicerCuda {
         std::uint64_t expectedLease,
         void* cudaStreamOpaque,
         SpatialDirRawPair& out,
+        bool& outCanRetry,
         Failure& outError) {
-        std::lock_guard<std::mutex> lock(resources.m);
+        outCanRetry = false;
+        std::unique_lock<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
@@ -1315,31 +1316,12 @@ namespace JuicerCuda {
         SpatialDirRawPair pair;
         const std::size_t bytes = elements * sizeof(float);
         if (!allocate_scratch_device_ptr_locked(resources, pair.y, bytes, cudaStreamOpaque, "spatial DIR rawCorrectionY", outError)) {
+            outCanRetry = allocation_capacity_exhausted(outError);
             return false;
         }
         if (!allocate_scratch_device_ptr_locked(resources, pair.m, bytes, cudaStreamOpaque, "spatial DIR rawCorrectionM", outError)) {
-            Failure rollback;
-            if (!free_owned_device(resources, pair.y, rollback)) {
-                // Keep the release reachable by transition reclaim and context
-                // cleanup. An incomplete pair cannot supply halation's views.
-                scratch.rawCorrectionY = pair.y;
-                scratch.width = width;
-                scratch.height = height;
-                scratch.capacityElements = elements;
-                if (const auto loss = context_loss_status(outError)) {
-                    record_cleanup_context_loss(rollback, *loss);
-                }
-                if (rollback.status.category == FJ_STATUS_ALLOCATION_FAILURE) {
-                    // A CUDA error surfaced by deallocation cannot admit fallback.
-                    rollback.status.category = FJ_STATUS_CUDA_FAILURE;
-                }
-                outError = std::move(rollback);
-                try {
-                    outError.diagnostic.insert(0, "spatial DIR rawCorrectionY rollback failed: ");
-                } catch (...) {
-                    JuicerLogging::discard_current_exception();
-                }
-            }
+            outCanRetry = rollback_dir_acquisition(resources, lock, std::span(&pair.y, 1), "spatial DIR rawCorrectionY rollback failed: ", outError) &&
+                          allocation_capacity_exhausted(outError);
             return false;
         }
         scratch.rawCorrectionY = pair.y;
@@ -1354,286 +1336,118 @@ namespace JuicerCuda {
     bool ensure_spatial_dir_scratch(
         Resources& resources,
         const ResourceManager::ScratchRequestDescriptor& request,
+        std::uint64_t expectedLease,
         void* cudaStreamOpaque,
         SpatialDirRawPair borrowedRaw,
+        bool& outCanRetry,
         Failure& outError) {
-        outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
+        outError = {};
+        outCanRetry = false;
         const int width = request.requestedWidth;
         const int height = request.requestedHeight;
-        const Spektrafilm::DirScratchTier scratchTier = request.spatialDirScratchTier;
-        const Spektrafilm::DirScratchPlaneRoles& planeRoles = request.spatialDirPlaneRoles;
-        if (width <= 0 || height <= 0) {
-            outError.diagnostic = "spatial DIR scratch dimensions invalid";
-            return false;
-        }
-        if (!Spektrafilm::spatial_dir_roles_match_tier(scratchTier, planeRoles)) {
-            outError.diagnostic = "spatial DIR scratch request tier/roles invalid";
+        const auto& planeRoles = request.spatialDirPlaneRoles;
+        if (width <= 0 || height <= 0 ||
+            !Spektrafilm::spatial_dir_roles_match_tier(request.spatialDirScratchTier, planeRoles)) {
+            outError.diagnostic = "spatial DIR scratch dimensions or tier/roles invalid";
             return false;
         }
 
-        std::lock_guard<std::mutex> lock(resources.m);
+        std::unique_lock<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
-
-
-        Resources::DeviceSpatialDirScratch& scratch = resources.spatialDirScratch;
-        const size_t requiredElements = static_cast<size_t>(width) * static_cast<size_t>(height);
-        const bool dimsMatch = (scratch.width == width && scratch.height == height);
-        const bool capacityMatch = scratch.capacityElements >= requiredElements;
-        const bool keepRawPair = borrowedRaw.y != nullptr;
-        if (keepRawPair && (!dimsMatch || scratch.capacityElements != requiredElements ||
-                            scratch.rawCorrectionY != borrowedRaw.y || scratch.rawCorrectionM != borrowedRaw.m)) {
-            set_failure(outError, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "spatial DIR scratch lost the raw Y/M borrowed by halation");
+        if (expectedLease == 0 || resources.retainedScratchLeaseGeneration != expectedLease) {
+            outError.diagnostic = "spatial DIR scratch lease mismatch";
             return false;
         }
-        const auto finish_admission = [&] {
-            if (keepRawPair && planeRoles.rawCorrectionPlanes == 1) {
-                // The streamed DIR layout uses only Y. M still has a halation
-                // producer on this stream, so queue its retirement.
-                if (!retire_ptr_locked(resources, scratch.rawCorrectionM, requiredElements * sizeof(float), Resources::RetireKind::DeviceFree, cudaStreamOpaque, "spatial DIR unused rawCorrectionM", outError, true)) {
-                    return false;
-                }
-                scratch.rawCorrectionM = nullptr;
+
+        auto& scratch = resources.spatialDirScratch;
+        const auto requiredElements = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+        const bool keepRawPair = borrowedRaw.y != nullptr;
+        if (keepRawPair && (scratch.width != width || scratch.height != height ||
+                            scratch.capacityElements != requiredElements ||
+                            scratch.rawCorrectionY != borrowedRaw.y || scratch.rawCorrectionM != borrowedRaw.m)) {
+            outError.diagnostic = "spatial DIR scratch lost the raw Y/M borrowed by halation";
+            return false;
+        }
+
+        const bool capacityMatch = scratch.capacityElements >= requiredElements;
+        const bool dimsMatch = scratch.width == width && scratch.height == height;
+        const bool haveRequiredRoles = spatial_dir_scratch_has_required_roles_locked(scratch, planeRoles);
+        const bool refill = !haveRequiredRoles && dimsMatch && capacityMatch &&
+                            spatial_dir_scratch_has_retained_final_roles_locked(scratch, planeRoles);
+        const bool rebuild = !refill && (!capacityMatch || !haveRequiredRoles);
+        if (rebuild && spatial_dir_base_live_locked(resources) &&
+            !retire_spatial_dir_scratch_locked(resources, scratch, cudaStreamOpaque, "spatial DIR scratch", outError, keepRawPair, &lock)) {
+            return false;
+        }
+
+        // A successful rebuild retirement clears the capacity unless halation
+        // still holds the exact-sized pair. Refills keep all surviving planes.
+        const std::size_t capacityElements = std::max(requiredElements, scratch.capacityElements);
+        const std::size_t bytes = capacityElements * sizeof(float);
+        std::array<float**, 11> acquired{};
+        std::size_t count = 0;
+        const auto acquire = [&](float*& plane, const char* label) {
+            if (plane) {
+                return true;
             }
+            if (!allocate_scratch_device_ptr_locked(resources, plane, bytes, cudaStreamOpaque, label, outError)) {
+                return false;
+            }
+            acquired[count++] = &plane;
             return true;
         };
+        const auto rollback = [&](bool acquisitionFailed) {
+            std::array<float*, 11> pending{};
+            for (std::size_t i = 0; i < count; ++i) {
+                pending[i] = std::exchange(*acquired[i], nullptr);
+            }
+            outCanRetry = rollback_dir_acquisition(resources, lock, std::span(pending).first(count), "spatial DIR scratch rollback failed: ", outError) &&
+                          acquisitionFailed && allocation_capacity_exhausted(outError);
+            return false;
+        };
+
+        // Preserve the established allocation order for cold and retained paths.
+        if (!acquire(scratch.rawCorrectionY, "spatial DIR rawCorrectionY") ||
+            (rebuild &&
+             (!acquire(scratch.filteredCorrectionY, "spatial DIR filteredCorrectionY") ||
+              !acquire(scratch.filteredCorrectionM, "spatial DIR filteredCorrectionM") ||
+              !acquire(scratch.filteredCorrectionC, "spatial DIR filteredCorrectionC"))) ||
+            (planeRoles.rawCorrectionPlanes == 3 &&
+             (!acquire(scratch.rawCorrectionM, "spatial DIR rawCorrectionM") ||
+              !acquire(scratch.rawCorrectionC, "spatial DIR rawCorrectionC"))) ||
+            (planeRoles.filterTempPlanes >= 2 && !acquire(scratch.filterTempM, "spatial DIR filterTempM")) ||
+            (planeRoles.filterTempPlanes == 3 && !acquire(scratch.filterTempC, "spatial DIR filterTempC")) ||
+            (planeRoles.cachedLogRawPlanes >= 1 && !acquire(scratch.logRawB, "spatial DIR logRawB")) ||
+            (planeRoles.cachedLogRawPlanes >= 2 && !acquire(scratch.logRawG, "spatial DIR logRawG")) ||
+            (planeRoles.cachedLogRawPlanes >= 3 && !acquire(scratch.logRawR, "spatial DIR logRawR"))) {
+            return rollback(true);
+        }
+
         const bool needSharedTmp = spatial_dir_request_needs_shared_tmp_plane(planeRoles);
-        const bool haveRequiredRoles =
-            spatial_dir_scratch_has_required_roles_locked(scratch, planeRoles);
-        if (dimsMatch && capacityMatch && haveRequiredRoles) {
-            if (needSharedTmp) {
-                if (!ensure_shared_tmp_plane_locked(
-                        resources,
-                        width,
-                        height,
-                        cudaStreamOpaque,
-                        "shared tmp plane",
-                        outError)) {
-                    return false;
-                }
-                scratch.filterTemp = resources.sharedTmpPlane;
-            } else {
-                scratch.filterTemp = nullptr;
-            }
-            return finish_admission();
-        }
-
-        const bool haveRetainedFinalRoles =
-            spatial_dir_scratch_has_retained_final_roles_locked(scratch, planeRoles);
-        if (dimsMatch && capacityMatch && haveRetainedFinalRoles) {
-            const size_t bytes = requiredElements * sizeof(float);
-            auto ensure_plane = [&](float*& ptr, const char* label) {
-                if (ptr) {
-                    return true;
-                }
-                return allocate_scratch_device_ptr_locked(
-                    resources,
-                    ptr,
-                    bytes,
-                    cudaStreamOpaque,
-                    label,
-                    outError);
-            };
-            if (!ensure_plane(scratch.rawCorrectionY, "spatial DIR rawCorrectionY") ||
-                (planeRoles.rawCorrectionPlanes == 3 &&
-                 (!ensure_plane(scratch.rawCorrectionM, "spatial DIR rawCorrectionM") ||
-                  !ensure_plane(scratch.rawCorrectionC, "spatial DIR rawCorrectionC"))) ||
-                (planeRoles.filterTempPlanes == 2 &&
-                 !ensure_plane(scratch.filterTempM, "spatial DIR filterTempM")) ||
-                (planeRoles.filterTempPlanes == 3 &&
-                 (!ensure_plane(scratch.filterTempM, "spatial DIR filterTempM") ||
-                  !ensure_plane(scratch.filterTempC, "spatial DIR filterTempC"))) ||
-                (planeRoles.cachedLogRawPlanes >= 1 &&
-                 !ensure_plane(scratch.logRawB, "spatial DIR logRawB")) ||
-                (planeRoles.cachedLogRawPlanes >= 2 &&
-                 !ensure_plane(scratch.logRawG, "spatial DIR logRawG")) ||
-                (planeRoles.cachedLogRawPlanes >= 3 &&
-                 !ensure_plane(scratch.logRawR, "spatial DIR logRawR"))) {
-                free_spatial_dir_scratch(resources, scratch, cudaStreamOpaque, keepRawPair);
-                return false;
-            }
-            if (needSharedTmp) {
-                if (!ensure_shared_tmp_plane_locked(
-                        resources,
-                        width,
-                        height,
-                        cudaStreamOpaque,
-                        "shared tmp plane",
-                        outError)) {
-                    free_spatial_dir_scratch(resources, scratch, cudaStreamOpaque, keepRawPair);
-                    return false;
-                }
-                scratch.filterTemp = resources.sharedTmpPlane;
-            } else {
-                scratch.filterTemp = nullptr;
-            }
-            scratch.width = width;
-            scratch.height = height;
-            scratch.capacityElements = requiredElements;
-            return finish_admission();
-        }
-
-        if (scratch.rawCorrectionY || scratch.rawCorrectionM || scratch.rawCorrectionC ||
-            scratch.filteredCorrectionY || scratch.filteredCorrectionM ||
-            scratch.filteredCorrectionC || scratch.filterTempM || scratch.filterTempC ||
-            scratch.logRawB || scratch.logRawG || scratch.logRawR) {
-            if (!capacityMatch || !haveRequiredRoles) {
-                if (!retire_spatial_dir_scratch_locked(resources, scratch, cudaStreamOpaque, "spatial DIR scratch", outError, keepRawPair)) {
-                    return false;
-                }
-            }
-        }
-
-        if (capacityMatch && haveRequiredRoles) {
-            scratch.width = width;
-            scratch.height = height;
-            if (needSharedTmp) {
-                if (!ensure_shared_tmp_plane_locked(
-                        resources,
-                        width,
-                        height,
-                        cudaStreamOpaque,
-                        "shared tmp plane",
-                        outError)) {
-                    return false;
-                }
-                scratch.filterTemp = resources.sharedTmpPlane;
-            } else {
-                scratch.filterTemp = nullptr;
-            }
-            return finish_admission();
-        }
-
-        const size_t bytes = requiredElements * sizeof(float);
-        if (!keepRawPair && !allocate_scratch_device_ptr_locked(
-                                resources,
-                                scratch.rawCorrectionY,
-                                bytes,
-                                cudaStreamOpaque,
-                                "spatial DIR rawCorrectionY",
-                                outError)) {
-            free_spatial_dir_scratch(resources, scratch, cudaStreamOpaque, keepRawPair);
-            return false;
-        }
-        if (!allocate_scratch_device_ptr_locked(
-                resources,
-                scratch.filteredCorrectionY,
-                bytes,
-                cudaStreamOpaque,
-                "spatial DIR filteredCorrectionY",
-                outError) ||
-            !allocate_scratch_device_ptr_locked(
-                resources,
-                scratch.filteredCorrectionM,
-                bytes,
-                cudaStreamOpaque,
-                "spatial DIR filteredCorrectionM",
-                outError) ||
-            !allocate_scratch_device_ptr_locked(
-                resources,
-                scratch.filteredCorrectionC,
-                bytes,
-                cudaStreamOpaque,
-                "spatial DIR filteredCorrectionC",
-                outError)) {
-            free_spatial_dir_scratch(resources, scratch, cudaStreamOpaque, keepRawPair);
-            return false;
-        }
-        if (planeRoles.rawCorrectionPlanes == 3) {
-            if ((!keepRawPair && !allocate_scratch_device_ptr_locked(
-                                     resources,
-                                     scratch.rawCorrectionM,
-                                     bytes,
-                                     cudaStreamOpaque,
-                                     "spatial DIR rawCorrectionM",
-                                     outError)) ||
-                !allocate_scratch_device_ptr_locked(
-                    resources,
-                    scratch.rawCorrectionC,
-                    bytes,
-                    cudaStreamOpaque,
-                    "spatial DIR rawCorrectionC",
-                    outError)) {
-                free_spatial_dir_scratch(resources, scratch, cudaStreamOpaque, keepRawPair);
-                return false;
-            }
-        }
-        if (planeRoles.filterTempPlanes >= 2 &&
-            !allocate_scratch_device_ptr_locked(
-                resources,
-                scratch.filterTempM,
-                bytes,
-                cudaStreamOpaque,
-                "spatial DIR filterTempM",
-                outError)) {
-            free_spatial_dir_scratch(resources, scratch, cudaStreamOpaque, keepRawPair);
-            return false;
-        }
-        if (planeRoles.filterTempPlanes == 3 &&
-            !allocate_scratch_device_ptr_locked(
-                resources,
-                scratch.filterTempC,
-                bytes,
-                cudaStreamOpaque,
-                "spatial DIR filterTempC",
-                outError)) {
-            free_spatial_dir_scratch(resources, scratch, cudaStreamOpaque, keepRawPair);
-            return false;
-        }
-        if (planeRoles.cachedLogRawPlanes >= 1 &&
-            !allocate_scratch_device_ptr_locked(
-                resources,
-                scratch.logRawB,
-                bytes,
-                cudaStreamOpaque,
-                "spatial DIR logRawB",
-                outError)) {
-            free_spatial_dir_scratch(resources, scratch, cudaStreamOpaque, keepRawPair);
-            return false;
-        }
-        if (planeRoles.cachedLogRawPlanes >= 2 &&
-            !allocate_scratch_device_ptr_locked(
-                resources,
-                scratch.logRawG,
-                bytes,
-                cudaStreamOpaque,
-                "spatial DIR logRawG",
-                outError)) {
-            free_spatial_dir_scratch(resources, scratch, cudaStreamOpaque, keepRawPair);
-            return false;
-        }
-        if (planeRoles.cachedLogRawPlanes >= 3 &&
-            !allocate_scratch_device_ptr_locked(
-                resources,
-                scratch.logRawR,
-                bytes,
-                cudaStreamOpaque,
-                "spatial DIR logRawR",
-                outError)) {
-            free_spatial_dir_scratch(resources, scratch, cudaStreamOpaque, keepRawPair);
-            return false;
-        }
         if (needSharedTmp) {
-            if (!ensure_shared_tmp_plane_locked(
-                    resources,
-                    width,
-                    height,
-                    cudaStreamOpaque,
-                    "shared tmp plane",
-                    outError)) {
-                free_spatial_dir_scratch(resources, scratch, cudaStreamOpaque, keepRawPair);
-                return false;
+            if (resources.sharedTmpPlane && resources.sharedTmpCapacityElements < requiredElements &&
+                !retire_leased_scratch_plane(resources, lock, resources.sharedTmpPlane, resources.sharedTmpCapacityElements * sizeof(float), cudaStreamOpaque, "spatial DIR shared tmp retirement", outError)) {
+                return rollback(false);
             }
-            scratch.filterTemp = resources.sharedTmpPlane;
-        } else {
-            scratch.filterTemp = nullptr;
+            bool sharedTmpCanRetry = false;
+            if (!ensure_shared_tmp_plane_locked(resources, width, height, cudaStreamOpaque, sharedTmpCanRetry, outError)) {
+                return rollback(sharedTmpCanRetry);
+            }
         }
 
+        scratch.filterTemp = needSharedTmp ? resources.sharedTmpPlane : nullptr;
         scratch.width = width;
         scratch.height = height;
-        scratch.capacityElements = requiredElements;
-        return finish_admission();
+        scratch.capacityElements = capacityElements;
+        if (keepRawPair && planeRoles.rawCorrectionPlanes == 1 &&
+            !retire_leased_scratch_plane(resources, lock, scratch.rawCorrectionM, bytes, cudaStreamOpaque, "spatial DIR unused rawCorrectionM", outError)) {
+            // The frame has not published this candidate. Keep its inventory
+            // intact for abort and drain while halation can still use M.
+            return false;
+        }
+        return true;
     }
 
 
