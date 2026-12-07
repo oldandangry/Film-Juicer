@@ -14,6 +14,7 @@
 namespace {
     using JuicerCuda::ResourceManager::ActiveDirScratch;
     using JuicerCuda::ResourceManager::DirScratchRequest;
+    using JuicerCuda::ResourceManager::GlareBlurStorage;
     using JuicerCuda::ResourceManager::GrainStorage;
     using JuicerCuda::ResourceManager::make_scratch_request_descriptor;
     using JuicerCuda::ResourceManager::ScannerStorage;
@@ -285,6 +286,7 @@ namespace {
             const auto& physical = layout->allocation();
             EXPECT_TRUE(physical.needGrainFrameUniforms);
             EXPECT_TRUE(physical.needBlurred);
+            EXPECT_EQ(layout->glare_blur_storage(), GlareBlurStorage::Absent);
             EXPECT_FALSE(physical.needAux);
             EXPECT_FALSE(physical.needGrainLayerWork);
             EXPECT_FALSE(physical.needGrainShared);
@@ -294,10 +296,38 @@ namespace {
             ASSERT_TRUE(streamed);
             EXPECT_EQ(streamed->grain_storage(), GrainStorage::Dedicated);
             EXPECT_EQ(streamed->grain_shape(), shapes[index]);
+            EXPECT_EQ(streamed->glare_blur_storage(), GlareBlurStorage::Absent);
             EXPECT_TRUE(streamed->allocation().needAux);
             EXPECT_EQ(streamed->allocation().needGrainLayerWork, index >= 2);
             EXPECT_EQ(streamed->allocation().needGrainShared, index % 2 == 1);
         }
+    }
+
+    TEST(ScratchRequest, GlareBlurProjectsOnlyTheAdmittedFullDirLayout) {
+        ScratchRequestAttachments attachments;
+        attachments.needOptics = true;
+        attachments.needSharedTmp = true;
+        attachments.needBlurred = true;
+        attachments.aliasScannerRgbFromSpatialDirFiltered = true;
+        const auto dir = ActiveDirScratch::create(kDescriptorHash, kCached, kCached);
+        ASSERT_TRUE(dir);
+        const auto layout = WorkspaceLayout::create(kExtent, *dir, attachments, LegacyGrainScratchShape::None);
+        ASSERT_TRUE(layout);
+        const auto shared = layout->with_dir_glare_blur();
+        EXPECT_EQ(shared.glare_blur_storage(), GlareBlurStorage::DirTempC);
+        EXPECT_FALSE(shared.allocation().needBlurred);
+        EXPECT_TRUE(scratch_request_descriptor_is_valid(shared.allocation()));
+        EXPECT_NE(shared.allocation().generation, layout->allocation().generation);
+        EXPECT_NE(shared, *layout);
+        EXPECT_EQ(shared.with_target_dir_layout(), shared);
+
+        const auto staged = shared.with_dir_layout(kYvv, kCached);
+        ASSERT_TRUE(staged);
+        EXPECT_EQ(staged->with_dir_glare_blur().glare_blur_storage(), GlareBlurStorage::Dedicated);
+        const auto stagedTarget = staged->with_target_dir_layout();
+        ASSERT_TRUE(stagedTarget);
+        EXPECT_EQ(stagedTarget->glare_blur_storage(), GlareBlurStorage::Dedicated);
+        EXPECT_TRUE(stagedTarget->allocation().needBlurred);
     }
 
     TEST(ScratchRequest, LayoutConstructionRejectsContradictionsAndKeepsInactiveExplicit) {

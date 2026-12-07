@@ -39,8 +39,10 @@
 #include "Cuda/Diffusion/DiffusionInternals.h"
 #include "Cuda/JuicerCudaExecutor.h"
 #include "Cuda/JuicerCudaFilmPayloads.h"
+#include "Cuda/JuicerCudaGrainV2.h"
 #include "Cuda/JuicerCudaResourceOperations.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
+#include "Cuda/Resources/ResourceInternals.h"
 #include "Hash.h"
 #include "ProcessRoot.h"
 #include "juicer_cuda_api.h"
@@ -58,27 +60,154 @@ namespace JuicerTest {
     };
 
     struct DirObservation {
+        struct Allocation {
+            std::string_view label;
+            void* pointer = nullptr;
+            void* user = nullptr;
+            void (*acquired)(void*) = nullptr;
+            cudaError_t freeFault = cudaSuccess;
+            unsigned count = 0;
+        } trackedAllocation;
         FjDirBoundaryView boundary{};
         std::string_view unavailablePlane;
         cudaError_t allocationError = cudaErrorMemoryAllocation;
         cudaError_t rollbackFreeFault = cudaSuccess;
+        bool rejectCLedgerRelease = false;
+        bool cLedgerReleasePending = false;
+        bool rejectMRetirement = false;
+        void* tempC = nullptr;
+        const void* rawM = nullptr;
+        const void* retiredGlareBlur = nullptr;
+        unsigned cFrees = 0;
+        unsigned mFrees = 0;
+        unsigned retiredGlareFrees = 0;
+        unsigned retirementRejections = 0;
+        unsigned reclaimsAfterFault = 0;
+        unsigned blurRetireAttempts = 0;
+        void (*beforeBlurRetirement)(JuicerCuda::Resources&, void*) = nullptr;
+        void* blurRetirementUser = nullptr;
+        void (*beforeMRetirement)(void*) = nullptr;
+        void* retirementUser = nullptr;
+        const float* glareField = nullptr;
+        const float* glareBlur = nullptr;
+        unsigned scannerViews = 0;
+        bool scannerViewsMatch = true;
+        bool dedicatedGlareBlur = false;
         DirPlaneFault planeFault = DirPlaneFault::None;
         bool invalidBoundary = false;
         bool failAllocationOnce = false;
         unsigned failedAllocations = 0;
         unsigned rawAllocations = 0;
         unsigned cacheStageAllocations = 0;
+        unsigned halationFilterAllocations = 0;
+        unsigned finalLayouts = 0;
         unsigned builds = 0;
         unsigned components = 0;
         int rawPlanes = 0;
         int tempPlanes = 0;
         int cachedPlanes = 0;
         bool finalBuildReady = false;
+        const JuicerCuda::Resources* capacityOwner = nullptr;
+        std::size_t planeCapacityBytes = 0;
+        std::array<std::size_t, 12> buildPlaneBytes{};
+        std::array<std::size_t, 12> finalPlaneBytes{};
         std::array<std::vector<float>, 6> planes;
         cudaError_t readback = cudaSuccess;
     };
 
     constinit thread_local DirObservation* dirObservation = nullptr;
+
+    struct ReissuedDeviceAddress {
+        alignas(float) char address{};
+        bool live = false;
+        unsigned allocations = 0;
+        unsigned frees = 0;
+    };
+
+    constinit thread_local ReissuedDeviceAddress* reissuedDeviceAddress = nullptr;
+
+    cudaError_t allocate_tracked_device(void** pointer, std::size_t bytes, const char* label) {
+        if (dirObservation && label && std::string_view(label) == "scatter halation filter scratch") {
+            ++dirObservation->halationFilterAllocations;
+        }
+        if (auto* const modeled = reissuedDeviceAddress) {
+            if (modeled->live) {
+                return cudaErrorMemoryAllocation;
+            }
+            *pointer = &modeled->address;
+            modeled->live = true;
+            ++modeled->allocations;
+            return cudaSuccess;
+        }
+        return cudaMalloc(pointer, bytes);
+    }
+
+    bool use_dedicated_glare_blur() noexcept {
+        return dirObservation && dirObservation->dedicatedGlareBlur;
+    }
+
+    void observe_dir_reclaim() noexcept {
+        if (dirObservation && (dirObservation->retirementRejections != 0 ||
+                               (dirObservation->beforeBlurRetirement && dirObservation->blurRetireAttempts != 0) ||
+                               (dirObservation->trackedAllocation.pointer && dirObservation->failedAllocations != 0) ||
+                               ((dirObservation->tempC || dirObservation->cacheStageAllocations != 0) &&
+                                dirObservation->failedAllocations != 0 &&
+                                (dirObservation->failAllocationOnce || dirObservation->rejectCLedgerRelease)))) {
+            ++dirObservation->reclaimsAfterFault;
+        }
+    }
+
+    void before_owned_retire_poll(JuicerCuda::Resources& resources, const void* pointer, const char* label) noexcept {
+        if (dirObservation && dirObservation->beforeBlurRetirement && dirObservation->retiredGlareBlur == pointer && label &&
+            (std::string_view(label) == "unsharp scratch" || std::string_view(label) == "optics scratch") &&
+            ++dirObservation->blurRetireAttempts == 1) {
+            dirObservation->beforeBlurRetirement(resources, dirObservation->blurRetirementUser);
+        }
+    }
+
+    void observe_scanner_workspace(const JuicerProcess::Root::PreparedCudaFrame::ScannerWorkspaceView& view) noexcept {
+        if (dirObservation && view.glareBlur) {
+            if (dirObservation->scannerViews++ == 0) {
+                dirObservation->glareField = view.tmp;
+                dirObservation->glareBlur = view.glareBlur;
+            } else if (view.tmp != dirObservation->glareField || view.glareBlur != dirObservation->glareBlur) {
+                dirObservation->scannerViewsMatch = false;
+            }
+        }
+    }
+
+    void observe_dir_allocation(const char* label, void* pointer) noexcept {
+        if (dirObservation) {
+            auto& tracked = dirObservation->trackedAllocation;
+            if (tracked.label == label && ++tracked.count == 1) {
+                tracked.pointer = pointer;
+                if (tracked.freeFault != cudaSuccess) {
+                    calls.deviceFreeFaultPointer = pointer;
+                    calls.targetedDeviceFreeFault = tracked.freeFault;
+                }
+                if (tracked.acquired) {
+                    tracked.acquired(tracked.user);
+                }
+            }
+            if (std::string_view(label) == "spatial DIR filterTempC") {
+                dirObservation->tempC = pointer;
+            } else if (std::string_view(label) == "spatial DIR rawCorrectionM") {
+                dirObservation->rawM = pointer;
+            }
+        }
+    }
+
+    bool reject_dir_retirement_reservation(const char* label) noexcept {
+        if (dirObservation && dirObservation->rejectMRetirement &&
+            std::string_view(label) == "spatial DIR unused rawCorrectionM") {
+            ++dirObservation->retirementRejections;
+            if (dirObservation->beforeMRetirement) {
+                dirObservation->beforeMRetirement(dirObservation->retirementUser);
+            }
+            return true;
+        }
+        return false;
+    }
 
     cudaError_t spatial_dir_allocation_fault(const char* label) noexcept {
         if (!dirObservation) {
@@ -90,7 +219,8 @@ namespace JuicerTest {
             if (dirObservation->failAllocationOnce) {
                 dirObservation->unavailablePlane = {};
             }
-            if (dirObservation->rollbackFreeFault != cudaSuccess) {
+            if (dirObservation->rollbackFreeFault != cudaSuccess &&
+                (!dirObservation->tempC || plane.starts_with("retained spatial DIR final logRaw"))) {
                 calls.deviceFreeFaultIndex = 0;
                 calls.deviceFreeFaults = {dirObservation->rollbackFreeFault, cudaSuccess};
             }
@@ -104,6 +234,23 @@ namespace JuicerTest {
     void adjust_dir_scratch_view(JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView& scratch) noexcept {
         if (!dirObservation) {
             return;
+        }
+        if (dirObservation->capacityOwner) {
+            // This witness renders serially under NativeCall. Reject a bad view
+            // before a kernel can touch an undersized plane.
+            const auto& records = dirObservation->capacityOwner->deviceAllocationRecords;
+            auto& sizes = dirObservation->builds == 0 ? dirObservation->buildPlaneBytes : dirObservation->finalPlaneBytes;
+            const std::array planes{scratch.rawCorrectionY, scratch.rawCorrectionM, scratch.rawCorrectionC, scratch.filteredCorrectionY, scratch.filteredCorrectionM, scratch.filteredCorrectionC, scratch.filterTemp, scratch.filterTempM, scratch.filterTempC, scratch.logRawB, scratch.logRawG, scratch.logRawR};
+            for (std::size_t index = 0; index < planes.size(); ++index) {
+                if (!planes[index]) {
+                    continue;
+                }
+                const auto record = records.find(planes[index]);
+                sizes[index] = record == records.end() ? 0 : record->second.bytes();
+                if (sizes[index] != dirObservation->planeCapacityBytes) {
+                    scratch.filteredCorrectionY = nullptr;
+                }
+            }
         }
         if (dirObservation->builds == 0) {
             if (dirObservation->planeFault == DirPlaneFault::BuildTempC) {
@@ -164,6 +311,7 @@ namespace JuicerTest {
             return;
         }
         auto& observation = *dirObservation;
+        ++observation.finalLayouts;
         observation.cachedPlanes = scratch.planeRoles.cachedLogRawPlanes;
         observation.finalBuildReady = scratch.buildReady;
         const std::array planes{scratch.filteredCorrectionY, scratch.filteredCorrectionM, scratch.filteredCorrectionC, scratch.logRawB, scratch.logRawG, scratch.logRawR};
@@ -506,6 +654,9 @@ namespace JuicerTest {
     }
 
     bool reject_frame_ledger_release(const JuicerCuda::TrackedDeviceBuffer& allocation) noexcept {
+        if (dirObservation && std::exchange(dirObservation->cLedgerReleasePending, false)) {
+            return true;
+        }
         if (!observedAllocations) {
             return false;
         }
@@ -529,6 +680,34 @@ namespace JuicerTest {
     }
 
     cudaError_t free_frame_device(void* pointer, cudaError_t (*freeDevice)(void*)) {
+        if (auto* const modeled = reissuedDeviceAddress; modeled && pointer == &modeled->address) {
+            if (!std::exchange(modeled->live, false)) {
+                return cudaErrorInvalidValue;
+            }
+            ++modeled->frees;
+            return cudaSuccess;
+        }
+        if (dirObservation && pointer == dirObservation->retiredGlareBlur) {
+            const auto result = freeDevice(pointer);
+            dirObservation->retiredGlareFrees += result == cudaSuccess;
+            return result;
+        }
+        if (dirObservation && pointer == dirObservation->rawM) {
+            const auto result = freeDevice(pointer);
+            dirObservation->mFrees += result == cudaSuccess;
+            return result;
+        }
+        if (dirObservation && pointer == dirObservation->tempC) {
+            if (const auto fault = std::exchange(dirObservation->rollbackFreeFault, cudaSuccess); fault != cudaSuccess) {
+                return fault;
+            }
+            const auto result = freeDevice(pointer);
+            if (result == cudaSuccess) {
+                ++dirObservation->cFrees;
+                dirObservation->cLedgerReleasePending = std::exchange(dirObservation->rejectCLedgerRelease, false);
+            }
+            return result;
+        }
         if (!observedAllocations) {
             return freeDevice(pointer);
         }
@@ -873,7 +1052,8 @@ namespace {
         }
 
         FjSubmission submission(const FjPreparedHostData& value, std::uint64_t id) const {
-            const auto binding = Hash::hash_uint64_values({JuicerCuda::spectral_binding_digest(value), 0});
+            const auto gamutHash = (value.output_color.flags & FJ_COLOR_GAMUT_COMPRESSION) ? value.output_color.gamut_recipe_hash : 0U;
+            const auto binding = Hash::hash_uint64_values({JuicerCuda::spectral_binding_digest(value), gamutHash});
             const auto hashes = JuicerCuda::ResourceManager::make_key_digests(value.recipe_hash, value.dir_couplers.hash, binding, meter.hash);
             return {1, 0, id, hashes.uploadCoreHash, hashes.dirHash, hashes.scannerHash, hashes.autoExposureHash};
         }
@@ -1025,26 +1205,32 @@ namespace {
         compare_development(true);
     }
 
+    struct DustFixtureSize {
+        float cellMm = 0.F;
+        float diameterMm = 0.F;
+    };
+
+    static FjDust test_dust(DustFixtureSize size) {
+        FjDust value{};
+        value.cell_width_mm = value.cell_height_mm = size.cellMm;
+        value.slot_probability = 0.75F;
+        value.support_x_mm = value.support_y_mm = size.diameterMm;
+        value.diameter_min_mm = value.diameter_bulk_max_mm = value.diameter_max_mm = size.diameterMm;
+        value.opacity_faint_cumulative = 0.5F;
+        value.opacity_intermediate_cumulative = 0.8F;
+        value.compact_opacity_min = value.compact_opacity_faint_end = 0.5F;
+        value.compact_opacity_intermediate_end = value.compact_opacity_max = 0.7F;
+        value.compact_dominant_aspect_min = value.compact_dominant_aspect_max = 0.8F;
+        value.compact_subsidiary_scale_min = value.compact_subsidiary_scale_max = 0.3F;
+        value.compact_subsidiary_aspect_min = value.compact_subsidiary_aspect_max = 1.F;
+        value.compact_subsidiary_offset_max = 0.5F;
+        return value;
+    }
+
     TEST_F(ProductionScan, FixedSeedFilmAndGateDustOnDirectAndPrint) {
         const Input backing(true);
         frame.session_seed = 0x984f2b76;
         frame.clip_token = 0xb3905ffe;
-        const auto dust = [](float cellMm, float diameterMm) {
-            FjDust value{};
-            value.cell_width_mm = value.cell_height_mm = cellMm;
-            value.slot_probability = 0.75F;
-            value.support_x_mm = value.support_y_mm = diameterMm;
-            value.diameter_min_mm = value.diameter_bulk_max_mm = value.diameter_max_mm = diameterMm;
-            value.opacity_faint_cumulative = 0.5F;
-            value.opacity_intermediate_cumulative = 0.8F;
-            value.compact_opacity_min = value.compact_opacity_faint_end = 0.5F;
-            value.compact_opacity_intermediate_end = value.compact_opacity_max = 0.7F;
-            value.compact_dominant_aspect_min = value.compact_dominant_aspect_max = 0.8F;
-            value.compact_subsidiary_scale_min = value.compact_subsidiary_scale_max = 0.3F;
-            value.compact_subsidiary_aspect_min = value.compact_subsidiary_aspect_max = 1.F;
-            value.compact_subsidiary_offset_max = 0.5F;
-            return value;
-        };
         std::uint64_t id = 1;
         for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
             std::array<std::array<std::uint32_t, kFrameWords>, 4> frames{};
@@ -1061,13 +1247,13 @@ namespace {
                     effects.recipe_hash = effects.hash = 30 + index;
                     if ((index & 1U) != 0) {
                         effects.flags |= FJ_EFFECTS_FILM;
-                        effects.film_dust = dust(2.F, 1.4F);
+                        effects.film_dust = test_dust({.cellMm = 2.F, .diameterMm = 1.4F});
                     }
                     if ((index & 2U) != 0) {
                         effects.flags |= FJ_EFFECTS_GATE_TRANSMITTANCE | FJ_EFFECTS_GATE_OUTPUT;
                         effects.gate_width = kWidth / 2;
                         effects.gate_height = kHeight / 2;
-                        effects.gate_dust = dust(3.F, 1.8F);
+                        effects.gate_dust = test_dust({.cellMm = 3.F, .diameterMm = 1.8F});
                     }
                 }
                 ASSERT_NO_FATAL_FAILURE(reset());
@@ -1257,6 +1443,36 @@ namespace {
         }
     }
 
+    static FjFilmGrain test_grain_v2() {
+        using namespace JuicerCuda::GrainV2;
+        // A constant half-transmittance tile provides a valid summed-area
+        // bank while the glare and DIR inputs vary spatially.
+        static const auto bank = [] {
+            std::vector<float> sums(kBankEntries);
+            for (int y = 0; y < kTileStride; ++y) {
+                for (int x = 0; x < kTileStride; ++x) {
+                    sums[static_cast<std::size_t>(y) * kTileStride + x] = 0.5F * static_cast<float>(x * y);
+                }
+            }
+            for (std::size_t tile = 1; tile < kBankEntries / kTileEntries; ++tile) {
+                std::copy_n(sums.data(), kTileEntries, sums.data() + tile * kTileEntries);
+            }
+            return sums;
+        }();
+        FjFilmGrain grain{};
+        grain.bank_hash = 250;
+        grain.sums = {bank.data(), bank.size()};
+        grain.pitch = grain.sample_pitch = grain.gain = 1.F;
+        grain.seed = 32;
+        for (auto& record : grain.records) {
+            record.maximum_gross = 3.F;
+            std::ranges::fill(record.mean_light, 0.5F);
+            std::ranges::fill(record.mean_density, 0.30103F);
+        }
+        return grain;
+    }
+
+
     class DirLayouts : public ProductionScan {
     protected:
         using Json = nlohmann::json;
@@ -1341,11 +1557,143 @@ namespace {
             return input;
         }
 
-        FjRenderOutcome observe(FjPreparedHostData input, Observation& observation) {
+        FjRenderOutcome observe(FjPreparedHostData input, Observation& observation, FjAbortCallback abort = {}) {
             auto* const previous = std::exchange(JuicerTest::dirObservation, &observation);
-            const auto outcome = render(input, ++submissionId);
+            const auto outcome = render(input, ++submissionId, abort);
             JuicerTest::dirObservation = previous;
+            EXPECT_TRUE(observation.scannerViewsMatch);
             return outcome;
+        }
+
+        FjPreparedHostData blurred_print(
+            const Json& reference, Observation& observation, std::uint32_t route = FJ_ROUTE_NEGATIVE_PRINT, Schedule schedule = Schedule::Planes) {
+            const auto dir = prepared(reference, true, observation);
+            auto input = backing.prepared(route, schedule, true);
+            input.spatial_dir = dir.spatial_dir;
+            input.spatial_dir.recipe_hash = input.dir_couplers.hash;
+            if (schedule == Schedule::Planes) {
+                input.effects.render_extent = input.effects.full_frame_extent = dir.spatial_dir.render_extent;
+            }
+            input.scanner_post.glare_roughness = 0.7F;
+            input.scanner_post.glare_blur_sigma_px = 0.5F;
+            input.scanner_post.glare_blur_radius = 1;
+            return input;
+        }
+
+        void check_optics_retirement_capacity_failure(bool withSpare) {
+            using namespace JuicerCuda;
+            const auto& reference = fixture.at("cases").at(0);
+            ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+            const auto grain = test_grain_v2();
+            GaussianObservations probe;
+            const ObserveGaussians watch(probe);
+            Observation dedicated;
+            dedicated.dedicatedGlareBlur = true;
+            auto input = blurred_print(reference, dedicated);
+            input.film_grain = &grain;
+            ASSERT_EQ(observe(input, dedicated).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_NE(probe.resources, nullptr);
+            auto& root = *probe.resources;
+            auto* const previousBlur = root.scannerScratch.blurred;
+            ASSERT_NE(previousBlur, nullptr);
+            ASSERT_NO_FATAL_FAILURE(reset());
+
+            Failure failure;
+            std::size_t reaped = 0;
+            ASSERT_TRUE(reap_retired_allocations(root, reaped, failure)) << failure.diagnostic;
+            ASSERT_TRUE(root.retireQueue.empty());
+            struct RetirementFault {
+                void* olderPlane = nullptr;
+                void* sparePlane = nullptr;
+                cudaStream_t stream = nullptr;
+                std::size_t earlierPolls = 0;
+                bool armed = false;
+            } fault{.stream = stream};
+            ASSERT_TRUE(allocate_owned_device(root, &fault.olderPlane, sizeof(float), "optics witness older plane", failure)) << failure.diagnostic;
+            if (withSpare) {
+                ASSERT_TRUE(allocate_owned_device(root, &fault.sparePlane, sizeof(float), "optics witness spare plane", failure)) << failure.diagnostic;
+            }
+            probe.candidates = {fault.olderPlane, fault.sparePlane, previousBlur};
+            {
+                const std::lock_guard lock(root.m);
+                ASSERT_TRUE(retire_ptr_locked(root, fault.olderPlane, sizeof(float), Resources::RetireKind::DeviceFree, stream, "optics witness older plane", failure)) << failure.diagnostic;
+            }
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            ASSERT_EQ(root.retireQueue.size(), 1U);
+            auto* const olderEvent = root.retireQueue.front().completion.get();
+            ASSERT_EQ(cudaEventQuery(olderEvent), cudaSuccess);
+            // Hold the real completed record pending at all preceding preparation polls.
+            JuicerTest::calls.queryFaultEvent = olderEvent;
+            JuicerTest::calls.pendingQueriesBeforeFault = std::numeric_limits<std::size_t>::max();
+
+            Observation shared;
+            shared.boundary = dedicated.boundary;
+            shared.retiredGlareBlur = previousBlur;
+            shared.blurRetirementUser = &fault;
+            shared.beforeBlurRetirement = [](Resources& root, void* user) {
+                auto& fault = *static_cast<RetirementFault*>(user);
+                fault.earlierPolls = std::numeric_limits<std::size_t>::max() - JuicerTest::calls.pendingQueriesBeforeFault;
+                ASSERT_EQ(root.retireQueue.size(), 1U);
+                EXPECT_EQ(root.retireQueue.front().deviceBuffer.get(), fault.olderPlane);
+                if (fault.sparePlane) {
+                    Failure retirement;
+                    ASSERT_TRUE(retire_ptr_locked(root, fault.sparePlane, sizeof(float), Resources::RetireKind::DeviceFree, fault.stream, "optics witness spare plane", retirement)) << retirement.diagnostic;
+                    auto* const spareEvent = root.retireQueue.back().completion.get();
+                    ASSERT_EQ(cudaEventSynchronize(spareEvent), cudaSuccess);
+                    // This independent charge is available on the following pass.
+                    JuicerTest::calls.queryFaultEvent = spareEvent;
+                    JuicerTest::calls.pendingQueriesBeforeFault = 1U;
+                } else {
+                    JuicerTest::calls.queryFaultEvent = nullptr;
+                    JuicerTest::calls.pendingQueriesBeforeFault = 0U;
+                }
+                JuicerTest::calls.deviceFreeFaultPointer = fault.olderPlane;
+                JuicerTest::calls.targetedDeviceFreeFault = cudaErrorMemoryAllocation;
+                fault.armed = true;
+            };
+            const auto scanReadbacks = JuicerTest::calls.scanErrorReadbacks;
+            const auto result = observe(input, shared);
+            const bool consumedFreeFault = JuicerTest::calls.targetedDeviceFreeFault == cudaSuccess;
+            JuicerTest::calls.queryFaultEvent = nullptr;
+            JuicerTest::calls.pendingQueriesBeforeFault = 0U;
+            JuicerTest::calls.deviceFreeFaultPointer = nullptr;
+            JuicerTest::calls.targetedDeviceFreeFault = cudaSuccess;
+
+            EXPECT_TRUE(fault.armed);
+            EXPECT_GT(fault.earlierPolls, 0U);
+            EXPECT_TRUE(consumedFreeFault);
+            EXPECT_EQ(result.status.category, FJ_STATUS_ALLOCATION_FAILURE) << diagnostic;
+            EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME);
+            EXPECT_EQ(result.status.native_code, cudaErrorMemoryAllocation);
+            EXPECT_TRUE(diagnostic.starts_with("CUDA device buffer free failed")) << diagnostic;
+            EXPECT_EQ(result.flags, FJ_RENDER_ADMITTED);
+            EXPECT_EQ(shared.blurRetireAttempts, 1U);
+            EXPECT_EQ(shared.reclaimsAfterFault, 0U);
+            EXPECT_EQ(shared.builds, 0U);
+            EXPECT_EQ(shared.scannerViews, 0U);
+            EXPECT_EQ(JuicerTest::calls.scanErrorReadbacks, scanReadbacks);
+            EXPECT_EQ(root.scannerScratch.blurred, previousBlur);
+
+            // The abort path can reclaim the older record after reporting the miss.
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            std::array<float, kFrameWords> actual{};
+            ASSERT_EQ(cudaMemcpy(actual.data(), output, sizeof(actual), cudaMemcpyDeviceToHost), cudaSuccess);
+            EXPECT_TRUE(std::ranges::all_of(actual, [](float value) {
+                return value == kCanary;
+            }));
+            ASSERT_TRUE(reap_retired_allocations(root, reaped, failure)) << failure.diagnostic;
+            EXPECT_EQ(probe.frees[0], 1U);
+            EXPECT_EQ(probe.frees[1], withSpare ? 1U : 0U);
+            EXPECT_EQ(probe.frees[2], 0U);
+            EXPECT_EQ(root.retireBytes, 0U);
+            const auto ledger = root.deviceLedger;
+            const auto key = root.ownerContextKey;
+            const auto epoch = root.contextEpoch;
+            ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+            EXPECT_EQ(probe.frees[0], 1U);
+            EXPECT_EQ(probe.frees[1], withSpare ? 1U : 0U);
+            EXPECT_EQ(probe.frees[2], 1U);
+            EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
         }
 
         void compare_layout(const Json& reference, const Observation& observation, Words& words) {
@@ -1449,6 +1797,206 @@ namespace {
         }
     }
 
+    TEST_F(DirLayouts, MaterializedPrintUsesDedicatedGlareBlurWithoutGrainV2) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        for (const auto* const plane : {"", "spatial DIR logRawR", "spatial DIR filterTempC", "spatial DIR filterTempM"}) {
+            SCOPED_TRACE(plane);
+            ASSERT_NO_FATAL_FAILURE(new_owner());
+            Observation observation;
+            observation.unavailablePlane = plane;
+            ASSERT_EQ(observe(blurred_print(reference, observation), observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_EQ(observation.builds, 1U);
+            ASSERT_GE(observation.scannerViews, 2U);
+            ASSERT_NE(probe.resources, nullptr);
+            const auto& root = *probe.resources;
+            EXPECT_EQ(observation.glareField, root.sharedTmpPlane);
+            EXPECT_EQ(observation.glareBlur, root.scannerScratch.blurred);
+            EXPECT_NE(observation.glareField, observation.glareBlur);
+            if (*plane == '\0') {
+                EXPECT_EQ(observation.tempPlanes, 3);
+                EXPECT_EQ(observation.cachedPlanes, 3);
+                const auto& dir = root.spatialDirScratch;
+                ASSERT_NE(dir.filterTempM, nullptr);
+                ASSERT_NE(dir.filterTempC, nullptr);
+                EXPECT_NE(dir.filterTemp, dir.filterTempM);
+                EXPECT_NE(dir.filterTemp, dir.filterTempC);
+                EXPECT_NE(dir.filterTempM, dir.filterTempC);
+                EXPECT_NE(observation.glareBlur, dir.filterTempC);
+            }
+        }
+    }
+
+    TEST_F(DirLayouts, MaterializedNegativePrintReusesCAndRetiresDedicatedBlur) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        const auto grain = test_grain_v2();
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation dedicated;
+        dedicated.dedicatedGlareBlur = true;
+        auto input = blurred_print(reference, dedicated);
+        input.film_grain = &grain;
+        ASSERT_EQ(observe(input, dedicated).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        ASSERT_NE(probe.resources, nullptr);
+        auto& root = *probe.resources;
+        const auto* const c = root.spatialDirScratch.filterTempC;
+        ASSERT_NE(c, nullptr);
+        ASSERT_NE(dedicated.glareBlur, c);
+        ASSERT_EQ(dedicated.glareBlur, root.scannerScratch.blurred);
+        Words baseline{};
+        ASSERT_EQ(cudaMemcpy(baseline.data(), output, sizeof(baseline), cudaMemcpyDeviceToHost), cudaSuccess);
+
+        Observation shared;
+        shared.boundary = dedicated.boundary;
+        shared.retiredGlareBlur = dedicated.glareBlur;
+        reset();
+        ASSERT_EQ(observe(input, shared).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(probe.resources, &root);
+        EXPECT_EQ(shared.tempPlanes, 3);
+        EXPECT_EQ(shared.cachedPlanes, 3);
+        EXPECT_GE(shared.scannerViews, 2U);
+        EXPECT_EQ(shared.glareBlur, c);
+        EXPECT_NE(shared.glareField, shared.glareBlur);
+        EXPECT_EQ(root.scannerScratch.blurred, nullptr);
+        EXPECT_EQ(root.spatialDirScratch.filterTempC, c);
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        Words sharedPixels{};
+        ASSERT_EQ(cudaMemcpy(sharedPixels.data(), output, sizeof(sharedPixels), cudaMemcpyDeviceToHost), cudaSuccess);
+        EXPECT_EQ(sharedPixels, baseline);
+
+        Observation restored;
+        restored.boundary = dedicated.boundary;
+        restored.dedicatedGlareBlur = true;
+        restored.retiredGlareBlur = dedicated.glareBlur;
+        reset();
+        ASSERT_EQ(observe(input, restored).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(probe.resources, &root);
+        EXPECT_EQ(shared.retiredGlareFrees + restored.retiredGlareFrees, 1U);
+        EXPECT_EQ(restored.glareBlur, root.scannerScratch.blurred);
+        EXPECT_NE(restored.glareBlur, c);
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        Words restoredPixels{};
+        ASSERT_EQ(cudaMemcpy(restoredPixels.data(), output, sizeof(restoredPixels), cudaMemcpyDeviceToHost), cudaSuccess);
+        EXPECT_EQ(restoredPixels, baseline);
+    }
+
+    TEST_F(DirLayouts, OpticsRetirementCodeTwoClosesRetryWithoutSpareBytes) {
+        check_optics_retirement_capacity_failure(false);
+    }
+
+    TEST_F(DirLayouts, OpticsRetirementCodeTwoClosesRetryWithSpareBytes) {
+        check_optics_retirement_capacity_failure(true);
+    }
+
+    TEST_F(DirLayouts, AbortedGlareKeepsBorrowedCUntilTheNextStreamWaits) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        const auto grain = test_grain_v2();
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation observation;
+        auto input = blurred_print(reference, observation);
+        input.film_grain = &grain;
+        StreamWork work;
+        work.stream = stream;
+        work.cancel = true;
+        ASSERT_EQ(observe(input, observation, {StreamWork::after_scan, &work}).status.category, FJ_STATUS_CANCELLED) << diagnostic;
+        ASSERT_TRUE(work.wait_until_entered());
+        ASSERT_NE(probe.resources, nullptr);
+        auto& root = *probe.resources;
+        ASSERT_NE(observation.tempC, nullptr);
+        EXPECT_EQ(observation.glareBlur, observation.tempC);
+        EXPECT_EQ(root.retainedScratchLeaseGeneration, 0U);
+        ASSERT_FALSE(root.pendingFrameUseEvents.empty());
+        EXPECT_EQ(cudaEventQuery(root.pendingFrameUseEvents.back().event.get()), cudaErrorNotReady);
+        const auto ledger = root.deviceLedger;
+        const auto key = root.ownerContextKey;
+        const auto epoch = root.contextEpoch;
+
+        cudaStream_t nextStream = nullptr;
+        ASSERT_EQ(cudaStreamCreateWithFlags(&nextStream, cudaStreamNonBlocking), cudaSuccess);
+        const std::unique_ptr<std::remove_pointer_t<cudaStream_t>, decltype(&cudaStreamDestroy)> next(nextStream, cudaStreamDestroy);
+        JuicerCuda::Failure failure;
+        constexpr std::uint64_t nextLease = 91;
+        ASSERT_TRUE(JuicerCuda::acquire_retained_frame_scratch_lease(root, nextLease, next.get(), failure)) << failure.diagnostic;
+        ASSERT_EQ(cudaMemsetAsync(observation.tempC, 0, sizeof(float), next.get()), cudaSuccess);
+        EXPECT_EQ(cudaStreamQuery(next.get()), cudaErrorNotReady);
+        EXPECT_FALSE(work.finished.load());
+        ASSERT_TRUE(JuicerCuda::record_frame_use_event(root, next.get(), "glare successor", failure).succeeded());
+        ASSERT_TRUE(JuicerCuda::release_retained_frame_scratch_lease(root, nextLease, failure));
+
+        work.release();
+        ASSERT_EQ(cudaStreamSynchronize(next.get()), cudaSuccess);
+        JuicerTest::dirObservation = &observation;
+        const auto drained = fj_cuda_shutdown(owner, nullptr);
+        JuicerTest::dirObservation = nullptr;
+        EXPECT_EQ(drained.category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(observation.cFrees, 1U);
+        EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
+    }
+
+    TEST_F(DirLayouts, GlareUsesDedicatedStorageOnIneligibleRoutesAndTiers) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        const auto grain = test_grain_v2();
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        for (const auto* const plane : {"spatial DIR logRawR", "spatial DIR filterTempC", "spatial DIR filterTempM"}) {
+            SCOPED_TRACE(plane);
+            ASSERT_NO_FATAL_FAILURE(new_owner());
+            Observation observation;
+            observation.unavailablePlane = plane;
+            auto input = blurred_print(reference, observation);
+            input.film_grain = &grain;
+            ASSERT_EQ(observe(input, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_NE(probe.resources, nullptr);
+            EXPECT_EQ(observation.glareBlur, probe.resources->scannerScratch.blurred);
+            EXPECT_NE(observation.glareBlur, nullptr);
+            EXPECT_NE(observation.glareBlur, probe.resources->spatialDirScratch.filterTempC);
+        }
+        for (const bool blur : {true, false}) {
+            SCOPED_TRACE(blur);
+            ASSERT_NO_FATAL_FAILURE(new_owner());
+            Observation observation;
+            auto input = blurred_print(reference, observation);
+            input.film_grain = &grain;
+            if (blur) {
+                input.spatial_dir = {};
+                input.dir_couplers = {};
+            } else {
+                input.scanner_post.glare_blur_sigma_px = 0.F;
+                input.scanner_post.glare_blur_radius = 0;
+            }
+            ASSERT_EQ(observe(input, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_NE(probe.resources, nullptr);
+            EXPECT_EQ(observation.glareBlur, probe.resources->scannerScratch.blurred);
+            EXPECT_EQ(observation.glareBlur != nullptr, blur);
+        }
+        for (const auto route : {FJ_ROUTE_POSITIVE_PRINT, FJ_ROUTE_NEGATIVE_PRINT}) {
+            SCOPED_TRACE(route);
+            ASSERT_NO_FATAL_FAILURE(new_owner());
+            Observation observation;
+            const auto schedule = route == FJ_ROUTE_POSITIVE_PRINT ? Schedule::Planes : Schedule::FusedDir;
+            auto input = blurred_print(reference, observation, route, schedule);
+            if (route == FJ_ROUTE_POSITIVE_PRINT) {
+                input.film_grain = &grain;
+            }
+            ASSERT_EQ(observe(input, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_NE(probe.resources, nullptr);
+            EXPECT_EQ(observation.glareBlur, probe.resources->scannerScratch.blurred);
+            EXPECT_NE(observation.glareBlur, nullptr);
+            EXPECT_NE(observation.glareBlur, probe.resources->spatialDirScratch.filterTempC);
+            if (route == FJ_ROUTE_POSITIVE_PRINT) {
+                EXPECT_EQ(observation.cacheStageAllocations, 3U);
+                EXPECT_GE(observation.scannerViews, 2U);
+            }
+        }
+    }
+
     TEST_F(DirLayouts, StagedCacheRefillResizeAndRecovery) {
         const auto& full = fixture.at("cases").at(0);
         const auto& crop = fixture.at("cases").at(1);
@@ -1490,6 +2038,107 @@ namespace {
         Words words{};
         ASSERT_NO_FATAL_FAILURE(compare_layout(full, recovered, words));
         EXPECT_EQ(words, fullWords);
+    }
+
+    TEST_F(DirLayouts, LateStagedLogMissWithFailedRollbackStopsBeforeFinalDevelop) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation failed;
+        failed.unavailablePlane = "retained spatial DIR final logRawR";
+        failed.failAllocationOnce = true;
+        failed.rollbackFreeFault = cudaErrorInvalidValue;
+        const auto result = observe(prepared(reference, false, failed), failed);
+        EXPECT_EQ(result.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+        EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(result.status.native_code, cudaErrorInvalidValue);
+        EXPECT_EQ(failed.failedAllocations, 1U);
+        EXPECT_EQ(failed.cacheStageAllocations, 2U);
+        EXPECT_EQ(failed.reclaimsAfterFault, 0U);
+        EXPECT_EQ(failed.builds, 1U);
+        EXPECT_EQ(failed.finalLayouts, 0U);
+        EXPECT_FALSE(failed.finalBuildReady);
+        ASSERT_NE(probe.resources, nullptr);
+        const auto& scratch = probe.resources->spatialDirScratch;
+        EXPECT_EQ(scratch.logRawB, nullptr);
+        EXPECT_EQ(scratch.logRawG, nullptr);
+        EXPECT_EQ(scratch.logRawR, nullptr);
+        EXPECT_NE(scratch.filteredCorrectionC, nullptr);
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        std::array<float, kFrameWords> actual{};
+        ASSERT_EQ(cudaMemcpy(actual.data(), output, sizeof(actual), cudaMemcpyDeviceToHost), cudaSuccess);
+        EXPECT_TRUE(std::ranges::all_of(actual, [](float value) {
+            return std::bit_cast<std::uint32_t>(value) == std::bit_cast<std::uint32_t>(kCanary);
+        }));
+    }
+
+    TEST_F(DirLayouts, StagedLogsKeepTheRetainedCapacityAfterFailedLargerStage) {
+        const auto& full = fixture.at("cases").at(0);
+        const auto& crop = fixture.at("cases").at(1);
+        const auto fullElements = full.at("width").get<std::size_t>() * full.at("height").get<std::size_t>();
+        ASSERT_GT(fullElements, crop.at("width").get<std::size_t>() * crop.at("height").get<std::size_t>());
+        const auto fullBytes = fullElements * sizeof(float);
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        ASSERT_NO_FATAL_FAILURE(set_frame(full));
+        Observation failed;
+        failed.unavailablePlane = "retained spatial DIR final logRawR";
+        failed.failAllocationOnce = true;
+        const auto result = observe(prepared(full, false, failed), failed);
+        EXPECT_EQ(result.status.category, FJ_STATUS_ALLOCATION_FAILURE) << diagnostic;
+        EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(result.status.native_code, cudaErrorMemoryAllocation);
+        EXPECT_EQ(failed.builds, 1U);
+        EXPECT_EQ(failed.cacheStageAllocations, 2U);
+        EXPECT_EQ(failed.finalLayouts, 0U);
+        ASSERT_NE(probe.resources, nullptr);
+        auto* const root = probe.resources;
+        const auto& inventory = root->spatialDirScratch;
+        auto* const retainedFiltered = inventory.filteredCorrectionC;
+        ASSERT_NE(retainedFiltered, nullptr);
+        EXPECT_EQ(inventory.capacityElements, fullElements);
+        EXPECT_EQ(inventory.logRawB, nullptr);
+        EXPECT_EQ(inventory.logRawG, nullptr);
+        EXPECT_EQ(inventory.logRawR, nullptr);
+
+        unsigned expectedStageAllocations = 3;
+        for (const auto* reference : {&crop, &full}) {
+            SCOPED_TRACE(reference->at("width").get<int>());
+            ASSERT_NO_FATAL_FAILURE(set_frame(*reference));
+            Observation successor;
+            successor.capacityOwner = root;
+            successor.planeCapacityBytes = fullBytes;
+            const auto outcome = observe(prepared(*reference, false, successor), successor);
+            std::array<std::size_t, 12> allPlaneBytes{};
+            allPlaneBytes.fill(fullBytes);
+            auto buildPlaneBytes = allPlaneBytes;
+            std::fill(buildPlaneBytes.end() - 3, buildPlaneBytes.end(), 0);
+            EXPECT_EQ(successor.buildPlaneBytes, buildPlaneBytes);
+            EXPECT_EQ(successor.finalPlaneBytes, allPlaneBytes);
+            ASSERT_EQ(outcome.status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            EXPECT_EQ(probe.resources, root);
+            EXPECT_EQ(inventory.filteredCorrectionC, retainedFiltered);
+            EXPECT_EQ(inventory.capacityElements, fullElements);
+            EXPECT_EQ(successor.cacheStageAllocations, expectedStageAllocations);
+            EXPECT_EQ(successor.rawAllocations, 0U);
+            Words words{};
+            ASSERT_NO_FATAL_FAILURE(compare_layout(*reference, successor, words));
+            expectedStageAllocations = 0;
+        }
+
+        probe.candidates = {inventory.logRawB, inventory.logRawG, inventory.logRawR};
+        auto withoutDir = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Planes);
+        withoutDir.dir_couplers = {};
+        withoutDir.spatial_dir = {};
+        Observation retired;
+        ASSERT_EQ(observe(withoutDir, retired).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        EXPECT_EQ(probe.resources, root);
+        EXPECT_EQ(inventory.capacityElements, 0U);
+        EXPECT_EQ(inventory.logRawB, nullptr);
+        EXPECT_EQ(inventory.logRawG, nullptr);
+        EXPECT_EQ(inventory.logRawR, nullptr);
+        EXPECT_EQ(probe.frees, (std::array<unsigned, 3>{1, 1, 1}));
     }
 
     TEST_F(DirLayouts, RawCoefficientsAndFirstFailure) {
@@ -1630,10 +2279,979 @@ namespace {
         EXPECT_EQ(observation.builds, 0U);
         ASSERT_NE(probe.resources, nullptr);
         EXPECT_EQ(probe.resources->retainedScratchLeaseGeneration, 0U);
-        EXPECT_NE(probe.resources->spatialDirScratch.rawCorrectionY, nullptr);
+        EXPECT_EQ(probe.resources->spatialDirScratch.rawCorrectionY, nullptr);
         EXPECT_EQ(probe.resources->spatialDirScratch.rawCorrectionM, nullptr);
+        EXPECT_GT(probe.resources->deviceLedger->snapshot().retiringBytes, 0U);
         ASSERT_EQ(render(input, 2).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         EXPECT_NE(probe.resources->spatialDirScratch.rawCorrectionM, nullptr);
+    }
+
+    class DirPreflight : public ProductionScan {
+    protected:
+        enum class Fault : std::uint8_t {
+            TransitionDestroy,
+            LeaseQuery,
+            FocusedDestroy,
+            PrintQuery
+        };
+
+        void TearDown() override {
+            ProductionScan::TearDown();
+            JuicerTest::calls.observedDestroyEvent = nullptr;
+            JuicerTest::calls.queryFaultEvent = nullptr;
+            JuicerTest::calls.nextDestroyEvent = cudaSuccess;
+            JuicerTest::calls.nextQuery = cudaSuccess;
+            JuicerTest::calls.pendingQueriesBeforeFault = 0;
+            JuicerTest::calls.nextRecord = cudaSuccess;
+        }
+
+        static void seed_event_only(JuicerCuda::Resources& root, cudaEvent_t event, bool recorded = false) {
+            const std::lock_guard lock(root.m);
+            auto& retired = root.retireQueue.emplace_back();
+            retired.kind = JuicerCuda::Resources::RetireKind::EventOnly;
+            retired.completionRecorded = recorded;
+            std::destroy_at(&retired.completion);
+            std::construct_at(&retired.completion, event);
+        }
+
+        struct LossSite {
+            const char* stage = nullptr;
+            std::string_view diagnostic;
+        };
+
+        void check_context_loss(Fault fault, LossSite expected) {
+            using namespace JuicerCuda;
+            const Input backing;
+            const bool borrow = fault == Fault::TransitionDestroy || fault == Fault::LeaseQuery;
+            const auto route = fault == Fault::PrintQuery ? FJ_ROUTE_NEGATIVE_PRINT : FJ_ROUTE_NEGATIVE_DIRECT;
+            const auto input = borrow ? halation_dir_input(backing) : backing.prepared(route, Schedule::FusedDir, true);
+            GaussianObservations probe;
+            const ObserveGaussians watch(probe);
+            ASSERT_EQ(render(input, 1).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_NE(probe.resources, nullptr);
+            ASSERT_NO_FATAL_FAILURE(reset());
+            auto& root = *probe.resources;
+            const auto key = root.ownerContextKey;
+            const auto epoch = root.contextEpoch;
+            const auto ledger = root.deviceLedger;
+            FjCudaContext context{};
+            ASSERT_EQ(fj_cuda_inspect(owner, &frame, &context, nullptr).category, FJ_STATUS_SUCCESS);
+            ASSERT_EQ(context.epoch, epoch);
+            cudaEvent_t event = nullptr;
+            if (fault != Fault::LeaseQuery) {
+                Failure cleanup;
+                std::size_t reclaimedBytes = 0;
+                ASSERT_TRUE(reap_retired_allocations(root, reclaimedBytes, cleanup)) << cleanup.diagnostic;
+                ASSERT_TRUE(root.retireQueue.empty());
+                ASSERT_EQ(root.retireBytes, 0U);
+                ASSERT_EQ(root.retireScratchBytes, 0U);
+                ASSERT_EQ(cudaEventCreateWithFlags(&event, cudaEventDisableTiming), cudaSuccess);
+                if (fault == Fault::PrintQuery) {
+                    ASSERT_EQ(cudaEventRecord(event, stream), cudaSuccess);
+                    ASSERT_EQ(cudaEventSynchronize(event), cudaSuccess);
+                    seed_event_only(root, event, true);
+                    JuicerTest::calls.queryFaultEvent = event;
+                    JuicerTest::calls.pendingQueriesBeforeFault = 1;
+                    JuicerTest::calls.nextQuery = cudaErrorContextIsDestroyed;
+                } else {
+                    seed_event_only(root, event);
+                    JuicerTest::calls.nextDestroyEvent = cudaErrorContextIsDestroyed;
+                }
+            } else {
+                // Keep a fence for the priming frame even if its automatic
+                // fence has already completed and returned to the event pool.
+                Failure cleanup;
+                ASSERT_TRUE(record_frame_use_event(root, stream, "priming frame use", cleanup).succeeded()) << cleanup.diagnostic;
+                ASSERT_FALSE(root.pendingFrameUseEvents.empty());
+                ASSERT_TRUE(root.pendingFrameUseEvents.back().recorded);
+                event = root.pendingFrameUseEvents.back().event.get();
+                JuicerTest::calls.queryFaultEvent = event;
+                JuicerTest::calls.nextQuery = cudaErrorContextIsDestroyed;
+            }
+            JuicerTest::calls.observedDestroyEvent = event;
+            const auto destroys = JuicerTest::calls.observedEventDestroys;
+
+            JuicerTest::DirObservation observation;
+            JuicerTest::dirObservation = &observation;
+            const auto result = render(input, 2);
+            JuicerTest::dirObservation = nullptr;
+            EXPECT_EQ(result.status.category, FJ_STATUS_CONTEXT_LOSS) << diagnostic;
+            EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME);
+            EXPECT_EQ(result.status.native_code, cudaErrorContextIsDestroyed);
+            EXPECT_TRUE(diagnostic.starts_with(expected.diagnostic)) << diagnostic;
+            EXPECT_STREQ(JuicerTest::calls.lossStage, expected.stage);
+            EXPECT_EQ(observation.rawAllocations, 0U);
+            EXPECT_EQ(observation.halationFilterAllocations, 0U);
+            EXPECT_EQ(observation.builds, 0U);
+            EXPECT_EQ(root.retainedScratchLeaseGeneration, 0U);
+            ASSERT_EQ(result.flags, FJ_RENDER_ADMITTED | FJ_RENDER_CONTEXT_LOSS_PENDING);
+            EXPECT_EQ(result.retirement.context.device_id, context.device_id);
+            EXPECT_EQ(result.retirement.context.context, context.context);
+            EXPECT_EQ(result.retirement.context.epoch, context.epoch);
+            EXPECT_EQ(result.retirement.instance_token, 1U);
+            EXPECT_EQ(result.retirement.submission_id, 2U);
+            EXPECT_FALSE(ResourceManager::registry_accepts_epoch(key, epoch));
+            EXPECT_EQ(render(input, 3).status.category, FJ_STATUS_CONTEXT_EPOCH_RETIRING);
+
+            ASSERT_EQ(fj_cuda_retire_context(owner, &result.retirement, nullptr).category, FJ_STATUS_SUCCESS);
+            EXPECT_EQ(JuicerTest::calls.observedEventDestroys, destroys + 1U);
+            EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
+            JuicerTest::calls.observedDestroyEvent = nullptr;
+            JuicerTest::calls.queryFaultEvent = nullptr;
+            ASSERT_EQ(render(input, 4).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_NE(probe.resources, nullptr);
+            EXPECT_NE(probe.resources->contextEpoch, epoch);
+        }
+    };
+
+    TEST_F(DirPreflight, EventOnlyDestroyLossStopsAtTheTransitionCheckpoint) {
+        check_context_loss(Fault::TransitionDestroy, {.stage = "prepare_scatter_halation_resources", .diagnostic = "retired completion event disposal failed"});
+    }
+
+    TEST_F(DirPreflight, PriorUseQueryLossStopsAtLeaseOpening) {
+        check_context_loss(Fault::LeaseQuery, {.stage = "prepare_scatter_halation_resources", .diagnostic = "frame use completion query failed"});
+    }
+
+    TEST_F(DirPreflight, EventOnlyDestroyLossStopsFocusedPreparationWithoutHalation) {
+        check_context_loss(Fault::FocusedDestroy, {.stage = "prepare_focused_route_resources", .diagnostic = "retired completion event disposal failed"});
+    }
+
+    TEST_F(DirPreflight, PendingRetirementCanFirstReportLossAtPrintPreparation) {
+        check_context_loss(Fault::PrintQuery, {.stage = "prepare_print_resources", .diagnostic = "retired allocation completion query failed"});
+    }
+
+    TEST_F(DirPreflight, FrameUseKeepsRetirementFailureThroughRecordAndSynchronization) {
+        using namespace JuicerCuda;
+        const Input backing;
+        const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::FusedDir, true);
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        for (const bool recordFails : {false, true}) {
+            SCOPED_TRACE(recordFails);
+            const auto id = recordFails ? 4U : 1U;
+            ASSERT_EQ(render(input, id).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_NE(probe.resources, nullptr);
+            ASSERT_NO_FATAL_FAILURE(reset());
+            auto& root = *probe.resources;
+            const auto ledger = root.deviceLedger;
+            const auto context = root.ownerContextKey;
+            const auto epoch = root.contextEpoch;
+            cudaEvent_t event = nullptr;
+            ASSERT_EQ(cudaEventCreateWithFlags(&event, cudaEventDisableTiming), cudaSuccess);
+            struct FrameUseFault {
+                Resources& root;
+                cudaEvent_t event = nullptr;
+                bool recordFails = false;
+                unsigned queries = 0;
+                std::size_t records = 0;
+                std::size_t synchronizations = 0;
+            } fault{root, event, recordFails};
+            const FjAbortCallback afterScan{
+                [](void* user) -> std::uint32_t {
+                    auto& fault = *static_cast<FrameUseFault*>(user);
+                    if (++fault.queries == 3) {
+                        seed_event_only(fault.root, fault.event);
+                        JuicerTest::calls.observedDestroyEvent = fault.event;
+                        JuicerTest::calls.nextDestroyEvent = fault.recordFails ? cudaErrorInvalidValue : cudaErrorContextIsDestroyed;
+                        JuicerTest::calls.nextRecord = fault.recordFails ? cudaErrorContextIsDestroyed : cudaSuccess;
+                        fault.records = JuicerTest::calls.eventRecords;
+                        fault.synchronizations = JuicerTest::calls.synchronizations;
+                    }
+                    return FJ_ABORT_CONTINUE;
+                },
+                &fault};
+            const auto destroys = JuicerTest::calls.observedEventDestroys;
+            const auto result = render(input, id + 1U, afterScan);
+            EXPECT_EQ(fault.queries, 3U);
+            EXPECT_EQ(result.status.category, recordFails ? FJ_STATUS_CUDA_FAILURE : FJ_STATUS_CONTEXT_LOSS) << diagnostic;
+            EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME);
+            EXPECT_EQ(result.status.native_code, recordFails ? cudaErrorInvalidValue : cudaErrorContextIsDestroyed);
+            EXPECT_TRUE(diagnostic.starts_with("retired completion event disposal failed")) << diagnostic;
+            EXPECT_STREQ(JuicerTest::calls.lossStage, "prepared_frame_use_fence");
+            EXPECT_EQ(JuicerTest::calls.eventRecords - fault.records, recordFails ? 0U : 1U);
+            EXPECT_EQ(JuicerTest::calls.synchronizations - fault.synchronizations, recordFails ? 1U : 0U);
+            ASSERT_EQ(result.flags, FJ_RENDER_ADMITTED | FJ_RENDER_CONTEXT_LOSS_PENDING);
+            EXPECT_EQ(result.retirement.context.device_id, context.deviceId);
+            EXPECT_EQ(result.retirement.context.context, reinterpret_cast<std::uintptr_t>(context.contextOpaque));
+            EXPECT_EQ(result.retirement.context.epoch, epoch);
+            EXPECT_EQ(result.retirement.instance_token, 1U);
+            EXPECT_EQ(result.retirement.submission_id, id + 1U);
+            EXPECT_FALSE(ResourceManager::registry_accepts_epoch(context, epoch));
+            EXPECT_EQ(render(input, id + 2U).status.category, FJ_STATUS_CONTEXT_EPOCH_RETIRING);
+            ASSERT_EQ(fj_cuda_retire_context(owner, &result.retirement, nullptr).category, FJ_STATUS_SUCCESS);
+            EXPECT_EQ(JuicerTest::calls.observedEventDestroys, destroys + 1U);
+            EXPECT_EQ(ledger->record_count_for_context(context, epoch), 0U);
+            JuicerTest::calls.observedDestroyEvent = nullptr;
+        }
+    }
+
+    class PreparedRollback : public ProductionScan {
+    protected:
+        using Resources = JuicerCuda::Resources;
+        using Observation = JuicerTest::DirObservation;
+
+        void TearDown() override {
+            JuicerTest::dirObservation = nullptr;
+            JuicerTest::calls.deviceFreeFaultPointer = nullptr;
+            JuicerTest::calls.targetedDeviceFreeFault = cudaSuccess;
+            JuicerTest::calls.queryFaultEvent = nullptr;
+            JuicerTest::calls.nextQuery = cudaSuccess;
+            JuicerTest::calls.pendingQueriesBeforeFault = 0;
+            JuicerTest::calls.nextRecord = cudaSuccess;
+            JuicerTest::calls.nextDestroyEvent = cudaSuccess;
+            JuicerTest::calls.nextGrainBankCopy = cudaSuccess;
+            JuicerTest::calls.nextScanErrorHostAllocation = cudaSuccess;
+            JuicerTest::calls.beforeCopy = nullptr;
+            JuicerTest::calls.beforeCopyUser = nullptr;
+            ProductionScan::TearDown();
+        }
+
+        FjRenderOutcome observe(FjPreparedHostData input, std::uint64_t id, Observation& observation) {
+            JuicerTest::dirObservation = &observation;
+            const auto outcome = render(input, id);
+            JuicerTest::dirObservation = nullptr;
+            EXPECT_EQ(observation.builds, 0U);
+            return outcome;
+        }
+
+        void drain_loss(const FjRenderOutcome& result, Resources& root, GaussianObservations& probe, void* retainedPointer, const FjPreparedHostData& input, std::uint64_t id) {
+            const auto key = root.ownerContextKey;
+            const auto epoch = root.contextEpoch;
+            const auto ledger = root.deviceLedger;
+            ASSERT_EQ(result.flags, FJ_RENDER_ADMITTED | FJ_RENDER_CONTEXT_LOSS_PENDING) << diagnostic;
+            EXPECT_EQ(result.retirement.context.device_id, key.deviceId);
+            EXPECT_EQ(result.retirement.context.context, reinterpret_cast<std::uintptr_t>(key.contextOpaque));
+            EXPECT_EQ(result.retirement.context.epoch, epoch);
+            EXPECT_EQ(result.retirement.instance_token, 1U);
+            EXPECT_EQ(result.retirement.submission_id, id);
+            if (retainedPointer) {
+                const auto pending = root.deviceAllocationRecords.find(retainedPointer);
+                ASSERT_NE(pending, root.deviceAllocationRecords.end());
+                EXPECT_EQ(pending->second.get(), retainedPointer);
+                probe.candidates[0] = retainedPointer;
+            }
+            EXPECT_FALSE(JuicerCuda::ResourceManager::registry_accepts_epoch(key, epoch));
+            EXPECT_EQ(render(input, id + 1U).status.category, FJ_STATUS_CONTEXT_EPOCH_RETIRING);
+            ASSERT_EQ(fj_cuda_retire_context(owner, &result.retirement, nullptr).category, FJ_STATUS_SUCCESS);
+            if (retainedPointer) {
+                EXPECT_EQ(probe.frees[0], 1U);
+            }
+            EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
+        }
+
+        static FjPreparedHostData with_dust(const Input& backing) {
+            auto input = backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::Planes, true);
+            auto& effects = input.effects;
+            effects.flags |= FJ_EFFECTS_GATE_TRANSMITTANCE | FJ_EFFECTS_GATE_OUTPUT;
+            effects.film_dust = test_dust({.cellMm = 2.F, .diameterMm = 1.4F});
+            effects.gate_dust = test_dust({.cellMm = 3.F, .diameterMm = 1.8F});
+            effects.gate_width = kWidth / 2;
+            effects.gate_height = kHeight / 2;
+            return input;
+        }
+
+        void check_defect_rollback(bool reclaimAvailable, cudaError_t freeFault) {
+            using namespace JuicerCuda;
+            const Input backing;
+            const auto input = with_dust(backing);
+            GaussianObservations probe;
+            const ObserveGaussians watch(probe);
+            ASSERT_EQ(render(backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::Planes, true), 1U).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_NE(probe.resources, nullptr);
+            auto& root = *probe.resources;
+            const auto ledger = root.deviceLedger;
+            const auto key = root.ownerContextKey;
+            const auto epoch = root.contextEpoch;
+            ASSERT_NO_FATAL_FAILURE(reset());
+            Failure failure;
+            std::size_t reaped = 0;
+            ASSERT_TRUE(reap_retired_allocations(root, reaped, failure)) << failure.diagnostic;
+            ASSERT_EQ(root.retireBytes, 0U);
+            struct ReclaimablePlane {
+                Resources& root;
+                cudaStream_t stream = nullptr;
+                void* pointer = nullptr;
+                bool ready = false;
+            } spare{root, stream};
+            Observation observation;
+            observation.trackedAllocation = {.label = "film dust transmittance", .freeFault = freeFault};
+            observation.unavailablePlane = "gate transmittance";
+            observation.failAllocationOnce = true;
+            if (reclaimAvailable) {
+                ASSERT_TRUE(allocate_owned_device(root, &spare.pointer, sizeof(float), "unrelated completed optics allocation", failure)) << failure.diagnostic;
+                probe.candidates[1] = spare.pointer;
+                observation.trackedAllocation.user = &spare;
+                observation.trackedAllocation.acquired = [](void* user) {
+                    auto& spare = *static_cast<ReclaimablePlane*>(user);
+                    Failure retirement;
+                    const std::lock_guard lock(spare.root.m);
+                    ASSERT_TRUE(retire_ptr_locked(spare.root, spare.pointer, sizeof(float), Resources::RetireKind::DeviceFree, spare.stream, "unrelated completed optics allocation", retirement)) << retirement.diagnostic;
+                    ASSERT_EQ(cudaStreamSynchronize(spare.stream), cudaSuccess);
+                    spare.ready = true;
+                };
+            }
+            JuicerTest::dirObservation = &observation;
+            const auto result = render(input, 2U);
+            JuicerTest::dirObservation = nullptr;
+            if (freeFault == cudaSuccess) {
+                ASSERT_EQ(result.status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                EXPECT_EQ(observation.failedAllocations, 1U);
+                EXPECT_EQ(observation.trackedAllocation.count, 2U);
+                EXPECT_EQ(observation.reclaimsAfterFault, 1U);
+                EXPECT_TRUE(spare.ready);
+                EXPECT_EQ(probe.frees[1], 1U);
+                EXPECT_EQ(observation.builds, 1U);
+                EXPECT_NE(root.defect_transmittance().filmDust.pixels, nullptr);
+                EXPECT_NE(root.defect_transmittance().gate.pixels, nullptr);
+                return;
+            }
+            EXPECT_EQ(observation.builds, 0U);
+            EXPECT_EQ(result.status.category, FJ_STATUS_ALLOCATION_FAILURE) << diagnostic;
+            EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME);
+            EXPECT_EQ(result.status.native_code, cudaErrorMemoryAllocation);
+            EXPECT_NE(diagnostic.find("optics rollback failed: CUDA device buffer free failed"), std::string::npos) << diagnostic;
+            EXPECT_EQ(observation.failedAllocations, 1U);
+            EXPECT_EQ(observation.trackedAllocation.count, 1U);
+            EXPECT_EQ(observation.reclaimsAfterFault, 0U);
+            EXPECT_EQ(spare.ready, reclaimAvailable);
+            EXPECT_EQ(probe.frees[1], reclaimAvailable ? 1U : 0U);
+            EXPECT_EQ(root.defect_transmittance().filmDust.pixels, nullptr);
+            EXPECT_EQ(root.defect_transmittance().gate.pixels, nullptr);
+            auto* const pending = observation.trackedAllocation.pointer;
+            ASSERT_NE(pending, nullptr);
+            if (freeFault == cudaErrorContextIsDestroyed) {
+                EXPECT_STREQ(JuicerTest::calls.lossStage, "print_focused_workspace_stage");
+                ASSERT_NO_FATAL_FAILURE(drain_loss(result, root, probe, pending, input, 2U));
+            } else {
+                EXPECT_EQ(result.flags, FJ_RENDER_ADMITTED);
+                EXPECT_TRUE(ResourceManager::registry_accepts_epoch(key, epoch));
+                EXPECT_TRUE(root.deviceAllocationRecords.contains(pending));
+                probe.candidates[0] = pending;
+                ASSERT_EQ(fj_cuda_destroy(std::exchange(owner, nullptr), nullptr).category, FJ_STATUS_SUCCESS);
+                EXPECT_EQ(probe.frees[0], 1U);
+                EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
+            }
+        }
+    };
+
+    TEST_F(PreparedRollback, DefectLossClosesOpticsRetryWithoutReclaimableBytes) {
+        check_defect_rollback(false, cudaErrorContextIsDestroyed);
+    }
+
+    TEST_F(PreparedRollback, DefectLossClosesOpticsRetryWithReclaimableBytes) {
+        check_defect_rollback(true, cudaErrorContextIsDestroyed);
+    }
+
+    TEST_F(PreparedRollback, DefectNonLossCleanupFailureAlsoClosesOpticsRetry) {
+        check_defect_rollback(true, cudaErrorInvalidValue);
+    }
+
+    TEST_F(PreparedRollback, CleanDefectCapacityMissStillRetriesAfterReclaim) {
+        check_defect_rollback(true, cudaSuccess);
+    }
+
+    TEST_F(PreparedRollback, DefectFenceFailurePreservesLossFromEventDisposal) {
+        const Input backing;
+        auto input = with_dust(backing);
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        ASSERT_EQ(render(input, 1U).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_NE(probe.resources, nullptr);
+        auto& root = *probe.resources;
+        const auto old = root.defect_transmittance();
+        ASSERT_NE(old.gate.pixels, nullptr);
+        ASSERT_NO_FATAL_FAILURE(reset());
+        ++input.effects.gate_width;
+        ++input.effects.hash;
+        Observation observation;
+        observation.trackedAllocation = {.label = "gate transmittance", .acquired = [](void*) {
+                                             JuicerTest::calls.nextRecord = cudaErrorInvalidValue;
+                                             JuicerTest::calls.nextDestroyEvent = cudaErrorContextIsDestroyed;
+                                         }};
+        JuicerTest::calls.failedRecordEvent = nullptr;
+        const auto result = observe(input, 2U, observation);
+        EXPECT_EQ(result.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+        EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(result.status.native_code, cudaErrorInvalidValue);
+        EXPECT_TRUE(diagnostic.starts_with("defect attachment retirement fence failed")) << diagnostic;
+        EXPECT_NE(diagnostic.find("event destruction failed"), std::string::npos);
+        EXPECT_STREQ(JuicerTest::calls.lossStage, "print_focused_workspace_stage");
+        EXPECT_EQ(root.defect_transmittance(), old);
+        ASSERT_NE(observation.trackedAllocation.pointer, nullptr);
+        EXPECT_FALSE(root.deviceAllocationRecords.contains(observation.trackedAllocation.pointer));
+        auto* const event = JuicerTest::calls.failedRecordEvent;
+        ASSERT_NE(event, nullptr);
+        JuicerTest::calls.observedDestroyEvent = event;
+        const auto destroys = JuicerTest::calls.observedEventDestroys;
+        ASSERT_NO_FATAL_FAILURE(drain_loss(result, root, probe, nullptr, input, 2U));
+        EXPECT_EQ(JuicerTest::calls.observedEventDestroys, destroys + 1U);
+        JuicerTest::calls.observedDestroyEvent = nullptr;
+    }
+
+    TEST_F(PreparedRollback, ScannerRgbRollbackPreservesLossOnTheFirstPlane) {
+        const Input backing;
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::Source);
+        input.scanner_post.hash = 13;
+        input.scanner_post.lens_blur_sigma_px = 0.5F;
+        input.scanner_post.lens_blur_radius = 1;
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation observation;
+        observation.trackedAllocation = {.label = "scannerScratch.rgbR", .freeFault = cudaErrorContextIsDestroyed};
+        observation.unavailablePlane = "scannerScratch.rgbG";
+        observation.failAllocationOnce = true;
+        const auto result = observe(input, 1U, observation);
+        EXPECT_EQ(result.status.category, FJ_STATUS_ALLOCATION_FAILURE) << diagnostic;
+        EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(result.status.native_code, cudaErrorMemoryAllocation);
+        EXPECT_EQ(observation.reclaimsAfterFault, 0U);
+        ASSERT_NE(probe.resources, nullptr);
+        EXPECT_EQ(probe.resources->scannerScratch.rgbR, nullptr);
+        ASSERT_NE(observation.trackedAllocation.pointer, nullptr);
+        drain_loss(result, *probe.resources, probe, observation.trackedAllocation.pointer, input, 1U);
+    }
+
+    TEST_F(PreparedRollback, OutputGamutCandidateFreePreservesSecondaryLoss) {
+        using namespace JuicerCuda;
+        const Input backing;
+        std::vector<float> table(std::size_t{64} * 720, 1.F);
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir, true);
+        auto& color = input.output_color;
+        color.flags |= FJ_COLOR_GAMUT_COMPRESSION;
+        color.gamut_cmax = {table.data(), table.size()};
+        color.gamut_recipe_hash = 23;
+        color.gamut_table_hash = 24;
+        std::ranges::copy(kIdentity, color.native_rgb_to_d65_xyz);
+        std::ranges::copy(kIdentity, color.d65_xyz_to_native_rgb);
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        ASSERT_EQ(render(input, 1U).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_NE(probe.resources, nullptr);
+        ASSERT_NO_FATAL_FAILURE(reset());
+        auto& root = *probe.resources;
+        const auto* const old = root.outputGamutCmax;
+        ASSERT_NE(old, nullptr);
+        struct RetirementQuery {
+            Resources& root;
+            cudaEvent_t event = nullptr;
+        } query{root};
+        ASSERT_EQ(cudaEventCreateWithFlags(&query.event, cudaEventDisableTiming), cudaSuccess);
+        ASSERT_EQ(cudaEventRecord(query.event, stream), cudaSuccess);
+        ASSERT_EQ(cudaEventSynchronize(query.event), cudaSuccess);
+        ++color.gamut_table_hash;
+        Observation observation;
+        observation.trackedAllocation = {.label = "output gamut Cmax", .user = &query, .acquired = [](void* user) {
+                                             auto& query = *static_cast<RetirementQuery*>(user);
+                                             const std::lock_guard lock(query.root.m);
+                                             auto& entry = query.root.retireQueue.emplace_back();
+                                             entry.kind = Resources::RetireKind::EventOnly;
+                                             entry.completionRecorded = true;
+                                             std::destroy_at(&entry.completion);
+                                             std::construct_at(&entry.completion, query.event);
+                                             JuicerTest::calls.queryFaultEvent = query.event;
+                                             JuicerTest::calls.pendingQueriesBeforeFault = 1;
+                                             JuicerTest::calls.nextQuery = cudaErrorInvalidValue;
+                                         },
+                                         .freeFault = cudaErrorContextIsDestroyed};
+        const auto result = observe(input, 2U, observation);
+        EXPECT_EQ(result.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+        EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(result.status.native_code, cudaErrorInvalidValue);
+        EXPECT_TRUE(diagnostic.starts_with("retired allocation completion query failed")) << diagnostic;
+        EXPECT_STREQ(JuicerTest::calls.lossStage, "prepare_focused_route_resources");
+        EXPECT_EQ(root.outputGamutCmax, old);
+        EXPECT_EQ(root.outputGamutTableHash, 24U);
+        ASSERT_NE(observation.trackedAllocation.pointer, nullptr);
+        drain_loss(result, root, probe, observation.trackedAllocation.pointer, input, 2U);
+    }
+
+    TEST_F(PreparedRollback, GrainBankUploadPreservesTheFirstResultAndFreeLoss) {
+        const Input backing;
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir, true);
+        const auto grain = test_grain_v2();
+        input.film_grain = &grain;
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation observation;
+        observation.trackedAllocation = {.label = "Grain v2 bank", .freeFault = cudaErrorContextIsDestroyed};
+        JuicerTest::calls.nextGrainBankCopy = cudaErrorInvalidValue;
+        const auto result = observe(input, 1U, observation);
+        EXPECT_EQ(result.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+        EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(result.status.native_code, cudaErrorInvalidValue);
+        EXPECT_TRUE(diagnostic.starts_with("CUDA Grain v2 bank upload failed")) << diagnostic;
+        EXPECT_STREQ(JuicerTest::calls.lossStage, "prepare_grain_v2");
+        ASSERT_NE(probe.resources, nullptr);
+        EXPECT_TRUE(probe.resources->grainV2Banks.empty());
+        ASSERT_NE(observation.trackedAllocation.pointer, nullptr);
+        drain_loss(result, *probe.resources, probe, observation.trackedAllocation.pointer, input, 1U);
+    }
+
+    TEST_F(PreparedRollback, ScanErrorPinnedMissPreservesTheFirstResultAndFreeLoss) {
+        const Input backing;
+        const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir, true);
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation observation;
+        observation.trackedAllocation = {.label = "frame scan error flag", .freeFault = cudaErrorContextIsDestroyed};
+        JuicerTest::calls.nextScanErrorHostAllocation = cudaErrorMemoryAllocation;
+        const auto result = observe(input, 1U, observation);
+        EXPECT_EQ(result.status.category, FJ_STATUS_ALLOCATION_FAILURE) << diagnostic;
+        EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(result.status.native_code, cudaErrorMemoryAllocation);
+        EXPECT_TRUE(diagnostic.starts_with("allocate pinned scan error buffer failed")) << diagnostic;
+        EXPECT_STREQ(JuicerTest::calls.lossStage, "allocate_scan_error_stage");
+        ASSERT_NE(probe.resources, nullptr);
+        EXPECT_TRUE(probe.resources->scanErrorBuffers.empty());
+        ASSERT_NE(observation.trackedAllocation.pointer, nullptr);
+        drain_loss(result, *probe.resources, probe, observation.trackedAllocation.pointer, input, 1U);
+    }
+
+    TEST_F(PreparedRollback, GrainStaticOwnerRollbackReportsLossFromItsDrain) {
+        const Input backing;
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
+        const std::array<std::uint8_t, 1> noise{0};
+        input.noise = {{noise.data(), noise.size()}, 1, 1, 1, {noise.data(), noise.size()}, {noise.data(), noise.size()}, 1, 1, 1, 1};
+        auto& grain = input.grain;
+        grain.flags = FJ_GRAIN_ACTIVE;
+        grain.recipe_hash = 91;
+        grain.render_extent = grain.full_frame_extent = {0, 0, kWidth, kHeight};
+        grain.pixel_size_um = frame.pixel_size_um;
+        grain.pitch_px = kHeight;
+        grain.sublayer_count = 1;
+        grain.debug_scale = grain.size_mix_gain = grain.size_mix_scale = grain.amplitude = 1.F;
+        grain.chroma_mix = grain.chroma_independent_weight = 1.F;
+        grain.size_mix_weights[0] = 1.F;
+        grain.wang_cell_mm = 1.F;
+        std::ranges::fill(grain.density_max_cmy, 1.F);
+        std::ranges::fill(grain.n_particles_cmy, 1.F);
+        std::ranges::fill(grain.od_particle_cmy, 0.1F);
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation observation;
+        observation.trackedAllocation = {.label = "STBN", .freeFault = cudaErrorContextIsDestroyed};
+        observation.unavailablePlane = "Wang.lut";
+        observation.failAllocationOnce = true;
+        const auto result = observe(input, 1U, observation);
+        EXPECT_EQ(result.status.category, FJ_STATUS_ALLOCATION_FAILURE) << diagnostic;
+        EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(result.status.native_code, cudaErrorMemoryAllocation);
+        EXPECT_NE(diagnostic.find("Wang.lut"), std::string::npos) << diagnostic;
+        EXPECT_STREQ(JuicerTest::calls.lossStage, "ensure_grain_static_assets_uploaded");
+        ASSERT_NE(probe.resources, nullptr);
+        ASSERT_NE(observation.trackedAllocation.pointer, nullptr);
+        probe.candidates[0] = observation.trackedAllocation.pointer;
+        ASSERT_NO_FATAL_FAILURE(drain_loss(result, *probe.resources, probe, nullptr, input, 1U));
+        EXPECT_EQ(probe.frees[0], 1U);
+    }
+
+    class DirRetirement : public ProductionScan {
+    protected:
+        using Resources = JuicerCuda::Resources;
+        using Failure = JuicerCuda::Failure;
+        static constexpr std::size_t kPlaneBytes = std::size_t{16} * 16 * sizeof(float);
+        JuicerCuda::ResourceManager::SubmissionTransaction transaction;
+        std::unique_ptr<Resources> resources;
+        Failure failure;
+
+        void SetUp() override {
+            ProductionScan::SetUp();
+            ASSERT_FALSE(HasFatalFailure());
+            CUcontext context = nullptr;
+            ASSERT_EQ(cuCtxGetCurrent(&context), CUDA_SUCCESS);
+            ASSERT_NE(context, nullptr);
+            constexpr std::uint64_t epoch = 32;
+            constexpr std::uint64_t cap = 16 * kPlaneBytes;
+            const JuicerCuda::ResourceManager::DeviceContextKey key{0, context};
+            const auto ledger = JuicerCuda::DeviceAllocationLedger::create({0, cap}, diagnostic);
+            ASSERT_TRUE(ledger && ledger->bind_or_validate_cap(cap, diagnostic)) << diagnostic;
+            resources = std::make_unique<Resources>(key, epoch, ledger);
+            transaction.active = true;
+            transaction.leaseGeneration = 1;
+            transaction.contextEpoch = epoch;
+            transaction.snapshot.deviceContextKey = key;
+            transaction.snapshot.contextEpoch = epoch;
+            ASSERT_TRUE(JuicerCuda::acquire_retained_frame_scratch_lease(*resources, transaction.leaseGeneration, stream, failure))
+                << failure.diagnostic;
+        }
+
+        void TearDown() override {
+            if (resources) {
+                if (resources->retainedScratchLeaseGeneration != 0) {
+                    EXPECT_TRUE(JuicerCuda::release_retained_frame_scratch_lease(*resources, transaction.leaseGeneration, failure))
+                        << failure.diagnostic;
+                }
+                EXPECT_TRUE(JuicerCuda::drain_for_context_retire(*resources, failure)) << failure.diagnostic;
+                EXPECT_EQ(resources->deviceLedger->snapshot().chargedBytes, 0U);
+                resources.reset();
+            }
+            ProductionScan::TearDown();
+        }
+    };
+
+    TEST_F(DirRetirement, UploadRelockPreservesTheFirstFailureAndRetirementLoss) {
+        using namespace JuicerCuda;
+        auto& root = *resources;
+        for (const bool copyFails : {false, true}) {
+            SCOPED_TRACE(copyFails);
+            cudaEvent_t event = nullptr;
+            ASSERT_EQ(cudaEventCreateWithFlags(&event, cudaEventDisableTiming), cudaSuccess);
+            std::unique_lock lock(root.m);
+            auto& retired = root.retireQueue.emplace_back();
+            retired.kind = Resources::RetireKind::EventOnly;
+            std::destroy_at(&retired.completion);
+            std::construct_at(&retired.completion, event);
+            JuicerTest::calls.nextDestroyEvent = cudaErrorContextIsDestroyed;
+            JuicerTest::calls.nextCopy = copyFails ? cudaErrorInvalidValue : cudaSuccess;
+            void* uploaded = nullptr;
+            const float sample = 0.5F;
+            EXPECT_FALSE(alloc_and_upload_bytes_locked(root, uploaded, &sample, sizeof(sample), stream, &lock, "test upload", failure));
+            EXPECT_TRUE(lock.owns_lock());
+            EXPECT_EQ(uploaded, nullptr);
+            EXPECT_EQ(failure.status.category, copyFails ? FJ_STATUS_CUDA_FAILURE : FJ_STATUS_CONTEXT_LOSS);
+            EXPECT_EQ(failure.status.api, FJ_API_CUDA_RUNTIME);
+            EXPECT_EQ(failure.status.native_code, copyFails ? cudaErrorInvalidValue : cudaErrorContextIsDestroyed);
+            ASSERT_TRUE(context_loss_status(failure));
+            EXPECT_EQ(context_loss_status(failure)->native_code, cudaErrorContextIsDestroyed);
+            ASSERT_EQ(root.retireQueue.size(), 1U);
+            EXPECT_EQ(root.retireQueue.front().completion.get(), event);
+            EXPECT_TRUE(root.deviceAllocationRecords.empty());
+            lock.unlock();
+            std::size_t reclaimedBytes = 0;
+            ASSERT_TRUE(reap_retired_allocations(root, reclaimedBytes, failure)) << failure.diagnostic;
+            EXPECT_EQ(reclaimedBytes, 0U);
+            EXPECT_TRUE(root.retireQueue.empty());
+        }
+    }
+
+    TEST_F(DirRetirement, FailedOlderRetirementClosesAdmissionWithOrWithoutProgress) {
+        using namespace JuicerCuda;
+        using namespace JuicerCuda::ResourceManager;
+        constexpr ActiveDirScratch::Layout roles{Spektrafilm::DirScratchTier::Tier2, {3, 3, 3, 3}};
+        const auto dir = ActiveDirScratch::create(1, roles, roles);
+        ASSERT_TRUE(dir);
+        ScratchRequestAttachments attachments;
+        attachments.needSharedTmp = true;
+        const auto request = make_scratch_request_descriptor({16, 16}, *dir, attachments);
+        ASSERT_TRUE(request);
+        auto& root = *resources;
+
+        for (const bool progress : {false, true}) {
+            SCOPED_TRACE(progress);
+            void* faulted = nullptr;
+            ASSERT_TRUE(allocate_owned_device(root, &faulted, kPlaneBytes, "older scratch", failure));
+            void* other = nullptr;
+            if (progress) {
+                ASSERT_TRUE(allocate_owned_device(root, &other, kPlaneBytes, "other older scratch", failure));
+                auto* otherPlane = static_cast<float*>(other);
+                std::unique_lock lock(root.m);
+                ASSERT_TRUE(retire_leased_scratch_plane(root, lock, otherPlane, kPlaneBytes, stream, "other older scratch", failure));
+            }
+            cudaEvent_t event = nullptr;
+            {
+                auto* faultedPlane = static_cast<float*>(faulted);
+                std::unique_lock lock(root.m);
+                ASSERT_TRUE(retire_leased_scratch_plane(root, lock, faultedPlane, kPlaneBytes, stream, "older scratch", failure));
+                event = root.retireQueue.back().completion.get();
+            }
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            ASSERT_EQ(root.retireScratchBytes, (progress ? 2 : 1) * kPlaneBytes);
+            JuicerTest::calls.queryFaultEvent = event;
+            JuicerTest::calls.nextQuery = cudaErrorContextIsDestroyed;
+            JuicerTest::DirObservation observation;
+            observation.unavailablePlane = "spatial DIR rawCorrectionM";
+            observation.failAllocationOnce = true;
+            JuicerTest::dirObservation = &observation;
+            SpatialDirRawPair raw;
+            bool retry = true;
+            const bool admitted = progress ? command_ensure_spatial_dir_scratch(transaction, root, *request, stream, {}, retry, failure)
+                                           : command_prepare_spatial_dir_raw_pair(transaction, root, *request, stream, raw, retry, failure);
+            JuicerTest::dirObservation = nullptr;
+            EXPECT_FALSE(admitted);
+            EXPECT_FALSE(retry);
+            EXPECT_TRUE(context_loss(failure));
+            EXPECT_EQ(failure.status.api, FJ_API_CUDA_RUNTIME);
+            EXPECT_EQ(failure.status.native_code, cudaErrorContextIsDestroyed);
+            EXPECT_EQ(observation.failedAllocations, 1U);
+            EXPECT_EQ(observation.rawAllocations, 1U);
+            EXPECT_EQ(root.spatialDirScratch.rawCorrectionY, nullptr);
+            EXPECT_EQ(root.spatialDirScratch.rawCorrectionM, nullptr);
+            ASSERT_EQ(root.retireQueue.size(), 1U);
+            EXPECT_EQ(root.retireQueue.front().deviceBuffer.get(), faulted);
+            EXPECT_EQ(root.retireScratchBytes, kPlaneBytes);
+            EXPECT_EQ(root.deviceLedger->snapshot().chargedBytes, kPlaneBytes);
+            std::size_t reclaimed = 0;
+            ASSERT_TRUE(reap_retired_allocations(root, reclaimed, failure)) << failure.diagnostic;
+            EXPECT_EQ(reclaimed, kPlaneBytes);
+        }
+    }
+
+    TEST_F(DirRetirement, FrameUseQueryAndDisposalFailuresReachCheckedReclaim) {
+        using namespace JuicerCuda;
+        auto& root = *resources;
+        std::size_t reclaimed = 0;
+        ASSERT_TRUE(record_frame_use_event(root, stream, "Gaussian frame use", failure).succeeded());
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        JuicerTest::calls.queryFaultEvent = root.pendingFrameUseEvents.back().event.get();
+        JuicerTest::calls.nextQuery = cudaErrorNotReady;
+        EXPECT_TRUE(reap_retired_allocations(root, reclaimed, failure));
+        ASSERT_EQ(root.pendingFrameUseEvents.size(), 1U);
+        JuicerTest::calls.nextQuery = cudaErrorContextIsDestroyed;
+        EXPECT_FALSE(reap_retired_allocations(root, reclaimed, failure));
+        EXPECT_TRUE(context_loss(failure));
+        EXPECT_EQ(failure.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(failure.status.native_code, cudaErrorContextIsDestroyed);
+        ASSERT_EQ(root.pendingFrameUseEvents.size(), 1U);
+        EXPECT_TRUE(reap_retired_allocations(root, reclaimed, failure));
+        EXPECT_TRUE(root.pendingFrameUseEvents.empty());
+
+        JuicerTest::calls.nextRecord = cudaErrorInvalidResourceHandle;
+        JuicerTest::calls.nextDestroyEvent = cudaErrorInvalidValue;
+        EXPECT_FALSE(record_frame_use_event(root, stream, "Gaussian frame use", failure).succeeded());
+        ASSERT_EQ(root.pendingFrameUseEvents.size(), 1U);
+        EXPECT_FALSE(root.pendingFrameUseEvents.back().recorded);
+        JuicerTest::calls.nextDestroyEvent = cudaErrorContextIsDestroyed;
+        EXPECT_FALSE(reap_retired_allocations(root, reclaimed, failure));
+        EXPECT_TRUE(context_loss(failure));
+        EXPECT_EQ(failure.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(failure.status.native_code, cudaErrorContextIsDestroyed);
+        ASSERT_EQ(root.pendingFrameUseEvents.size(), 1U);
+        EXPECT_TRUE(reap_retired_allocations(root, reclaimed, failure));
+        EXPECT_TRUE(root.pendingFrameUseEvents.empty());
+    }
+
+    TEST_F(DirRetirement, LeasedRetirementKeepsPlaneAndFailedEventOwned) {
+        using namespace JuicerCuda;
+        auto& root = *resources;
+        void* allocation = nullptr;
+        ASSERT_TRUE(allocate_owned_device(root, &allocation, kPlaneBytes, "leased DIR scratch", failure));
+        auto* plane = static_cast<float*>(allocation);
+        {
+            std::unique_lock lock(root.m);
+            JuicerTest::calls.nextRecord = cudaErrorInvalidResourceHandle;
+            JuicerTest::calls.nextDestroyEvent = cudaErrorContextIsDestroyed;
+            EXPECT_FALSE(retire_leased_scratch_plane(root, lock, plane, kPlaneBytes, stream, "leased DIR scratch", failure));
+            EXPECT_EQ(failure.status.api, FJ_API_CUDA_RUNTIME);
+            EXPECT_EQ(failure.status.native_code, cudaErrorInvalidResourceHandle);
+            EXPECT_TRUE(context_loss(failure));
+            EXPECT_EQ(plane, allocation);
+            ASSERT_EQ(root.retireQueue.size(), 1U);
+            EXPECT_EQ(root.retireQueue.front().kind, Resources::RetireKind::EventOnly);
+            EXPECT_FALSE(root.retireQueue.front().completionRecorded);
+            EXPECT_TRUE(root.deviceAllocationRecords.contains(allocation));
+        }
+        std::size_t reclaimed = 0;
+        const auto destroys = JuicerTest::calls.successfulEventDestroys;
+        EXPECT_TRUE(reap_retired_allocations(root, reclaimed, failure)) << failure.diagnostic;
+        EXPECT_EQ(JuicerTest::calls.successfulEventDestroys, destroys + 1);
+        EXPECT_EQ(reclaimed, 0U);
+        EXPECT_TRUE(root.retireQueue.empty());
+        EXPECT_TRUE(free_owned_device(root, plane, failure)) << failure.diagnostic;
+    }
+
+    TEST_F(DirRetirement, LedgerOnlyRollbackAllowsTheDeviceAddressToBeReissued) {
+        using namespace JuicerCuda;
+        auto& root = *resources;
+        JuicerTest::ReissuedDeviceAddress address;
+        JuicerTest::DirObservation observation;
+        const auto stopModel = [](JuicerTest::ReissuedDeviceAddress*) {
+            JuicerTest::reissuedDeviceAddress = nullptr;
+            JuicerTest::dirObservation = nullptr;
+        };
+        const std::unique_ptr<JuicerTest::ReissuedDeviceAddress, decltype(stopModel)> model(&address, stopModel);
+        JuicerTest::reissuedDeviceAddress = &address;
+        JuicerTest::dirObservation = &observation;
+        void* original = nullptr;
+        ASSERT_TRUE(allocate_owned_device(root, &original, kPlaneBytes, "original DIR scratch", failure));
+        observation.cLedgerReleasePending = true;
+        {
+            std::unique_lock lock(root.m);
+            EXPECT_FALSE(free_unpublished_scratch_plane(root, lock, static_cast<float*>(original), failure));
+            EXPECT_EQ(failure.status.category, FJ_STATUS_INTERNAL_FAILURE);
+            EXPECT_EQ(address.frees, 1U);
+            EXPECT_FALSE(root.deviceAllocationRecords.contains(original));
+            ASSERT_EQ(root.retireQueue.size(), 1U);
+            EXPECT_EQ(root.retireQueue.front().deviceBuffer.get(), nullptr);
+            EXPECT_EQ(root.deviceLedger->record_count_for_context(root.ownerContextKey, root.contextEpoch), 1U);
+        }
+        void* replacement = nullptr;
+        ASSERT_TRUE(allocate_owned_device(root, &replacement, kPlaneBytes, "replacement DIR scratch", failure)) << failure.diagnostic;
+        EXPECT_EQ(replacement, original);
+        std::size_t reclaimed = 0;
+        ASSERT_TRUE(reap_retired_allocations(root, reclaimed, failure)) << failure.diagnostic;
+        EXPECT_EQ(reclaimed, kPlaneBytes);
+        EXPECT_EQ(address.frees, 1U);
+        EXPECT_EQ(root.deviceAllocationRecords.at(replacement).get(), replacement);
+        EXPECT_EQ(root.deviceLedger->record_count_for_context(root.ownerContextKey, root.contextEpoch), 1U);
+        ASSERT_TRUE(free_owned_device(root, replacement, failure)) << failure.diagnostic;
+        EXPECT_EQ(address.allocations, 2U);
+        EXPECT_EQ(address.frees, 2U);
+        EXPECT_EQ(root.deviceLedger->record_count_for_context(root.ownerContextKey, root.contextEpoch), 0U);
+    }
+
+    TEST_F(DirLayouts, LateCapacityMissWithFailedCRollbackEndsAdmission) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        for (const auto& [primary, fault] : {std::pair{cudaErrorMemoryAllocation, cudaErrorMemoryAllocation},
+                                             std::pair{cudaErrorMemoryAllocation, cudaErrorContextIsDestroyed},
+                                             std::pair{cudaErrorMemoryAllocation, cudaSuccess},
+                                             std::pair{cudaErrorContextIsDestroyed, cudaErrorInvalidValue}}) {
+            SCOPED_TRACE(static_cast<int>(primary));
+            SCOPED_TRACE(static_cast<int>(fault));
+            ASSERT_NO_FATAL_FAILURE(new_owner());
+            GaussianObservations probe;
+            const ObserveGaussians watch(probe);
+            Observation observation;
+            observation.unavailablePlane = "spatial DIR logRawB";
+            observation.failAllocationOnce = true;
+            observation.allocationError = primary;
+            observation.rollbackFreeFault = fault;
+            observation.rejectCLedgerRelease = fault == cudaSuccess;
+            const auto failed = observe(prepared(reference, true, observation), observation);
+            EXPECT_EQ(failed.status.category, fault == cudaSuccess ? FJ_STATUS_INTERNAL_FAILURE : fault == cudaErrorContextIsDestroyed ? FJ_STATUS_CONTEXT_LOSS
+                                                                                                                                       : FJ_STATUS_CUDA_FAILURE)
+                << diagnostic;
+            EXPECT_EQ(failed.status.api, fault == cudaSuccess ? FJ_API_NONE : FJ_API_CUDA_RUNTIME);
+            EXPECT_EQ(failed.status.native_code, static_cast<int>(fault));
+            const bool loss = primary == cudaErrorContextIsDestroyed || fault == cudaErrorContextIsDestroyed;
+            EXPECT_EQ((failed.flags & FJ_RENDER_CONTEXT_LOSS_PENDING) != 0, loss);
+            EXPECT_EQ(observation.failedAllocations, 1U);
+            EXPECT_EQ(observation.rawAllocations, 3U);
+            EXPECT_EQ(observation.reclaimsAfterFault, 0U);
+            EXPECT_EQ(observation.builds, 0U);
+            ASSERT_NE(observation.tempC, nullptr);
+            ASSERT_NE(probe.resources, nullptr);
+            EXPECT_EQ(probe.resources->spatialDirScratch.filterTempC, nullptr);
+            const auto ledger = probe.resources->deviceLedger;
+            const auto key = probe.resources->ownerContextKey;
+            const auto epoch = probe.resources->contextEpoch;
+            const auto planeBytes = static_cast<std::uint64_t>(frame.full_frame_extent.x2 - frame.full_frame_extent.x1) *
+                                    (frame.full_frame_extent.y2 - frame.full_frame_extent.y1) * sizeof(float);
+            // Abort can reap the ledger-only reservation without another free.
+            EXPECT_EQ(ledger->snapshot().retiringBytes, fault == cudaSuccess ? 0U : planeBytes);
+            JuicerTest::dirObservation = &observation;
+            const auto drained = fj_cuda_shutdown(owner, nullptr);
+            JuicerTest::dirObservation = nullptr;
+            EXPECT_EQ(drained.category, FJ_STATUS_SUCCESS);
+            EXPECT_EQ(observation.cFrees, 1U);
+            EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
+        }
+    }
+
+    TEST_F(DirLayouts, FailedRetainedRefillKeepsPreviouslyAdmittedPlanes) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation twoTemp;
+        twoTemp.unavailablePlane = "spatial DIR filterTempC";
+        ASSERT_EQ(observe(blurred_print(reference, twoTemp), twoTemp).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(twoTemp.tempPlanes, 2);
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        ASSERT_NE(probe.resources, nullptr);
+        const auto* const filtered = probe.resources->spatialDirScratch.filteredCorrectionC;
+        ASSERT_NE(filtered, nullptr);
+
+        Observation refill;
+        refill.unavailablePlane = "spatial DIR logRawB";
+        refill.failAllocationOnce = true;
+        refill.rollbackFreeFault = cudaErrorMemoryAllocation;
+        // Use the same command under a lease to isolate retained refill from
+        // the frame checkpoint, which may retire an incompatible earlier tier.
+        using namespace JuicerCuda::ResourceManager;
+        auto& root = *probe.resources;
+        SubmissionTransaction transaction;
+        transaction.active = true;
+        transaction.leaseGeneration = 33;
+        transaction.contextEpoch = root.contextEpoch;
+        transaction.snapshot.deviceContextKey = root.ownerContextKey;
+        transaction.snapshot.contextEpoch = root.contextEpoch;
+        JuicerCuda::Failure failure;
+        ASSERT_TRUE(JuicerCuda::acquire_retained_frame_scratch_lease(root, transaction.leaseGeneration, stream, failure));
+        const ActiveDirScratch::Layout roles{Spektrafilm::DirScratchTier::Tier2, {3, 3, 3, 3}};
+        const auto dir = ActiveDirScratch::create(1, roles, roles);
+        ASSERT_TRUE(dir);
+        ScratchRequestAttachments attachments;
+        attachments.needSharedTmp = true;
+        const auto request = make_scratch_request_descriptor({root.spatialDirScratch.width, root.spatialDirScratch.height}, *dir, attachments);
+        ASSERT_TRUE(request);
+        bool canRetry = true;
+        JuicerTest::dirObservation = &refill;
+        const auto admitted = command_ensure_spatial_dir_scratch(transaction, root, *request, stream, {}, canRetry, failure);
+        JuicerTest::dirObservation = nullptr;
+        EXPECT_FALSE(admitted);
+        EXPECT_FALSE(canRetry);
+        EXPECT_EQ(failure.status.category, FJ_STATUS_CUDA_FAILURE) << failure.diagnostic;
+        EXPECT_EQ(failure.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(failure.status.native_code, cudaErrorMemoryAllocation);
+        EXPECT_EQ(refill.failedAllocations, 1U);
+        EXPECT_EQ(refill.rawAllocations, 0U);
+        EXPECT_EQ(refill.reclaimsAfterFault, 0U);
+        EXPECT_EQ(refill.builds, 0U);
+        EXPECT_EQ(refill.scannerViews, 0U);
+        EXPECT_EQ(probe.resources->spatialDirScratch.filteredCorrectionC, filtered);
+        EXPECT_EQ(probe.resources->spatialDirScratch.filterTempC, nullptr);
+        EXPECT_GT(probe.resources->deviceLedger->snapshot().retiringBytes, 0U);
+        ASSERT_TRUE(JuicerCuda::release_retained_frame_scratch_lease(root, transaction.leaseGeneration, failure));
+        JuicerTest::dirObservation = &refill;
+        const auto drained = fj_cuda_shutdown(owner, nullptr);
+        JuicerTest::dirObservation = nullptr;
+        EXPECT_EQ(drained.category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(refill.cFrees, 1U);
+    }
+
+    TEST_F(DirLayouts, HalationKeepsMWhenStreamedDirRetirementCannotReserve) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation observation;
+        // Halation can borrow Y/M early. All three-raw DIR candidates then miss C.
+        observation.unavailablePlane = "spatial DIR rawCorrectionC";
+        observation.rejectMRetirement = true;
+        StreamWork work;
+        work.stream = stream;
+        observation.beforeMRetirement = [](void* user) {
+            auto& pending = *static_cast<StreamWork*>(user);
+            pending.queued = cudaLaunchHostFunc(pending.stream, StreamWork::finish, &pending) == cudaSuccess;
+        };
+        observation.retirementUser = &work;
+        auto input = blurred_print(reference, observation);
+        input.optics = halation_dir_input(backing).optics;
+        input.optics.full_frame = input.spatial_dir.full_frame_extent;
+        const auto failed = observe(input, observation);
+        EXPECT_EQ(failed.status.category, FJ_STATUS_ALLOCATION_FAILURE) << diagnostic;
+        EXPECT_EQ(failed.status.api, FJ_API_NONE);
+        EXPECT_EQ(failed.status.native_code, 0);
+        EXPECT_EQ(observation.retirementRejections, 1U);
+        EXPECT_EQ(observation.reclaimsAfterFault, 0U);
+        EXPECT_EQ(observation.builds, 0U);
+        ASSERT_TRUE(work.queued);
+        ASSERT_TRUE(work.wait_until_entered());
+        ASSERT_FALSE(work.finished.load());
+        ASSERT_NE(probe.resources, nullptr);
+        auto& root = *probe.resources;
+        const auto ledger = root.deviceLedger;
+        const auto key = root.ownerContextKey;
+        const auto epoch = root.contextEpoch;
+        auto* const rawM = root.spatialDirScratch.rawCorrectionM;
+        ASSERT_NE(rawM, nullptr);
+        EXPECT_EQ(rawM, observation.rawM);
+        EXPECT_EQ(observation.mFrees, 0U);
+        ASSERT_FALSE(root.pendingFrameUseEvents.empty());
+        EXPECT_EQ(cudaEventQuery(root.pendingFrameUseEvents.back().event.get()), cudaErrorNotReady);
+        {
+            const std::lock_guard lock(root.deviceAllocationRecordsMutex);
+            EXPECT_EQ(root.deviceAllocationRecords.at(rawM).state(), JuicerCuda::DeviceReservationState::Committed);
+        }
+        work.release();
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        JuicerTest::dirObservation = &observation;
+        const auto drained = fj_cuda_shutdown(owner, nullptr);
+        JuicerTest::dirObservation = nullptr;
+        ASSERT_EQ(drained.category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(observation.mFrees, 1U);
+        EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
     }
 
     TEST_F(ProductionScan, HalationAbortFencesPendingBorrowedScratch) {
@@ -3296,6 +4914,8 @@ namespace {
                                        },
                                        &injection};
         const auto result = render(input, 1, callback);
+        // Reaching the final callback requires the legacy grain route to have
+        // bound scaleWork even though this direct route has no glare.
         ASSERT_EQ(injection.queries, 3U) << diagnostic;
         EXPECT_EQ(result.status.category, injection.cancel ? FJ_STATUS_CANCELLED : FJ_STATUS_CUDA_FAILURE) << diagnostic;
         if (!injection.cancel) {

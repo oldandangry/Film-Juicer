@@ -184,8 +184,8 @@ namespace JuicerCuda::ResourceManager {
         return descriptor;
     }
 
-    WorkspaceLayout::WorkspaceLayout(ScratchRequestDescriptor allocation, ScannerStorage scanner, GrainStorage grain, Spektrafilm::LegacyGrainScratchShape shape) noexcept
-        : _allocation(allocation), _scanner(scanner), _grain(grain), _grainShape(shape) {
+    WorkspaceLayout::WorkspaceLayout(ScratchRequestDescriptor allocation, ScannerStorage scanner, GrainStorage grain, Spektrafilm::LegacyGrainScratchShape shape, GlareBlurStorage glareBlur) noexcept
+        : _allocation(allocation), _scanner(scanner), _grain(grain), _grainShape(shape), _glareBlur(glareBlur) {
     }
 
     std::optional<WorkspaceLayout> WorkspaceLayout::create(
@@ -240,7 +240,8 @@ namespace JuicerCuda::ResourceManager {
                                                                                  : ScannerStorage::Dedicated;
         const auto grain = !grainActive ? GrainStorage::Absent : reuseRaw ? GrainStorage::DirRaw
                                                                           : GrainStorage::Dedicated;
-        return WorkspaceLayout(*allocation, scanner, grain, grainShape);
+        const auto glareBlur = attachments.needBlurred ? GlareBlurStorage::Dedicated : GlareBlurStorage::Absent;
+        return WorkspaceLayout(*allocation, scanner, grain, grainShape, glareBlur);
     }
 
     const ScratchRequestDescriptor& WorkspaceLayout::allocation() const noexcept {
@@ -253,6 +254,10 @@ namespace JuicerCuda::ResourceManager {
 
     GrainStorage WorkspaceLayout::grain_storage() const noexcept {
         return _grain;
+    }
+
+    GlareBlurStorage WorkspaceLayout::glare_blur_storage() const noexcept {
+        return _glareBlur;
     }
 
     Spektrafilm::LegacyGrainScratchShape WorkspaceLayout::grain_shape() const noexcept {
@@ -277,7 +282,7 @@ namespace JuicerCuda::ResourceManager {
         }
         ScratchRequestAttachments attachments;
         attachments.needOptics = _allocation.needOptics;
-        attachments.needBlurred = _allocation.needBlurred;
+        attachments.needBlurred = _glareBlur != GlareBlurStorage::Absent;
         attachments.aliasScannerRgbFromSpatialDirFiltered = _allocation.aliasScannerRgbFromSpatialDirFiltered;
         attachments.needSharedTmp = _allocation.needSharedTmp;
         attachments.needGateTransmittance = _allocation.needGateTransmittance;
@@ -287,6 +292,36 @@ namespace JuicerCuda::ResourceManager {
         return create({_allocation.requestedWidth, _allocation.requestedHeight}, *dir, attachments, _grainShape);
     }
 
+    std::optional<WorkspaceLayout> WorkspaceLayout::with_target_dir_layout() const noexcept {
+        const ActiveDirScratch::Layout target{_allocation.spatialDirTargetScratchTier, _allocation.spatialDirTargetPlaneRoles};
+        auto layout = with_dir_layout(target, target);
+        if (layout && _glareBlur == GlareBlurStorage::DirTempC) {
+            layout->use_dir_glare_blur();
+        }
+        return layout;
+    }
+
+    WorkspaceLayout WorkspaceLayout::with_dir_glare_blur() const noexcept {
+        WorkspaceLayout layout = *this;
+        const auto fullTier2 = [](Spektrafilm::DirScratchTier tier, const Spektrafilm::DirScratchPlaneRoles& roles) {
+            return tier == Spektrafilm::DirScratchTier::Tier2 && roles.rawCorrectionPlanes == 3 &&
+                   roles.filteredCorrectionPlanes == 3 && roles.filterTempPlanes == 3 && roles.cachedLogRawPlanes == 3;
+        };
+        if (_glareBlur == GlareBlurStorage::Dedicated && _scanner == ScannerStorage::DirFiltered &&
+            _grain == GrainStorage::Absent &&
+            fullTier2(_allocation.spatialDirScratchTier, _allocation.spatialDirPlaneRoles) &&
+            fullTier2(_allocation.spatialDirTargetScratchTier, _allocation.spatialDirTargetPlaneRoles)) {
+            layout.use_dir_glare_blur();
+        }
+        return layout;
+    }
+
+    void WorkspaceLayout::use_dir_glare_blur() noexcept {
+        _glareBlur = GlareBlurStorage::DirTempC;
+        _allocation.needBlurred = false;
+        _allocation.generation = hash_scratch_request_descriptor(_allocation);
+    }
+
     bool WorkspaceLayout::operator==(const WorkspaceLayout& other) const noexcept {
         const auto& a = _allocation;
         const auto& b = other._allocation;
@@ -294,7 +329,7 @@ namespace JuicerCuda::ResourceManager {
             return x.rawCorrectionPlanes == y.rawCorrectionPlanes && x.filteredCorrectionPlanes == y.filteredCorrectionPlanes &&
                    x.filterTempPlanes == y.filterTempPlanes && x.cachedLogRawPlanes == y.cachedLogRawPlanes;
         };
-        return _scanner == other._scanner && _grain == other._grain && _grainShape == other._grainShape &&
+        return _scanner == other._scanner && _grain == other._grain && _grainShape == other._grainShape && _glareBlur == other._glareBlur &&
                a.needOptics == b.needOptics && a.needSpatialDir == b.needSpatialDir &&
                a.spatialDirDescriptorHash == b.spatialDirDescriptorHash && a.spatialDirScratchTier == b.spatialDirScratchTier &&
                a.spatialDirTargetScratchTier == b.spatialDirTargetScratchTier &&

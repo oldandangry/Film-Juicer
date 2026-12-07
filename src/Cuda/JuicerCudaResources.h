@@ -302,6 +302,8 @@ namespace JuicerCuda {
             float* logRawR = nullptr;
             int width = 0;
             int height = 0;
+            // All owned DIR planes have this capacity. filterTemp borrows the
+            // independently sized shared temporary for the current extent.
             std::size_t capacityElements = 0;
         };
 
@@ -478,6 +480,7 @@ namespace JuicerCuda {
                                           const ResourceManager::ScratchRequestDescriptor& request,
                                           std::uint64_t expectedLease,
                                           void* streamOpaque,
+                                          bool& outCanRetry,
                                           Failure& outError);
         friend bool reclaim_large_scratch_transition(Resources& resources,
                                                      const ResourceManager::ScratchRequestDescriptor& request,
@@ -493,7 +496,8 @@ namespace JuicerCuda {
         std::optional<std::size_t> update_defect_transmittance(const ResourceManager::ScratchRequestDescriptor& request,
                                                                std::uint64_t expectedLease,
                                                                void* streamOpaque,
-                                                               Failure& outError);
+                                                               Failure& outError,
+                                                               bool* outCanRetry = nullptr);
         bool drain_defect_transmittance(Failure& outError);
 
         DefectTransmittanceView _defectTransmittance;
@@ -509,7 +513,7 @@ namespace JuicerCuda {
         std::uint64_t contextEpoch,
         std::shared_ptr<DeviceAllocationLedger> deviceLedger,
         Failure& outError) noexcept;
-    void destroy(Resources* resources) noexcept;
+    void destroy(Resources* resources, Failure* checkedFailure = nullptr) noexcept;
     void invalidate_deferred_resources_after_proven_context_loss(
         const ResourceManager::DeviceContextKey& key, std::uint64_t epoch);
     bool drain_deferred_resources(
@@ -642,6 +646,7 @@ namespace JuicerCuda {
         const ResourceManager::ScratchRequestDescriptor& scratchRequest,
         void* cudaStreamOpaque,
         SpatialDirCachedLogRawStageStats& outStats,
+        bool& outCanRetry,
         Failure& outError);
     bool reclaim_large_scratch_transition(
         Resources& resources,
@@ -686,7 +691,16 @@ namespace JuicerCuda {
         ScanErrorReadbackResult& outResult,
         Failure& outError);
 
-    bool record_frame_use_event(
+    struct FrameUseEventResult {
+        bool recorded = false;
+        bool retirementFailed = false;
+
+        [[nodiscard]] bool succeeded() const noexcept {
+            return recorded && !retirementFailed;
+        }
+    };
+
+    FrameUseEventResult record_frame_use_event(
         Resources& resources,
         void* cudaStreamOpaque,
         const char* label,

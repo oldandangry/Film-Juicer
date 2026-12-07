@@ -176,6 +176,7 @@ namespace JuicerCuda {
 
     JuicerProcess::Root::PreparedCudaFrame::WorkspaceLeaseMarker prepare_capture_workspace(
         CaptureRoute route,
+        bool allowDirGlareBlur,
         JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
         const ScheduleInput& input,
         const ExecutionErrors& errors);

@@ -6,6 +6,7 @@
 namespace JuicerTest {
     const void* meter_source(const void* source) noexcept;
     void observe_dir_build() noexcept;
+    bool use_dedicated_glare_blur() noexcept;
     void observe_dir_final(const JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView&,
                            int width,
                            int height,
@@ -400,6 +401,7 @@ namespace JuicerCuda {
 
     JuicerProcess::Root::PreparedCudaFrame::WorkspaceLeaseMarker prepare_capture_workspace(
         CaptureRoute route,
+        bool allowDirGlareBlur,
         JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
         const ScheduleInput& input,
         const ExecutionErrors& errors) {
@@ -414,7 +416,10 @@ namespace JuicerCuda {
         }
         if (input.descriptors.dir.hash != 0) {
             Failure failure;
-            if (!preparedFrame.prepare_spatial_dir_resources(input.descriptors.dir, workspace, input.frame.stream, failure, input.hostPreparation)) {
+#if defined(JUICER_TEST_SEAMS)
+            allowDirGlareBlur = allowDirGlareBlur && !JuicerTest::use_dedicated_glare_blur();
+#endif
+            if (!preparedFrame.prepare_spatial_dir_resources(input.descriptors.dir, workspace, allowDirGlareBlur, input.frame.stream, failure, input.hostPreparation)) {
                 errors.fail_submission(
                     print ? "print_spatial_dir_prepare" : "direct_spatial_dir_prepare",
                     print ? "print spatial DIR preparation failed" : "direct spatial DIR preparation failed",

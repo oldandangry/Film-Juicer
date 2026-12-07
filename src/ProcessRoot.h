@@ -268,7 +268,7 @@ namespace JuicerProcess {
                 float* rgbG = nullptr;
                 float* rgbB = nullptr;
                 float* tmp = nullptr;
-                float* blurred = nullptr;
+                float* glareBlur = nullptr;
                 float* aux = nullptr;
                 float* grainTmp = nullptr;
                 float* grainTmpShared = nullptr;
@@ -357,6 +357,7 @@ namespace JuicerProcess {
             bool prepare_spatial_dir_resources(
                 const Spektrafilm::SpatialDirDescriptor& descriptor,
                 const WorkspaceLeaseMarker& workspace,
+                bool allowDirGlareBlur,
                 void* cudaStreamOpaque,
                 JuicerCuda::Failure& outError,
                 const FjHostPreparation* hostPreparation = nullptr);
@@ -470,8 +471,11 @@ namespace JuicerProcess {
         using CudaResourceOwner = std::shared_ptr<JuicerCuda::Resources>;
 
         struct CudaResourcesDeleter final {
+            JuicerCuda::Failure* checkedFailure = nullptr;
             void operator()(JuicerCuda::Resources* resources) const noexcept;
         };
+
+        static void release_cuda_resources(CudaResourceOwner& owner, JuicerCuda::Failure& failure) noexcept;
 
         struct ContextCudaResourceKey final {
             JuicerCuda::ResourceManager::DeviceContextKey deviceContextKey{};

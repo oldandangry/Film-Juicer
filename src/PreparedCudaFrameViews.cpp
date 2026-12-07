@@ -34,7 +34,8 @@
 #if defined(JUICER_TEST_SEAMS)
 namespace JuicerTest {
     void adjust_dir_scratch_view(JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView&) noexcept;
-}
+    void observe_scanner_workspace(const JuicerProcess::Root::PreparedCudaFrame::ScannerWorkspaceView&) noexcept;
+} // namespace JuicerTest
 #endif
 
 namespace JuicerProcess {
@@ -113,7 +114,7 @@ namespace JuicerProcess {
                 append_scratch_bool("rgb_g", scratch ? scratch->rgbG : nullptr);
                 append_scratch_bool("rgb_b", scratch ? scratch->rgbB : nullptr);
                 append_scratch_bool("tmp", scratch ? scratch->tmp : nullptr);
-                append_scratch_bool("blurred", scratch ? scratch->blurred : nullptr);
+                append_scratch_bool("blurred", scratch ? scratch->glareBlur : nullptr);
                 append_scratch_bool("aux", scratch ? scratch->aux : nullptr);
                 append_scratch_bool("gate_transmittance", scratch ? scratch->gateTransmittance : nullptr);
                 msg += " scratch_gate_transmittance_width=";
@@ -749,7 +750,16 @@ namespace JuicerProcess {
             view.rgbB = scratch.rgbB;
         }
         view.tmp = scratch.tmp;
-        view.blurred = scratch.blurred;
+        switch (activeRequest.glare_blur_storage()) {
+            case JuicerCuda::ResourceManager::GlareBlurStorage::Absent:
+                break;
+            case JuicerCuda::ResourceManager::GlareBlurStorage::Dedicated:
+                view.glareBlur = scratch.blurred;
+                break;
+            case JuicerCuda::ResourceManager::GlareBlurStorage::DirTempC:
+                view.glareBlur = _state->resources->spatialDirScratch.filterTempC;
+                break;
+        }
         view.aux = scratch.aux;
         view.grainTmp = scratch.grainTmp;
         view.grainTmpShared = scratch.grainTmpShared;
@@ -760,6 +770,9 @@ namespace JuicerProcess {
         view.gateTransmittanceHeight = defects.gateHeight;
         view.active = view.rgbR && view.rgbG && view.rgbB;
         view.hasGateTransmittance = view.gateTransmittance && view.gateTransmittanceWidth > 0 && view.gateTransmittanceHeight > 0;
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::observe_scanner_workspace(view);
+#endif
         return view;
     }
 
@@ -846,7 +859,7 @@ namespace JuicerProcess {
         const bool glareScratchReady =
             !descriptor.glareActive ||
             descriptor.glareBlurSigmaPx <= 0.0f ||
-            view.scratch.blurred != nullptr;
+            view.scratch.glareBlur != nullptr;
         const bool lensReady =
             descriptor.lensBlurSigmaPx <= 0.0f ||
             (view.lensBlur.weights &&

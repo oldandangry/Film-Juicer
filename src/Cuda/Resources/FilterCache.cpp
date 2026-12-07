@@ -103,7 +103,12 @@ namespace JuicerCuda {
                 if (!validate_resource_owner_locked(resources, outError)) {
                     return false;
                 }
-                reap_frame_use_events_locked(resources);
+                Failure eventFailure{{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
+                reap_frame_use_events_locked(resources, eventFailure);
+                if (eventFailure.status.category != FJ_STATUS_SUCCESS) {
+                    outError = std::move(eventFailure);
+                    return false;
+                }
                 const auto ready = std::ranges::find_if(resources.gaussianAllocations, [](const auto& entry) {
                     return entry.second->slots == 0 && entry.second.use_count() == 1;
                 });
@@ -254,10 +259,10 @@ namespace JuicerCuda {
         const auto identity = component.boundaryIdentity;
         {
             std::lock_guard<std::mutex> lock(resources.m);
-            if (!validate_resource_owner_locked(resources, outError)) {
+            if (!validate_resource_owner_locked(resources, outError) ||
+                !reap_retire_queue_checked_locked(resources, outError)) {
                 return false;
             }
-            reap_retire_queue_locked(resources);
             if (boundary.weights && boundary.identity == identity) {
                 return true;
             }
@@ -284,8 +289,8 @@ namespace JuicerCuda {
         bool success = false;
         {
             std::lock_guard<std::mutex> lock(resources.m);
-            if (validate_resource_owner_locked(resources, outError)) {
-                reap_retire_queue_locked(resources);
+            if (validate_resource_owner_locked(resources, outError) &&
+                reap_retire_queue_checked_locked(resources, outError)) {
                 if (boundary.weights && boundary.identity == identity) {
                     keepCandidate = false;
                     success = true;
@@ -313,7 +318,14 @@ namespace JuicerCuda {
             }
         }
         if (!keepCandidate) {
-            free_owned_device_noexcept(resources, candidateRaw);
+            if (success) {
+                success = free_owned_device(resources, candidateRaw, outError);
+            } else {
+                Failure cleanup;
+                if (!free_owned_device(resources, candidateRaw, cleanup)) {
+                    retain_first_failure(outError, std::move(cleanup));
+                }
+            }
         }
         return success;
     }
@@ -325,10 +337,10 @@ namespace JuicerCuda {
         Failure& outError) {
         outError = {};
         std::lock_guard<std::mutex> lock(resources.m);
-        if (!validate_resource_owner_locked(resources, outError)) {
+        if (!validate_resource_owner_locked(resources, outError) ||
+            !reap_retire_queue_checked_locked(resources, outError)) {
             return false;
         }
-        reap_retire_queue_locked(resources);
         if (boundary.weights &&
             !retire_ptr_locked(
                 resources,

@@ -340,6 +340,13 @@ namespace {
         require(cuCtxSetCurrent(contexts[0]) == CUDA_SUCCESS, "restore exact owner");
         require(JuicerCuda::drain_deferred_resources(key, 2, failure), "empty successor epoch drain failed");
         require(ledger->snapshot().recordCount == 3 && freeAttempts == 0, "successor epoch drained older ownership");
+        freeFault = cudaErrorContextIsDestroyed;
+        require(JuicerCuda::create(key, 1, ledger, failure) == nullptr &&
+                    failure.status.category == FJ_STATUS_CONTEXT_LOSS &&
+                    failure.status.api == FJ_API_CUDA_RUNTIME &&
+                    failure.status.native_code == cudaErrorContextIsDestroyed,
+                "resource acquisition discarded a same-epoch deferred free loss");
+        require(ledger->snapshot().recordCount == 3 && freeAttempts == 1, "acquisition dropped or retried a deferred owner after loss");
         // A runtime call fails after the exact-context batch has been detached.
         freeFault = cudaErrorInvalidValue;
         require(!JuicerCuda::drain_deferred_resources(key, 1, failure), "faulted drain succeeded");
@@ -349,7 +356,7 @@ namespace {
                 "drain lost the typed CUDA free failure");
         require(ledger->snapshot().chargedBytes == 12288 && ledger->snapshot().recordCount == 3,
                 "failure discarded the batch or its ledger charges");
-        require(freeAttempts == 1, "failed drain retried or freed a later entry");
+        require(freeAttempts == 2, "failed drain retried or freed a later entry");
         require(cuCtxSetCurrent(contexts[0]) == CUDA_SUCCESS, "restore owner after fault");
         require(JuicerCuda::drain_deferred_resources(key, 1, failure), "explicit drain after clearing fault");
         std::printf("after retry charged=%llu records=%llu attempts=%u\n",
@@ -362,7 +369,7 @@ namespace {
         require(cuCtxSetCurrent(contexts[1]) == CUDA_SUCCESS, "restore unrelated owner");
         require(JuicerCuda::drain_deferred_resources(unrelated, 1, failure), "unrelated deferred drain");
         require(ledger->snapshot().chargedBytes == 0 && ledger->snapshot().recordCount == 0, "deferred ownership did not drain to zero");
-        require(freeAttempts == 4u, "deferred entries duplicated or reprocessed");
+        require(freeAttempts == 5u, "deferred entries duplicated or reprocessed");
         for (auto* context : contexts) {
             require(cuCtxDestroy(context) == CUDA_SUCCESS, "destroy fixture-owned context");
         }
@@ -385,7 +392,7 @@ namespace {
 
         recordFault = cudaErrorInvalidResourceHandle;
         failEventDestroy = true;
-        require(!record_frame_use_event(*resources, stream, "fixture", failure), "failed record succeeded");
+        require(!record_frame_use_event(*resources, stream, "fixture", failure).succeeded(), "failed record succeeded");
         require(failure.status.native_code == cudaErrorInvalidResourceHandle, "failed event cleanup replaced record status");
         require(resources->pendingFrameUseEvents.size() == 1 &&
                     resources->pendingFrameUseEvents.front().event &&
@@ -398,7 +405,7 @@ namespace {
         failEventDestroy = false;
         CUcontext foreign = nullptr;
         require(cuCtxCreate(&foreign, nullptr, 0, 0) == CUDA_SUCCESS, "create foreign event context");
-        require(!record_frame_use_event(*resources, stream, "fixture", failure), "foreign context recorded a frame use event");
+        require(!record_frame_use_event(*resources, stream, "fixture", failure).succeeded(), "foreign context recorded a frame use event");
         require(eventDestroys == beforeEventRetry && resources->pendingFrameUseEvents.front().event,
                 "foreign context attempted event disposal before owner validation");
         require(cuCtxDestroy(foreign) == CUDA_SUCCESS && cuCtxSetCurrent(context) == CUDA_SUCCESS, "restore event owner");
@@ -469,7 +476,7 @@ namespace {
             require(cudaMemsetAsync(allocation, 0, 4096, cudaStreamPerThread) == cudaSuccess, "queue device use of tracked frame buffer");
             require(cudaLaunchHostFunc(cudaStreamPerThread, PendingWork::complete, &work) == cudaSuccess, "observe frame device work completion");
             recordFault = cudaErrorInvalidResourceHandle;
-            require(!record_frame_use_event(resources, cudaStreamPerThread, "fixture frame", failure), "fault the frame fence");
+            require(!record_frame_use_event(resources, cudaStreamPerThread, "fixture frame", failure).succeeded(), "fault the frame fence");
             failWaitStream = cudaStreamPerThread;
             waitFault = cudaErrorInvalidValue;
             require(ResourceOperations::synchronize_stream(cudaStreamPerThread) == cudaErrorInvalidValue, "fault the immediate frame wait");
@@ -519,14 +526,15 @@ namespace {
         transaction.snapshot.deviceContextKey = key;
         transaction.snapshot.contextEpoch = epoch;
         Failure failure;
+        bool canRetry = false;
         {
             const auto ledger = make_ledger(planeBytes + 1);
             Resources resources(key, epoch, ledger);
             SpatialDirRawPair raw;
             require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, producer, failure), "lease one-plane allocation budget");
             const auto freesBefore = freeAttempts;
-            require(!command_prepare_spatial_dir_raw_pair(transaction, resources, request, producer, raw, failure) &&
-                        allocation_capacity_exhausted(failure) && !raw.y && !raw.m &&
+            require(!command_prepare_spatial_dir_raw_pair(transaction, resources, request, producer, raw, canRetry, failure) &&
+                        canRetry && allocation_capacity_exhausted(failure) && !raw.y && !raw.m &&
                         freeAttempts == freesBefore + 1 && ledger->snapshot().chargedBytes == 0,
                     "second raw allocation rolls back unpublished Y");
             require(release_retained_frame_scratch_lease(resources, transaction.leaseGeneration, failure), "release failed raw pair admission");
@@ -537,7 +545,7 @@ namespace {
             SpatialDirRawPair raw;
             require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, producer, failure), "lease rollback failure budget");
             freeFault = fault;
-            const bool prepared = command_prepare_spatial_dir_raw_pair(transaction, resources, request, producer, raw, failure);
+            const bool prepared = command_prepare_spatial_dir_raw_pair(transaction, resources, request, producer, raw, canRetry, failure);
             std::printf("Halation Y rollback: injected CUDA %d, received status %u/%u/%d, retiring %llu bytes (%s)\n",
                         static_cast<int>(fault),
                         failure.status.category,
@@ -546,43 +554,41 @@ namespace {
                         static_cast<unsigned long long>(ledger->snapshot().retiringBytes),
                         failure.diagnostic.c_str());
             require(!prepared &&
-                        !allocation_capacity_exhausted(failure) && failure.status.api == FJ_API_CUDA_RUNTIME && failure.status.native_code == fault &&
+                        !canRetry && !allocation_capacity_exhausted(failure) && failure.status.api == FJ_API_CUDA_RUNTIME && failure.status.native_code == fault &&
                         context_loss(failure) == (fault == cudaErrorContextIsDestroyed) &&
-                        !raw.y && !raw.m && resources.spatialDirScratch.rawCorrectionY &&
+                        !raw.y && !raw.m && !resources.spatialDirScratch.rawCorrectionY &&
                         ledger->snapshot().retiringBytes == planeBytes,
                     "failed Y rollback preserves the cleanup result and leaves Y owned without publishing a pair");
             require(release_retained_frame_scratch_lease(resources, transaction.leaseGeneration, failure), "release the failed preparation lease");
-            LargeScratchTransitionReclaimStats stats;
-            require(reclaim_large_scratch_transition(resources, request, producer, stats, failure) &&
-                        !resources.spatialDirScratch.rawCorrectionY && ledger->snapshot().chargedBytes == 0,
-                    "transition can retire the incomplete pair after the injected release error clears");
+            require(drain_for_context_retire(resources, failure) && ledger->snapshot().chargedBytes == 0,
+                    "exact-context drain owns the unpublished allocation after rollback failure");
         }
         {
             const auto ledger = make_ledger(3 * planeBytes + 1);
             Resources resources(key, epoch, ledger);
             SpatialDirRawPair raw;
             require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, producer, failure) &&
-                        command_prepare_spatial_dir_raw_pair(transaction, resources, request, producer, raw, failure),
+                        command_prepare_spatial_dir_raw_pair(transaction, resources, request, producer, raw, canRetry, failure),
                     "admit early raw pair without admitting the rest of DIR");
             const auto freesBefore = freeAttempts;
-            require(!command_ensure_spatial_dir_scratch(transaction, resources, request, producer, raw, failure) &&
-                        allocation_capacity_exhausted(failure) && ledger->snapshot().chargedBytes == 2 * planeBytes &&
+            require(!command_ensure_spatial_dir_scratch(transaction, resources, request, producer, raw, canRetry, failure) &&
+                        canRetry && allocation_capacity_exhausted(failure) && ledger->snapshot().chargedBytes == 2 * planeBytes &&
                         freeAttempts == freesBefore + 1 &&
                         resources.spatialDirScratch.rawCorrectionY == raw.y && resources.spatialDirScratch.rawCorrectionM == raw.m,
                     "late admission rolls back only unpublished DIR planes");
-            require(record_frame_use_event(resources, producer, "halation DIR failed admission", failure) &&
+            require(record_frame_use_event(resources, producer, "halation DIR failed admission", failure).succeeded() &&
                         release_retained_frame_scratch_lease(resources, transaction.leaseGeneration, failure) &&
                         drain_for_context_retire(resources, failure) && ledger->snapshot().chargedBytes == 0,
                     "abort-style release retires each borrowed plane exactly once");
         }
-        const auto ledger = make_ledger(12 * planeBytes);
+        const auto ledger = make_ledger(7 * planeBytes + 1);
         Resources resources(key, epoch, ledger);
         SpatialDirRawPair raw;
         require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, producer, failure) &&
-                    command_prepare_spatial_dir_raw_pair(transaction, resources, request, producer, raw, failure) &&
+                    command_prepare_spatial_dir_raw_pair(transaction, resources, request, producer, raw, canRetry, failure) &&
                     raw.y && raw.m && raw.y != raw.m && ledger->snapshot().chargedBytes == 2 * planeBytes,
                 "borrow separate packed planes under the current workspace lease");
-        require(command_ensure_spatial_dir_scratch(transaction, resources, request, producer, raw, failure) &&
+        require(command_ensure_spatial_dir_scratch(transaction, resources, request, producer, raw, canRetry, failure) &&
                     resources.spatialDirScratch.rawCorrectionY == raw.y && resources.spatialDirScratch.rawCorrectionM == raw.m &&
                     resources.spatialDirScratch.rawCorrectionC && ledger->snapshot().chargedBytes == 7 * planeBytes,
                 "complete DIR with the same Y/M allocations");
@@ -592,13 +598,13 @@ namespace {
         PendingWork work;
         require(cudaLaunchHostFunc(producer, PendingWork::hold, &work) == cudaSuccess &&
                     cudaMemsetAsync(raw.m, 0, planeBytes, producer) == cudaSuccess &&
-                    record_frame_use_event(resources, producer, "halation DIR previous frame", failure) &&
+                    record_frame_use_event(resources, producer, "halation DIR previous frame", failure).succeeded() &&
                     release_retained_frame_scratch_lease(resources, transaction.leaseGeneration, failure),
                 "fence the previous producer while the borrowed plane is still in use");
         ++transaction.leaseGeneration;
         SpatialDirRawPair next;
         require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, consumer, failure) &&
-                    command_prepare_spatial_dir_raw_pair(transaction, resources, request, consumer, next, failure) &&
+                    command_prepare_spatial_dir_raw_pair(transaction, resources, request, consumer, next, canRetry, failure) &&
                     next.y == raw.y && next.m == raw.m && cudaStreamQuery(consumer) == cudaErrorNotReady,
                 "the next lease reuses both allocations and waits on the previous producer");
         PendingWork currentWork;
@@ -606,9 +612,19 @@ namespace {
         require(cudaLaunchHostFunc(consumer, PendingWork::hold, &currentWork) == cudaSuccess &&
                     cudaMemsetAsync(next.m, 0, planeBytes, consumer) == cudaSuccess,
                 "hold current producer work that writes M");
+        for (const auto& higher : {
+                 ActiveDirScratch::Layout{Spektrafilm::DirScratchTier::Tier2, {3, 3, 3, 3}},
+                 ActiveDirScratch::Layout{Spektrafilm::DirScratchTier::Tier1IChannels, {3, 3, 2, 0}}}) {
+            const auto higherRequest = make_scratch_request_descriptor({16, 16}, ActiveDirScratch::create(1, higher, higher).value(), attachments).value();
+            require(!command_ensure_spatial_dir_scratch(transaction, resources, higherRequest, consumer, next, canRetry, failure) &&
+                        canRetry && allocation_capacity_exhausted(failure) &&
+                        resources.spatialDirScratch.rawCorrectionY == next.y && resources.spatialDirScratch.rawCorrectionM == next.m &&
+                        ledger->snapshot().chargedBytes == 7 * planeBytes && cudaStreamQuery(consumer) == cudaErrorNotReady,
+                    "clean capacity misses leave both borrowed planes with the pending halation producer");
+        }
         constexpr ActiveDirScratch::Layout streamed{Spektrafilm::DirScratchTier::Tier1IChannels, {1, 3, 1, 0}};
         const auto streamedRequest = make_scratch_request_descriptor({16, 16}, ActiveDirScratch::create(1, streamed, streamed).value(), attachments).value();
-        require(command_ensure_spatial_dir_scratch(transaction, resources, streamedRequest, consumer, next, failure) &&
+        require(command_ensure_spatial_dir_scratch(transaction, resources, streamedRequest, consumer, next, canRetry, failure) &&
                     resources.spatialDirScratch.rawCorrectionY == next.y && !resources.spatialDirScratch.rawCorrectionM &&
                     ledger->snapshot().retiringBytes == planeBytes,
                 "streamed DIR retains Y and retires its unused M behind halation");
@@ -620,7 +636,7 @@ namespace {
                 "M remains charged while the current producer is still using it");
         currentWork.release();
         require(cudaMemsetAsync(next.y, 0, planeBytes, consumer) == cudaSuccess &&
-                    record_frame_use_event(resources, consumer, "halation DIR next frame", failure) &&
+                    record_frame_use_event(resources, consumer, "halation DIR next frame", failure).succeeded() &&
                     release_retained_frame_scratch_lease(resources, transaction.leaseGeneration, failure) &&
                     drain_for_context_retire(resources, failure) && ledger->snapshot().chargedBytes == 0,
                 "drain both producers before releasing the workspace");
@@ -641,8 +657,9 @@ namespace {
         Resources resources({0, context}, epoch, ledger);
         Failure failure;
         auto* const stream = cudaStreamPerThread;
+        bool canRetry = false;
         const auto prepare = [&](const ScratchRequestDescriptor& desired) {
-            return ensure_optics_scratch(resources, desired, lease, stream, failure);
+            return ensure_optics_scratch(resources, desired, lease, stream, canRetry, failure);
         };
         const auto reap = [&] {
             require(cudaStreamSynchronize(stream) == cudaSuccess, "complete dust retirements");
@@ -669,9 +686,9 @@ namespace {
                     failure.status.category == FJ_STATUS_ALLOCATION_FAILURE &&
                     resources.defect_transmittance() == initial &&
                     ledger->snapshot().chargedBytes == initialBytes && ledger->snapshot().retiringBytes == 0 &&
-                    freeAttempts == beforeAllocationFault + 1,
+                    freeAttempts == beforeAllocationFault + 1 && canRetry,
                 "failed gate allocation rolls back only the unpublished film replacement");
-        require(!ensure_optics_scratch(resources, initialRequest, lease + 1, stream, failure) &&
+        require(!ensure_optics_scratch(resources, initialRequest, lease + 1, stream, canRetry, failure) &&
                     resources.defect_transmittance() == initial,
                 "reject stale scratch lease");
         CUcontext other = nullptr;
@@ -773,7 +790,7 @@ namespace {
                     "both old allocations are freed after their GPU reads");
         }
         require(prepare(growBoth), "restore live dust for context drain");
-        require(record_frame_use_event(resources, stream, "dust drain", failure) &&
+        require(record_frame_use_event(resources, stream, "dust drain", failure).succeeded() &&
                     release_retained_frame_scratch_lease(resources, lease, failure),
                 "finish dust frame use");
         const auto draining = resources.defect_transmittance();
@@ -795,7 +812,7 @@ namespace {
         const DeviceContextKey lostKey{0, lostContext};
         Resources lost(lostKey, epoch + 1, ledger);
         require(acquire_retained_frame_scratch_lease(lost, lease, stream, failure) &&
-                    ensure_optics_scratch(lost, initialRequest, lease, stream, failure),
+                    ensure_optics_scratch(lost, initialRequest, lease, stream, canRetry, failure),
                 "populate both planes in the context to invalidate");
         const auto lostBytes = ledger->snapshot().chargedBytes;
         require(cuCtxDestroy(lostContext) == CUDA_SUCCESS && cuCtxSetCurrent(context) == CUDA_SUCCESS,
@@ -824,8 +841,9 @@ namespace {
         cudaStream_t consumer = nullptr;
         require(cudaStreamCreateWithFlags(&consumer, cudaStreamNonBlocking) == cudaSuccess, "create independent checkpoint stream");
         const std::unique_ptr<std::remove_pointer_t<cudaStream_t>, decltype(&cudaStreamDestroy)> consumerStream(consumer, cudaStreamDestroy);
+        bool canRetry = false;
         require(acquire_retained_frame_scratch_lease(resources, lease, producer, failure) &&
-                    ensure_optics_scratch(resources, dust_scratch_request({16, 16}, true, {4, 4}), lease, producer, failure),
+                    ensure_optics_scratch(resources, dust_scratch_request({16, 16}, true, {4, 4}), lease, producer, canRetry, failure),
                 "allocate RGB, film and gate scratch");
         const auto old = resources.defect_transmittance();
         const std::array expected{0.25F, 0.75F};
@@ -842,7 +860,7 @@ namespace {
                     cudaMemcpyAsync(readback + 1, old.gate.pixels, sizeof(float), cudaMemcpyDeviceToHost, producer) == cudaSuccess &&
                     cudaLaunchHostFunc(producer, PendingWork::complete, &work) == cudaSuccess,
                 "enqueue both GPU reads on the previous frame stream");
-        require(record_frame_use_event(resources, producer, "dust checkpoint producer", failure) &&
+        require(record_frame_use_event(resources, producer, "dust checkpoint producer", failure).succeeded() &&
                     release_retained_frame_scratch_lease(resources, lease, failure),
                 "record producer completion and release its lease");
 
@@ -919,11 +937,12 @@ namespace {
             require(ledger && ledger->bind_or_validate_cap(cap, diagnostic), "bind 7,000-byte dust transition ledger");
             Resources resources({0, context}, 32, ledger);
             Failure failure;
+            bool canRetry = false;
             require(acquire_retained_frame_scratch_lease(resources, lease, stream, failure) &&
-                        ensure_optics_scratch(resources, dust_scratch_request({16, 16}, true, initialGate), lease, stream, failure),
+                        ensure_optics_scratch(resources, dust_scratch_request({16, 16}, true, initialGate), lease, stream, canRetry, failure),
                     "allocate RGB and masks at 16 by 16");
             const auto initial = resources.defect_transmittance();
-            require(record_frame_use_event(resources, stream, "dust growth producer", failure) &&
+            require(record_frame_use_event(resources, stream, "dust growth producer", failure).succeeded() &&
                         release_retained_frame_scratch_lease(resources, lease, failure),
                     "finish initial dust workspace");
 
@@ -942,7 +961,7 @@ namespace {
                         afterCheckpoint.retiringBytes == 0,
                     "checkpoint releases obsolete capacity and preserves the retained gate geometry and charge");
             require(acquire_retained_frame_scratch_lease(resources, lease + 1, stream, failure), "acquire the next dust workspace lease");
-            const bool prepared = ensure_optics_scratch(resources, next, lease + 1, stream, failure);
+            const bool prepared = ensure_optics_scratch(resources, next, lease + 1, stream, canRetry, failure);
             std::printf("Dust checkpoint budget: cap=%llu checkpoint charge=%llu prepared=%d%s%s\n",
                         static_cast<unsigned long long>(cap),
                         static_cast<unsigned long long>(afterCheckpoint.chargedBytes),
@@ -1363,7 +1382,7 @@ namespace {
                 require(cudaMemcpyAsync(pinned, outer.view.weights, sizeof(kGaussianWeights), cudaMemcpyDeviceToHost, cudaStreamPerThread) == cudaSuccess,
                         "queue Gaussian read in the losing epoch");
                 require(cudaLaunchHostFunc(cudaStreamPerThread, PendingWork::complete, &queued) == cudaSuccess, "track Gaussian read");
-                require(record_frame_use_event(resources, cudaStreamPerThread, "Gaussian abort", failure, &outer.uses),
+                require(record_frame_use_event(resources, cudaStreamPerThread, "Gaussian abort", failure, &outer.uses).succeeded(),
                         "fence aborted Gaussian frame");
                 require(cudaEventQuery(resources.pendingFrameUseEvents.back().event.get()) == cudaErrorNotReady,
                         "Gaussian loss witness has no outstanding frame use");
@@ -1446,6 +1465,14 @@ namespace {
 } // namespace
 
 namespace JuicerCuda::ResourceOperations {
+
+    cudaError_t copy_grain_v2_bank(void* destination, const void* source, std::size_t bytes) {
+        return cudaMemcpy(destination, source, bytes, cudaMemcpyHostToDevice);
+    }
+
+    cudaError_t allocate_scan_error_host(int** destination) {
+        return cudaMallocHost(reinterpret_cast<void**>(destination), sizeof(int));
+    }
     cudaError_t meter_launch_status(MeterLaunch) {
         return cudaGetLastError();
     }

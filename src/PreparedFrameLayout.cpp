@@ -372,8 +372,6 @@ namespace JuicerProcess {
             }
             grainShape = legacyGrain->scratchShape;
             attachments.needOptics = true;
-            attachments.needSharedTmp = true;
-            attachments.needBlurred = true;
         }
         if (effects.has_value()) {
             if (effects->renderExtent.width != requestedWidth ||
@@ -393,9 +391,7 @@ namespace JuicerProcess {
             attachments.needOptics = true;
             attachments.needSharedTmp = true;
             attachments.needBlurred =
-                attachments.needBlurred ||
-                (scannerPostEffects->glareActive &&
-                 scannerPostEffects->glareBlurSigmaPx > 0.0f);
+                scannerPostEffects->glareActive && scannerPostEffects->glareBlurSigmaPx > 0.0f;
         }
         // Positive final develop retains DIR correction as an input while the scanner writes RGB.
         if (!routeDiffusionActive && attachments.needOptics && dirHash != 0 &&

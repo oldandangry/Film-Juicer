@@ -42,6 +42,11 @@
 #if defined(JUICER_TEST_SEAMS)
 namespace JuicerTest {
     cudaError_t spatial_dir_allocation_fault(const char* label) noexcept;
+    void observe_dir_allocation(const char* label, void* pointer) noexcept;
+    bool reject_dir_retirement_reservation(const char* label) noexcept;
+    cudaError_t allocate_tracked_device(void** pointer, std::size_t bytes, const char* label);
+    void observe_dir_reclaim() noexcept;
+    void before_owned_retire_poll(JuicerCuda::Resources& resources, const void* pointer, const char* label) noexcept;
     cudaError_t frame_retire_record_fault(void* pointer, const JuicerCuda::TrackedDeviceBuffer& allocation);
     bool reject_frame_adoption() noexcept;
     bool reject_frame_ledger_release(const JuicerCuda::TrackedDeviceBuffer& allocation) noexcept;
@@ -533,7 +538,11 @@ namespace JuicerCuda {
         }
 
         void* allocated = nullptr;
+#if defined(JUICER_TEST_SEAMS)
+        const auto status = JuicerTest::allocate_tracked_device(&allocated, bytes, label);
+#else
         const auto status = cudaMalloc(&allocated, bytes);
+#endif
         if (status != cudaSuccess || !allocated) {
             std::array<char, 320> message{};
             std::snprintf(message.data(), message.size(), "cudaMalloc(%s) failed: %s", label, cudaGetErrorString(status));
@@ -585,6 +594,9 @@ namespace JuicerCuda {
             return false;
         }
         *outPtr = allocated;
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::observe_dir_allocation(label, allocated);
+#endif
         return true;
     }
 
@@ -617,21 +629,79 @@ namespace JuicerCuda {
         }
     }
 
-    void free_owned_device_noexcept(Resources& resources, void* ptr) noexcept {
-        Failure ignored;
-        (void)free_owned_device(resources, ptr, ignored);
+    void free_owned_device_noexcept(Resources& resources, void* ptr, Failure* firstFailure) noexcept {
+        Failure cleanup;
+        if (!free_owned_device(resources, ptr, cleanup) && firstFailure) {
+            retain_first_failure(*firstFailure, std::move(cleanup));
+        }
     }
 
-    static bool recycle_completion_event_locked(Resources& resources, RetiredEvent& event) noexcept {
-        if (!event) {
+    bool free_unpublished_scratch_plane(Resources& resources, std::unique_lock<std::mutex>& lock, float* plane, Failure& outError) {
+        // The serialized NativeCall excludes other queue producers during this
+        // release. The active submission holds the exact context owner.
+        outError = {};
+        try {
+            resources.retireQueue.reserve(resources.retireQueue.size() + 1);
+        } catch (const std::bad_alloc&) {
+            set_failure(outError, {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, "failed to reserve scratch rollback retirement record");
+            return false;
+        }
+        TrackedDeviceAllocations::node_type record;
+        std::size_t bytes = 0;
+        {
+            const std::lock_guard recordsLock(resources.deviceAllocationRecordsMutex);
+            const auto allocation = resources.deviceAllocationRecords.find(plane);
+            if (allocation == resources.deviceAllocationRecords.end() || allocation->second.get() != plane) {
+                set_failure(outError, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "unregistered scratch rollback allocation");
+                return false;
+            }
+            bytes = allocation->second.bytes();
+            if (bytes > std::numeric_limits<std::size_t>::max() - resources.retireBytes ||
+                bytes > std::numeric_limits<std::size_t>::max() - resources.retireScratchBytes) {
+                set_failure(outError, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "scratch rollback retirement byte accounting overflow");
+                return false;
+            }
+            record = resources.deviceAllocationRecords.extract(allocation);
+        }
+        lock.unlock();
+        const bool released = record.mapped().free_after_completion(outError);
+        lock.lock();
+        if (released) {
             return true;
+        }
+        if (record.mapped().get()) {
+            const std::lock_guard recordsLock(resources.deviceAllocationRecordsMutex);
+            resources.deviceAllocationRecords.insert(std::move(record));
+        } else {
+            // The plane never fed GPU work and its address is physically free.
+            // The remaining reservation still belongs to this exact epoch.
+            auto& entry = resources.retireQueue.emplace_back();
+            std::destroy_at(&entry.deviceBuffer);
+            std::construct_at(&entry.deviceBuffer, std::move(record.mapped()));
+            entry.bytes = bytes;
+            entry.scratchTier = true;
+            resources.retireBytes += bytes;
+            resources.retireScratchBytes += bytes;
+        }
+        return false;
+    }
+
+    static cudaError_t recycle_completion_event_locked(Resources& resources, RetiredEvent& event) noexcept {
+        if (!event) {
+            return cudaSuccess;
         }
         try {
             resources.completionEventPool.push_back(std::move(event));
-            return true;
+            return cudaSuccess;
         } catch (...) {
-            return event.destroy() == cudaSuccess;
+            return event.destroy();
         }
+    }
+
+    static void retain_event_failure(Failure& first, cudaError_t status, const char* message) noexcept {
+        Failure failure;
+        set_failure(failure, runtime_failure_status(status), message);
+        retain_first_failure(first, std::move(failure));
     }
 
     static bool release_retired_resource(Resources::RetireEntry& entry, Failure& failure) noexcept {
@@ -658,28 +728,49 @@ namespace JuicerCuda {
         resources.retireQueue.pop_back();
     }
 
-    void reap_retire_queue_locked(Resources& resources) noexcept {
+    void reap_retire_queue_locked(Resources& resources, Failure& failure) noexcept {
         for (std::size_t index = 0; index < resources.retireQueue.size();) {
             auto& entry = resources.retireQueue[index];
-            if (entry.stagingActive || entry.requiresContextDrain ||
-                (entry.completionRecorded && cudaEventQuery(entry.completion.get()) != cudaSuccess)) {
+            if (entry.stagingActive || entry.requiresContextDrain) {
                 ++index;
                 continue;
             }
-            Failure ignored;
-            if (!release_retired_resource(entry, ignored)) {
+            if (entry.completionRecorded) {
+                const auto status = ResourceOperations::query_event(entry.completion.get());
+                if (status != cudaSuccess) {
+                    if (status != cudaErrorNotReady) {
+                        retain_event_failure(failure, status, "retired allocation completion query failed");
+                    }
+                    ++index;
+                    continue;
+                }
+            }
+            Failure release;
+            if (!release_retired_resource(entry, release)) {
+                retain_first_failure(failure, std::move(release));
                 ++index;
                 continue;
             }
-            const bool eventReleased = entry.completionRecorded
-                                           ? recycle_completion_event_locked(resources, entry.completion)
-                                           : entry.completion.destroy() == cudaSuccess;
-            if (!eventReleased) {
+            const auto status = entry.completionRecorded
+                                    ? recycle_completion_event_locked(resources, entry.completion)
+                                    : entry.completion.destroy();
+            if (status != cudaSuccess) {
+                retain_event_failure(failure, status, "retired completion event disposal failed");
                 ++index;
                 continue;
             }
             erase_retire_entry(resources, index);
         }
+    }
+
+    bool reap_retire_queue_checked_locked(Resources& resources, Failure& outError) noexcept {
+        Failure retirementFailure{{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
+        reap_retire_queue_locked(resources, retirementFailure);
+        if (retirementFailure.status.category == FJ_STATUS_SUCCESS) {
+            return true;
+        }
+        outError = std::move(retirementFailure);
+        return false;
     }
 
     static bool drain_retire_queue_blocking(Resources& resources, Failure& outError) noexcept {
@@ -827,16 +918,24 @@ namespace JuicerCuda {
         return true;
     }
 
-    void reap_frame_use_events_locked(Resources& resources) noexcept {
+    void reap_frame_use_events_locked(Resources& resources, Failure& failure) noexcept {
         std::vector<Resources::PendingFrameUseEvent>& pending = resources.pendingFrameUseEvents;
         for (std::size_t i = 0; i < pending.size();) {
             Resources::PendingFrameUseEvent& entry = pending[i];
-            cudaEvent_t ev = entry.event.get();
-            const bool released = entry.recorded
-                                      ? cudaEventQuery(ev) == cudaSuccess &&
-                                            recycle_completion_event_locked(resources, entry.event)
-                                      : entry.event.destroy() == cudaSuccess;
-            if (released) {
+            if (entry.recorded) {
+                const auto status = ResourceOperations::query_event(entry.event.get());
+                if (status != cudaSuccess) {
+                    if (status != cudaErrorNotReady) {
+                        retain_event_failure(failure, status, "frame use completion query failed");
+                    }
+                    ++i;
+                    continue;
+                }
+            }
+            const auto status = entry.recorded
+                                    ? recycle_completion_event_locked(resources, entry.event)
+                                    : entry.event.destroy();
+            if (status == cudaSuccess) {
                 // The erased event has completed and released its handle. Move
                 // construction shifts the remaining owners without assignment
                 // into a live completion-bound wrapper.
@@ -847,6 +946,7 @@ namespace JuicerCuda {
                 pending.pop_back();
                 continue;
             }
+            retain_event_failure(failure, status, "frame use event disposal failed");
             ++i;
         }
     }
@@ -857,9 +957,11 @@ namespace JuicerCuda {
         const char* label,
         Failure& outError) {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
-        reap_frame_use_events_locked(resources);
-        if (resources.pendingFrameUseEvents.empty()) {
-            return true;
+        Failure eventFailure{{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
+        reap_frame_use_events_locked(resources, eventFailure);
+        if (eventFailure.status.category != FJ_STATUS_SUCCESS) {
+            outError = std::move(eventFailure);
+            return false;
         }
 
         const cudaStream_t stream = cudaStreamOpaque
@@ -938,7 +1040,12 @@ namespace JuicerCuda {
             return false;
         }
 
-        reap_retire_queue_locked(resources);
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::before_owned_retire_poll(resources, ptr, label);
+#endif
+        if (!reap_retire_queue_checked_locked(resources, outError)) {
+            return false;
+        }
 
         try {
             resources.retireQueue.emplace_back();
@@ -1007,6 +1114,86 @@ namespace JuicerCuda {
             resources.retireScratchBytes += bytes;
         }
         return true;
+    }
+
+    bool retire_leased_scratch_plane(
+        Resources& resources, std::unique_lock<std::mutex>& lock, float*& plane, std::size_t bytes, void* streamOpaque, const char* label, Failure& outError) {
+        // Opening the lease already ordered this stream after prior frames.
+        // The active submission excludes context drain. NativeCall serializes
+        // queue producers, preserving the reserved capacity while m is unlocked.
+        outError = {};
+        const auto lease = resources.retainedScratchLeaseGeneration;
+        const auto context = resources.ownerContextKey;
+        const auto epoch = resources.contextEpoch;
+        const auto* const pointer = plane;
+        if (lease == 0 || !pointer ||
+            bytes > std::numeric_limits<std::size_t>::max() - resources.retireBytes ||
+            bytes > std::numeric_limits<std::size_t>::max() - resources.retireScratchBytes) {
+            set_failure(outError, outError.status, "invalid leased scratch retirement");
+            return false;
+        }
+        try {
+#if defined(JUICER_TEST_SEAMS)
+            if (JuicerTest::reject_dir_retirement_reservation(label)) {
+                throw std::bad_alloc{};
+            }
+#endif
+            resources.retireQueue.reserve(resources.retireQueue.size() + 1);
+        } catch (const std::bad_alloc&) {
+            set_failure(outError, {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, "failed to reserve CUDA retirement record");
+            return false;
+        }
+
+        cudaEvent_t event = nullptr;
+        if (!resources.completionEventPool.empty()) {
+            event = resources.completionEventPool.back().release();
+            resources.completionEventPool.pop_back();
+        }
+        lock.unlock();
+        auto status = event ? cudaSuccess : cudaEventCreateWithFlags(&event, cudaEventDisableTiming);
+        if (status == cudaSuccess) {
+            status = ResourceOperations::record_event(event, reinterpret_cast<cudaStream_t>(streamOpaque));
+        }
+        lock.lock();
+        RetiredEvent completion(event);
+        if (status != cudaSuccess) {
+            set_failure(outError, runtime_failure_status(status), label);
+        } else if (resources.retainedScratchLeaseGeneration != lease || resources.ownerContextKey != context ||
+                   resources.contextEpoch != epoch || plane != pointer || resources.frameUseFenceQuarantined) {
+            set_failure(outError, outError.status, "leased scratch retirement identity changed");
+        } else {
+            std::lock_guard<std::mutex> recordsLock(resources.deviceAllocationRecordsMutex);
+            auto allocation = resources.deviceAllocationRecords.find(plane);
+            if (allocation == resources.deviceAllocationRecords.end() ||
+                allocation->second.get() != plane || allocation->second.bytes() != bytes) {
+                set_failure(outError, outError.status, "leased scratch retirement allocation mismatch");
+            } else if (allocation->second.mark_retiring(outError)) {
+                auto& entry = resources.retireQueue.emplace_back();
+                std::destroy_at(&entry.deviceBuffer);
+                std::construct_at(&entry.deviceBuffer, std::move(allocation->second));
+                resources.deviceAllocationRecords.erase(allocation);
+                std::destroy_at(&entry.completion);
+                std::construct_at(&entry.completion, std::move(completion));
+                entry.bytes = bytes;
+                entry.scratchTier = true;
+                entry.completionRecorded = true;
+                resources.retireBytes += bytes;
+                resources.retireScratchBytes += bytes;
+                plane = nullptr;
+                return true;
+            }
+        }
+        lock.unlock();
+        const auto cleanup = completion.destroy();
+        lock.lock();
+        if (cleanup != cudaSuccess) {
+            record_cleanup_context_loss(outError, runtime_failure_status(cleanup));
+            auto& entry = resources.retireQueue.emplace_back();
+            entry.kind = Resources::RetireKind::EventOnly;
+            std::destroy_at(&entry.completion);
+            std::construct_at(&entry.completion, std::move(completion));
+        }
+        return false;
     }
 
 
@@ -1089,44 +1276,44 @@ namespace JuicerCuda {
             return false;
         }
 
-        free_curve(resources, resources.densB);
-        free_curve(resources, resources.densG);
-        free_curve(resources, resources.densR);
-        free_density_layers(resources);
-        free_curve(resources, resources.dirDensB);
-        free_curve(resources, resources.dirDensG);
-        free_curve(resources, resources.dirDensR);
-        free_curve(resources, resources.sensB);
-        free_curve(resources, resources.sensG);
-        free_curve(resources, resources.sensR);
-        free_tables(resources);
+        free_curve(resources, resources.densB, &outError);
+        free_curve(resources, resources.densG, &outError);
+        free_curve(resources, resources.densR, &outError);
+        free_density_layers(resources, outError);
+        free_curve(resources, resources.dirDensB, &outError);
+        free_curve(resources, resources.dirDensG, &outError);
+        free_curve(resources, resources.dirDensR, &outError);
+        free_curve(resources, resources.sensB, &outError);
+        free_curve(resources, resources.sensG, &outError);
+        free_curve(resources, resources.sensR, &outError);
+        free_tables(resources, outError);
         clear_gaussian_cache(resources);
         for (auto& boundary : resources.spatialDirBoundaries) {
-            free_owned_device_noexcept(resources, boundary.weights);
+            free_owned_device_noexcept(resources, boundary.weights, &outError);
             boundary = Resources::DeviceSpatialDirBoundary{};
         }
-        free_optics_scratch(resources, resources.scannerScratch, nullptr);
+        free_optics_scratch(resources, resources.scannerScratch, outError);
         free_spatial_dir_scratch(
             resources,
             resources.spatialDirScratch,
-            nullptr);
-        free_shared_tmp_plane(resources);
-        free_stbn(resources);
-        free_wang(resources);
-        free_print_payloads(resources);
-        free_film_tc_lut(resources);
-        free_mallett_basis(resources);
-        free_output_gamut_table(resources);
+            outError);
+        free_shared_tmp_plane(resources, outError);
+        free_stbn(resources, outError);
+        free_wang(resources, outError);
+        free_print_payloads(resources, outError);
+        free_film_tc_lut(resources, outError);
+        free_mallett_basis(resources, outError);
+        free_output_gamut_table(resources, outError);
         Failure scanError;
         if (!free_scan_error_buffers(resources, scanError)) {
-            outError = std::move(scanError);
+            retain_first_failure(outError, std::move(scanError));
             return false;
         }
         for (auto& [key, slot] : resources.grainV2Banks) {
             (void)key;
             Failure bankError;
             if (slot->bank && !free_owned_device(resources, slot->bank, bankError)) {
-                outError = std::move(bankError);
+                retain_first_failure(outError, std::move(bankError));
                 return false;
             }
             slot->bank = nullptr;
@@ -1410,7 +1597,11 @@ namespace JuicerCuda {
                 return nullptr;
             }
             retry_invalidated_host_allocations();
-            reap_deferred_destroy_queue("create", contextKey, contextEpoch);
+            Failure deferredError;
+            if (!reap_deferred_destroy_queue("create", contextKey, contextEpoch, &deferredError) && context_loss(deferredError)) {
+                outError = std::move(deferredError);
+                return nullptr;
+            }
             return new Resources(
                 contextKey,
                 contextEpoch,
@@ -1425,10 +1616,21 @@ namespace JuicerCuda {
         }
     }
 
-    void destroy(Resources* resources) noexcept {
+    void destroy(Resources* resources, Failure* checkedFailure) noexcept {
         std::unique_ptr<Resources, decltype(&defer_destroy)> retained(resources, &defer_destroy);
         try {
             if (!resources) {
+                return;
+            }
+            if (checkedFailure) {
+                // Render-time release runs on the admitted owner context.
+                Failure cleanup;
+                if (!drain_deferred_resources(resources->ownerContextKey, resources->contextEpoch, cleanup) ||
+                    !drain_for_context_retire(*resources, cleanup)) {
+                    retain_first_failure(*checkedFailure, std::move(cleanup));
+                    return;
+                }
+                delete retained.release();
                 return;
             }
 
@@ -1600,76 +1802,88 @@ namespace JuicerCuda {
                 detail);
         } catch (...) {
             JuicerLogging::discard_current_exception();
+            if (checkedFailure) {
+                Failure cleanup;
+                set_failure(cleanup, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "checked CUDA resource release failed");
+                retain_first_failure(*checkedFailure, std::move(cleanup));
+            }
         }
     }
 
     bool reap_retired_allocations(Resources& resources, std::size_t& reclaimedBytes, Failure& outError) {
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::observe_dir_reclaim();
+#endif
+        Failure failure{{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
         if (!reap_gaussian_allocations(resources, reclaimedBytes, outError)) {
-            return false;
+            retain_first_failure(failure, std::move(outError));
         }
         std::lock_guard<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
+            retain_first_failure(failure, std::move(outError));
+            outError = std::move(failure);
             return false;
         }
         const std::size_t beforeBytes = resources.retireBytes;
-        reap_retire_queue_locked(resources);
+        reap_retire_queue_locked(resources, failure);
         const std::size_t afterBytes = resources.retireBytes;
         reclaimedBytes += (beforeBytes >= afterBytes) ? (beforeBytes - afterBytes) : 0;
-        return true;
+        outError = std::move(failure);
+        return outError.status.category == FJ_STATUS_SUCCESS;
     }
 
-    bool record_frame_use_event(
+    FrameUseEventResult record_frame_use_event(
         Resources& resources,
         void* cudaStreamOpaque,
         const char* label,
         Failure& outError,
-        const Resources::GaussianFrameUses* gaussianUses) noexcept try {
-        outError = {};
-        std::lock_guard<std::mutex> lock(resources.m);
-        if (!validate_resource_owner_locked(resources, outError)) {
-            return false;
-        }
-        reap_retire_queue_locked(resources);
-        reap_frame_use_events_locked(resources);
-        // Reserve the owner before acquiring an event. An unrecorded event
-        // stays here for destruction only if cleanup fails or unwinds.
-        auto& entry = resources.pendingFrameUseEvents.emplace_back();
-        if (!acquire_retire_event_locked(resources, entry.event, outError)) {
+        const Resources::GaussianFrameUses* gaussianUses) noexcept {
+        outError = {{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
+        FrameUseEventResult result;
+        Failure recording;
+        try {
+            std::lock_guard<std::mutex> lock(resources.m);
+            if (!validate_resource_owner_locked(resources, recording)) {
+                retain_first_failure(outError, std::move(recording));
+                return result;
+            }
+            reap_retire_queue_locked(resources, outError);
+            reap_frame_use_events_locked(resources, outError);
+            result.retirementFailed = outError.status.category != FJ_STATUS_SUCCESS;
+
+            // The producer still needs a fence when an older event fails.
+            // An unrecorded entry stays owned if disposal fails or unwinds.
+            auto& entry = resources.pendingFrameUseEvents.emplace_back();
+            if (acquire_retire_event_locked(resources, entry.event, recording)) {
+                auto* const stream = reinterpret_cast<cudaStream_t>(cudaStreamOpaque);
+                const auto status = ResourceOperations::record_event(entry.event.get(), stream);
+                if (status == cudaSuccess) {
+                    entry.recorded = true;
+                    if (gaussianUses) {
+                        entry.gaussianUses = *gaussianUses;
+#if defined(JUICER_TEST_SEAMS)
+                        JuicerTest::observe_gaussian_frame_use(resources);
+#endif
+                    }
+                    result.recorded = true;
+                    return result;
+                }
+                std::array<char, 320> diagnostic{};
+                std::snprintf(diagnostic.data(), diagnostic.size(), "cudaEventRecord(%s) failed", label ? label : "frame use");
+                set_failure(recording, runtime_failure_status(status), diagnostic.data());
+            }
             const auto destroyResult = entry.event.destroy();
-            record_cleanup_context_loss(outError, runtime_failure_status(destroyResult));
             if (destroyResult == cudaSuccess) {
                 resources.pendingFrameUseEvents.pop_back();
             }
-            return false;
+            record_cleanup_context_loss(recording, runtime_failure_status(destroyResult));
+        } catch (const std::bad_alloc&) {
+            set_failure(recording, {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, "frame use event retention failed");
+        } catch (...) {
+            set_failure(recording, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "frame use event submission failed");
         }
-        auto* const stream = reinterpret_cast<cudaStream_t>(cudaStreamOpaque);
-        const auto recordError = ResourceOperations::record_event(entry.event.get(), stream);
-        if (recordError == cudaSuccess) {
-            entry.recorded = true;
-            if (gaussianUses) {
-                // The frame keeps its own leases until finish or abort.
-                entry.gaussianUses = *gaussianUses;
-#if defined(JUICER_TEST_SEAMS)
-                JuicerTest::observe_gaussian_frame_use(resources);
-#endif
-            }
-            return true;
-        }
-        const auto destroyResult = entry.event.destroy();
-        if (destroyResult == cudaSuccess) {
-            resources.pendingFrameUseEvents.pop_back();
-        }
-        std::array<char, 320> diagnostic{};
-        std::snprintf(diagnostic.data(), diagnostic.size(), "cudaEventRecord(%s) failed", label ? label : "frame use");
-        set_failure(outError, runtime_failure_status(recordError), diagnostic.data());
-        record_cleanup_context_loss(outError, runtime_failure_status(destroyResult));
-        return false;
-    } catch (const std::bad_alloc&) {
-        set_failure(outError, {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, "frame use event retention failed");
-        return false;
-    } catch (...) {
-        set_failure(outError, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "frame use event submission failed");
-        return false;
+        retain_first_failure(outError, std::move(recording));
+        return result;
     }
 
     void quarantine_unfenced_frame_use(Resources& resources) noexcept {
@@ -1732,10 +1946,10 @@ namespace JuicerCuda {
                     return false;
                 }
                 int* pinned = nullptr;
-                const auto status = cudaMallocHost(reinterpret_cast<void**>(&pinned), sizeof(int));
+                const auto status = ResourceOperations::allocate_scan_error_host(&pinned);
                 if (status != cudaSuccess) {
-                    free_owned_device_noexcept(resources, pointer);
                     set_failure(outError, runtime_failure_status(status), "allocate pinned scan error buffer failed");
+                    free_owned_device_noexcept(resources, pointer, &outError);
                     return false;
                 }
                 buffers.push_back({PinnedBuffer(pinned), {}, static_cast<int*>(pointer), false});

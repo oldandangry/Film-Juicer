@@ -398,7 +398,16 @@ namespace JuicerProcess {
     }
 
     void Root::CudaResourcesDeleter::operator()(JuicerCuda::Resources* resources) const noexcept {
-        JuicerCuda::destroy(resources);
+        JuicerCuda::destroy(resources, checkedFailure);
+    }
+
+    void Root::release_cuda_resources(CudaResourceOwner& owner, JuicerCuda::Failure& failure) noexcept {
+        // NativeCall serializes this release. A sole owner has already been
+        // removed from Root, so its deleter runs before the failure sink expires.
+        if (owner.use_count() == 1) {
+            std::get_deleter<CudaResourcesDeleter>(owner)->checkedFailure = &failure;
+        }
+        owner.reset();
     }
 
     bool Root::resolve_context_cuda_resources(
@@ -714,6 +723,14 @@ namespace JuicerProcess {
         }
 #endif
 
+        if (retiredOwner) {
+            JuicerCuda::Failure cleanup{{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
+            release_cuda_resources(retiredOwner, cleanup);
+            if (cleanup.status.category != FJ_STATUS_SUCCESS) {
+                outError = std::move(cleanup);
+                return false;
+            }
+        }
         outResources = outOwner.get();
         if (active && !outResources) {
             outError.diagnostic =

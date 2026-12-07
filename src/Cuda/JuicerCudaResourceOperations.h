@@ -34,6 +34,8 @@ namespace JuicerCuda {
         cudaError_t create_upload_event(cudaEvent_t* event);
         cudaError_t copy_upload(void* destination, const void* source, std::size_t bytes, cudaStream_t stream);
         cudaError_t copy_gaussian_weights(void* destination, const void* source, std::size_t bytes);
+        cudaError_t copy_grain_v2_bank(void* destination, const void* source, std::size_t bytes);
+        cudaError_t allocate_scan_error_host(int** destination);
         cudaError_t read_scan_error(int* host, const int* device, cudaStream_t stream);
         cudaError_t query_event(cudaEvent_t event) noexcept;
         cudaError_t record_event(cudaEvent_t event, cudaStream_t stream);

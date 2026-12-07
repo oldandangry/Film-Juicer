@@ -426,6 +426,41 @@ namespace {
         EXPECT_EQ(read<std::uint8_t>(destination, source.size()), (std::vector<std::uint8_t>{source.begin(), source.end()}));
     }
 
+    TEST_F(PinnedUpload, CompletionQueryLossRetainsTheBlockAndRejectsTheUpload) {
+        constexpr std::array<std::uint8_t, 4> source{0x31, 0x52, 0x73, 0x94};
+        ASSERT_TRUE(upload(source.data(), source.size())) << failure.diagnostic;
+        require_cuda(cudaStreamSynchronize(stream));
+        auto* const event = calls.lastEvent;
+        const auto copies = calls.copies;
+        const auto destroys = calls.successfulEventDestroys;
+        calls.queryFaultEvent = event;
+        calls.nextQuery = cudaErrorContextIsDestroyed;
+        EXPECT_FALSE(upload(source.data(), source.size()));
+        EXPECT_EQ(failure.status.category, FJ_STATUS_CONTEXT_LOSS);
+        EXPECT_EQ(failure.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(failure.status.native_code, cudaErrorContextIsDestroyed);
+        EXPECT_EQ(calls.copies, copies);
+        EXPECT_EQ(calls.successfulEventDestroys, destroys);
+        EXPECT_EQ(cudaEventQuery(event), cudaSuccess);
+        ASSERT_TRUE(JuicerCuda::purge_pinned_upload_staging_for_context(
+            key.deviceId, key.contextOpaque, 1, PinnedUploadPurgeDisposition::NormalRetire, failure))
+            << failure.diagnostic;
+        EXPECT_EQ(calls.lastDestroyedEvent, event);
+        EXPECT_EQ(calls.successfulEventDestroys, destroys + 1U);
+    }
+
+    TEST_F(PinnedUpload, RecoveredCopyStillReportsEventRecordContextLoss) {
+        constexpr std::array<std::uint8_t, 4> source{0x31, 0x52, 0x73, 0x94};
+        calls.nextRecord = cudaErrorContextIsDestroyed;
+        EXPECT_FALSE(upload(source.data(), source.size()));
+        EXPECT_EQ(failure.status.category, FJ_STATUS_CONTEXT_LOSS);
+        EXPECT_EQ(failure.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(failure.status.native_code, cudaErrorContextIsDestroyed);
+        EXPECT_EQ(calls.copies, 1U);
+        EXPECT_EQ(calls.synchronizations, 1U);
+        EXPECT_EQ(read<std::uint8_t>(destination, source.size()), (std::vector<std::uint8_t>{source.begin(), source.end()}));
+    }
+
     class PinnedUploadRecordFailure : public PinnedUpload, public testing::WithParamInterface<cudaError_t> {};
 
     TEST_P(PinnedUploadRecordFailure, QuarantinedUploadCannotReuseAnOlderSuccessfulEvent) {

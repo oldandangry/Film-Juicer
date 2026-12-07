@@ -46,7 +46,8 @@ void JuicerTest::before_render_admission(FjCuda* owner, const FjCudaContext* con
     }
 }
 
-void JuicerTest::observe_render_outcome(const FjRenderOutcome& outcome, const FjErrorBuffer* error) {
+void JuicerTest::observe_render_outcome(const FjRenderOutcome& outcome, const FjErrorBuffer* error, const char* lossStage) {
+    calls.lossStage = lossStage;
     if (renderOutcome && error) {
         renderOutcome(outcome, *error);
     }
