@@ -308,7 +308,8 @@ namespace JuicerCuda {
 
     static bool spatial_dir_scratch_has_required_roles_locked(
         const Resources::DeviceSpatialDirScratch& scratch,
-        const Spektrafilm::DirScratchPlaneRoles& planeRoles) noexcept {
+        const Spektrafilm::DirScratchPlaneRoles& planeRoles,
+        bool needOwnedFiltered) noexcept {
         const bool hasThreeRaw =
             scratch.rawCorrectionY && scratch.rawCorrectionM && scratch.rawCorrectionC;
         const bool rawCorrectionMatch =
@@ -316,7 +317,8 @@ namespace JuicerCuda {
             (planeRoles.rawCorrectionPlanes == 1 && scratch.rawCorrectionY);
         const bool tier1Base =
             rawCorrectionMatch &&
-            scratch.filteredCorrectionY && scratch.filteredCorrectionM && scratch.filteredCorrectionC;
+            (!needOwnedFiltered ||
+             (scratch.filteredCorrectionY && scratch.filteredCorrectionM && scratch.filteredCorrectionC));
         if (!tier1Base) {
             return false;
         }
@@ -338,8 +340,8 @@ namespace JuicerCuda {
     static bool spatial_dir_scratch_has_retained_final_roles_locked(
         const Resources::DeviceSpatialDirScratch& scratch,
         const Spektrafilm::DirScratchPlaneRoles& planeRoles) noexcept {
-        if (!scratch.filteredCorrectionY || !scratch.filteredCorrectionM ||
-            !scratch.filteredCorrectionC) {
+        if (scratch.has_owned_filtered_plane() &&
+            (!scratch.filteredCorrectionY || !scratch.filteredCorrectionM || !scratch.filteredCorrectionC)) {
             return false;
         }
         const bool cachedLogRawCompatible =
@@ -495,6 +497,10 @@ namespace JuicerCuda {
             outError.diagnostic = "retained spatial DIR cached log raw stage request invalid";
             return false;
         }
+        if (scratchRequest.dirFilteredStorage == ResourceManager::DirFilteredStorage::HalationCarrier) {
+            outError.diagnostic = "carrier-backed spatial DIR requires source-built log exposure";
+            return false;
+        }
         if (scratchRequest.requestedWidth <= 0 || scratchRequest.requestedHeight <= 0) {
             outError.diagnostic = "retained spatial DIR cached log raw stage dimensions invalid";
             return false;
@@ -635,11 +641,19 @@ namespace JuicerCuda {
                 spatial_dir_stage_live_bytes_locked(spatialDir);
             if (spatialDirBytesBefore > 0) {
                 const bool capacityMatch = spatialDir.capacityElements >= requiredElements;
+                // The early checkpoint precedes the new frame carrier. A
+                // packed retained inventory without filtered storage can be
+                // rebound or refilled after the lease is acquired.
+                const bool canRefillFiltered =
+                    !spatialDir.has_owned_filtered_plane() &&
+                    spatialDir.width == scratchRequest.requestedWidth &&
+                    spatialDir.height == scratchRequest.requestedHeight;
                 const bool rolesMatch =
                     scratchRequest.needSpatialDir &&
                     spatial_dir_scratch_has_required_roles_locked(
                         spatialDir,
-                        scratchRequest.spatialDirPlaneRoles);
+                        scratchRequest.spatialDirPlaneRoles,
+                        scratchRequest.dirFilteredStorage == ResourceManager::DirFilteredStorage::Dedicated && !canRefillFiltered);
                 const bool retireSpatialDir =
                     !scratchRequest.needSpatialDir || !capacityMatch || !rolesMatch;
                 if (retireSpatialDir) {
@@ -1418,6 +1432,11 @@ namespace JuicerCuda {
 
         auto& scratch = resources.spatialDirScratch;
         const auto requiredElements = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+        const bool needOwnedFiltered = request.dirFilteredStorage == ResourceManager::DirFilteredStorage::Dedicated;
+        if (!needOwnedFiltered && scratch.has_owned_filtered_plane()) {
+            outError.diagnostic = "carrier-backed spatial DIR conflicts with owned filtered planes in the current lease";
+            return false;
+        }
         const bool keepRawPair = borrowedRaw.y != nullptr;
         if (keepRawPair && (scratch.width != width || scratch.height != height ||
                             scratch.capacityElements != requiredElements ||
@@ -1428,7 +1447,7 @@ namespace JuicerCuda {
 
         const bool capacityMatch = scratch.capacityElements >= requiredElements;
         const bool dimsMatch = scratch.width == width && scratch.height == height;
-        const bool haveRequiredRoles = spatial_dir_scratch_has_required_roles_locked(scratch, planeRoles);
+        const bool haveRequiredRoles = spatial_dir_scratch_has_required_roles_locked(scratch, planeRoles, needOwnedFiltered);
         const bool refill = !haveRequiredRoles && dimsMatch && capacityMatch &&
                             spatial_dir_scratch_has_retained_final_roles_locked(scratch, planeRoles);
         const bool rebuild = !refill && (!capacityMatch || !haveRequiredRoles);
@@ -1465,7 +1484,7 @@ namespace JuicerCuda {
 
         // Preserve the established allocation order for cold and retained paths.
         if (!acquire(scratch.rawCorrectionY, "spatial DIR rawCorrectionY") ||
-            (rebuild &&
+            (needOwnedFiltered &&
              (!acquire(scratch.filteredCorrectionY, "spatial DIR filteredCorrectionY") ||
               !acquire(scratch.filteredCorrectionM, "spatial DIR filteredCorrectionM") ||
               !acquire(scratch.filteredCorrectionC, "spatial DIR filteredCorrectionC"))) ||

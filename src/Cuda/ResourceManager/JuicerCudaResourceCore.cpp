@@ -35,6 +35,11 @@ namespace JuicerCuda::ResourceManager {
     }
 
     namespace {
+        bool full_tier2(Spektrafilm::DirScratchTier tier, const Spektrafilm::DirScratchPlaneRoles& roles) noexcept {
+            return tier == Spektrafilm::DirScratchTier::Tier2 && roles.rawCorrectionPlanes == 3 &&
+                   roles.filteredCorrectionPlanes == 3 && roles.filterTempPlanes == 3 && roles.cachedLogRawPlanes == 3;
+        }
+
         bool scratch_request_structure_is_valid(const ScratchRequestDescriptor& descriptor) noexcept {
             if (descriptor.needGateTransmittance && (descriptor.gateWidth <= 0 || descriptor.gateHeight <= 0 ||
                                                      static_cast<std::uint64_t>(descriptor.gateWidth) * descriptor.gateHeight >
@@ -91,6 +96,13 @@ namespace JuicerCuda::ResourceManager {
                   descriptor.spatialDirTargetPlaneRoles.cachedLogRawPlanes != 3))) {
                 return false;
             }
+            if (descriptor.dirFilteredStorage != DirFilteredStorage::Dedicated &&
+                (!descriptor.aliasScannerRgbFromSpatialDirFiltered || descriptor.needBlurred ||
+                 descriptor.dirFilteredStorage != DirFilteredStorage::HalationCarrier ||
+                 !full_tier2(descriptor.spatialDirScratchTier, descriptor.spatialDirPlaneRoles) ||
+                 !full_tier2(descriptor.spatialDirTargetScratchTier, descriptor.spatialDirTargetPlaneRoles))) {
+                return false;
+            }
             return true;
         }
     } // namespace
@@ -102,6 +114,7 @@ namespace JuicerCuda::ResourceManager {
                    dir_roles_are_empty(descriptor.spatialDirPlaneRoles) &&
                    descriptor.spatialDirTargetScratchTier == Spektrafilm::DirScratchTier::Tier0 &&
                    dir_roles_are_empty(descriptor.spatialDirTargetPlaneRoles) &&
+                   descriptor.dirFilteredStorage == DirFilteredStorage::Dedicated &&
                    descriptor.requestedWidth == 0 && descriptor.requestedHeight == 0 &&
                    !descriptor.needBlurred && !descriptor.aliasScannerRgbFromSpatialDirFiltered &&
                    !descriptor.needAux && !descriptor.needSharedTmp && !descriptor.needGrainFrameUniforms &&
@@ -147,6 +160,9 @@ namespace JuicerCuda::ResourceManager {
         mix(descriptor.needFilmDustTransmittance ? 1ull : 0ull);
         mix(static_cast<std::uint64_t>(descriptor.gateWidth));
         mix(static_cast<std::uint64_t>(descriptor.gateHeight));
+        if (descriptor.dirFilteredStorage != DirFilteredStorage::Dedicated) {
+            mix(static_cast<std::uint64_t>(descriptor.dirFilteredStorage));
+        }
         return hash;
     }
 
@@ -293,6 +309,10 @@ namespace JuicerCuda::ResourceManager {
     }
 
     std::optional<WorkspaceLayout> WorkspaceLayout::with_target_dir_layout() const noexcept {
+        if (_allocation.dirFilteredStorage == DirFilteredStorage::HalationCarrier) {
+            // Carrier backing is admitted only with identical build and final roles.
+            return *this;
+        }
         const ActiveDirScratch::Layout target{_allocation.spatialDirTargetScratchTier, _allocation.spatialDirTargetPlaneRoles};
         auto layout = with_dir_layout(target, target);
         if (layout && _glareBlur == GlareBlurStorage::DirTempC) {
@@ -303,15 +323,20 @@ namespace JuicerCuda::ResourceManager {
 
     WorkspaceLayout WorkspaceLayout::with_dir_glare_blur() const noexcept {
         WorkspaceLayout layout = *this;
-        const auto fullTier2 = [](Spektrafilm::DirScratchTier tier, const Spektrafilm::DirScratchPlaneRoles& roles) {
-            return tier == Spektrafilm::DirScratchTier::Tier2 && roles.rawCorrectionPlanes == 3 &&
-                   roles.filteredCorrectionPlanes == 3 && roles.filterTempPlanes == 3 && roles.cachedLogRawPlanes == 3;
-        };
         if (_glareBlur == GlareBlurStorage::Dedicated && _scanner == ScannerStorage::DirFiltered &&
             _grain == GrainStorage::Absent &&
-            fullTier2(_allocation.spatialDirScratchTier, _allocation.spatialDirPlaneRoles) &&
-            fullTier2(_allocation.spatialDirTargetScratchTier, _allocation.spatialDirTargetPlaneRoles)) {
+            full_tier2(_allocation.spatialDirScratchTier, _allocation.spatialDirPlaneRoles) &&
+            full_tier2(_allocation.spatialDirTargetScratchTier, _allocation.spatialDirTargetPlaneRoles)) {
             layout.use_dir_glare_blur();
+        }
+        return layout;
+    }
+
+    WorkspaceLayout WorkspaceLayout::with_halation_carrier_dir_filtered() const noexcept {
+        WorkspaceLayout layout = *this;
+        if (_glareBlur == GlareBlurStorage::DirTempC) {
+            layout._allocation.dirFilteredStorage = DirFilteredStorage::HalationCarrier;
+            layout._allocation.generation = hash_scratch_request_descriptor(layout._allocation);
         }
         return layout;
     }
@@ -334,6 +359,7 @@ namespace JuicerCuda::ResourceManager {
                a.spatialDirDescriptorHash == b.spatialDirDescriptorHash && a.spatialDirScratchTier == b.spatialDirScratchTier &&
                a.spatialDirTargetScratchTier == b.spatialDirTargetScratchTier &&
                rolesEqual(a.spatialDirPlaneRoles, b.spatialDirPlaneRoles) && rolesEqual(a.spatialDirTargetPlaneRoles, b.spatialDirTargetPlaneRoles) &&
+               a.dirFilteredStorage == b.dirFilteredStorage &&
                a.requestedWidth == b.requestedWidth && a.requestedHeight == b.requestedHeight &&
                a.needBlurred == b.needBlurred && a.aliasScannerRgbFromSpatialDirFiltered == b.aliasScannerRgbFromSpatialDirFiltered &&
                a.needAux == b.needAux && a.needSharedTmp == b.needSharedTmp && a.needGrainFrameUniforms == b.needGrainFrameUniforms &&

@@ -125,6 +125,7 @@ namespace JuicerCuda {
     };
     struct DirBuildResult {
         DirCache cache;
+        ResourceManager::DirFilteredStorage filteredStorage;
         bool uses_source_cache() const noexcept {
             return cache == DirCache::SourceBg || cache == DirCache::SourceBgr;
         }
@@ -176,7 +177,7 @@ namespace JuicerCuda {
 
     JuicerProcess::Root::PreparedCudaFrame::WorkspaceLeaseMarker prepare_capture_workspace(
         CaptureRoute route,
-        bool allowDirGlareBlur,
+        ResourceManager::DirWorkspaceReuse reuse,
         JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
         const ScheduleInput& input,
         const ExecutionErrors& errors);
@@ -269,6 +270,7 @@ namespace JuicerCuda {
         JuicerCuda::FilmScanRunParams& run,
         const JuicerCuda::CameraFilmLinearExposurePlanes& cameraFilmLinear,
         bool cameraFilmLinearActive,
+        const std::optional<DirBuildResult>& dirBuild,
         const Spektrafilm::SpatialDirDescriptor& descriptor,
         const OpticalWorkspace& optical,
         GrainModel grainModel,

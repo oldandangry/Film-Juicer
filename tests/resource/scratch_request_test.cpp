@@ -321,8 +321,20 @@ namespace {
         EXPECT_NE(shared, *layout);
         EXPECT_EQ(shared.with_target_dir_layout(), shared);
 
-        const auto staged = shared.with_dir_layout(kYvv, kCached);
+        using JuicerCuda::ResourceManager::DirFilteredStorage;
+        EXPECT_EQ(layout->with_halation_carrier_dir_filtered(), *layout);
+        const auto carrier = shared.with_halation_carrier_dir_filtered();
+        EXPECT_EQ(carrier.allocation().dirFilteredStorage, DirFilteredStorage::HalationCarrier);
+        EXPECT_EQ(carrier.allocation().spatialDirPlaneRoles.filteredCorrectionPlanes, 3);
+        EXPECT_EQ(carrier.allocation().spatialDirTargetPlaneRoles.filteredCorrectionPlanes, 3);
+        EXPECT_TRUE(scratch_request_descriptor_is_valid(carrier.allocation()));
+        EXPECT_NE(carrier.allocation().generation, shared.allocation().generation);
+        EXPECT_NE(carrier, shared);
+        EXPECT_EQ(carrier.with_target_dir_layout(), carrier);
+
+        const auto staged = carrier.with_dir_layout(kYvv, kCached);
         ASSERT_TRUE(staged);
+        EXPECT_EQ(staged->allocation().dirFilteredStorage, DirFilteredStorage::Dedicated);
         EXPECT_EQ(staged->with_dir_glare_blur().glare_blur_storage(), GlareBlurStorage::Dedicated);
         const auto stagedTarget = staged->with_target_dir_layout();
         ASSERT_TRUE(stagedTarget);

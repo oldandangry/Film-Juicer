@@ -257,6 +257,30 @@ namespace {
     }
 
 
+    __global__ void develop_cached_log_bgr_density_kernel(
+        JuicerCuda::FilmDevelopPayload develop,
+        int width,
+        int height,
+        int* scanErrorFlag,
+        float* outC,
+        float* outM,
+        float* outY) {
+        const std::size_t x = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+        const std::size_t y = static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
+        if (x >= static_cast<std::size_t>(width) || y >= static_cast<std::size_t>(height)) {
+            return;
+        }
+        const std::size_t pixel = y * width + x;
+        float logRawBgr[3]{};
+        juicer_cuda_load_spatial_dir_cached_log_raw_device(develop, pixel, logRawBgr);
+        float densityCmy[3]{};
+        const unsigned int failures = juicer_cuda_develop_dir_final_device(develop, logRawBgr, pixel, densityCmy);
+        signal_dir_failure_device(scanErrorFlag, failures);
+        outC[pixel] = densityCmy[0];
+        outM[pixel] = densityCmy[1];
+        outY[pixel] = densityCmy[2];
+    }
+
     template <typename Params>
     __global__ void focused_capture_film_density_kernel(
         Params params,
@@ -327,6 +351,28 @@ juicer_cuda_capture_density_from_camera_film_linear(
         outM,
         outY,
         cudaStreamOpaque);
+}
+
+cudaError_t JuicerCuda::launch_capture_density_from_cached_log_bgr(
+    const FilmScanRunParams& params,
+    float* outC,
+    float* outM,
+    float* outY,
+    void* cudaStreamOpaque) {
+    const auto& dir = params.filmDevelop.spatialDir;
+    if (params.width <= 0 || params.height <= 0 || !params.scanStage.scanErrorFlag ||
+        !dir.active || !dir.filteredCorrectionC || !dir.filteredCorrectionM || !dir.filteredCorrectionY ||
+        !dir.logRawB || !dir.logRawG || !dir.logRawR || !outC || !outM || !outY) {
+        return cudaErrorInvalidValue;
+    }
+    auto* const stream = reinterpret_cast<cudaStream_t>(cudaStreamOpaque);
+    const dim3 threads(32, 8);
+    const dim3 blocks(
+        (static_cast<unsigned int>(params.width) + threads.x - 1) / threads.x,
+        (static_cast<unsigned int>(params.height) + threads.y - 1) / threads.y);
+    develop_cached_log_bgr_density_kernel<<<blocks, threads, 0, stream>>>(
+        params.filmDevelop, params.width, params.height, params.scanStage.scanErrorFlag, outC, outM, outY);
+    return cudaGetLastError();
 }
 
 template <typename Params>

@@ -68,6 +68,11 @@ namespace JuicerCuda {
             int gateHeight = 0;
         };
 
+        enum class DirFilteredStorage : unsigned char {
+            Dedicated,
+            HalationCarrier
+        };
+
         struct ScratchRequestDescriptor {
             bool needOptics = false;
             bool needSpatialDir = false;
@@ -76,6 +81,7 @@ namespace JuicerCuda {
             Spektrafilm::DirScratchPlaneRoles spatialDirPlaneRoles{};
             Spektrafilm::DirScratchTier spatialDirTargetScratchTier = Spektrafilm::DirScratchTier::Tier0;
             Spektrafilm::DirScratchPlaneRoles spatialDirTargetPlaneRoles{};
+            DirFilteredStorage dirFilteredStorage = DirFilteredStorage::Dedicated;
             int requestedWidth = 0;
             int requestedHeight = 0;
             bool needBlurred = false;
@@ -143,6 +149,12 @@ namespace JuicerCuda {
             DirTempC
         };
 
+        enum class DirWorkspaceReuse : unsigned char {
+            None,
+            GlareBlur,
+            GlareBlurAndHalationCarrier
+        };
+
         // A resolved native value, scoped by its consumer's frame lease. It owns no resources.
         class WorkspaceLayout final {
         public:
@@ -167,6 +179,7 @@ namespace JuicerCuda {
                 const ActiveDirScratch::Layout& target) const noexcept;
             std::optional<WorkspaceLayout> with_target_dir_layout() const noexcept;
             WorkspaceLayout with_dir_glare_blur() const noexcept;
+            WorkspaceLayout with_halation_carrier_dir_filtered() const noexcept;
 
         private:
             WorkspaceLayout(ScratchRequestDescriptor allocation, ScannerStorage scanner, GrainStorage grain, Spektrafilm::LegacyGrainScratchShape shape, GlareBlurStorage glareBlur) noexcept;

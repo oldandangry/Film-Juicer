@@ -222,7 +222,15 @@ namespace JuicerCuda {
         const bool allowDirGlareBlur = execution == CaptureExecution::MaterializedDensity &&
                                        grainModel == GrainModel::GrainV2 &&
                                        input.identity.capturePolarity == Spektrafilm::ProfilePolarity::Negative;
-        auto focusedWorkspace = prepare_capture_workspace(CaptureRoute::Print, allowDirGlareBlur, preparedFrame, input, errors);
+        using ResourceManager::DirWorkspaceReuse;
+        auto reuse = DirWorkspaceReuse::None;
+        if (allowDirGlareBlur) {
+            reuse = halationExecutable && !routeDiffusionActive && !boostExecutable &&
+                            !grainDebugActive && !filmEffectsActive && !gateOutputActive
+                        ? DirWorkspaceReuse::GlareBlurAndHalationCarrier
+                        : DirWorkspaceReuse::GlareBlur;
+        }
+        auto focusedWorkspace = prepare_capture_workspace(CaptureRoute::Print, reuse, preparedFrame, input, errors);
         std::optional<DirBuildResult> dirBuild;
         const EffectsPayloads effects = pack_effects_payloads(preparedFrame, descriptors.effects, errors);
         OpticalWorkspace optical;
@@ -242,7 +250,7 @@ namespace JuicerCuda {
             if (execution == CaptureExecution::FusedDirScanner) {
                 return FusedDirScanner{printCameraFilmLinear};
             }
-            develop_capture(CaptureRoute::Print, run, printCameraFilmLinear, cameraFilmLinearActive, descriptors.dir, optical, grainModel, grain, filmEffectsActive, effects, grainDebugActive, frame.stream, errors);
+            develop_capture(CaptureRoute::Print, run, printCameraFilmLinear, cameraFilmLinearActive, dirBuild, descriptors.dir, optical, grainModel, grain, filmEffectsActive, effects, grainDebugActive, frame.stream, errors);
             if (!grainDebugActive) {
                 develop_print_medium(run, preparedFrame, printEnlargerDiffusion, input, optical, errors);
             }

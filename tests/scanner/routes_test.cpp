@@ -87,6 +87,13 @@ namespace JuicerTest {
         FinalCacheR
     };
 
+    struct DirRollbackHold {
+        std::span<std::unique_ptr<float, decltype(&cudaFree)>> sparePlanes;
+        std::size_t planeBytes;
+        void* firstPlane = nullptr;
+        void (*beforeFirstFree)(void*) = nullptr;
+    };
+
     struct DirObservation {
         bool rejectBlurAllocation = false;
         bool rejectBlurRetirement = false;
@@ -125,7 +132,13 @@ namespace JuicerTest {
         void (*onDirCapacityMiss)(void*) = nullptr;
         void (*onDirBuildScratch)(void*) = nullptr;
         void* pendingHalation = nullptr;
+        DirRollbackHold* dirRollbackHold = nullptr;
+        void* halationCarrier = nullptr;
+        std::size_t halationCarrierBytes = 0;
+        void (*beforeScannerLaunch)(void*) = nullptr;
+        void* scannerLaunchUser = nullptr;
         const void* rawY = nullptr;
+        std::array<float*, 3> scannerRgb{};
         const float* glareField = nullptr;
         const float* glareBlur = nullptr;
         unsigned scannerViews = 0;
@@ -133,6 +146,7 @@ namespace JuicerTest {
         bool dedicatedGlareBlur = false;
         bool useNonIdentityGaussian = false;
         bool observeScannerWithoutBlur = false;
+        bool guardHalationCarrier = false;
         DirPlaneFault planeFault = DirPlaneFault::None;
         bool invalidBoundary = false;
         bool failAllocationOnce = false;
@@ -148,6 +162,8 @@ namespace JuicerTest {
         int rawPlanes = 0;
         int tempPlanes = 0;
         int cachedPlanes = 0;
+        unsigned cachedLogDevelops = 0;
+        unsigned cameraDevelops = 0;
         bool finalBuildReady = false;
         const JuicerCuda::Resources* capacityOwner = nullptr;
         std::size_t planeCapacityBytes = 0;
@@ -191,13 +207,36 @@ namespace JuicerTest {
             ++modeled->allocations;
             return cudaSuccess;
         }
-        const auto status = cudaMalloc(pointer, bytes);
+        if (dirObservation && role.starts_with("spatial DIR ")) {
+            if (auto* const hold = dirObservation->dirRollbackHold; hold && hold->beforeFirstFree) {
+                if (hold->sparePlanes.empty() || hold->planeBytes != bytes) {
+                    ADD_FAILURE() << "Unexpected allocation while halation is held: " << role;
+                    return cudaErrorInvalidValue;
+                }
+                *pointer = hold->sparePlanes.front().release();
+                hold->sparePlanes = hold->sparePlanes.subspan(1);
+                if (!hold->firstPlane) {
+                    hold->firstPlane = *pointer;
+                }
+                return cudaSuccess;
+            }
+        }
+        const bool carrier = dirObservation && role == "scatter halation dedicated carrier";
+        const bool guardCarrier = carrier && dirObservation->guardHalationCarrier;
+        const auto status = cudaMalloc(pointer, bytes + (guardCarrier ? sizeof(std::uint32_t) : 0));
         if (dirObservation && status == cudaSuccess) {
             if (*pointer == dirObservation->rawM && dirObservation->mFrees != 0) {
                 dirObservation->rawMReissued = true;
             }
-            if (dirObservation->onHalationCarrierAllocation && role == "scatter halation dedicated carrier") {
-                dirObservation->onHalationCarrierAllocation(dirObservation->pendingHalation);
+            if (carrier) {
+                dirObservation->halationCarrier = *pointer;
+                dirObservation->halationCarrierBytes = bytes;
+                if (guardCarrier) {
+                    EXPECT_EQ(cudaMemset(static_cast<std::byte*>(*pointer) + bytes, 0x7b, sizeof(std::uint32_t)), cudaSuccess);
+                }
+                if (dirObservation->onHalationCarrierAllocation) {
+                    dirObservation->onHalationCarrierAllocation(dirObservation->pendingHalation);
+                }
             }
         }
         return status;
@@ -210,7 +249,8 @@ namespace JuicerTest {
     void observe_dir_reclaim() noexcept {
         if (dirObservation && (dirObservation->retirementRejections != 0 ||
                                (dirObservation->beforeBlurRetirement && dirObservation->blurRetireAttempts != 0) ||
-                               (dirObservation->trackedAllocation.pointer && dirObservation->failedAllocations != 0) ||
+                               ((dirObservation->trackedAllocation.pointer || dirObservation->dirRollbackHold) &&
+                                dirObservation->failedAllocations != 0) ||
                                ((dirObservation->tempC || dirObservation->cacheStageAllocations != 0) &&
                                 dirObservation->failedAllocations != 0 &&
                                 (dirObservation->failAllocationOnce || dirObservation->rejectCLedgerRelease)))) {
@@ -228,11 +268,19 @@ namespace JuicerTest {
 
     void observe_scanner_workspace(const JuicerProcess::Root::PreparedCudaFrame::ScannerWorkspaceView& view) noexcept {
         if (dirObservation && (view.glareBlur || (view.active && dirObservation->observeScannerWithoutBlur))) {
+            const std::array rgb{view.rgbR, view.rgbG, view.rgbB};
             if (dirObservation->scannerViews++ == 0) {
                 dirObservation->glareField = view.tmp;
                 dirObservation->glareBlur = view.glareBlur;
-            } else if (view.tmp != dirObservation->glareField || view.glareBlur != dirObservation->glareBlur) {
+                dirObservation->scannerRgb = rgb;
+            } else if (view.tmp != dirObservation->glareField || view.glareBlur != dirObservation->glareBlur ||
+                       rgb != dirObservation->scannerRgb) {
                 dirObservation->scannerViewsMatch = false;
+            }
+            if (dirObservation->builds > 0) {
+                if (const auto before = std::exchange(dirObservation->beforeScannerLaunch, nullptr)) {
+                    before(dirObservation->scannerLaunchUser);
+                }
             }
         }
     }
@@ -364,6 +412,16 @@ namespace JuicerTest {
     void observe_dir_build() noexcept {
         if (dirObservation) {
             ++dirObservation->builds;
+        }
+    }
+
+    void observe_camera_exposure_develop(bool cachedLogBgr) noexcept {
+        if (dirObservation) {
+            if (cachedLogBgr) {
+                ++dirObservation->cachedLogDevelops;
+            } else {
+                ++dirObservation->cameraDevelops;
+            }
         }
     }
 
@@ -772,6 +830,13 @@ namespace JuicerTest {
             }
             ++modeled->frees;
             return cudaSuccess;
+        }
+        if (dirObservation) {
+            if (auto* const hold = dirObservation->dirRollbackHold; hold && pointer == hold->firstPlane) {
+                if (const auto before = std::exchange(hold->beforeFirstFree, nullptr)) {
+                    before(dirObservation->pendingHalation);
+                }
+            }
         }
         if (dirObservation && pointer == dirObservation->retiredGlareBlur) {
             const auto result = freeDevice(pointer);
@@ -2039,6 +2104,346 @@ namespace {
         Words restoredPixels{};
         ASSERT_EQ(cudaMemcpy(restoredPixels.data(), output, sizeof(restoredPixels), cudaMemcpyDeviceToHost), cudaSuccess);
         EXPECT_EQ(restoredPixels, baseline);
+    }
+
+    TEST_F(DirLayouts, MaterializedPrintWithDedicatedHalationCarrier) {
+        using namespace JuicerCuda::ResourceManager;
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        frame.session_seed = 0x984f2b76;
+        const auto grain = test_grain_v2();
+        Observation observation;
+        observation.useNonIdentityGaussian = true;
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        auto input = blurred_print(reference, observation, FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir);
+        input.film_grain = &grain;
+        input.optics = halation_dir_input(backing).optics;
+        input.optics.full_frame = input.spatial_dir.full_frame_extent;
+        ASSERT_EQ(observe(input, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(observation.tempPlanes, 3);
+        ASSERT_EQ(observation.cachedPlanes, 3);
+        EXPECT_EQ(observation.cachedLogDevelops, 1U);
+        EXPECT_EQ(observation.cameraDevelops, 0U);
+        const auto& scratch = observation.finalScratch;
+        EXPECT_EQ(scratch.filteredStorage, DirFilteredStorage::HalationCarrier);
+        ASSERT_NE(observation.halationCarrier, nullptr);
+        auto* const carrier = static_cast<float*>(observation.halationCarrier);
+        const auto area = reference.at("width").get<std::size_t>() * reference.at("height").get<std::size_t>();
+        EXPECT_EQ(scratch.filteredCorrectionC, carrier);
+        EXPECT_EQ(scratch.filteredCorrectionM, carrier + area);
+        EXPECT_EQ(scratch.filteredCorrectionY, carrier + 2 * area);
+        EXPECT_EQ(observation.scannerRgb, (std::array{carrier, carrier + area, carrier + 2 * area}));
+        EXPECT_GT(observation.scannerViews, 3U);
+        ASSERT_NE(scratch.logRawB, nullptr);
+        ASSERT_NE(scratch.logRawG, nullptr);
+        ASSERT_NE(scratch.logRawR, nullptr);
+        EXPECT_NE(scratch.logRawB, scratch.logRawG);
+        EXPECT_NE(scratch.logRawB, scratch.logRawR);
+        EXPECT_NE(scratch.logRawG, scratch.logRawR);
+        ASSERT_NE(probe.resources, nullptr);
+        const auto& retained = probe.resources->spatialDirScratch;
+        EXPECT_FALSE(retained.has_owned_filtered_plane());
+        Words shared{};
+        ASSERT_NO_FATAL_FAILURE(read_pixels(shared));
+        const auto width = static_cast<std::size_t>(reference.at("width").get<int>());
+        const auto height = static_cast<std::size_t>(reference.at("height").get<int>());
+        for (std::size_t index = 0; index < shared.size(); ++index) {
+            if (index / kPitch >= height || index % kPitch >= 4 * width) {
+                EXPECT_EQ(shared[index], std::bit_cast<std::uint32_t>(kCanary));
+            }
+        }
+
+        // Refill independent filtered storage under the warm lease. A later
+        // eligible frame keeps those already owned planes for that lease.
+        for (const bool dedicatedGlare : {true, false}) {
+            ASSERT_NO_FATAL_FAILURE(reset());
+            Observation next;
+            next.boundary = observation.boundary;
+            next.useNonIdentityGaussian = true;
+            next.dedicatedGlareBlur = dedicatedGlare;
+            ASSERT_EQ(observe(input, next).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            EXPECT_EQ(next.finalScratch.filteredStorage, DirFilteredStorage::Dedicated);
+            check_dir_layout(next, Spektrafilm::DirScratchTier::Tier2, 3, 3, 3);
+            EXPECT_EQ(next.cachedLogDevelops, 0U);
+            EXPECT_EQ(next.cameraDevelops, 1U);
+            EXPECT_EQ(next.finalScratch.filteredCorrectionC, retained.filteredCorrectionC);
+            EXPECT_EQ(next.finalScratch.rawCorrectionY, scratch.rawCorrectionY);
+            EXPECT_EQ(next.finalScratch.filterTempC, scratch.filterTempC);
+            Words dedicated{};
+            ASSERT_NO_FATAL_FAILURE(read_pixels(dedicated));
+            EXPECT_EQ(dedicated, shared);
+        }
+
+        ASSERT_NO_FATAL_FAILURE(new_owner());
+        ASSERT_NO_FATAL_FAILURE(reset());
+        Observation unblurred;
+        unblurred.boundary = observation.boundary;
+        unblurred.useNonIdentityGaussian = true;
+        input.scanner_post.glare_blur_sigma_px = 0.F;
+        input.scanner_post.glare_blur_radius = 0;
+        ASSERT_EQ(observe(input, unblurred).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        check_dir_layout(unblurred, Spektrafilm::DirScratchTier::Tier2, 3, 3, 3);
+        EXPECT_EQ(unblurred.finalScratch.filteredStorage, DirFilteredStorage::Dedicated);
+        EXPECT_EQ(unblurred.cachedLogDevelops, 0U);
+        EXPECT_EQ(unblurred.cameraDevelops, 1U);
+    }
+
+    TEST_F(DirLayouts, HalationCarrierStaysRetiringThroughTheSuccessorWait) {
+        using namespace JuicerCuda;
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        frame.session_seed = 0x984f2b76;
+        const auto grain = test_grain_v2();
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        cudaStream_t nextStream = nullptr;
+        ASSERT_EQ(cudaStreamCreateWithFlags(&nextStream, cudaStreamNonBlocking), cudaSuccess);
+        const std::unique_ptr<std::remove_pointer_t<cudaStream_t>, decltype(&cudaStreamDestroy)> next(nextStream, cudaStreamDestroy);
+
+        for (const bool cancel : {false, true}) {
+            SCOPED_TRACE(cancel);
+            ASSERT_NO_FATAL_FAILURE(new_owner());
+            probe = {};
+            StreamWork hold;
+            hold.stream = stream;
+            Observation observation;
+            observation.guardHalationCarrier = true;
+            observation.useNonIdentityGaussian = true;
+            observation.scannerLaunchUser = &hold;
+            observation.beforeScannerLaunch = [](void* user) {
+                auto& work = *static_cast<StreamWork*>(user);
+                work.queued = cudaLaunchHostFunc(work.stream, StreamWork::finish, &work) == cudaSuccess;
+            };
+            auto input = blurred_print(reference, observation, FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir);
+            input.film_grain = &grain;
+            input.optics = halation_dir_input(backing).optics;
+            input.optics.full_frame = input.spatial_dir.full_frame_extent;
+            hold.cancel = cancel;
+            const auto outcome = observe(input, observation, {[](void* user) -> std::uint32_t {
+                                                                  auto& work = *static_cast<StreamWork*>(user);
+                                                                  return ++work.queries == 3 && work.cancel ? FJ_ABORT_REQUESTED : FJ_ABORT_CONTINUE;
+                                                              },
+                                                              &hold});
+            ASSERT_EQ(outcome.status.category, cancel ? FJ_STATUS_CANCELLED : FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_EQ(observation.finalScratch.filteredStorage, ResourceManager::DirFilteredStorage::HalationCarrier);
+            ASSERT_TRUE(hold.queued);
+            ASSERT_TRUE(hold.wait_until_entered());
+            ASSERT_NE(probe.resources, nullptr);
+            auto& root = *probe.resources;
+            const auto ledger = root.deviceLedger;
+            const auto key = root.ownerContextKey;
+            const auto epoch = root.contextEpoch;
+            const auto& scratch = observation.finalScratch;
+            ASSERT_NE(scratch.filterTempC, nullptr);
+            EXPECT_EQ(scratch.filterTempC, observation.glareBlur);
+            probe.candidates = {scratch.filteredCorrectionC, scratch.filteredCorrectionM, scratch.filteredCorrectionY};
+            EXPECT_EQ(probe.candidates[0], observation.halationCarrier);
+            EXPECT_FALSE(root.spatialDirScratch.has_owned_filtered_plane());
+            const auto checkCarrier = [&] {
+                const auto retired = std::ranges::find_if(root.retireQueue, [&](const auto& entry) {
+                    return entry.deviceBuffer.get() == observation.halationCarrier;
+                });
+                ASSERT_NE(retired, root.retireQueue.end());
+                EXPECT_EQ(retired->bytes, observation.halationCarrierBytes);
+                EXPECT_EQ(cudaEventQuery(retired->completion.get()), cudaErrorNotReady);
+                EXPECT_GE(ledger->snapshot().retiringBytes, observation.halationCarrierBytes);
+                EXPECT_EQ(probe.frees, (std::array<unsigned, 3>{0, 0, 0}));
+            };
+            ASSERT_NO_FATAL_FAILURE(checkCarrier());
+            Failure failure;
+            constexpr std::uint64_t nextLease = 91;
+            ASSERT_EQ(cudaStreamQuery(next.get()), cudaSuccess);
+            ASSERT_TRUE(acquire_retained_frame_scratch_lease(root, nextLease, next.get(), failure)) << failure.diagnostic;
+            ASSERT_EQ(cudaStreamQuery(next.get()), cudaErrorNotReady);
+            EXPECT_FALSE(hold.finished.load());
+            ASSERT_NO_FATAL_FAILURE(checkCarrier());
+            ASSERT_EQ(cudaMemsetAsync(scratch.filterTempC, 0x5a, sizeof(float), next.get()), cudaSuccess);
+            ASSERT_TRUE(record_frame_use_event(root, next.get(), "DIR carrier successor", failure).succeeded());
+            ASSERT_TRUE(release_retained_frame_scratch_lease(root, nextLease, failure));
+
+            hold.release();
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            ASSERT_EQ(cudaStreamSynchronize(next.get()), cudaSuccess);
+            EXPECT_FALSE(hold.timedOut.load());
+            std::uint32_t successor = 0;
+            ASSERT_EQ(cudaMemcpy(&successor, scratch.filterTempC, sizeof(successor), cudaMemcpyDeviceToHost), cudaSuccess);
+            EXPECT_EQ(successor, 0x5a5a5a5aU);
+            std::uint32_t guard = 0;
+            ASSERT_EQ(cudaMemcpy(&guard, static_cast<std::byte*>(observation.halationCarrier) + observation.halationCarrierBytes, sizeof(guard), cudaMemcpyDeviceToHost), cudaSuccess);
+            EXPECT_EQ(guard, 0x7b7b7b7bU);
+            ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+            EXPECT_EQ(probe.frees, (std::array<unsigned, 3>{1, 0, 0}));
+            EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
+            EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
+        }
+    }
+
+    TEST_F(DirLayouts, HalationCarrierLateLogMissPreservesFallbackAndRollback) {
+        using namespace JuicerCuda;
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        frame.session_seed = 0x984f2b76;
+        const auto grain = test_grain_v2();
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        const auto planeBytes = reference.at("width").get<std::size_t>() * reference.at("height").get<std::size_t>() * sizeof(float);
+        Words baseline{};
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            SCOPED_TRACE(attempt);
+            ASSERT_NO_FATAL_FAILURE(new_owner());
+            ASSERT_NO_FATAL_FAILURE(reset());
+            probe = {};
+
+            Observation primer;
+            primer.useNonIdentityGaussian = true;
+            auto input = blurred_print(reference, primer, FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir);
+            input.film_grain = &grain;
+            input.optics = halation_dir_input(backing).optics;
+            input.optics.full_frame = input.spatial_dir.full_frame_extent;
+            ASSERT_EQ(observe(input, primer).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_NO_FATAL_FAILURE(reset());
+            ASSERT_NE(probe.resources, nullptr);
+            auto& root = *probe.resources;
+            ASSERT_FALSE(root.spatialDirScratch.has_owned_filtered_plane());
+
+            std::vector<std::unique_ptr<float, decltype(&cudaFree)>> sparePlanes;
+            // Dedicated filtered C/M/Y, raw C, temp M/C and cached log B/G
+            // may all be acquired before the R-log fault is injected.
+            constexpr std::size_t maxPlanesBeforeFault = 8;
+            sparePlanes.reserve(maxPlanesBeforeFault);
+            for (std::size_t i = 0; i < maxPlanesBeforeFault; ++i) {
+                float* plane = nullptr;
+                ASSERT_EQ(cudaMalloc(&plane, planeBytes), cudaSuccess);
+                sparePlanes.emplace_back(plane, cudaFree);
+            }
+            cudaEvent_t event = nullptr;
+            ASSERT_EQ(cudaEventCreateWithFlags(&event, cudaEventDisableTiming), cudaSuccess);
+            const std::unique_ptr<std::remove_pointer_t<cudaEvent_t>, decltype(&cudaEventDestroy)> halationComplete(event, cudaEventDestroy);
+
+            Observation observation;
+            observation.dedicatedGlareBlur = attempt == 0;
+            observation.useNonIdentityGaussian = true;
+            observation.boundary = primer.boundary;
+            observation.unavailablePlane = "spatial DIR logRawR";
+            observation.rollbackFreeFault = attempt == 2 ? cudaErrorMemoryAllocation : cudaSuccess;
+
+            struct PendingHalation {
+                StreamWork work;
+                Observation& observation;
+                GaussianObservations& probe;
+                Resources& root;
+                cudaEvent_t completion;
+                JuicerTest::DirRollbackHold rollback;
+                bool sawLogMiss = false;
+                bool enteredRollback = false;
+
+                void check_pending_raw_pair() const {
+                    EXPECT_EQ(cudaEventQuery(completion), cudaErrorNotReady);
+                    EXPECT_EQ(cudaStreamQuery(work.stream), cudaErrorNotReady);
+                    EXPECT_FALSE(work.finished.load());
+                    EXPECT_FALSE(work.timedOut.load());
+                    check_raw_pair_ownership();
+                }
+
+                void check_raw_pair_ownership() const {
+                    EXPECT_EQ(root.spatialDirScratch.rawCorrectionY, probe.candidates[0]);
+                    EXPECT_EQ(root.spatialDirScratch.rawCorrectionM, probe.candidates[1]);
+                    EXPECT_EQ(probe.frees, (std::array<unsigned, 3>{0, 0, 0}));
+                    const std::lock_guard lock(root.deviceAllocationRecordsMutex);
+                    for (void* plane : std::span(probe.candidates).first<2>()) {
+                        const auto record = root.deviceAllocationRecords.find(plane);
+                        ASSERT_NE(record, root.deviceAllocationRecords.end());
+                        EXPECT_EQ(record->second.get(), plane);
+                        EXPECT_EQ(record->second.state(), DeviceReservationState::Committed);
+                        EXPECT_EQ(record->second.bytes(), rollback.planeBytes);
+                    }
+                }
+            } pending{{}, observation, probe, root, halationComplete.get(), {sparePlanes, planeBytes}};
+            pending.work.stream = stream;
+            observation.pendingHalation = &pending;
+            observation.onHalationCarrierAllocation = [](void* user) {
+                auto& pending = *static_cast<PendingHalation*>(user);
+                auto& scratch = pending.root.spatialDirScratch;
+                ASSERT_NE(scratch.rawCorrectionY, nullptr);
+                ASSERT_NE(scratch.rawCorrectionM, nullptr);
+                pending.probe.candidates = {scratch.rawCorrectionY, scratch.rawCorrectionM, nullptr};
+                // Keep the pair leased by halation and force the candidate to
+                // acquire its other planes from the preallocated test backing.
+                for (auto** plane : {&scratch.rawCorrectionC, &scratch.filterTempM, &scratch.filterTempC, &scratch.logRawB, &scratch.logRawG, &scratch.logRawR}) {
+                    ASSERT_NE(*plane, nullptr);
+                    Failure failure;
+                    ASSERT_TRUE(free_owned_device(pending.root, *plane, failure)) << failure.diagnostic;
+                    *plane = nullptr;
+                }
+                auto& work = pending.work;
+                work.queued = cudaLaunchHostFunc(work.stream, StreamWork::finish, &work) == cudaSuccess;
+                ASSERT_TRUE(work.queued);
+                pending.observation.dirRollbackHold = &pending.rollback;
+            };
+            pending.rollback.beforeFirstFree = [](void* user) {
+                auto& pending = *static_cast<PendingHalation*>(user);
+                EXPECT_TRUE(pending.sawLogMiss);
+                pending.check_pending_raw_pair();
+                pending.enteredRollback = true;
+                // Legacy cudaFree may synchronize the producer. Keep the
+                // halation consumer held through rollback entry.
+                pending.work.release();
+            };
+            observation.onDirCapacityMiss = [](void* user) {
+                auto& pending = *static_cast<PendingHalation*>(user);
+                if (!pending.sawLogMiss) {
+                    ASSERT_TRUE(pending.work.wait_until_entered());
+                    // This event follows all halation kernels on the held stream.
+                    ASSERT_EQ(cudaEventRecord(pending.completion, pending.work.stream), cudaSuccess);
+                    ASSERT_NO_FATAL_FAILURE(pending.check_pending_raw_pair());
+                    pending.sawLogMiss = true;
+                }
+            };
+            const auto result = observe(input, observation);
+            pending.work.release();
+            EXPECT_TRUE(pending.work.queued);
+            EXPECT_TRUE(pending.sawLogMiss);
+            EXPECT_TRUE(pending.enteredRollback);
+            EXPECT_FALSE(pending.work.timedOut.load());
+            EXPECT_EQ(observation.halationFilterAllocations, 0U);
+            EXPECT_GE(observation.failedAllocations, 1U);
+            ASSERT_NE(observation.halationCarrier, nullptr);
+            ASSERT_NE(probe.resources, nullptr);
+            ASSERT_NO_FATAL_FAILURE(pending.check_raw_pair_ownership());
+            const auto ledger = root.deviceLedger;
+            const auto key = root.ownerContextKey;
+            const auto epoch = root.contextEpoch;
+            if (attempt == 2) {
+                EXPECT_EQ(result.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+                EXPECT_EQ(result.status.native_code, cudaErrorMemoryAllocation);
+                EXPECT_EQ(observation.failedAllocations, 1U);
+                EXPECT_EQ(observation.builds, 0U);
+                EXPECT_EQ(observation.scannerViews, 0U);
+                EXPECT_EQ(observation.reclaimsAfterFault, 0U);
+                EXPECT_FALSE(root.spatialDirScratch.has_owned_filtered_plane());
+            } else {
+                ASSERT_EQ(result.status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                check_dir_layout(observation, Spektrafilm::DirScratchTier::Tier2, 3, 3, 2);
+                EXPECT_EQ(observation.finalScratch.filteredStorage, ResourceManager::DirFilteredStorage::Dedicated);
+                EXPECT_EQ(observation.buildScratch.rawCorrectionY, probe.candidates[0]);
+                EXPECT_EQ(observation.buildScratch.rawCorrectionM, probe.candidates[1]);
+                EXPECT_EQ(observation.cachedLogDevelops, 0U);
+                EXPECT_EQ(observation.cameraDevelops, 1U);
+                EXPECT_EQ(observation.glareBlur, root.scannerScratch.blurred);
+                Words outputWords{};
+                ASSERT_NO_FATAL_FAILURE(read_pixels(outputWords));
+                if (attempt == 0) {
+                    baseline = outputWords;
+                } else {
+                    EXPECT_EQ(outputWords, baseline);
+                }
+            }
+            ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+            EXPECT_EQ(cudaEventQuery(halationComplete.get()), cudaSuccess);
+            EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
+            EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
+        }
     }
 
     TEST_F(DirLayouts, OpticsRetirementCodeTwoClosesRetryWithoutSpareBytes) {

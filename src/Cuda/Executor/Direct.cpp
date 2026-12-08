@@ -70,7 +70,7 @@ namespace JuicerCuda {
         bind_run_film(run, directFilmPayloads);
         auto directCameraFilmLinear = expose_camera(CaptureRoute::Direct, run, preparedFrame, input.identity, frame, snapshot, cameraDiffusionActive, directCameraDiffusion, directHalation, errors);
         const auto execution = select_capture_execution(spatialOpticsActive, descriptors, captureDensityConsumerActive, gateOutputActive);
-        auto focusedWorkspace = prepare_capture_workspace(CaptureRoute::Direct, false, preparedFrame, input, errors);
+        auto focusedWorkspace = prepare_capture_workspace(CaptureRoute::Direct, ResourceManager::DirWorkspaceReuse::None, preparedFrame, input, errors);
         std::optional<DirBuildResult> dirBuild;
         const EffectsPayloads effects = pack_effects_payloads(preparedFrame, descriptors.effects, errors);
         OpticalWorkspace optical;
@@ -90,7 +90,7 @@ namespace JuicerCuda {
             if (execution == CaptureExecution::FusedDirScanner) {
                 return FusedDirScanner{directCameraFilmLinear};
             }
-            develop_capture(CaptureRoute::Direct, run, directCameraFilmLinear, cameraFilmLinearActive, descriptors.dir, optical, grainModel, grain, filmEffectsActive, effects, grainDebugActive, frame.stream, errors);
+            develop_capture(CaptureRoute::Direct, run, directCameraFilmLinear, cameraFilmLinearActive, dirBuild, descriptors.dir, optical, grainModel, grain, filmEffectsActive, effects, grainDebugActive, frame.stream, errors);
             return MaterializedDensity{optical.density};
         }();
         if (cameraDiffusionActive) {

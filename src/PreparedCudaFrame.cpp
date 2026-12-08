@@ -36,6 +36,7 @@
 
 namespace JuicerProcess {
 
+    using JuicerCuda::ResourceManager::DirWorkspaceReuse;
     using JuicerCuda::ResourceManager::WorkspaceLayout;
 
     namespace {
@@ -1468,7 +1469,7 @@ namespace JuicerProcess {
     bool Root::PreparedCudaFrame::prepare_spatial_dir_resources(
         const Spektrafilm::SpatialDirDescriptor& descriptor,
         const WorkspaceLeaseMarker& workspace,
-        bool allowDirGlareBlur,
+        DirWorkspaceReuse reuse,
         void* cudaStreamOpaque,
         JuicerCuda::Failure& outError,
         const FjHostPreparation* hostPreparation) {
@@ -1480,7 +1481,8 @@ namespace JuicerProcess {
             return false;
         }
         if (descriptor.hash == 0 || descriptor.dirRecipeHash == 0 ||
-            descriptor.filterPlan.componentCount <= 0) {
+            descriptor.filterPlan.componentCount <= 0 ||
+            descriptor.filterPlan.componentCount > Spektrafilm::DirFilterPlan::kMaxComponents) {
             outError.diagnostic = "spatial DIR descriptor is invalid";
             return false;
         }
@@ -1532,6 +1534,28 @@ namespace JuicerProcess {
             ++scratchCandidateCount;
         };
         const bool strictYvv = spatial_dir_descriptor_has_strict_yvv(descriptor);
+        const auto& extent = descriptor.renderExtent;
+        const auto& filterExtent = descriptor.filterDomainExtent;
+        bool carrierEligible = false;
+        // Successful halation preparation registers one packed allocation for
+        // these exact dimensions and establishes the three checked offsets.
+        if (reuse == DirWorkspaceReuse::GlareBlurAndHalationCarrier &&
+            _state->scatterHalationCarrierBlock && _state->scatterHalationDescriptor && _state->deviceAllocations &&
+            cudaStreamOpaque == _state->producerStream &&
+            (cudaStreamOpaque != reinterpret_cast<void*>(cudaStreamPerThread) ||
+             _state->producerThread == std::this_thread::get_id()) &&
+            extent.x == filterExtent.x && extent.y == filterExtent.y &&
+            extent.width == filterExtent.width && extent.height == filterExtent.height &&
+            extent.width == _state->scatterHalationFrameWidth && extent.height == _state->scatterHalationFrameHeight) {
+            const auto& plan = descriptor.filterPlan;
+            // The core vertical initializes all three outputs after the source
+            // build, and the active tails use the same parallel YVV operands.
+            carrierEligible = plan.components[0].weight > 0.0f &&
+                              std::all_of(plan.components.begin(), plan.components.begin() + plan.componentCount, [](const auto& component) {
+                                  return component.weight == 0.0f ||
+                                         component.referenceOperator == Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect;
+                              });
+        }
         if (strictYvv) {
             const bool aliasTarget =
                 spatial_dir_alias_target_uses_build_roles(workspace.layout());
@@ -1609,19 +1633,27 @@ namespace JuicerProcess {
                 ? JuicerCuda::SpatialDirRawPair{}
                 : JuicerCuda::SpatialDirRawPair{_state->scatterHalationFilterTemp, _state->scatterHalationWeightedAccumulation};
         for (int candidateIndex = 0; candidateIndex < scratchCandidateCount; ++candidateIndex) {
-            const WorkspaceLayout& candidate =
+            WorkspaceLayout candidate =
                 *scratchCandidates[static_cast<std::size_t>(candidateIndex)];
-#if JUICER_DIAGNOSTICS_COMPILED
-            if (JTRACE_ENABLED(1)) {
-                trace_dir_candidate(descriptor.hash, candidate, candidateIndex);
-            }
-#endif
             if (!_state->scratchWorkspace.retainedLeaseActive &&
                 !_state->ensure_scratch_workspace(candidate, cudaStreamOpaque, scratchAdmissionError)) {
                 canRetry = false;
                 outError = scratchAdmissionError;
                 break;
             }
+            if (strictYvv && reuse != DirWorkspaceReuse::None) {
+                candidate = candidate.with_dir_glare_blur();
+            }
+            // The retained lease keeps physical slots stable through the
+            // allocation command, which validates its exact context owner.
+            if (carrierEligible && !_state->resources->spatialDirScratch.has_owned_filtered_plane()) {
+                candidate = candidate.with_halation_carrier_dir_filtered();
+            }
+#if JUICER_DIAGNOSTICS_COMPILED
+            if (JTRACE_ENABLED(1)) {
+                trace_dir_candidate(descriptor.hash, candidate, candidateIndex);
+            }
+#endif
 
             const auto& scratchRequest = candidate.allocation();
             _state->scratchWorkspace.postFrameLayout = candidate;
@@ -1640,9 +1672,7 @@ namespace JuicerProcess {
                 outError = scratchAdmissionError;
                 break;
             }
-            // This lease now owns the packed DIR temps. Materialized negative
-            // print can borrow C after the DIR builds on its producer stream.
-            admittedLayout = allowDirGlareBlur && strictYvv ? candidate.with_dir_glare_blur() : candidate;
+            admittedLayout = candidate;
             _state->scratchWorkspace.admittedLayout = admittedLayout;
             _state->scratchWorkspace.postFrameLayout = admittedLayout;
             outError = {};
