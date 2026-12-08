@@ -8,6 +8,7 @@ namespace JuicerTest {
     void before_capture_workspace_binding() noexcept;
     const void* meter_source(const void* source) noexcept;
     void observe_dir_build() noexcept;
+    void observe_camera_exposure_develop(bool cachedLogBgr) noexcept;
     bool use_dedicated_glare_blur() noexcept;
     void observe_dir_final(const JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView&,
                            int width,
@@ -403,7 +404,7 @@ namespace JuicerCuda {
 
     JuicerProcess::Root::PreparedCudaFrame::WorkspaceLeaseMarker prepare_capture_workspace(
         CaptureRoute route,
-        bool allowDirGlareBlur,
+        ResourceManager::DirWorkspaceReuse reuse,
         JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
         const ScheduleInput& input,
         const ExecutionErrors& errors) {
@@ -419,9 +420,11 @@ namespace JuicerCuda {
         if (input.descriptors.dir.hash != 0) {
             Failure failure;
 #if defined(JUICER_TEST_SEAMS)
-            allowDirGlareBlur = allowDirGlareBlur && !JuicerTest::use_dedicated_glare_blur();
+            if (JuicerTest::use_dedicated_glare_blur()) {
+                reuse = ResourceManager::DirWorkspaceReuse::None;
+            }
 #endif
-            if (!preparedFrame.prepare_spatial_dir_resources(input.descriptors.dir, workspace, allowDirGlareBlur, input.frame.stream, failure, input.hostPreparation)) {
+            if (!preparedFrame.prepare_spatial_dir_resources(input.descriptors.dir, workspace, reuse, input.frame.stream, failure, input.hostPreparation)) {
                 errors.fail_submission(
                     print ? "print_spatial_dir_prepare" : "direct_spatial_dir_prepare",
                     print ? "print spatial DIR preparation failed" : "direct spatial DIR preparation failed",
@@ -886,6 +889,17 @@ namespace JuicerCuda {
             spatial_dir_source_build_retains_cached_log_raw(
                 dirAdmittedRoles,
                 dirAdmittedTargetRoles);
+        if (scratch.filteredStorage == ResourceManager::DirFilteredStorage::HalationCarrier &&
+            (route != CaptureRoute::Print || execution != CaptureExecution::MaterializedDensity ||
+             !cameraFilmLinearActive || !dirUsesSourceBuildCachedLogRaw || dirAdmittedRoles.cachedLogRawPlanes != 3 ||
+             cameraFilmLinear.redSensitive != scratch.filteredCorrectionC ||
+             cameraFilmLinear.greenSensitive != scratch.filteredCorrectionM ||
+             cameraFilmLinear.blueSensitive != scratch.filteredCorrectionY ||
+             cameraFilmLinear.rowStrideFloats != static_cast<std::size_t>(run.width) ||
+             scratch.logRawB == scratch.logRawG || scratch.logRawB == scratch.logRawR ||
+             scratch.logRawG == scratch.logRawR)) {
+            errors.fail_route("Carrier-backed spatial DIR requires the packed halation exposure and three distinct source log planes.");
+        }
         if (dirUsesSourceBuildCachedLogRaw &&
             !spatial_dir_required_cached_log_raw_present(
                 scratch,
@@ -1015,7 +1029,8 @@ namespace JuicerCuda {
         return {dirUsesSourceBuildCachedLogRaw
                     ? (dirAdmittedRoles.cachedLogRawPlanes == 2 ? DirCache::SourceBg : DirCache::SourceBgr)
                 : dirRequiresCachedLogRaw ? DirCache::StagedBgr
-                                          : DirCache::Absent};
+                                          : DirCache::Absent,
+                scratch.filteredStorage};
     }
 
     void apply_developed_grain(
@@ -1075,6 +1090,7 @@ namespace JuicerCuda {
         JuicerCuda::FilmScanRunParams& run,
         const JuicerCuda::CameraFilmLinearExposurePlanes& cameraFilmLinear,
         bool cameraFilmLinearActive,
+        const std::optional<DirBuildResult>& dirBuild,
         const Spektrafilm::SpatialDirDescriptor& descriptor,
         const OpticalWorkspace& optical,
         GrainModel grainModel,
@@ -1088,20 +1104,25 @@ namespace JuicerCuda {
         const int width = run.width;
         const int height = run.height;
 
-        launchError = cameraFilmLinearActive
-                          ? juicer_cuda_capture_density_from_camera_film_linear(
-                                &run,
-                                cameraFilmLinear,
-                                optical.density.c,
-                                optical.density.m,
-                                optical.density.y,
-                                stream)
-                          : juicer_cuda_capture_density(
-                                &run,
-                                optical.density.c,
-                                optical.density.m,
-                                optical.density.y,
-                                stream);
+        if (dirBuild && dirBuild->filteredStorage == ResourceManager::DirFilteredStorage::HalationCarrier) {
+            if (dirBuild->cache != DirCache::SourceBgr) {
+                errors.fail_route("Carrier-backed spatial DIR development requires source-built B/G/R log exposures.");
+            }
+            launchError = JuicerCuda::launch_capture_density_from_cached_log_bgr(
+                run, optical.density.c, optical.density.m, optical.density.y, stream);
+#if defined(JUICER_TEST_SEAMS)
+            JuicerTest::observe_camera_exposure_develop(true);
+#endif
+        } else if (cameraFilmLinearActive) {
+            launchError = juicer_cuda_capture_density_from_camera_film_linear(
+                &run, cameraFilmLinear, optical.density.c, optical.density.m, optical.density.y, stream);
+#if defined(JUICER_TEST_SEAMS)
+            JuicerTest::observe_camera_exposure_develop(false);
+#endif
+        } else {
+            launchError = juicer_cuda_capture_density(
+                &run, optical.density.c, optical.density.m, optical.density.y, stream);
+        }
         if (launchError != cudaSuccess) {
             errors.fail_stage(
                 (route == CaptureRoute::Print ? "print_capture_density_launch" : "direct_capture_density_launch"),

@@ -306,6 +306,10 @@ namespace JuicerCuda {
             // All owned DIR planes have this capacity. filterTemp borrows the
             // independently sized shared temporary for the current extent.
             std::size_t capacityElements = 0;
+
+            bool has_owned_filtered_plane() const noexcept {
+                return filteredCorrectionC || filteredCorrectionM || filteredCorrectionY;
+            }
         };
 
         struct PendingScanErrorReadback {

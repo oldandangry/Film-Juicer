@@ -242,6 +242,7 @@ namespace JuicerProcess {
                 Spektrafilm::DirScratchPlaneRoles planeRoles{};
                 Spektrafilm::DirScratchTier targetScratchTier = Spektrafilm::DirScratchTier::Tier0;
                 Spektrafilm::DirScratchPlaneRoles targetPlaneRoles{};
+                JuicerCuda::ResourceManager::DirFilteredStorage filteredStorage = JuicerCuda::ResourceManager::DirFilteredStorage::Dedicated;
                 bool buildReady = false;
             };
 
@@ -358,7 +359,7 @@ namespace JuicerProcess {
             bool prepare_spatial_dir_resources(
                 const Spektrafilm::SpatialDirDescriptor& descriptor,
                 const WorkspaceLeaseMarker& workspace,
-                bool allowDirGlareBlur,
+                JuicerCuda::ResourceManager::DirWorkspaceReuse reuse,
                 void* cudaStreamOpaque,
                 JuicerCuda::Failure& outError,
                 const FjHostPreparation* hostPreparation = nullptr);
@@ -403,6 +404,8 @@ namespace JuicerProcess {
 
             const JuicerCuda::ResourceManager::WorkspaceLayout& active_workspace_layout(
                 const WorkspaceLeaseMarker& workspace) const noexcept;
+            std::array<float*, 3> filtered_dir_planes(
+                const JuicerCuda::ResourceManager::WorkspaceLayout& layout) const noexcept;
             bool workspace_marker_matches_current_frame(const WorkspaceLeaseMarker& workspace) const noexcept;
             bool validate_workspace_lease_marker(
                 const WorkspaceLeaseMarker& workspace,

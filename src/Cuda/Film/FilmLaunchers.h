@@ -58,3 +58,12 @@ extern "C" cudaError_t juicer_cuda_capture_density_from_camera_film_linear(
     float* outM,
     float* outY,
     void* cudaStreamOpaque);
+
+namespace JuicerCuda {
+    cudaError_t launch_capture_density_from_cached_log_bgr(
+        const FilmScanRunParams& params,
+        float* outC,
+        float* outM,
+        float* outY,
+        void* cudaStreamOpaque);
+}

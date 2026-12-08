@@ -600,6 +600,15 @@ namespace JuicerProcess {
         return view;
     }
 
+    std::array<float*, 3> Root::PreparedCudaFrame::filtered_dir_planes(const WorkspaceLayout& layout) const noexcept {
+        if (layout.allocation().dirFilteredStorage == JuicerCuda::ResourceManager::DirFilteredStorage::HalationCarrier) {
+            const auto& carrier = _state->scatterHalationCarrier;
+            return {carrier.redSensitive, carrier.greenSensitive, carrier.blueSensitive};
+        }
+        const auto& dir = _state->resources->spatialDirScratch;
+        return {dir.filteredCorrectionC, dir.filteredCorrectionM, dir.filteredCorrectionY};
+    }
+
     Root::PreparedCudaFrame::SpatialDirScratchView Root::PreparedCudaFrame::spatial_dir_scratch(
         const WorkspaceLeaseMarker& workspace) const noexcept {
         SpatialDirScratchView view{};
@@ -623,12 +632,10 @@ namespace JuicerProcess {
             roles.rawCorrectionPlanes >= 3 ? scratch.rawCorrectionM : nullptr;
         view.rawCorrectionC =
             roles.rawCorrectionPlanes >= 3 ? scratch.rawCorrectionC : nullptr;
-        view.filteredCorrectionY =
-            roles.filteredCorrectionPlanes >= 1 ? scratch.filteredCorrectionY : nullptr;
-        view.filteredCorrectionM =
-            roles.filteredCorrectionPlanes >= 2 ? scratch.filteredCorrectionM : nullptr;
-        view.filteredCorrectionC =
-            roles.filteredCorrectionPlanes >= 3 ? scratch.filteredCorrectionC : nullptr;
+        const auto [filteredC, filteredM, filteredY] = filtered_dir_planes(*_state->scratchWorkspace.admittedLayout);
+        view.filteredCorrectionY = roles.filteredCorrectionPlanes >= 1 ? filteredY : nullptr;
+        view.filteredCorrectionM = roles.filteredCorrectionPlanes >= 2 ? filteredM : nullptr;
+        view.filteredCorrectionC = roles.filteredCorrectionPlanes >= 3 ? filteredC : nullptr;
         view.filterTemp =
             roles.filterTempPlanes >= 1 ? scratch.filterTemp : nullptr;
         view.filterTempM =
@@ -646,6 +653,7 @@ namespace JuicerProcess {
         view.planeRoles = roles;
         view.targetScratchTier = admitted.spatialDirTargetScratchTier;
         view.targetPlaneRoles = admitted.spatialDirTargetPlaneRoles;
+        view.filteredStorage = admitted.dirFilteredStorage;
 #if defined(JUICER_TEST_SEAMS)
         JuicerTest::adjust_dir_scratch_view(view);
 #endif
@@ -739,11 +747,10 @@ namespace JuicerProcess {
         const JuicerCuda::Resources::DeviceOpticsScratch& scratch =
             _state->resources->scannerScratch;
         if (activeRequest.allocation().aliasScannerRgbFromSpatialDirFiltered) {
-            const JuicerCuda::Resources::DeviceSpatialDirScratch& spatialDir =
-                _state->resources->spatialDirScratch;
-            view.rgbR = spatialDir.filteredCorrectionC;
-            view.rgbG = spatialDir.filteredCorrectionM;
-            view.rgbB = spatialDir.filteredCorrectionY;
+            const auto [filteredC, filteredM, filteredY] = filtered_dir_planes(activeRequest);
+            view.rgbR = filteredC;
+            view.rgbG = filteredM;
+            view.rgbB = filteredY;
             view.rgbAliasedFromSpatialDirFiltered =
                 view.rgbR && view.rgbG && view.rgbB;
         } else {
