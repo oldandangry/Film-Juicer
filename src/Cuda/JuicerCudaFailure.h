@@ -40,6 +40,8 @@ namespace JuicerCuda {
         std::string diagnostic;
         // Cleanup can prove context loss without replacing the operation's status.
         std::optional<FjStatus> cleanupContextLoss = std::nullopt;
+        // A Runtime query reported an error distinct from the allocation refusal.
+        bool distinctAllocationRuntimeError = false;
     };
 
     FjStatus runtime_failure_status(std::int32_t code) noexcept;

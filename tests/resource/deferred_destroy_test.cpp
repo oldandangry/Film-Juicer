@@ -502,6 +502,43 @@ namespace {
         return make_scratch_request_descriptor(render, {}, attachments).value();
     }
 
+    void check_tracked_allocation_oom(CUcontext context) {
+        using namespace JuicerCuda;
+        constexpr std::uint64_t epoch = 41;
+        constexpr std::size_t refusedBytes = std::size_t{1} << 50;
+        constexpr std::size_t retryBytes = 4096;
+        std::string diagnostic;
+        const auto ledger = DeviceAllocationLedger::create({0, refusedBytes + 1}, diagnostic);
+        require(ledger && ledger->bind_or_validate_cap(refusedBytes + 1, diagnostic), "admit a request larger than CUDA can allocate");
+        Resources resources({0, context}, epoch, ledger);
+        Failure failure;
+        void* pointer = nullptr;
+        require(cudaPeekAtLastError() == cudaSuccess, "begin with a clear CUDA Runtime error slot");
+
+        const auto check_refusal = [&] {
+            require(!allocate_owned_device(resources, &pointer, refusedBytes, "OOM regression", failure) && !pointer &&
+                        failure.status.category == FJ_STATUS_ALLOCATION_FAILURE && failure.status.api == FJ_API_CUDA_RUNTIME &&
+                        failure.status.native_code == cudaErrorMemoryAllocation &&
+                        ledger->snapshot().chargedBytes == 0 && ledger->snapshot().recordCount == 0,
+                    "preserve the typed device OOM and roll back its admitted reservation");
+        };
+        check_refusal();
+        require(cudaPeekAtLastError() == cudaSuccess, "consume the handled allocation OOM in the issuing Runtime slot");
+        require(allocate_owned_device(resources, &pointer, retryBytes, "OOM recovery regression", failure) && pointer &&
+                    ledger->record_count_for_context(resources.ownerContextKey, epoch) == 1 &&
+                    ledger->snapshot().committedBytes == retryBytes && cudaPeekAtLastError() == cudaSuccess &&
+                    free_owned_device(resources, pointer, failure) && ledger->snapshot().chargedBytes == 0,
+                "the same exact-context owner can allocate and release after the refusal");
+        pointer = nullptr;
+
+        require(cudaMalloc(&pointer, refusedBytes) == cudaErrorMemoryAllocation && !pointer &&
+                    cudaPeekAtLastError() == cudaErrorMemoryAllocation,
+                "a real unhandled cudaMalloc OOM populates the Runtime slot");
+        check_refusal();
+        require(cudaGetLastError() == cudaErrorMemoryAllocation, "preserve an OOM already present before the tracked call");
+        std::puts("PASS tracked CUDA OOM: typed refusal, rollback, clean Runtime slot, and same-context recovery");
+    }
+
     void check_halation_dir_scratch(CUcontext context) {
         using namespace JuicerCuda;
         using namespace JuicerCuda::ResourceManager;
@@ -1444,6 +1481,7 @@ namespace {
     void check_retirement_failures() {
         CUcontext context = nullptr;
         require(cuCtxCreate(&context, nullptr, 0, 0) == CUDA_SUCCESS, "create regression fixture context");
+        check_tracked_allocation_oom(context);
         check_event_and_host_retirement();
         check_frame_and_scratch_retirement(context);
         check_halation_dir_scratch(context);

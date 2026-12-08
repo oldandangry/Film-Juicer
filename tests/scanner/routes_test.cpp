@@ -106,6 +106,7 @@ namespace JuicerTest {
             void (*acquired)(void*) = nullptr;
             cudaError_t freeFault = cudaSuccess;
             unsigned count = 0;
+            void (*beforeAllocate)(JuicerCuda::Resources&, void*) = nullptr;
         } trackedAllocation;
         FjDirBoundaryView boundary{};
         std::string_view unavailablePlane;
@@ -184,8 +185,52 @@ namespace JuicerTest {
 
     constinit thread_local ReissuedDeviceAddress* reissuedDeviceAddress = nullptr;
 
-    cudaError_t allocate_tracked_device(void** pointer, std::size_t bytes, const char* label) {
+    struct TrackedAllocationFailure {
+        std::string_view label;
+        cudaError_t failurePeek;
+        cudaError_t consumeResult;
+        JuicerCuda::Resources* dirOwner = nullptr;
+        unsigned peeks = 0;
+        unsigned allocations = 0;
+        unsigned consumes = 0;
+        std::uint64_t reservedBytes = 0;
+        bool dirUnpublished = false;
+    };
+
+    constinit thread_local TrackedAllocationFailure* trackedAllocationFailure = nullptr;
+
+    cudaError_t peek_tracked_allocation_error(const char* label) {
+        auto* const failure = trackedAllocationFailure;
+        if (failure && failure->label == label) {
+            ++failure->peeks;
+            return failure->allocations == 0 ? cudaSuccess : failure->failurePeek;
+        }
+        return cudaPeekAtLastError();
+    }
+
+    cudaError_t consume_tracked_allocation_error(const char* label) {
+        auto* const failure = trackedAllocationFailure;
+        if (failure && failure->label == label) {
+            ++failure->consumes;
+            return failure->consumeResult;
+        }
+        return cudaGetLastError();
+    }
+
+    cudaError_t allocate_tracked_device(JuicerCuda::Resources& resources, void** pointer, std::size_t bytes, const char* label) {
         const std::string_view role(label ? label : "");
+        if (auto* const failure = trackedAllocationFailure; failure && failure->label == role) {
+            ++failure->allocations;
+            if (auto* const owner = failure->dirOwner) {
+                failure->reservedBytes = owner->deviceLedger->snapshot().reservedBytes;
+                failure->dirUnpublished = std::async(std::launch::async, [owner] {
+                                              std::unique_lock lock(owner->m, std::try_to_lock);
+                                              return lock.owns_lock() && !owner->spatialDirScratch.rawCorrectionY &&
+                                                     !owner->spatialDirScratch.rawCorrectionM;
+                                          }).get();
+            }
+            return cudaErrorMemoryAllocation;
+        }
         if (dirObservation && role == "scannerScratch.blurred") {
             if (std::exchange(dirObservation->rejectBlurAllocation, false)) {
                 return cudaErrorMemoryAllocation;
@@ -220,6 +265,9 @@ namespace JuicerTest {
                 }
                 return cudaSuccess;
             }
+        }
+        if (dirObservation && dirObservation->trackedAllocation.label == role && dirObservation->trackedAllocation.beforeAllocate) {
+            dirObservation->trackedAllocation.beforeAllocate(resources, dirObservation->trackedAllocation.user);
         }
         const bool carrier = dirObservation && role == "scatter halation dedicated carrier";
         const bool guardCarrier = carrier && dirObservation->guardHalationCarrier;
@@ -3444,6 +3492,31 @@ namespace {
         using Resources = JuicerCuda::Resources;
         using Observation = JuicerTest::DirObservation;
 
+        struct ScanErrorAllocations {
+            Resources* resources = nullptr;
+            bool replaceInventory = false;
+            std::vector<std::optional<std::size_t>> slotCounts;
+
+            static void before_allocate(Resources& owner, void* user) {
+                auto& probe = *static_cast<ScanErrorAllocations*>(user);
+                probe.resources = &owner;
+                probe.slotCounts.push_back(std::async(std::launch::async, [&owner, &probe]() -> std::optional<std::size_t> {
+                                               std::unique_lock lock(owner.m, std::try_to_lock);
+                                               if (!lock.owns_lock()) {
+                                                   return std::nullopt;
+                                               }
+                                               auto& slots = owner.scanErrorBuffers;
+                                               EXPECT_TRUE(std::ranges::all_of(slots, [](const auto& slot) {
+                                                   return slot.device && slot.host;
+                                               }));
+                                               if (probe.replaceInventory) {
+                                                   slots.reserve(slots.capacity() + 1);
+                                               }
+                                               return slots.size();
+                                           }).get());
+            }
+        };
+
         void TearDown() override {
             JuicerTest::dirObservation = nullptr;
             JuicerTest::calls.deviceFreeFaultPointer = nullptr;
@@ -3741,6 +3814,73 @@ namespace {
         drain_loss(result, *probe.resources, probe, observation.trackedAllocation.pointer, input, 1U);
     }
 
+    TEST_F(PreparedRollback, ScanErrorColdFillAndLeasedGrowthAllocateOutsideResourceLock) {
+        using namespace JuicerCuda;
+        const Input backing;
+        const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
+        ScanErrorAllocations probe;
+        Observation observation;
+        observation.trackedAllocation = {
+            .label = "frame scan error flag", .user = &probe, .beforeAllocate = ScanErrorAllocations::before_allocate};
+        ASSERT_EQ(observe(input, 1U, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_NE(probe.resources, nullptr);
+        const std::vector<std::optional<std::size_t>> cold{0U, 1U};
+        EXPECT_EQ(probe.slotCounts, cold);
+        auto& root = *probe.resources;
+        ASSERT_EQ(root.scanErrorBuffers.size(), 2U);
+        EXPECT_NE(root.scanErrorBuffers[0].device, root.scanErrorBuffers[1].device);
+        EXPECT_NE(root.scanErrorBuffers[0].host.get(), root.scanErrorBuffers[1].host.get());
+
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        ASSERT_EQ(observe(input, 2U, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        EXPECT_EQ(probe.slotCounts, cold);
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        ScanErrorReadbackResult readbacks;
+        Failure error;
+        ASSERT_TRUE(poll_scan_error_readbacks(root, readbacks, error)) << error.diagnostic;
+        EXPECT_TRUE(root.pendingScanErrorReadbacks.empty());
+
+        std::array<ScanErrorBuffer, 3> leases{};
+        ASSERT_TRUE(acquire_scan_error_buffer(root, leases[0], error)) << error.diagnostic;
+        ASSERT_TRUE(acquire_scan_error_buffer(root, leases[1], error)) << error.diagnostic;
+        JuicerTest::dirObservation = &observation;
+        const bool grew = acquire_scan_error_buffer(root, leases[2], error);
+        JuicerTest::dirObservation = nullptr;
+        ASSERT_TRUE(grew) << error.diagnostic;
+        const std::vector<std::optional<std::size_t>> grown{0U, 1U, 2U};
+        EXPECT_EQ(probe.slotCounts, grown);
+        ASSERT_EQ(root.scanErrorBuffers.size(), leases.size());
+        for (std::size_t i = 0; i < leases.size(); ++i) {
+            const auto& slot = root.scanErrorBuffers[i];
+            EXPECT_EQ(slot.device, leases[i].device);
+            EXPECT_EQ(slot.host.get(), leases[i].host);
+            EXPECT_EQ(slot.event.get(), leases[i].event);
+            EXPECT_TRUE(slot.leased);
+            EXPECT_TRUE(release_scan_error_buffer(root, leases[i].host, error)) << error.diagnostic;
+        }
+    }
+
+    TEST_F(PreparedRollback, ScanErrorStaleInventoryWithholdsAndFreesCandidate) {
+        const Input backing;
+        const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
+        ScanErrorAllocations probe;
+        probe.replaceInventory = true;
+        Observation observation;
+        observation.trackedAllocation = {
+            .label = "frame scan error flag", .user = &probe, .beforeAllocate = ScanErrorAllocations::before_allocate};
+        const auto hostFrees = JuicerTest::calls.successfulHostFrees;
+        const auto failed = observe(input, 1U, observation);
+        EXPECT_EQ(failed.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+        EXPECT_TRUE(diagnostic.starts_with("scan error buffer inventory changed")) << diagnostic;
+        const std::vector<std::optional<std::size_t>> cold{0U};
+        EXPECT_EQ(probe.slotCounts, cold);
+        ASSERT_NE(probe.resources, nullptr);
+        ASSERT_NE(observation.trackedAllocation.pointer, nullptr);
+        EXPECT_TRUE(probe.resources->scanErrorBuffers.empty());
+        EXPECT_FALSE(probe.resources->deviceAllocationRecords.contains(observation.trackedAllocation.pointer));
+        EXPECT_GT(JuicerTest::calls.successfulHostFrees, hostFrees);
+    }
+
     TEST_F(PreparedRollback, ScanErrorPinnedMissPreservesTheFirstResultAndFreeLoss) {
         const Input backing;
         const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir, true);
@@ -3842,6 +3982,90 @@ namespace {
             ProductionScan::TearDown();
         }
     };
+
+    TEST_F(DirRetirement, TrackedAllocationReportsDistinctRuntimeErrorsAndRollsBack) {
+        using namespace JuicerCuda;
+        using namespace JuicerCuda::ResourceManager;
+        constexpr ActiveDirScratch::Layout roles{Spektrafilm::DirScratchTier::Tier2, {3, 3, 3, 3}};
+        const auto dir = ActiveDirScratch::create(1, roles, roles);
+        ASSERT_TRUE(dir);
+        ScratchRequestAttachments attachments;
+        attachments.needSharedTmp = true;
+        const auto request = make_scratch_request_descriptor({16, 16}, *dir, attachments);
+        ASSERT_TRUE(request);
+        auto& root = *resources;
+
+        struct RuntimeErrors {
+            cudaError_t peek;
+            cudaError_t distinct;
+            cudaError_t rollback = cudaSuccess;
+        };
+        constexpr std::array cases{
+            RuntimeErrors{cudaErrorMemoryAllocation, cudaErrorInvalidValue},
+            RuntimeErrors{cudaErrorMemoryAllocation, cudaErrorContextIsDestroyed},
+            RuntimeErrors{cudaErrorLaunchFailure, cudaErrorLaunchFailure},
+            RuntimeErrors{cudaErrorMemoryAllocation, cudaErrorLaunchFailure, cudaErrorInvalidValue},
+            RuntimeErrors{cudaErrorMemoryAllocation, cudaErrorLaunchFailure, cudaErrorContextIsDestroyed}};
+        for (const auto [peek, distinct, rollback] : cases) {
+            SCOPED_TRACE(testing::Message() << "peek=" << peek << " distinct=" << distinct << " rollback=" << rollback);
+            const bool allocationLoss = distinct == cudaErrorContextIsDestroyed;
+            JuicerTest::DirObservation observation;
+            observation.trackedAllocation = {.label = "spatial DIR rawCorrectionY", .freeFault = rollback};
+            JuicerTest::TrackedAllocationFailure script{
+                "spatial DIR rawCorrectionM", peek, distinct, &root};
+            JuicerTest::dirObservation = &observation;
+            JuicerTest::trackedAllocationFailure = &script;
+            SpatialDirRawPair raw;
+            bool retry = true;
+            const bool prepared = command_prepare_spatial_dir_raw_pair(transaction, root, *request, stream, raw, retry, failure);
+            JuicerTest::trackedAllocationFailure = nullptr;
+            JuicerTest::dirObservation = nullptr;
+
+            EXPECT_FALSE(prepared);
+            EXPECT_FALSE(retry);
+            EXPECT_FALSE(allocation_capacity_exhausted(failure));
+            EXPECT_EQ(failure.status.category, allocationLoss ? FJ_STATUS_ALLOCATION_FAILURE : FJ_STATUS_CUDA_FAILURE);
+            EXPECT_EQ(failure.status.api, FJ_API_CUDA_RUNTIME);
+            EXPECT_EQ(failure.status.native_code, allocationLoss ? cudaErrorMemoryAllocation : distinct);
+            EXPECT_EQ(context_loss(failure), allocationLoss || rollback == cudaErrorContextIsDestroyed);
+            if (const auto secondary = context_loss_status(failure)) {
+                EXPECT_EQ(secondary->api, FJ_API_CUDA_RUNTIME);
+                EXPECT_EQ(secondary->native_code, cudaErrorContextIsDestroyed);
+            }
+            EXPECT_EQ(script.peeks, 2U);
+            EXPECT_EQ(script.allocations, 1U);
+            EXPECT_EQ(script.consumes, peek == cudaErrorMemoryAllocation ? 1U : 0U);
+            EXPECT_EQ(script.reservedBytes, kPlaneBytes);
+            EXPECT_TRUE(script.dirUnpublished);
+            EXPECT_EQ(raw.y, nullptr);
+            EXPECT_EQ(raw.m, nullptr);
+            EXPECT_EQ(root.spatialDirScratch, Resources::DeviceSpatialDirScratch{});
+            EXPECT_EQ(root.deviceLedger->snapshot().reservedBytes, 0U);
+            ASSERT_EQ(observation.trackedAllocation.count, 1U);
+            if (rollback != cudaSuccess) {
+                EXPECT_TRUE(failure.diagnostic.starts_with("cudaGetLastError after cudaMalloc(spatial DIR rawCorrectionM)"));
+                EXPECT_NE(failure.diagnostic.find("rollback failed: CUDA device buffer free failed (API " +
+                                                  std::to_string(FJ_API_CUDA_RUNTIME) + ", code " +
+                                                  std::to_string(rollback) + ')'),
+                          std::string::npos)
+                    << failure.diagnostic;
+                auto* const y = observation.trackedAllocation.pointer;
+                ASSERT_NE(y, nullptr);
+                ASSERT_TRUE(root.deviceAllocationRecords.contains(y));
+                EXPECT_EQ(root.deviceLedger->snapshot().retiringBytes, kPlaneBytes);
+                EXPECT_EQ(root.deviceLedger->record_count_for_context(root.ownerContextKey, root.contextEpoch), 1U);
+                GaussianObservations probe;
+                const ObserveGaussians watch(probe);
+                probe.candidates[0] = y;
+                ASSERT_TRUE(release_retained_frame_scratch_lease(root, transaction.leaseGeneration, failure)) << failure.diagnostic;
+                ASSERT_TRUE(drain_for_context_retire(root, failure)) << failure.diagnostic;
+                EXPECT_EQ(probe.frees[0], 1U);
+                ASSERT_TRUE(acquire_retained_frame_scratch_lease(root, transaction.leaseGeneration, stream, failure)) << failure.diagnostic;
+            }
+            EXPECT_TRUE(root.deviceAllocationRecords.empty());
+            EXPECT_EQ(root.deviceLedger->snapshot().chargedBytes, 0U);
+        }
+    }
 
     TEST_F(DirRetirement, UploadRelockPreservesTheFirstFailureAndRetirementLoss) {
         using namespace JuicerCuda;
@@ -5624,6 +5848,39 @@ namespace {
         EXPECT_NE(successor.epoch, context.epoch);
         EXPECT_EQ(render(input, 2).flags, FJ_RENDER_ADMITTED) << diagnostic;
         EXPECT_EQ(cudaStreamSynchronize(cudaStreamPerThread), cudaSuccess);
+    }
+
+    TEST_F(ProductionScan, AllocationConsumeContextLossRetiresOnlyItsProducingEpoch) {
+        const Input backing;
+        const auto input = halation_dir_input(backing);
+        FjCudaContext context{};
+        ASSERT_EQ(fj_cuda_inspect(owner, &frame, &context, nullptr).category, FJ_STATUS_SUCCESS);
+        JuicerTest::TrackedAllocationFailure script{
+            "scatter halation dedicated carrier", cudaErrorMemoryAllocation, cudaErrorContextIsDestroyed};
+        JuicerTest::trackedAllocationFailure = &script;
+        const auto outcome = render(input, 1U);
+        JuicerTest::trackedAllocationFailure = nullptr;
+
+        EXPECT_EQ(script.peeks, 2U);
+        EXPECT_EQ(script.allocations, 1U);
+        EXPECT_EQ(script.consumes, 1U);
+        EXPECT_EQ(outcome.status.category, FJ_STATUS_ALLOCATION_FAILURE) << diagnostic;
+        EXPECT_EQ(outcome.status.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(outcome.status.native_code, cudaErrorMemoryAllocation);
+        ASSERT_EQ(outcome.flags, FJ_RENDER_ADMITTED | FJ_RENDER_CONTEXT_LOSS_PENDING);
+        EXPECT_EQ(outcome.retirement.context.device_id, context.device_id);
+        EXPECT_EQ(outcome.retirement.context.context, context.context);
+        EXPECT_EQ(outcome.retirement.context.epoch, context.epoch);
+        EXPECT_EQ(outcome.retirement.instance_token, 1U);
+        EXPECT_EQ(outcome.retirement.submission_id, 1U);
+        EXPECT_EQ(render(input, 2U).status.category, FJ_STATUS_CONTEXT_EPOCH_RETIRING);
+        ASSERT_EQ(fj_cuda_retire_context(owner, &outcome.retirement, nullptr).category, FJ_STATUS_SUCCESS);
+
+        FjCudaContext successor{};
+        ASSERT_EQ(fj_cuda_inspect(owner, &frame, &successor, nullptr).category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(successor.context, context.context);
+        EXPECT_NE(successor.epoch, context.epoch);
+        EXPECT_EQ(render(input, 3U).status.category, FJ_STATUS_SUCCESS) << diagnostic;
     }
 
     TEST_F(ProductionScan, MeterLaunchFailuresRetireTheirProducingEpoch) {
