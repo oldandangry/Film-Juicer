@@ -13,7 +13,7 @@ use film_juicer_core::assets::{
 };
 use film_juicer_core::capture;
 use film_juicer_core::film::grain::grain_v2::{Controls, Raster, Selection};
-use film_juicer_core::recipe::{self, GrainV2Frame, PrepareError};
+use film_juicer_core::recipe::{self, RenderFrame, PrepareError};
 use film_juicer_core::route::ScanRoute;
 use triomphe::Arc;
 
@@ -92,7 +92,7 @@ fn portra_allocation_failure_preserves_cache_and_retry() {
         texel_pitch_um: 4.0,
         chroma_fraction: 1.0,
     });
-    let frame = GrainV2Frame::Raster(Raster {
+    let frame = RenderFrame::Ordinary(Raster {
         rendered_long_edge_px: 4_000,
         candidate_full_grid: None,
     });

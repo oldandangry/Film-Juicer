@@ -306,8 +306,10 @@ namespace JuicerProcess {
             _state->resources->scannerScratch;
         view.filterTemp =
             request.allocation().needSharedTmp ? scratch.tmp : nullptr;
-        view.scaleWork =
-            request.allocation().needBlurred ? scratch.blurred : nullptr;
+        const auto elements = static_cast<std::size_t>(request.allocation().requestedWidth) * request.allocation().requestedHeight;
+        if (request.allocation().needBlurred && scratch.blurredCapacityElements >= elements) {
+            view.scaleWork = scratch.blurred;
+        }
         view.deltaAccum = (request.grain_storage() != JuicerCuda::ResourceManager::GrainStorage::Absent) ? scratch.aux : nullptr;
         view.layerWork =
             request.grain_uses_layers() ? scratch.grainTmp : nullptr;
@@ -753,9 +755,13 @@ namespace JuicerProcess {
         switch (activeRequest.glare_blur_storage()) {
             case JuicerCuda::ResourceManager::GlareBlurStorage::Absent:
                 break;
-            case JuicerCuda::ResourceManager::GlareBlurStorage::Dedicated:
-                view.glareBlur = scratch.blurred;
+            case JuicerCuda::ResourceManager::GlareBlurStorage::Dedicated: {
+                const auto elements = static_cast<std::size_t>(activeRequest.allocation().requestedWidth) * activeRequest.allocation().requestedHeight;
+                if (scratch.blurredCapacityElements >= elements) {
+                    view.glareBlur = scratch.blurred;
+                }
                 break;
+            }
             case JuicerCuda::ResourceManager::GlareBlurStorage::DirTempC:
                 view.glareBlur = _state->resources->spatialDirScratch.filterTempC;
                 break;

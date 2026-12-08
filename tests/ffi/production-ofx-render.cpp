@@ -66,6 +66,39 @@ namespace {
         Case{"positive-print", "positive-print", "PositivePrintScan", 0, 4}};
     constexpr std::array<std::string_view, 8> kCaseIds{
         "negative-direct/cold", "negative-direct/warm", "negative-print/cold", "negative-print/warm", "positive-direct/cold", "positive-direct/warm", "positive-print/cold", "positive-print/warm"};
+
+    template <typename Edit, typename Render>
+    std::vector<std::uint32_t> render_thumbnail_reference(InstanceHost& host, OfxImageEffectHandle effect, const Edit& edit, const Render& render) {
+        using Values = std::vector<InstanceValue>;
+        const std::array bypassed{
+            std::pair{"CouplersDiffusionSizeUm", Values{0.0}},
+            std::pair{"GrainActive", Values{0}},
+            std::pair{"HalationActive", Values{0}},
+            std::pair{"HalationHighlightBoostEv", Values{0.0}},
+            std::pair{"CameraDiffusionEnabled", Values{0}},
+            std::pair{"PrintDiffusionEnabled", Values{0}},
+            std::pair{"ScannerLensBlurSigmaPx", Values{0.0}},
+            std::pair{"ScannerUnsharpMask", Values{0.0, 0.0}},
+            std::pair{"GlareActive", Values{0}},
+        };
+        std::array<Values, bypassed.size()> authored;
+        for (std::size_t i = 0; i < bypassed.size(); ++i) {
+            const auto& [name, disabled] = bypassed[i];
+            authored[i] = host.value(effect, name);
+            if (authored[i] != disabled) {
+                edit(name, disabled);
+            }
+        }
+        auto words = render();
+        for (std::size_t i = 0; i < bypassed.size(); ++i) {
+            const auto& [name, disabled] = bypassed[i];
+            if (authored[i] != disabled) {
+                edit(name, std::move(authored[i]));
+            }
+        }
+        return words;
+    }
+
     enum class GrainScenario : std::uint8_t {
         FullRaster,
         Hd,
@@ -843,7 +876,7 @@ namespace {
                 ++printCopies;
             } else if (line.starts_with("CUDA_UPLOAD | label=focused film normalizedDens")) {
                 ++curveCopies;
-            } else if (line.starts_with("CUDA_UPLOAD | filmCurveHash=")) {
+            } else if (line.starts_with("CUDA_UPLOAD | filmCurveHash=") && curveCopies != 0) {
                 filmRefills.emplace_back(std::stoull(line.substr(line.find('=') + 1)), std::exchange(curveCopies, 0));
             } else if (line.starts_with(kPrintReceiptPrefix)) {
                 auto receipt = parse_print_receipt(line);
@@ -995,6 +1028,9 @@ namespace {
                 }
             }
             if (route == 0) {
+                const auto thumbnail = render_thumbnail_reference(host, effect, edit, [&] {
+                    return render();
+                });
                 edit("FilmProfileKey", {std::string("kodak_ektar_100")});
                 edit("ScanRoute", {std::string(test.route)});
                 const auto ektar = render();
@@ -1004,7 +1040,7 @@ namespace {
                 edit("GrainModel", {std::string("film_v1")});
                 edit("GrainActive", {1});
                 host.set_clip_property(effect, "Source", kOfxImageClipPropThumbnail, {1});
-                require(render(&expected[route], true) == ordinary, "queued Grain v2 thumbnail differs from the Portra fixture");
+                require(render(nullptr, true) == thumbnail, "queued Portra thumbnail differs from the manually simplified grade");
 
                 unsigned queries = 0;
                 const auto sourceReleases = host.image_release_count(effect, "Source");
@@ -1038,12 +1074,18 @@ namespace {
                 std::vector<float> cancelled(source.size());
                 require_cuda(cudaMemcpy(cancelled.data(), device.destination, bytes, cudaMemcpyDeviceToHost), "read cancelled frame output");
                 require(canaries_preserved(canaries, cancelled, test) && alpha_preserved(source, cancelled, test) &&
-                            compare_fixture(active_pixels(cancelled, test), expected[route], test.components),
-                        "cancelled frame did not enqueue the guarded Portra output behind the gate");
+                            std::ranges::equal(active_pixels(cancelled, test), thumbnail, {}, [](float value) {
+                                return std::bit_cast<std::uint32_t>(value);
+                            }),
+                        "cancelled frame did not enqueue the guarded Portra thumbnail behind the gate");
                 require(host.image_release_count(effect, "Source") == sourceReleases + 1 &&
                             host.image_release_count(effect, "Output") == outputReleases + 1,
                         "cancelled render did not release both images once");
-                require(render(&expected[route]) == ordinary, "render after queued abort did not recover");
+                require(render() == thumbnail, "thumbnail after queued abort did not recover");
+                host.set_clip_property(effect, "Source", kOfxImageClipPropThumbnail, {});
+                edit("GrainActive", {0});
+                edit("GrainModel", {std::string("current")});
+                require(render(&expected[route]) == ordinary, "ordinary render after the thumbnail did not recover");
             }
             if (route % 2 != 0) {
                 edit("PrintPreflash", {0.05});
@@ -1452,6 +1494,7 @@ namespace {
 
     enum class GrainV2Witness : std::uint8_t {
         Baseline,
+        Thumbnails,
         XtraAndUltraMax,
         VeritaAndVision3,
         Provia,
@@ -1467,7 +1510,9 @@ namespace {
     bool runs_grain_scenario(GrainV2Witness witness, GrainScenario scenario) {
         switch (witness) {
             case GrainV2Witness::Baseline:
-                return scenario != GrainScenario::UnitFootprintHighGain;
+                return scenario != GrainScenario::UnitFootprintHighGain && scenario != GrainScenario::Thumbnails;
+            case GrainV2Witness::Thumbnails:
+                return scenario == GrainScenario::Thumbnails;
             case GrainV2Witness::XtraAndUltraMax:
                 return scenario == GrainScenario::Hd || scenario == GrainScenario::SmallFormatHighGain;
             case GrainV2Witness::VeritaAndVision3:
@@ -1489,7 +1534,226 @@ namespace {
         return false;
     }
 
-    int grain_v2_witness(const std::filesystem::path& path, GrainV2Witness witness, const std::filesystem::path& captures = {}) {
+    void check_legacy_thumbnail_host(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device) {
+        const Case test{"legacy-thumbnail-host", "negative-print", "NegativePrintScan", 0, 4, 604, 252};
+        auto* effect = host.create_effect();
+        author_parameters(host, effect, test);
+        host.set_value(effect, "GrainModel", {std::string("current")});
+        host.set_value(effect, "GrainActive", {1});
+        host.set_value(effect, "GrainSublayersActive", {1});
+        // Resolve nonzero dye-cloud radii on the small witness frame.
+        host.set_value(effect, "CameraFilmFormatMm", {8.0});
+        host.set_value(effect, "GrainBlurDyeCloudsUm", {10.0});
+        require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create Legacy thumbnail effect");
+        lifecycle.created(effect);
+        const auto source = initial_source(test);
+        require_cuda(cudaMalloc(&device.source, source.size() * sizeof(float)), "allocate Legacy thumbnail source");
+        require_cuda(cudaMalloc(&device.destination, source.size() * sizeof(float)), "allocate Legacy thumbnail output");
+        configure(host, effect, test, device);
+        const auto edit = [&](const char* name, std::vector<InstanceValue> values) {
+            host.set_value(effect, name, std::move(values));
+            auto* const args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, name}, test.time);
+            return lifecycle.call(kOfxActionInstanceChanged, effect, args);
+        };
+        const auto change = [&](const char* name, std::vector<InstanceValue> values) {
+            require(edit(name, std::move(values)) == kOfxStatReplyDefault, std::string("Legacy thumbnail edit ") + name);
+        };
+        const auto flag = [&](std::vector<InstanceValue> values) {
+            host.set_clip_property(effect, "Source", kOfxImageClipPropThumbnail, std::move(values));
+        };
+        const auto render = [&] {
+            std::vector<std::uint32_t> words;
+            (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source}, device, words, true);
+            return words;
+        };
+        using Read = std::pair<std::string_view, std::string_view>;
+        const auto check_reads = [&](bool initial, std::initializer_list<Read> expected) {
+            const auto& calls = host.calls();
+            auto sourceImage = calls.size();
+            auto outputImage = calls.size();
+            auto firstCapture = calls.size();
+            std::size_t lastCapture = 0;
+            auto firstQuery = calls.size();
+            std::vector<Read> reads;
+            for (std::size_t i = 0; i < calls.size(); ++i) {
+                const auto& call = calls[i];
+                if (call.operation == "clip_get_image") {
+                    if (call.target == "Source")
+                        sourceImage = i;
+                    if (call.target == "Output")
+                        outputImage = i;
+                }
+                if (call.operation == "param_get") {
+                    firstCapture = std::min(firstCapture, i);
+                    lastCapture = i;
+                }
+                if (call.property == kOfxImageClipPropThumbnail) {
+                    firstQuery = std::min(firstQuery, i);
+                    reads.emplace_back(call.target, call.operation);
+                }
+            }
+            require(sourceImage < outputImage && outputImage < firstQuery, "thumbnail query preceded image acquisition");
+            if (initial) {
+                require(outputImage < firstCapture && lastCapture < firstQuery,
+                        "thumbnail query preceded initial grade capture");
+            }
+            require(std::ranges::equal(reads, expected), "incorrect thumbnail dimension/get order or count");
+        };
+
+        flag({1});
+        const auto coldThumbnail = render();
+        check_reads(true, {{"Source", "dimension"}, {"Source", "get_int"}, {"Output", "dimension"}});
+        flag({});
+        const auto legacy = render();
+        require(legacy != coldThumbnail, "Legacy grade matched the simplified thumbnail");
+        host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {1});
+        require(render() == legacy, "untagged draft did not match ordinary Legacy words");
+        check_reads(false, {{"Source", "dimension"}, {"Output", "dimension"}});
+        host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {0});
+        flag({1});
+        require(render() == coldThumbnail, "warm tagged Legacy words changed");
+        flag({});
+        require(render() == legacy, "ordinary Legacy did not recover after the thumbnail");
+        change("GrainActive", {0});
+        const auto off = render();
+        require(off != legacy, "authored Legacy grain-off frame still used grain");
+        require(render_thumbnail_reference(host, effect, change, render) == coldThumbnail,
+                "cold Legacy thumbnail differed from the manually simplified grade");
+
+        // A nested edit at the Source property read supersedes the captured grade.
+        // The returned thumbnail still owns the immutable input acquired before reentry.
+        const auto exposure = host.value(effect, "Exposure");
+        const auto editedExposure = std::get<double>(exposure.at(0)) + 1.0;
+        OfxStatus nested = kOfxStatFailed;
+        flag({1});
+        host.reenter_next(std::string("dimension/") + kOfxImageClipPropThumbnail, [&] {
+            nested = edit("Exposure", {editedExposure});
+        });
+        require(render() == coldThumbnail && nested == kOfxStatReplyDefault,
+                "reentrant thumbnail did not finish its held grade after the nested edit");
+        require(render() != coldThumbnail, "subsequent thumbnail did not see nested exposure edit");
+        flag({});
+        require(render() != off, "subsequent ordinary frame did not see nested exposure edit");
+        change("Exposure", exposure);
+        require(render() == off, "ordinary words did not recover after reverting nested edit");
+        flag({1, 0});
+        require(render() == off, "non-scalar thumbnail flag simplified the frame");
+        check_reads(false, {{"Source", "dimension"}, {"Output", "dimension"}});
+        require(lifecycle.destroy(effect) == kOfxStatOK, "destroy Legacy thumbnail effect");
+        device.release_images();
+    }
+
+#if JUICER_DIAGNOSTICS_COMPILED
+    void check_legacy_thumbnail_residency(const std::filesystem::path& tracePath) {
+        struct Frame {
+            std::string bindings;
+            std::vector<std::string> coefficientUploads;
+            int launches = 0;
+            int noiseUploads = 0;
+            int scratch = 0;
+            int membership = 0;
+            bool retired = false;
+        };
+        std::ifstream trace(tracePath);
+        require(static_cast<bool>(trace), "read staged Legacy resource trace");
+        std::array<Frame, 6> frames;
+        std::size_t index = 0;
+        for (std::string line; index < frames.size() && std::getline(trace, line);) {
+            auto& frame = frames[index];
+            if (line.starts_with("GRAINLIFE | event=legacy_bindings")) {
+                require(frame.bindings.empty(), "duplicate Legacy binding observation");
+                frame.bindings = line;
+            } else if (line.starts_with("GRAINLIFE | event=legacy_launch")) {
+                ++frame.launches;
+            } else if (line.starts_with("GRAINLIFE | event=legacy_noise_upload phase=required")) {
+                ++frame.noiseUploads;
+            } else if (line.starts_with("GRAINLIFE | event=legacy_gaussian_upload ")) {
+                frame.coefficientUploads.push_back(line);
+            } else if (line.starts_with("GRAINLIFE | event=legacy_scratch")) {
+                ++frame.scratch;
+            } else if (line.starts_with("GRAINLIFE | event=grain_static_membership")) {
+                ++frame.membership;
+                frame.retired |= line.find("root_owner_retired_after_unlock=1") != std::string::npos;
+            } else if (line.starts_with("CUDALIFE | event=render_outcome ")) {
+                ++index;
+            }
+        }
+        require(index == frames.size(), "incomplete Legacy residency trace");
+        const auto field = [](const Frame& frame, std::string_view key) {
+            const std::string_view text = frame.bindings;
+            const auto pos = text.find(key);
+            require(pos != std::string_view::npos, "missing Legacy binding field");
+            const auto value = text.substr(pos + key.size());
+            return key == "slots=" ? value : value.substr(0, value.find(' '));
+        };
+        const auto& [cold, ordinary, draft, warm, returned, off] = frames;
+        constexpr std::string_view emptySlots = " 0 0 0 0 0 0 0 0 0 0 0 0";
+        for (const auto& frame : frames) {
+            require(field(frame, "context=") == field(ordinary, "context=") &&
+                        field(frame, "epoch=") == field(ordinary, "epoch="),
+                    "Legacy witness changed CUDA context or epoch");
+        }
+        for (const auto* frame : {&cold, &warm, &off}) {
+            require(frame->launches == 0 && frame->scratch == 0 && frame->noiseUploads == 0 &&
+                        field(*frame, "layers=") == "0" && field(*frame, "noise_input=") == "0" &&
+                        field(*frame, "noise=") == "0,0,0",
+                    "inactive Legacy frame prepared or used grain inputs");
+        }
+        for (const auto* frame : {&ordinary, &draft, &returned}) {
+            require(frame->launches == 1 && frame->scratch > 0 && frame->membership == 1 && !frame->retired &&
+                        field(*frame, "layers=") == "1" && field(*frame, "noise_input=") == "1" &&
+                        field(*frame, "noise=") == field(ordinary, "noise="),
+                    "ordinary Legacy frame lost its static noise or grain work");
+        }
+        require(field(ordinary, "noise=") != "0,0,0" && ordinary.noiseUploads == 1 && draft.noiseUploads == 0 && returned.noiseUploads == 0,
+                "Legacy noise refilled after the first ordinary frame");
+        require(field(cold, "slots=") == emptySlots &&
+                    field(draft, "slots=") == field(ordinary, "slots=") && field(warm, "slots=") == field(ordinary, "slots=") &&
+                    field(returned, "slots=") == field(ordinary, "slots="),
+                "thumbnail changed the resident Legacy Gaussian bindings");
+        std::istringstream slotValues{std::string(field(ordinary, "slots="))};
+        std::array<std::uintptr_t, 3> correlation{};
+        std::array<std::uintptr_t, 9> dyeCloud{};
+        for (auto& slot : correlation) {
+            require(static_cast<bool>(slotValues >> slot), "missing Legacy correlation slot");
+        }
+        for (auto& slot : dyeCloud) {
+            require(static_cast<bool>(slotValues >> slot), "missing Legacy dye-cloud slot");
+        }
+        require((slotValues >> std::ws).eof(), "unexpected Legacy Gaussian slots");
+        const auto bound = [](auto slot) {
+            return slot != 0;
+        };
+        require(std::ranges::any_of(correlation, bound) && std::ranges::any_of(dyeCloud, bound),
+                "ordinary Legacy frame did not bind both correlation and dye-cloud Gaussians");
+        require(!ordinary.coefficientUploads.empty(), "first ordinary Legacy frame did not upload Gaussian coefficients");
+        for (const auto* frame : {&cold, &draft, &warm, &returned, &off}) {
+            require(frame->coefficientUploads.empty(), "Legacy Gaussian coefficients uploaded outside the first ordinary frame");
+        }
+        require(cold.membership == 0 && warm.membership == 0 &&
+                    field(cold, "thumbnail=") == "1" && field(warm, "thumbnail=") == "1" &&
+                    off.membership == 1 && off.retired && field(off, "slots=") == emptySlots,
+                "only authored grain-off should tear down the Legacy membership and slots");
+
+        constexpr std::array phaseNames{"cold-tag", "ordinary", "draft", "warm-tag", "ordinary-return", "authored-off"};
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            const auto& frame = frames[i];
+            std::cout << "Legacy thumbnail residency "
+                      << Json{{"phase", phaseNames[i]},
+                              {"bindings", frame.bindings},
+                              {"noise_upload_required", frame.noiseUploads},
+                              {"coefficient_uploads", frame.coefficientUploads},
+                              {"scratch", frame.scratch},
+                              {"launches", frame.launches},
+                              {"membership", frame.membership},
+                              {"retired", frame.retired}}
+                             .dump()
+                      << '\n';
+        }
+    }
+#endif
+
+    int grain_v2_witness(const std::filesystem::path& path, GrainV2Witness witness, const std::filesystem::path& captures = {}, std::string_view thumbnailRoute = {}, Json* thumbnailRows = nullptr) {
         require(path.filename() == "juicer.ofx", "expected standard module");
         const auto resources = path.parent_path().parent_path() / "Resources";
         for (const auto* stock : {"portra-400", "gold-200", "ektar-100", "c200", "pro-400h", "xtra-400", "ultramax-400", "verita-200d", "vision3-250d", "vision3-500t", "provia-100f", "vision3-50d", "vision3-200t", "portra-160", "portra-800", "portra-800-push1", "portra-800-push2", "ektachrome-100", "kodachrome-64", "velvia-100"}) {
@@ -1504,6 +1768,36 @@ namespace {
         driver.check(driver.get_current(&original), "read original CUDA context");
         ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select CUDA device");
+        if (thumbnailRoute == "negative-direct") {
+#if JUICER_DIAGNOSTICS_COMPILED
+            const ScratchBundle thumbnailTrace(captures, "legacy-thumbnail");
+            const auto trace = thumbnailTrace.directory() / "resources.log";
+            set_trace_environment(trace);
+#endif
+            // A fresh module lifetime isolates this cold-to-warm sequence
+            // from pinned staging used by the stock and flag matrix below.
+            Module legacyModule(path);
+            InstanceHost legacyHost;
+            Lifecycle legacyLifecycle(check_discovery(legacyModule, path, "com.juicer.Juicer"), legacyHost);
+            require(legacyLifecycle.load() == kOfxStatOK, "load Legacy thumbnail module");
+            require(legacyLifecycle.call(kOfxImageEffectActionDescribeInContext, legacyHost.descriptor_handle(), legacyHost.context_args()) == kOfxStatOK,
+                    "describe Legacy thumbnail context");
+            DeviceBuffers legacyDevice;
+            require_cuda(cudaStreamCreateWithFlags(&legacyDevice.stream, cudaStreamNonBlocking), "create Legacy thumbnail stream");
+            check_legacy_thumbnail_host(driver, legacyLifecycle, legacyHost, legacyDevice);
+            legacyDevice.close();
+            require(legacyLifecycle.unload() == kOfxStatOK && !legacyHost.callback_error(), "unload Legacy thumbnail module");
+            legacyModule.close();
+#if JUICER_DIAGNOSTICS_COMPILED
+            check_legacy_thumbnail_residency(trace);
+#ifdef _WIN32
+            require(_putenv_s("JUICER_DIAGNOSTICS", "0") == 0, "disable Legacy thumbnail diagnostics");
+#else
+            require(setenv("JUICER_DIAGNOSTICS", "0", 1) == 0, "disable Legacy thumbnail diagnostics");
+#endif
+            std::cout << "Legacy thumbnail checked: initial OFX query order, draft, reentry, cold and warm residency, authored-off teardown\n";
+#endif
+        }
         Module module(path);
         const auto count = module.symbol<int (*)()>("OfxGetNumberOfPlugins");
         const auto get = module.symbol<OfxPlugin* (*)(int)>("OfxGetPlugin");
@@ -1538,7 +1832,7 @@ namespace {
         const bool positiveWitness = provia || ektachrome || kodachrome || velvia;
         const auto cases = positiveWitness ? std::span<const GrainCase>(kPositiveGrainCases) : std::span<const GrainCase>(kGrainV2Cases);
         for (const auto& [test, scenario] : cases) {
-            if (!runs_grain_scenario(witness, scenario))
+            if (!runs_grain_scenario(witness, scenario) || (!thumbnailRoute.empty() && thumbnailRoute != test.routeName))
                 continue;
             const bool hd = scenario == GrainScenario::Hd;
             const bool smallFormatHighGain = scenario == GrainScenario::SmallFormatHighGain;
@@ -1599,6 +1893,11 @@ namespace {
                 }
                 return words;
             };
+            const auto thumbnail_reference = [&](double time) {
+                return render_thumbnail_reference(host, effect, change, [&] {
+                    return render(time);
+                });
+            };
             const auto check_velvia_timeline_and_thumbnail = [&](double time) {
                 change_stock(kVelvia100Key);
                 const auto on = render(time);
@@ -1606,8 +1905,9 @@ namespace {
                 const auto off = render(time);
                 require(on != off, "Velvia Grain v2 did not change timeline pixels");
                 change("GrainActive", {1});
+                const auto thumbnail = thumbnail_reference(time);
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {1});
-                require(render(time) == off, "Velvia thumbnail did not match grain-off pixels");
+                require(render(time) == thumbnail, "Velvia thumbnail did not match the manually simplified grade");
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {});
                 require(render(time) == on, "Velvia did not recover its fixed timeline frame after the thumbnail");
             };
@@ -1624,8 +1924,9 @@ namespace {
                 const auto legacy = render(time);
                 require(legacy != off && legacy != full, stock + " Legacy did not select a distinct grain path");
                 change("GrainModel", {std::string("film_v1")});
+                const auto thumbnail = thumbnail_reference(time);
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {1});
-                require(render(time) == off, stock + " flagged thumbnail did not match grain-off pixels");
+                require(render(time) == thumbnail, stock + " flagged thumbnail did not match the manually simplified grade");
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {});
                 require(render(time) == full, stock + " timeline did not recover after the flagged thumbnail");
 
@@ -2503,6 +2804,13 @@ namespace {
                 change("GrainModel", {std::string("film_v1")});
                 if (thumbnails) {
                     constexpr double time = 158.0;
+                    change("HalationActive", {1});
+                    change("HalationHighlightBoostEv", {1.0});
+                    change("CameraDiffusionEnabled", {1});
+                    change("PrintDiffusionEnabled", {1});
+                    change("ScannerLensBlurSigmaPx", {1.0});
+                    change("ScannerUnsharpMask", {0.7, 0.7});
+                    change("GlareActive", {1});
                     Json rows = Json::array();
                     Json flags = Json::array();
                     Json mismatches = Json::array();
@@ -2565,6 +2873,8 @@ namespace {
                         change("GrainActive", {1});
                         const auto grained = render(time);
                         require(grained != artifacts, "absent thumbnail flag suppressed Grain v2");
+                        const auto thumbnail = thumbnail_reference(time);
+                        require(thumbnail != grained, "thumbnail effects did not change the output");
                         if (width == 92) {
                             struct FlagCase {
                                 const char* id;
@@ -2573,7 +2883,7 @@ namespace {
                                 bool thumbnail = false;
                             };
                             // Empty storage erases the property. Only one or two
-                            // scalar ones without any explicit veto suppress Grain v2.
+                            // scalar ones without any explicit veto select the thumbnail recipe.
                             const std::array flagCases{
                                 FlagCase{"absent-absent", {}, {}},
                                 FlagCase{"source-one", {1}, {}, true},
@@ -2600,9 +2910,10 @@ namespace {
                             for (const auto& entry : flagCases) {
                                 source_flag(entry.source);
                                 output_flag(entry.output);
-                                require(render(time) == (entry.thumbnail ? artifacts : grained),
+                                lastEdit = std::string("thumbnail flag ") + entry.id;
+                                require(render(time) == (entry.thumbnail ? thumbnail : grained),
                                         std::string("wrong thumbnail flag pixels: ") + entry.id);
-                                flags.push_back(Json::array({entry.id, entry.thumbnail ? "artifact-reference" : "timeline-film"}));
+                                flags.push_back(Json::array({entry.id, entry.thumbnail ? "thumbnail-reference" : "timeline-film"}));
                             }
 
                             source_flag({1});
@@ -2633,7 +2944,7 @@ namespace {
                                 host.fail_on_nth(2, property, status);
                                 check_fault("Output");
                             }
-                            require(render(time) == artifacts, "valid flags did not recover after the property faults");
+                            require(render(time) == thumbnail, "valid flags did not recover after the property faults");
 
                             // Invalid but still captured as enabled Grain v2; geometry
                             // and stock are unchanged so they cannot mask rejection.
@@ -2648,7 +2959,7 @@ namespace {
                             change("FilmGrainAmountEv", amountDefault);
                             require(render(time) == grained, "restored Grain v2 controls did not recover timeline words");
                             source_flag({1});
-                            require(render(time) == artifacts, "restored Grain v2 controls did not recover thumbnail words");
+                            require(render(time) == thumbnail, "restored Grain v2 controls did not recover thumbnail words");
                             source_flag({});
                             change("FilmGrainAmountEv", {1.0});
                             require(render(time) != grained, "valid Grain v2 amount edit did not change delivered pixels");
@@ -2657,13 +2968,13 @@ namespace {
                         }
                         source_flag({1});
                         output_flag({});
-                        require(render(time) == artifacts, "Source thumbnail did not match grain-off effects");
+                        require(render(time) == thumbnail, "Source thumbnail did not match the manually simplified grade");
                         source_flag({});
                         geometry(8);
                         const auto timeline = render(time);
                         resized();
                         output_flag({1});
-                        require(render(time) == artifacts, "Output thumbnail did not match grain-off effects");
+                        require(render(time) == thumbnail, "Output thumbnail did not match the manually simplified grade");
                         geometry(8);
                         output_flag({});
                         require(render(time) == timeline, "timeline Grain v2 changed after a flagged thumbnail");
@@ -2681,6 +2992,10 @@ namespace {
                     change("GrainActive", {0});
                     const auto off = render(time);
                     change("GrainModel", {std::string("current")});
+                    for (const auto* clip : {"Source", "Output"})
+                        host.set_image_property(effect, clip, kOfxImageEffectPropRenderScale, {1.0, 1.0});
+                    const auto legacyThumbnail = thumbnail_reference(time);
+                    geometry(8);
                     change("GrainActive", {1});
                     const auto legacy = render(time);
                     require(legacy != off, "Legacy grain did not change grain-off effects pixels");
@@ -2690,7 +3005,10 @@ namespace {
                     require(legacyUnit != legacy, "Legacy did not use its source image scale");
                     source_flag({1});
                     output_flag({1});
-                    require(render(time) == legacyUnit, "thumbnail flags changed pre-resized Legacy grain or effects");
+                    require(render(time) == legacyThumbnail && legacyThumbnail != legacyUnit,
+                            "Legacy thumbnail did not match the manually simplified grade");
+                    source_flag({});
+                    output_flag({});
                     geometry(8);
                     require(render(time) == legacy, "Legacy did not recover when the source image scale returned");
                     routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"renders", std::move(rows)}, {"flag_raster", {92, 46}}, {"flag_checks", std::move(flags)}, {"property_faults_recovered", true}, {"film_controls_rejected", {{"thumbnail", kOfxStatErrFatal}, {"timeline", kOfxStatErrFatal}, {"diagnostic", "FilmJuicerRenderAdmission"}, {"recovered", true}}}, {"film_amount_edit_changed_words_and_returned", true}, {"one_pixel_mismatches", std::move(mismatches)}, {"current_image_scale_preserved", true}, {"images_released_once", true}});
@@ -2935,8 +3253,9 @@ namespace {
                 const auto goldLegacy = render(time);
                 require(goldLegacy != goldOff && goldLegacy != gold, "Gold Legacy did not select a distinct grain path");
                 change("GrainModel", {std::string("film_v1")});
+                const auto goldThumbnail = thumbnail_reference(time);
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {1});
-                require(render(time) == goldOff, "Gold flagged thumbnail did not match grain-off pixels");
+                require(render(time) == goldThumbnail, "Gold flagged thumbnail did not match the manually simplified grade");
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {});
                 check_velvia_timeline_and_thumbnail(time);
                 change_stock("kodak_gold_200");
@@ -2976,8 +3295,9 @@ namespace {
                 const auto ektarLegacy = render(time);
                 require(ektarLegacy != ektarOff && ektarLegacy != ektar, "Ektar Legacy did not select a distinct grain path");
                 change("GrainModel", {std::string("film_v1")});
+                const auto ektarThumbnail = thumbnail_reference(time);
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {1});
-                require(render(time) == ektarOff, "Ektar flagged thumbnail did not match grain-off pixels");
+                require(render(time) == ektarThumbnail, "Ektar flagged thumbnail did not match the manually simplified grade");
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {});
                 require(render(time) == ektar, "Ektar timeline did not recover after the flagged thumbnail");
 
@@ -3040,8 +3360,13 @@ namespace {
                             "missing positive Grain v2 pair: " + std::string(route) + "/" + grain_scenario_name(scenario));
                 }
             }
+        } else if (witness == GrainV2Witness::Thumbnails) {
+            require(thumbnailRows && compared == std::set<std::string>{std::string(thumbnailRoute) + "-thumbnails"},
+                    "incomplete thumbnail recipe witness cases");
+            thumbnailRows->push_back(std::move(routes.front()));
+            return allPassed ? 0 : 1;
         } else {
-            const std::size_t expectedCases = (veritaAndVision3 || vision3Trial || portraTrial) ? 6U : (xtraAndUltraMax || portra800Pushes ? 4U : 23U);
+            const std::size_t expectedCases = (veritaAndVision3 || vision3Trial || portraTrial) ? 6U : (xtraAndUltraMax || portra800Pushes ? 4U : 21U);
             require(compared.size() == expectedCases, "incomplete Grain v2 witness cases");
         }
         std::cout << "CTEST_FULL_OUTPUT\n";
@@ -3076,6 +3401,18 @@ int main(int argc, char** argv) {
         if (argc >= 3 && std::string_view(argv[1]) == "--grain-v2-witness") {
             require(argc == 3, "preview witness arguments");
             return grain_v2_witness(argv[2], GrainV2Witness::Baseline);
+        }
+        if (argc == 4 && mode == "--thumbnail-witness") {
+            // Each route has its own module lifetime and pinned staging pool.
+            Json routes = Json::array();
+            for (const auto* route : {"negative-direct", "negative-print"}) {
+                if (const auto status = grain_v2_witness(argv[2], GrainV2Witness::Thumbnails, argv[3], route, &routes); status != 0) {
+                    return status;
+                }
+            }
+            std::cout << "CTEST_FULL_OUTPUT\n";
+            std::cout << Json{{"schema", "film-v1-witness-v1"}, {"routes", routes}, {"context_restored", true}}.dump() << '\n';
+            return std::cout ? 0 : 1;
         }
         if (argc == 3 && std::string_view(argv[1]) == "--grain-v2-xtra-ultramax-witness") {
             return grain_v2_witness(argv[2], GrainV2Witness::XtraAndUltraMax);

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{ControlError, PrepareError};
 use crate::assets::{AssetError, Assets, Illuminants, InputHull, SpectraLut};
-use crate::capture::{Params, legacy_grain};
+use crate::capture::Params;
 use crate::film::input::Method;
 use crate::profile::{FilmProfile, IlluminantKind};
 use crate::{film, illuminant, reconstruction, spectral};
@@ -94,14 +94,14 @@ pub(super) fn acquire_foundation(
     assets: &Assets,
     params: &Params,
     profile: Arc<FilmProfile>,
+    layers_required: bool,
 ) -> Result<FoundationInput, PrepareError> {
     let illuminants = assets.illuminants()?;
     let development = film::Development::new(
         profile,
         film::Params {
             gamma_factor: params.film_gamma_factor,
-            layers_required: legacy_grain(params.grain, params.grain_v2).active
-                && params.grain.sublayers_active,
+            layers_required,
             requested_route: params.scan_route,
         },
     )
@@ -277,10 +277,11 @@ mod tests {
             assert_eq!(hashes, expected_hashes, "choice={choice}");
             let authored = controls();
             let profile = assets.film(&authored.film_profile_key).unwrap();
-            let acquired = acquire_foundation(&assets, &authored, Arc::clone(&profile)).unwrap();
+            let acquired =
+                acquire_foundation(&assets, &authored, Arc::clone(&profile), false).unwrap();
             let without_hull =
-                acquire_foundation(&assets, &compression(), Arc::clone(&profile)).unwrap();
-            let without_window = acquire_foundation(&assets, &window(), profile).unwrap();
+                acquire_foundation(&assets, &compression(), Arc::clone(&profile), false).unwrap();
+            let without_window = acquire_foundation(&assets, &window(), profile, false).unwrap();
             assert!(without_hull.hull.is_none());
             assert!(without_window.reconstructed_white.is_none());
             assert_eq!(acquired.hull.is_some(), matches!(choice, 0 | 2));
@@ -394,7 +395,7 @@ mod tests {
             );
 
             let profile = Arc::new(FilmProfile::new(source).unwrap());
-            let acquired = acquire_foundation(&assets, &params, profile).unwrap();
+            let acquired = acquire_foundation(&assets, &params, profile, false).unwrap();
             assert_eq!(
                 acquired
                     .reference_samples

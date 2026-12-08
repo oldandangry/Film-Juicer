@@ -796,16 +796,17 @@ pub fn prepare(assets: &Assets, params: &Params) -> Result<RenderState, PrepareE
     prepare_state(assets, params, None, None)
 }
 
-/// Sampling requested for this Grain v2 render.
+/// A normal render with its Grain v2 sampling geometry, or a host thumbnail.
 #[derive(Clone, Copy)]
-pub enum GrainV2Frame {
-    Raster(grain::grain_v2::Raster),
+pub enum RenderFrame {
+    /// The raster supplies sampling geometry when Grain v2 is active.
+    Ordinary(grain::grain_v2::Raster),
     Thumbnail,
 }
 pub fn prepare_for_frame(
     assets: &Assets,
     params: &Params,
-    frame: GrainV2Frame,
+    frame: RenderFrame,
 ) -> Result<RenderState, PrepareError> {
     prepare_state(assets, params, Some(frame), None)
 }
@@ -813,7 +814,7 @@ pub fn prepare_for_frame(
 pub(crate) fn prepare_for_frame_with_previous(
     assets: &Assets,
     params: &Params,
-    frame: GrainV2Frame,
+    frame: RenderFrame,
     previous: Option<&RenderState>,
 ) -> Result<RenderState, PrepareError> {
     prepare_state(assets, params, Some(frame), previous)
@@ -822,17 +823,25 @@ pub(crate) fn prepare_for_frame_with_previous(
 fn prepare_state(
     assets: &Assets,
     params: &Params,
-    frame: Option<GrainV2Frame>,
+    frame: Option<RenderFrame>,
     previous: Option<&RenderState>,
 ) -> Result<RenderState, PrepareError> {
     let profile = assets.film(&params.film_profile_key)?;
     let grain_v2 = film_stage::prepare_grain_v2(assets, params, frame)?;
+    let thumbnail = matches!(frame, Some(RenderFrame::Thumbnail));
+    let mut legacy = crate::capture::legacy_grain(params.grain, params.grain_v2);
+    legacy.active &= !thumbnail;
     let selected_print = if print_route(params.scan_route) {
         Some(assets.print(&params.print_profile_key)?)
     } else {
         None
     };
-    let mut acquired = foundation::acquire_foundation(assets, params, profile)?;
+    let mut acquired = foundation::acquire_foundation(
+        assets,
+        params,
+        profile,
+        legacy.active && legacy.sublayers_active,
+    )?;
     let film = acquired.development.profile();
     let calibration = selected_print
         .as_ref()
@@ -850,7 +859,9 @@ fn prepare_state(
         &acquired,
         params,
         selected_print.is_some(),
+        legacy,
         grain_v2.as_ref(),
+        thumbnail,
     )?;
     let profile_route_hash = profile_route_hash(params, film, selected_print.as_deref());
 
@@ -861,7 +872,8 @@ fn prepare_state(
         selected_print.as_deref(),
     )?;
     let (transform, gamut_hash) = scanner_stage::output_policy(params)?;
-    let scanner_params = scanner_stage::scanner_params(params, transform.space(), bounds.params);
+    let scanner_params =
+        scanner_stage::scanner_params(params, transform.space(), bounds.params, thumbnail);
     let print = selected_print
         .zip(calibration)
         .map(|(profile, calibration)| print_stage::prepare(params, profile, calibration))
@@ -1149,7 +1161,7 @@ mod tests {
         use grain::grain_v2::{Controls, Raster, Selection};
 
         let assets = assets();
-        let raster = GrainV2Frame::Raster(Raster {
+        let raster = RenderFrame::Ordinary(Raster {
             rendered_long_edge_px: 3840,
             candidate_full_grid: None,
         });
@@ -1205,7 +1217,7 @@ mod tests {
                 ),
             ] {
                 controls.film_profile_key = key.into();
-                for (frame, grain_expected) in [(raster, true), (GrainV2Frame::Thumbnail, false)] {
+                for (frame, grain_expected) in [(raster, true), (RenderFrame::Thumbnail, false)] {
                     let state = prepare_for_frame(&assets, &controls, frame);
                     if supported {
                         assert_eq!(
@@ -1227,7 +1239,7 @@ mod tests {
     #[test]
     fn portra_high_gain_checks_headroom_with_the_resolved_route() {
         let assets = assets();
-        let frame = GrainV2Frame::Raster(grain::grain_v2::Raster {
+        let frame = RenderFrame::Ordinary(grain::grain_v2::Raster {
             rendered_long_edge_px: 64_000,
             candidate_full_grid: None,
         });
@@ -1271,7 +1283,7 @@ mod tests {
                 })
             };
             let frame = |rendered_long_edge_px| {
-                GrainV2Frame::Raster(grain::grain_v2::Raster {
+                RenderFrame::Ordinary(grain::grain_v2::Raster {
                     rendered_long_edge_px,
                     candidate_full_grid: None,
                 })
@@ -1316,7 +1328,7 @@ mod tests {
                         chroma_fraction: colour,
                     })
                 };
-                let frame = GrainV2Frame::Raster(grain::grain_v2::Raster {
+                let frame = RenderFrame::Ordinary(grain::grain_v2::Raster {
                     rendered_long_edge_px: width,
                     candidate_full_grid: None,
                 });

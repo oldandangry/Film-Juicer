@@ -627,10 +627,11 @@ impl Publication {
         self.admit_frame_with(input, |params, _| prepare(params), None)
     }
 
-    pub fn admit_grain_v2_frame(
+    #[cfg(test)]
+    pub(crate) fn admit_render_frame_with(
         &self,
         input: FrameInput<'_>,
-        frame: crate::recipe::GrainV2Frame,
+        frame: crate::recipe::RenderFrame,
         prepare: impl FnOnce(&Params) -> Result<RenderState, PrepareError>,
     ) -> Result<Arc<RenderState>, Error> {
         self.admit_frame_with(input, |params, _| prepare(params), Some(frame))
@@ -640,7 +641,7 @@ impl Publication {
         &self,
         input: FrameInput<'_>,
         assets: &Assets,
-        frame: recipe::GrainV2Frame,
+        frame: recipe::RenderFrame,
     ) -> Result<Arc<RenderState>, Error> {
         self.admit_frame_with(
             input,
@@ -655,7 +656,7 @@ impl Publication {
         &self,
         input: FrameInput<'_>,
         prepare: impl FnOnce(&Params, Option<&RenderState>) -> Result<RenderState, PrepareError>,
-        frame: Option<crate::recipe::GrainV2Frame>,
+        frame: Option<crate::recipe::RenderFrame>,
     ) -> Result<Arc<RenderState>, Error> {
         if !std::ptr::eq(input.publication, self) {
             return Err(Error::InvalidCaptureOperation);
@@ -670,12 +671,18 @@ impl Publication {
                     Error::Preparation(error)
                 })
         };
-        let grain_v2_raster = match frame.filter(|_| input.grain_v2().controls().is_some()) {
-            // This render owns the grain-free state. Leave the timeline
-            // publication and the geometry it was prepared for in place.
-            Some(crate::recipe::GrainV2Frame::Thumbnail) => return prepare(None),
-            Some(crate::recipe::GrainV2Frame::Raster(raster)) => Some(raster),
-            None => None,
+        let grain_v2_raster = match frame {
+            // A thumbnail owns its recipe without replacing the timeline publication.
+            Some(recipe::RenderFrame::Thumbnail) => {
+                drop(self.lock()?);
+                return prepare(None);
+            }
+            Some(recipe::RenderFrame::Ordinary(raster))
+                if input.grain_v2().controls().is_some() =>
+            {
+                Some(raster)
+            }
+            _ => None,
         };
         if let Some(published) = self.lock()?.published(input.identity, grain_v2_raster) {
             return Ok(Arc::clone(&published.state));
@@ -692,7 +699,7 @@ impl Publication {
                 .published
                 .as_ref()
                 .filter(|published| {
-                    matches!(frame, Some(recipe::GrainV2Frame::Raster(_)))
+                    matches!(frame, Some(recipe::RenderFrame::Ordinary(_)))
                         && published.matches_raster(grain_v2_raster)
                 })
                 .map(|published| Arc::clone(&published.state))
@@ -874,8 +881,8 @@ mod tests {
 
     const DIAGNOSTIC: &str = "InvalidSnapshotControls field=camera_film_format_long_edge_mm";
     const RENDEZVOUS: Duration = Duration::from_secs(10);
-    const ORDINARY_RASTER: recipe::GrainV2Frame =
-        recipe::GrainV2Frame::Raster(film::grain::grain_v2::Raster {
+    const ORDINARY_RASTER: recipe::RenderFrame =
+        recipe::RenderFrame::Ordinary(film::grain::grain_v2::Raster {
             rendered_long_edge_px: 1920,
             candidate_full_grid: None,
         });
@@ -996,11 +1003,11 @@ mod tests {
         use film::grain::grain_v2::{Controls, Raster, Selection};
 
         let assets = assets();
-        let full = recipe::GrainV2Frame::Raster(Raster {
+        let full = recipe::RenderFrame::Ordinary(Raster {
             rendered_long_edge_px: 1920,
             candidate_full_grid: None,
         });
-        let other_raster = recipe::GrainV2Frame::Raster(Raster {
+        let other_raster = recipe::RenderFrame::Ordinary(Raster {
             rendered_long_edge_px: 960,
             candidate_full_grid: None,
         });
@@ -1088,7 +1095,7 @@ mod tests {
 
         let initial_assets = assets();
         let edited_assets = assets();
-        let frame = recipe::GrainV2Frame::Raster(Raster {
+        let frame = recipe::RenderFrame::Ordinary(Raster {
             rendered_long_edge_px: 1920,
             candidate_full_grid: None,
         });
@@ -1144,7 +1151,7 @@ mod tests {
         use film::grain::grain_v2::{Controls, Raster, Selection};
 
         let assets = assets();
-        let frame = recipe::GrainV2Frame::Raster(Raster {
+        let frame = recipe::RenderFrame::Ordinary(Raster {
             rendered_long_edge_px: 3840,
             candidate_full_grid: None,
         });
@@ -1161,7 +1168,7 @@ mod tests {
                 });
                 publication.stage(valid(identity, captured)).unwrap();
                 let state = publication
-                    .admit_grain_v2_frame(publication.frame_input().unwrap(), frame, |params| {
+                    .admit_render_frame_with(publication.frame_input().unwrap(), frame, |params| {
                         recipe::prepare_for_frame(&assets, params, frame)
                     })
                     .unwrap();
@@ -1171,7 +1178,7 @@ mod tests {
                 assert_eq!(grain.bank().identity(), bank_identity, "{route:?} {stock}");
                 assert_eq!(grain.table().footprint.to_bits(), 9.375_f32.to_bits());
                 let warm = publication
-                    .admit_grain_v2_frame(publication.frame_input().unwrap(), frame, |_| {
+                    .admit_render_frame_with(publication.frame_input().unwrap(), frame, |_| {
                         panic!("warm stock {stock} on {route:?} prepared again")
                     })
                     .unwrap();
@@ -1219,6 +1226,59 @@ mod tests {
     }
 
     #[test]
+    fn thumbnail_omits_effects_without_replacing_the_legacy_timeline_recipe() {
+        let assets = assets();
+        let publication = Publication::new();
+        let mut controls = params(ScanRoute::NegativePrint, 1);
+        controls.grain.active = true;
+        controls.scatter_halation.active = true;
+        controls.highlight_boost = crate::optics::highlight_boost::Controls {
+            boost_ev: 1.0,
+            ..Default::default()
+        };
+        controls.camera_diffusion.active = true;
+        controls.enlarger_diffusion.active = true;
+        controls.scanner_lens_blur_sigma_px = 0.6;
+        controls.glare_active = true;
+        controls.film_dust_amount = 1.0;
+        publication.stage(valid(1, controls)).unwrap();
+        let admit = |frame| {
+            publication
+                .admit_render_frame(publication.frame_input().unwrap(), &assets, frame)
+                .unwrap()
+        };
+
+        let ordinary = admit(ORDINARY_RASTER);
+        assert!(ordinary.legacy_grain().active());
+        assert!(ordinary.development().density_curves_layers().is_some());
+        assert!(ordinary.optics().camera_diffusion().active());
+        assert!(ordinary.optics().enlarger_diffusion().active());
+        assert_ne!(ordinary.optics().scatter_halation().hash(), 0);
+        assert!(ordinary.optics().highlight_boost().is_some());
+        assert!(ordinary.dir().diffusion_size_um() > 0.0);
+        let scanner = ordinary.scanner().params();
+        assert!(scanner.glare_active && scanner.glare_blur_sigma_px > 0.0);
+        assert!(scanner.lens_blur_sigma_px > 0.0 && scanner.unsharp_amount > 0.0);
+
+        let thumbnail = admit(recipe::RenderFrame::Thumbnail);
+        assert!(!thumbnail.legacy_grain().active());
+        assert!(thumbnail.development().density_curves_layers().is_none());
+        assert_eq!(thumbnail.optics().hash(), 0);
+        assert!(thumbnail.dir().active());
+        assert_eq!(thumbnail.dir().matrix_rgb(), ordinary.dir().matrix_rgb());
+        assert_eq!(thumbnail.dir().diffusion_size_um(), 0.0);
+        assert_eq!(thumbnail.dir().diffusion_tail_um(), 0.0);
+        let scanner = thumbnail.scanner().params();
+        assert!(!scanner.glare_active);
+        assert_eq!(scanner.glare_blur_sigma_px, 0.0);
+        assert_eq!(scanner.lens_blur_sigma_px, 0.0);
+        assert_eq!(scanner.unsharp_sigma_px, 0.0);
+        assert_eq!(scanner.unsharp_amount, 0.0);
+        assert!(thumbnail.effects().active());
+        assert!(Arc::ptr_eq(&ordinary, &admit(ORDINARY_RASTER)));
+    }
+
+    #[test]
     fn grain_v2_preview_geometry_retains_matching_tables_and_bounds() {
         use film::grain::grain_v2::ProxyGrid;
         use recipe::GrainV2FootprintKind::{Rendered, Sample};
@@ -1239,11 +1299,11 @@ mod tests {
             };
             publication.stage(valid(1, film_params(36.0))).unwrap();
             let admit_grid = |rendered_long_edge_px, candidate_full_grid| {
-                let frame = recipe::GrainV2Frame::Raster(crate::film::grain::grain_v2::Raster {
+                let frame = recipe::RenderFrame::Ordinary(crate::film::grain::grain_v2::Raster {
                     rendered_long_edge_px,
                     candidate_full_grid,
                 });
-                publication.admit_grain_v2_frame(
+                publication.admit_render_frame_with(
                     publication.frame_input().unwrap(),
                     frame,
                     |params| recipe::prepare_for_frame(&assets, params, frame),
@@ -1251,9 +1311,9 @@ mod tests {
             };
             let admit = |long_edge| admit_grid(long_edge, None);
             let landscape = admit(4832).unwrap();
-            let thumbnail = recipe::GrainV2Frame::Thumbnail;
+            let thumbnail = recipe::RenderFrame::Thumbnail;
             let clean = publication
-                .admit_grain_v2_frame(publication.frame_input().unwrap(), thumbnail, |params| {
+                .admit_render_frame_with(publication.frame_input().unwrap(), thumbnail, |params| {
                     recipe::prepare_for_frame(&assets, params, thumbnail)
                 })
                 .unwrap();
@@ -1281,8 +1341,32 @@ mod tests {
                 Err(Error::Preparation(PrepareError::GrainV2Footprint { .. }))
             ));
             assert!(Arc::ptr_eq(&portrait, &admit(7418).unwrap()));
+            let held_thumbnail = publication.frame_input().unwrap();
             publication.stage(valid(2, film_params(11.66))).unwrap();
             let current = admit(4832).unwrap();
+            let previous_thumbnail = publication
+                .admit_render_frame_with(held_thumbnail, thumbnail, |params| {
+                    // The held grade survives supersession and the build can take the state lock.
+                    assert_eq!(
+                        publication
+                            .lock()
+                            .unwrap()
+                            .published
+                            .as_ref()
+                            .unwrap()
+                            .identity,
+                        2
+                    );
+                    assert_eq!(params.camera_film_format_long_edge_mm, 36.0);
+                    recipe::prepare_for_frame(&assets, params, thumbnail)
+                })
+                .unwrap();
+            assert!(previous_thumbnail.grain_v2().is_none());
+            assert!(Arc::ptr_eq(&current, &admit(4832).unwrap()));
+            assert_eq!(
+                current.grain_v2().unwrap().raster().rendered_long_edge_px,
+                4832
+            );
             assert_eq!(
                 current.grain_v2().unwrap().table().footprint,
                 (f64::from(11.66_f32) * 1000.0 / 4832.0 / 4.0) as f32
@@ -1347,7 +1431,7 @@ mod tests {
     #[test]
     fn grain_v2_thumbnail_validates_authored_selection_without_publishing() {
         use film::grain::grain_v2::{Controls, Raster, Selection};
-        use recipe::{ControlError, GrainV2Frame};
+        use recipe::{ControlError, RenderFrame};
 
         let assets = assets();
         let controls = Controls {
@@ -1359,8 +1443,8 @@ mod tests {
             rendered_long_edge_px: 4832,
             candidate_full_grid: None,
         };
-        let timeline = GrainV2Frame::Raster(raster);
-        let thumbnail = GrainV2Frame::Thumbnail;
+        let timeline = RenderFrame::Ordinary(raster);
+        let thumbnail = RenderFrame::Thumbnail;
         for (route, positive_route) in [
             (ScanRoute::NegativeDirect, ScanRoute::PositiveDirect),
             (ScanRoute::NegativePrint, ScanRoute::PositivePrint),
@@ -1373,7 +1457,7 @@ mod tests {
                 captured
             };
             let admit = |frame| {
-                publication.admit_grain_v2_frame(
+                publication.admit_render_frame_with(
                     publication.frame_input().unwrap(),
                     frame,
                     |params| recipe::prepare_for_frame(&assets, params, frame),
@@ -1512,12 +1596,12 @@ mod tests {
                 });
             publication.stage(valid(1, captured)).unwrap();
             let admit = |rendered_long_edge_px, candidate_full_grid| {
-                let frame = recipe::GrainV2Frame::Raster(Raster {
+                let frame = recipe::RenderFrame::Ordinary(Raster {
                     rendered_long_edge_px,
                     candidate_full_grid,
                 });
                 publication
-                    .admit_grain_v2_frame(publication.frame_input().unwrap(), frame, |params| {
+                    .admit_render_frame_with(publication.frame_input().unwrap(), frame, |params| {
                         recipe::prepare_for_frame(&assets, params, frame)
                     })
                     .unwrap()
@@ -2085,7 +2169,7 @@ mod tests {
         let assets = assets();
         for route in [ScanRoute::NegativeDirect, ScanRoute::NegativePrint] {
             let publication = Publication::new();
-            let frame = recipe::GrainV2Frame::Raster(Raster {
+            let frame = recipe::RenderFrame::Ordinary(Raster {
                 rendered_long_edge_px: 4832,
                 candidate_full_grid: None,
             });
@@ -2110,7 +2194,7 @@ mod tests {
             };
             let admit = || {
                 publication
-                    .admit_grain_v2_frame(publication.frame_input().unwrap(), frame, |params| {
+                    .admit_render_frame_with(publication.frame_input().unwrap(), frame, |params| {
                         recipe::prepare_for_frame(&assets, params, frame)
                     })
                     .unwrap()
@@ -2146,7 +2230,7 @@ mod tests {
                 let first = admit();
                 assert_eq!(stage(0, ShadowControls::default()), unchanged);
                 let same = publication
-                    .admit_grain_v2_frame(publication.frame_input().unwrap(), frame, |_| {
+                    .admit_render_frame_with(publication.frame_input().unwrap(), frame, |_| {
                         panic!("unchanged saved controls rebuilt")
                     })
                     .unwrap();
@@ -2238,7 +2322,7 @@ mod tests {
         });
         publication.stage(valid(1, params)).unwrap();
         let frame = |rendered_long_edge_px| {
-            recipe::GrainV2Frame::Raster(Raster {
+            recipe::RenderFrame::Ordinary(Raster {
                 rendered_long_edge_px,
                 candidate_full_grid: None,
             })
@@ -2246,7 +2330,7 @@ mod tests {
         let first = frame(4832);
         let second = frame(7418);
         let held = publication
-            .admit_grain_v2_frame(publication.frame_input().unwrap(), first, |params| {
+            .admit_render_frame_with(publication.frame_input().unwrap(), first, |params| {
                 recipe::prepare_for_frame(&assets, params, first)
             })
             .unwrap();
@@ -2260,7 +2344,7 @@ mod tests {
             let assets = &assets;
             let builder = scope.spawn(move || {
                 publication
-                    .admit_grain_v2_frame(publication.frame_input().unwrap(), second, |params| {
+                    .admit_render_frame_with(publication.frame_input().unwrap(), second, |params| {
                         started_tx.send(()).unwrap();
                         release_rx.recv_timeout(RENDEZVOUS).unwrap();
                         recipe::prepare_for_frame(assets, params, second)
@@ -2270,7 +2354,7 @@ mod tests {
             started_rx.recv_timeout(RENDEZVOUS).unwrap();
             let warm = scope.spawn(move || {
                 warm_tx
-                    .send(publication.admit_grain_v2_frame(
+                    .send(publication.admit_render_frame_with(
                         publication.frame_input().unwrap(),
                         first,
                         |_| panic!("matching Film raster rebuilt"),
@@ -2280,7 +2364,7 @@ mod tests {
             let waiter = scope.spawn(move || {
                 REBUILD_WAITER.set(Some(waiting_tx));
                 publication
-                    .admit_grain_v2_frame(publication.frame_input().unwrap(), second, |_| {
+                    .admit_render_frame_with(publication.frame_input().unwrap(), second, |_| {
                         panic!("matching Film raster rebuilt after waiting")
                     })
                     .unwrap()
@@ -2305,7 +2389,7 @@ mod tests {
     }
     #[test]
     fn poisoned_state_blocks_admission() {
-        let cases_ids: Vec<_> = IntoIterator::into_iter(["state", "rebuild"])
+        let cases_ids: Vec<_> = IntoIterator::into_iter(["state", "rebuild", "blocked"])
             .map(|id| AsRef::<str>::as_ref(&id).to_owned())
             .collect();
         assert!(!cases_ids.is_empty(), "publication-poison");
@@ -2314,7 +2398,7 @@ mod tests {
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(cases_remaining.len(), cases_count, "publication-poison");
-        for target in ["state", "rebuild"] {
+        for target in ["state", "rebuild", "blocked"] {
             let case = AsRef::<str>::as_ref(&(target)).to_owned();
             let assets = assets();
             let publication = Publication::new();
@@ -2323,6 +2407,7 @@ mod tests {
                 .admit_state(|input| recipe::prepare(&assets, input))
                 .unwrap();
             let frame = publication.frame_input().unwrap();
+            let thumbnail = publication.frame_input().unwrap();
             let words = backing_words(&held);
             let panic = catch_unwind(AssertUnwindSafe(|| match target {
                 "state" => {
@@ -2336,11 +2421,20 @@ mod tests {
                         panic!("intentional rebuild poison");
                     });
                 }
+                "blocked" => publication.block(),
                 _ => unreachable!(),
             }));
-            assert!(panic.is_err());
+            assert_eq!(panic.is_err(), target != "blocked");
             assert!(matches!(
                 publication.admit_state(|_| panic!("poisoned admission built")),
+                Err(Error::Poisoned)
+            ));
+            assert!(matches!(
+                publication.admit_render_frame_with(
+                    thumbnail,
+                    recipe::RenderFrame::Thumbnail,
+                    |_| { panic!("terminal thumbnail admission entered preparation") }
+                ),
                 Err(Error::Poisoned)
             ));
             assert!(matches!(publication.frame_input(), Err(Error::Poisoned)));
@@ -2354,7 +2448,7 @@ mod tests {
                     Err(Error::Poisoned)
                 ));
             } else {
-                assert!(publication.rebuild.is_poisoned());
+                assert_eq!(publication.rebuild.is_poisoned(), target == "rebuild");
                 let state = publication.state.lock().unwrap();
                 let saved = state.published.as_ref().unwrap();
                 assert_eq!(saved.identity, 1);
@@ -2464,7 +2558,7 @@ mod tests {
         };
         let newer = begin(&publication, CaptureMode::Change);
         assert!(matches!(
-            publication.admit_frame(input, |params| recipe::prepare(&assets, params)),
+            publication.admit_render_frame(input, &assets, recipe::RenderFrame::Thumbnail),
             Err(Error::Preparation(PrepareError::Development(
                 film::Error::InvalidGamma
             )))

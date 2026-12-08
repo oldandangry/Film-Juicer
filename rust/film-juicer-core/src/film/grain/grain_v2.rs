@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn paused_supported_extent_alias_keeps_table_and_bounds() {
-        use crate::recipe::{self, GrainV2Frame, test_support};
+        use crate::recipe::{self, RenderFrame, test_support};
         use crate::route::ScanRoute;
         use crate::state::{CaptureMode, CaptureStart, Publication, SnapshotStart};
         use std::sync::Arc;
@@ -644,12 +644,12 @@ mod tests {
                 .install(capture, write_revision, params, 1)
                 .unwrap();
             let admit = |candidate_full_grid| {
-                let frame = GrainV2Frame::Raster(Raster {
+                let frame = RenderFrame::Ordinary(Raster {
                     rendered_long_edge_px: 1208,
                     candidate_full_grid,
                 });
                 publication
-                    .admit_grain_v2_frame(publication.frame_input().unwrap(), frame, |params| {
+                    .admit_render_frame_with(publication.frame_input().unwrap(), frame, |params| {
                         recipe::prepare_for_frame(&assets, params, frame)
                     })
                     .unwrap()

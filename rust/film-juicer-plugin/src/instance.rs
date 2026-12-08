@@ -118,7 +118,7 @@ impl Instance {
         &self,
         input: state::FrameInput<'_>,
         assets: &Assets,
-        frame: recipe::GrainV2Frame,
+        frame: recipe::RenderFrame,
     ) -> Result<Arc<recipe::RenderState>, state::Error> {
         self.publication.admit_render_frame(input, assets, frame)
     }

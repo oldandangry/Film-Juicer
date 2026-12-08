@@ -232,6 +232,12 @@ add_test(NAME Ffi.Gpu.GrainV2Staged
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
 set_tests_properties(Ffi.Gpu.GrainV2Staged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+add_test(NAME Ofx.Gpu.ThumbnailRecipes
+    COMMAND JuicerProductionPreparedRenderProbe --thumbnail-witness
+        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>"
+        "${JUICER_TEST_ARTIFACT_ROOT}")
+set_tests_properties(Ofx.Gpu.ThumbnailRecipes PROPERTIES
+    LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 add_test(NAME Ffi.Gpu.GrainV2XtraAndUltraMaxStaged
     COMMAND JuicerProductionPreparedRenderProbe --grain-v2-xtra-ultramax-witness
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
@@ -389,6 +395,12 @@ set_target_properties(JuicerScannerRouteTests PROPERTIES RUNTIME_OUTPUT_DIRECTOR
 add_dependencies(JuicerScannerRouteTests juicer_test_resources)
 set_property(TARGET JuicerScannerRouteTests PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 if(JUICER_TEST_CONFIGURATION STREQUAL "debug")
+    # Keep the real sink for route tracing while the linked fixture supplies
+    # the public logging entry points for direct exception injection.
+    add_library(juicer_scanner_trace_sink OBJECT "${JUICER_TEST_ROOT}/src/Logging.cpp")
+    target_compile_definitions(juicer_scanner_trace_sink PRIVATE JuicerLogging=JuicerScannerTrace)
+    target_link_libraries(juicer_scanner_trace_sink PRIVATE juicer_settings)
+    target_link_libraries(JuicerScannerRouteTests PRIVATE juicer_scanner_trace_sink)
     add_test(NAME Scanner.Gpu.Routes
         COMMAND "${CMAKE_COMMAND}"
             "-DSCANNER_TEST=$<TARGET_FILE:JuicerScannerRouteTests>"

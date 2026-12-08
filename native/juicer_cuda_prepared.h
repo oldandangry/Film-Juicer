@@ -20,6 +20,7 @@ namespace JuicerCuda {
         PendingContextLossRecovery& recovery,
         FjAbortCallback abortCallback,
         std::string& diagnostic,
-        const FjHostPreparation* hostPreparation = nullptr);
+        const FjHostPreparation* hostPreparation,
+        bool thumbnail);
 
 } // namespace JuicerCuda

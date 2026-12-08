@@ -92,6 +92,7 @@ namespace JuicerCuda {
         free_tracked_device_ptr_locked(resources, s.rgbG, failure);
         free_tracked_device_ptr_locked(resources, s.rgbB, failure);
         free_tracked_device_ptr_locked(resources, s.blurred, failure);
+        s.blurredCapacityElements = 0;
         free_tracked_device_ptr_locked(resources, s.aux, failure);
         free_tracked_device_ptr_locked(
             resources,
@@ -103,6 +104,18 @@ namespace JuicerCuda {
         s.width = 0;
         s.height = 0;
         s.capacityElements = 0;
+    }
+
+    static bool retire_optics_blur_locked(Resources& resources, Resources::DeviceOpticsScratch& scratch, void* stream, const char* label, Failure& failure) {
+        if (!scratch.blurred) {
+            return true;
+        }
+        if (!retire_ptr_locked(resources, scratch.blurred, scratch.blurredCapacityElements * sizeof(float), Resources::RetireKind::DeviceFree, stream, label, failure, true)) {
+            return false;
+        }
+        scratch.blurred = nullptr;
+        scratch.blurredCapacityElements = 0;
+        return true;
     }
 
     static bool retire_optics_scratch_locked(Resources& resources, Resources::DeviceOpticsScratch& s, void* cudaStreamOpaque, const char* label, Failure& outError) {
@@ -123,10 +136,8 @@ namespace JuicerCuda {
                 return false;
             s.rgbB = nullptr;
         }
-        if (s.blurred) {
-            if (!retire_ptr_locked(resources, s.blurred, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
-                return false;
-            s.blurred = nullptr;
+        if (!retire_optics_blur_locked(resources, s, cudaStreamOpaque, label, outError)) {
+            return false;
         }
         if (s.aux) {
             if (!retire_ptr_locked(resources, s.aux, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
@@ -254,7 +265,7 @@ namespace JuicerCuda {
         add_plane(scratch.rgbR);
         add_plane(scratch.rgbG);
         add_plane(scratch.rgbB);
-        add_plane(scratch.blurred);
+        bytes += scratch.blurredCapacityElements * sizeof(float);
         add_plane(scratch.aux);
         if (scratch.grainFrameUniforms) {
             bytes += sizeof(GrainFrameUniforms);
@@ -1153,18 +1164,52 @@ namespace JuicerCuda {
         }
 
         if (needBlurredScratch) {
-            if (!resources.scannerScratch.blurred) {
-                if (!acquire(scratch.blurred, planeBytes, "scannerScratch.blurred")) {
-                    return false;
+            if (scratch.blurredCapacityElements < requiredElements) {
+                constexpr auto label = "scannerScratch.blurred";
+                float* replacement = nullptr;
+                const auto bytes = requiredElements * sizeof(float);
+                if (!replaceBase && expectedLease != 0) {
+                    // The active submission holds the exact owner while the tracked plane is unpublished.
+                    const auto context = resources.ownerContextKey;
+                    const auto epoch = resources.contextEpoch;
+                    const auto* const previous = scratch.blurred;
+                    const auto previousCapacity = scratch.blurredCapacityElements;
+                    void* pending = nullptr;
+                    lock.unlock();
+                    const bool allocated = allocate_owned_device(resources, &pending, bytes, label, outError);
+                    lock.lock();
+                    if (!allocated) {
+                        outCanRetry = allocation_capacity_exhausted(outError);
+                        return false;
+                    }
+                    replacement = static_cast<float*>(pending);
+                    const bool sameBinding =
+                        resources.retainedScratchLeaseGeneration == expectedLease &&
+                        resources.ownerContextKey == context && resources.contextEpoch == epoch &&
+                        !resources.contextInvalidatedByProvenLoss && !resources.frameUseFenceQuarantined &&
+                        scratch.blurred == previous && scratch.blurredCapacityElements == previousCapacity;
+                    if (!sameBinding) {
+                        set_failure(outError, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "scannerScratch.blurred growth identity changed");
+                    }
+                    if (!sameBinding || (previous && !retire_leased_scratch_plane(
+                                                         resources, lock, scratch.blurred, previousCapacity * sizeof(float), cudaStreamOpaque, "scannerScratch.blurred growth", outError))) {
+                        rollback_optics_plane(resources, lock, replacement, outError, &outCanRetry);
+                        return false;
+                    }
+                } else {
+                    if (!acquire(replacement, bytes, label)) {
+                        return false;
+                    }
+                    if (!retire_optics_blur_locked(resources, scratch, cudaStreamOpaque, "scannerScratch.blurred growth", outError)) {
+                        rollback_optics_plane(resources, lock, replacement, outError, &outCanRetry);
+                        return false;
+                    }
                 }
+                scratch.blurred = replacement;
+                scratch.blurredCapacityElements = requiredElements;
             }
-        } else {
-            if (resources.scannerScratch.blurred) {
-                if (!retire_ptr_locked(resources, resources.scannerScratch.blurred, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, "unsharp scratch", outError, true)) {
-                    return false;
-                }
-                resources.scannerScratch.blurred = nullptr;
-            }
+        } else if (!retire_optics_blur_locked(resources, scratch, cudaStreamOpaque, "scannerScratch.blurred", outError)) {
+            return false;
         }
 
         if (needAuxScratch) {
@@ -1233,7 +1278,17 @@ namespace JuicerCuda {
             }
         }
 
+#if JUICER_DIAGNOSTICS_COMPILED
+        const bool legacyScratch = scratch.grainFrameUniforms && scratch.blurred;
+#endif
         lock.unlock();
+#if JUICER_DIAGNOSTICS_COMPILED
+        if (legacyScratch) {
+            JuicerLogging::trace_best_effort(3, "GRAINLIFE", [] {
+                return "event=legacy_scratch";
+            });
+        }
+#endif
         return resources.update_defect_transmittance(request, expectedLease, cudaStreamOpaque, outError, &outCanRetry).has_value();
     }
 

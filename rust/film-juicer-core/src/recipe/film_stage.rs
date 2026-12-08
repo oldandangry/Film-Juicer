@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use super::foundation::{FoundationInput, build_tables, profile_illuminant};
 use super::{
-    ControlError, GrainV2FootprintKind, GrainV2Frame, FilmReconstruction, PrepareError,
+    ControlError, GrainV2FootprintKind, RenderFrame, FilmReconstruction, PrepareError,
     ReconstructionStorage, RenderState,
 };
 use crate::assets::{Assets, GrainV2Stock, InputHull, SpectraLut};
-use crate::capture::{HalationReflectionSource, Params, legacy_grain};
+use crate::capture::{HalationReflectionSource, Params};
 use crate::film::{density, dir, grain, input, reference};
 use crate::{color, effects, exposure, gamut, optics, reconstruction, spectral};
 
@@ -143,7 +143,7 @@ fn complete_reconstruction(
 pub(super) fn prepare_grain_v2(
     assets: &Assets,
     params: &Params,
-    frame: Option<GrainV2Frame>,
+    frame: Option<RenderFrame>,
 ) -> Result<Option<grain::grain_v2::Recipe>, PrepareError> {
     let Some(controls) = params.grain_v2.controls() else {
         return Ok(None);
@@ -155,11 +155,9 @@ pub(super) fn prepare_grain_v2(
     {
         return Err(ControlError::GrainV2.into());
     }
-    // Keep the authored selection for legacy_grain(), which disables
-    // Legacy while Grain v2 is selected, including on a grain-free thumbnail.
     let raster = match frame {
-        Some(GrainV2Frame::Thumbnail) => return Ok(None),
-        Some(GrainV2Frame::Raster(raster)) => raster,
+        Some(RenderFrame::Thumbnail) => return Ok(None),
+        Some(RenderFrame::Ordinary(raster)) => raster,
         None => return Err(PrepareError::GrainV2Geometry),
     };
     let (rendered_texels, sample_texels, sampling) = raster.sampling(controls, long_edge_mm);
@@ -212,7 +210,9 @@ pub(super) fn prepare(
     acquired: &FoundationInput,
     params: &Params,
     print_domain: bool,
+    legacy: grain::Params,
     grain_v2: Option<&grain::grain_v2::Recipe>,
+    thumbnail: bool,
 ) -> Result<FilmStage, PrepareError> {
     let film = acquired.development.profile();
     let reference_samples = acquired
@@ -240,7 +240,8 @@ pub(super) fn prepare(
     .map_err(PrepareError::Input)?;
     let defaults = film.processing_defaults();
     let controls = params.scatter_halation;
-    let reflection = if controls.active {
+    let halation_active = controls.active && !thumbnail;
+    let reflection = if halation_active {
         controls.reflection
     } else {
         HalationReflectionSource::Profile
@@ -252,10 +253,13 @@ pub(super) fn prepare(
         )
         .map_err(PrepareError::Optics)?;
     let optics = optics::Recipe::new(optics::Params {
-        camera_diffusion: params.camera_diffusion,
+        camera_diffusion: optics::DiffusionParams {
+            active: params.camera_diffusion.active && !thumbnail,
+            ..params.camera_diffusion
+        },
         camera_lens_blur_um: 0.0,
         scatter_halation: optics::HalationParams {
-            active: controls.active,
+            active: halation_active,
             scatter_amount: controls.scatter_amount,
             scatter_spatial_scale: controls.scatter_spatial_scale,
             halation_amount: controls.halation_amount,
@@ -265,18 +269,21 @@ pub(super) fn prepare(
             shape: controls.shape,
             legacy_reflection: crate::profile::is_legacy_halation(first_sigma_um, primary_amount),
         },
-        highlight_boost: optics::highlight_boost::Recipe::new(params.highlight_boost)
-            .map_err(PrepareError::HighlightBoost)?,
-        enlarger_diffusion: params.enlarger_diffusion,
+        highlight_boost: if thumbnail {
+            None
+        } else {
+            optics::highlight_boost::Recipe::new(params.highlight_boost)
+                .map_err(PrepareError::HighlightBoost)?
+        },
+        enlarger_diffusion: optics::DiffusionParams {
+            active: params.enlarger_diffusion.active && !thumbnail,
+            ..params.enlarger_diffusion
+        },
         print_domain,
     })
     .map_err(PrepareError::Optics)?;
     let minimum = density::Minimum::new([0.07, 0.08, 0.12]).map_err(PrepareError::Minimum)?;
-    let grain = grain::Recipe::new(
-        &acquired.development,
-        legacy_grain(params.grain, params.grain_v2),
-    )
-    .map_err(PrepareError::Grain)?;
+    let grain = grain::Recipe::new(&acquired.development, legacy).map_err(PrepareError::Grain)?;
     let effects = effects::Recipe::new(effects::Params {
         film_dust_amount: params.film_dust_amount,
         film_scratch_amount: params.film_scratch_amount,
@@ -287,13 +294,16 @@ pub(super) fn prepare(
         grain_debug_view: grain.debug_view(),
     })
     .map_err(PrepareError::Effects)?;
-    let dir = dir::Recipe::new(&acquired.development, params.dir_couplers).map_err(|error| {
-        PrepareError::Dir {
+    let mut couplers = params.dir_couplers;
+    if thumbnail {
+        couplers.diffusion_size_um = 0.0;
+    }
+    let dir =
+        dir::Recipe::new(&acquired.development, couplers).map_err(|error| PrepareError::Dir {
             error,
             route: params.scan_route,
             stock: film.info().stock().to_owned(),
-        }
-    })?;
+        })?;
     let grain_v2_bounds = grain_v2
         .map(|grain| grain.density_bounds(&acquired.development))
         .transpose()

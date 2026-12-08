@@ -211,7 +211,8 @@ namespace {
 
     TEST_F(InspectHost, FlagsWindowsAndComponents) {
         auto frame = frame_at();
-        frame.flags = 8;
+        constexpr std::uint32_t unsupportedFlag = std::uint32_t{1} << 31;
+        frame.flags = FJ_FRAME_THUMBNAIL | unsupportedFlag;
         reject(frame);
         frame = frame_at();
         frame.stream = 1;

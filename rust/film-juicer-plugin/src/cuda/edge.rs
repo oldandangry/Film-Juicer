@@ -337,7 +337,8 @@ unsafe fn frame<'a>(pointer: *const sys::FjFrame, frame_token: u64) -> Result<Fr
         || raw.flags
             & !(sys::FJ_FRAME_STREAM_PRESENT
                 | sys::FJ_FRAME_TRACE_INFO
-                | sys::FJ_FRAME_TRACE_VERBOSE)
+                | sys::FJ_FRAME_TRACE_VERBOSE
+                | sys::FJ_FRAME_THUMBNAIL)
             != 0
     {
         return Err(raw_failure("invalid held render frame tag"));

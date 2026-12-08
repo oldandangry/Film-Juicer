@@ -415,7 +415,7 @@ impl Callback<'_> {
         frame_token: u64,
         frame_rate: f64,
         effects: cuda::sys::FjEffectsGeometry,
-        trace_flags: u32,
+        frame_flags: u32,
     ) -> Result<(), Status> {
         let identity = owner.state.identity().ok_or(Status::FATAL)?;
         let raw = cuda::sys::FjFrame {
@@ -424,7 +424,7 @@ impl Callback<'_> {
             render_window: rect(window),
             full_frame_extent: rect(source.bounds),
             stream: args.stream,
-            flags: trace_flags
+            flags: frame_flags
                 | if args.stream_present {
                     cuda::sys::FJ_FRAME_STREAM_PRESENT
                 } else {

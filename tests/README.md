@@ -117,6 +117,10 @@ live here, including the [DIR boundary capture](dir/boundary-fixtures),
 The staged OFX probe opens the preset-named fixture and checks its reference
 preset before reading the shared rows for that operating system.
 
+`Ofx.Gpu.ThumbnailRecipes` compares host-tagged thumbnails with renders of
+the same grade with the thumbnail effects disabled by hand. It also checks
+flag handling and the return to ordinary rendering on the same instance.
+
 The [Portra 800 Push 1](grain/portra-800-push1-reference) and
 [Push 2](grain/portra-800-push2-reference) reference sets include frozen
 Swift tables and signed samples. The staged push witness exercises both

@@ -369,6 +369,19 @@ namespace JuicerCuda {
             return false;
         }
 
+#if JUICER_DIAGNOSTICS_COMPILED
+        // Declare before both locks so the observation runs after their release.
+        struct NoiseUploadObservation {
+            bool required = false;
+            ~NoiseUploadObservation() {
+                if (required) {
+                    JuicerLogging::trace_best_effort(3, "GRAINLIFE", [] {
+                        return "event=legacy_noise_upload phase=required";
+                    });
+                }
+            }
+        } observation;
+#endif
         std::lock_guard<std::mutex> servingUpdateLock(resources.servingUpdateMutex);
         std::unique_lock<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
@@ -381,6 +394,9 @@ namespace JuicerCuda {
         const bool needStbnUpload = !resources.stbnData;
         const bool needWangUpload =
             !resources.wangTilesData || !resources.wangLutData;
+#if JUICER_DIAGNOSTICS_COMPILED
+        observation.required = needStbnUpload || needWangUpload;
+#endif
         if (!needStbnUpload && !needWangUpload) {
             if (resources.stbnWidth <= 0 || resources.stbnHeight <= 0 ||
                 resources.stbnFrames <= 0 || resources.wangWidth <= 0 ||

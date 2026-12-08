@@ -210,9 +210,18 @@ namespace {
     void same(const Result& reference, const Result& candidate, std::string_view id) {
         require(reference.status == candidate.status, std::string(id) + ": status differs from C++ mainEntry");
         auto legacy_calls = candidate.calls;
-        std::erase_if(legacy_calls, [](const auto& call) {
+        std::vector<std::string> thumbnail_queries;
+        std::erase_if(legacy_calls, [&](const auto& call) {
+            // This archived host never supplies the Resolve thumbnail property.
+            if (call.operation == "dimension" && call.property == "kOfxImageClipPropThumbnail" &&
+                call.status == kOfxStatOK) {
+                thumbnail_queries.push_back(call.target);
+                return true;
+            }
             return call.operation == "param_get" && ofx_test::reference::advanced_halation_parameter(call.target);
         });
+        require(thumbnail_queries.empty() || thumbnail_queries == std::vector<std::string>{"Source", "Output"},
+                std::string(id) + ": unexpected thumbnail property queries");
         const auto expected_calls = ofx_test::reference::calls(reference.calls);
         require(expected_calls == ofx_test::reference::calls(legacy_calls), std::string(id) + ": callback trace differs from reference");
         require(reference.source_releases == candidate.source_releases, std::string(id) + ": Source release count differs");

@@ -44,8 +44,17 @@ pub(super) fn scanner_params(
     params: &Params,
     space: color::OutputSpace,
     correction: scanner::Params,
+    thumbnail: bool,
 ) -> ScannerParams {
-    let print = print_route(params.scan_route);
+    let print_glare = print_route(params.scan_route) && !thumbnail;
+    let (lens_blur, [unsharp_sigma, unsharp_amount]) = if thumbnail {
+        (0.0, [0.0; 2])
+    } else {
+        (
+            params.scanner_lens_blur_sigma_px,
+            params.scanner_unsharp_mask,
+        )
+    };
     ScannerParams {
         output_space: space,
         encode_cctf: params.output_cctf_encoding != 0,
@@ -53,25 +62,25 @@ pub(super) fn scanner_params(
         white_correction: correction.white_correction,
         black_level: correction.black_level,
         white_level: correction.white_level,
-        glare_active: print && params.glare_active,
-        glare_percent: if print {
+        glare_active: print_glare && params.glare_active,
+        glare_percent: if print_glare {
             params.glare_percent as f32
         } else {
             0.0
         },
-        glare_roughness: if print {
+        glare_roughness: if print_glare {
             params.glare_roughness as f32
         } else {
             0.0
         },
-        glare_blur_sigma_px: if print {
+        glare_blur_sigma_px: if print_glare {
             params.glare_blur_sigma_px as f32
         } else {
             0.0
         },
-        lens_blur_sigma_px: params.scanner_lens_blur_sigma_px as f32,
-        unsharp_sigma_px: params.scanner_unsharp_mask[0] as f32,
-        unsharp_amount: params.scanner_unsharp_mask[1] as f32,
+        lens_blur_sigma_px: lens_blur as f32,
+        unsharp_sigma_px: unsharp_sigma as f32,
+        unsharp_amount: unsharp_amount as f32,
     }
 }
 fn scanner_recipe_hash(
