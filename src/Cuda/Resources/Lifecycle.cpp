@@ -44,7 +44,9 @@ namespace JuicerTest {
     cudaError_t spatial_dir_allocation_fault(const char* label) noexcept;
     void observe_dir_allocation(const char* label, void* pointer) noexcept;
     bool reject_dir_retirement_reservation(const char* label) noexcept;
-    cudaError_t allocate_tracked_device(void** pointer, std::size_t bytes, const char* label);
+    cudaError_t allocate_tracked_device(JuicerCuda::Resources& resources, void** pointer, std::size_t bytes, const char* label);
+    cudaError_t peek_tracked_allocation_error(const char* label);
+    cudaError_t consume_tracked_allocation_error(const char* label);
     void observe_dir_reclaim() noexcept;
     void before_owned_retire_poll(JuicerCuda::Resources& resources, const void* pointer, const char* label) noexcept;
     cudaError_t frame_retire_record_fault(void* pointer, const JuicerCuda::TrackedDeviceBuffer& allocation);
@@ -539,14 +541,48 @@ namespace JuicerCuda {
 
         void* allocated = nullptr;
 #if defined(JUICER_TEST_SEAMS)
-        const auto status = JuicerTest::allocate_tracked_device(&allocated, bytes, label);
+        const auto peek = [label] {
+            return JuicerTest::peek_tracked_allocation_error(label);
+        };
+        const auto consume = [label] {
+            return JuicerTest::consume_tracked_allocation_error(label);
+        };
+        const bool runtimeErrorSlotWasClear = peek() == cudaSuccess;
+        const auto status = JuicerTest::allocate_tracked_device(resources, &allocated, bytes, label);
 #else
+        const auto peek = [] {
+            return cudaPeekAtLastError();
+        };
+        const auto consume = [] {
+            return cudaGetLastError();
+        };
+        const bool runtimeErrorSlotWasClear = peek() == cudaSuccess;
         const auto status = cudaMalloc(&allocated, bytes);
 #endif
         if (status != cudaSuccess || !allocated) {
+            auto failureStatus = runtime_failure_status(status);
             std::array<char, 320> message{};
+            if (status == cudaErrorMemoryAllocation && !allocated && runtimeErrorSlotWasClear) {
+                // Consume only a matching OOM. Either query can independently
+                // report another Runtime failure on the issuing thread.
+                const auto failurePeek = peek();
+                const bool matchingOom = failurePeek == status;
+                const auto observed = matchingOom ? consume() : failurePeek;
+                if (observed != cudaSuccess && observed != status) {
+                    outError.distinctAllocationRuntimeError = true;
+                    const auto observedStatus = runtime_failure_status(observed);
+                    if (observedStatus.category == FJ_STATUS_CONTEXT_LOSS) {
+                        record_cleanup_context_loss(outError, observedStatus);
+                    } else {
+                        failureStatus = observedStatus;
+                    }
+                    std::snprintf(message.data(), message.size(), "%s after cudaMalloc(%s) refused memory: %s", matchingOom ? "cudaGetLastError" : "cudaPeekAtLastError", label, cudaGetErrorString(observed));
+                    set_failure(outError, failureStatus, message.data());
+                    return false;
+                }
+            }
             std::snprintf(message.data(), message.size(), "cudaMalloc(%s) failed: %s", label, cudaGetErrorString(status));
-            set_failure(outError, runtime_failure_status(status), message.data());
+            set_failure(outError, failureStatus, message.data());
             return false;
         }
         if (!reservation.commit(static_cast<std::uint64_t>(bytes), outError.diagnostic)) {
@@ -636,7 +672,7 @@ namespace JuicerCuda {
         }
     }
 
-    bool free_unpublished_scratch_plane(Resources& resources, std::unique_lock<std::mutex>& lock, float* plane, Failure& outError) {
+    bool free_unpublished_scratch_plane(Resources& resources, std::unique_lock<std::mutex>& lock, void* plane, Failure& outError) {
         // The serialized NativeCall excludes other queue producers during this
         // release. The active submission holds the exact context owner.
         outError = {};
@@ -1921,41 +1957,83 @@ namespace JuicerCuda {
         return true;
     }
 
+    static bool allocate_scan_error_slot(Resources& resources, std::unique_lock<std::mutex>& lock, Failure& outError) {
+        // The frame holds the owner and NativeCall serializes pool and retire queue producers.
+        auto& buffers = resources.scanErrorBuffers;
+        const auto context = resources.ownerContextKey;
+        const auto epoch = resources.contextEpoch;
+        const auto previousSize = buffers.size();
+        const auto* previousStorage = buffers.data();
+        void* device = nullptr;
+        int* pinned = nullptr;
+        lock.unlock();
+        const bool allocated = allocate_owned_device(resources, &device, sizeof(int), "frame scan error flag", outError);
+        const auto pinnedStatus = allocated ? ResourceOperations::allocate_scan_error_host(&pinned) : cudaSuccess;
+        lock.lock();
+
+        if (!allocated) {
+            return false;
+        }
+        if (pinnedStatus != cudaSuccess || !pinned) {
+            set_failure(outError, runtime_failure_status(pinnedStatus), "allocate pinned scan error buffer failed");
+        } else if (resources.ownerContextKey == context && resources.contextEpoch == epoch &&
+                   !resources.contextInvalidatedByProvenLoss && !resources.frameUseFenceQuarantined &&
+                   buffers.size() == previousSize && buffers.data() == previousStorage &&
+                   (previousSize < 2 || std::ranges::all_of(buffers, &Resources::ScanErrorBufferSlot::leased))) {
+            buffers.push_back({PinnedBuffer(pinned), {}, static_cast<int*>(device), false});
+            return true;
+        } else {
+            set_failure(outError, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "scan error buffer inventory changed");
+        }
+
+        // The candidate was never leased or submitted. Failed frees stay with this owner.
+        PinnedBuffer pendingHost(pinned);
+        lock.unlock();
+        free_owned_device_noexcept(resources, device, &outError);
+        const auto hostFreeStatus = pendingHost.free_after_completion();
+        lock.lock();
+        if (hostFreeStatus != cudaSuccess) {
+            record_cleanup_context_loss(outError, runtime_failure_status(hostFreeStatus));
+            auto& entry = resources.retireQueue.emplace_back();
+            entry.kind = Resources::RetireKind::HostPinnedFree;
+            std::destroy_at(&entry.pinnedBuffer);
+            std::construct_at(&entry.pinnedBuffer, std::move(pendingHost));
+            entry.bytes = sizeof(int);
+            resources.retireBytes += entry.bytes;
+        }
+        return false;
+    }
+
     bool acquire_scan_error_buffer(Resources& resources, ScanErrorBuffer& outBuffer, Failure& outError) {
         outError = {};
-        std::lock_guard<std::mutex> lock(resources.m);
+        std::unique_lock<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
 
         auto& buffers = resources.scanErrorBuffers;
         // Prepare two independent leases at first use, before either can be pending.
-        auto available = std::ranges::find(buffers, false, &Resources::ScanErrorBufferSlot::leased);
-        if (buffers.size() < 2 || available == buffers.end()) {
+        if (buffers.size() < 2 || std::ranges::all_of(buffers, &Resources::ScanErrorBufferSlot::leased)) {
             const auto capacity = std::max(std::size_t{2}, buffers.size() + 1);
+            if (sizeof(int) > std::numeric_limits<std::size_t>::max() - resources.retireBytes) {
+                set_failure(outError, {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, "scan error pinned rollback byte accounting overflow");
+                return false;
+            }
             try {
                 buffers.reserve(capacity);
                 resources.pendingScanErrorReadbacks.reserve(capacity);
+                resources.retireQueue.reserve(resources.retireQueue.size() + 1);
             } catch (...) {
                 set_failure(outError, {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, "reserve scan error buffers failed");
                 return false;
             }
             while (buffers.size() < capacity) {
-                void* pointer = nullptr;
-                if (!allocate_owned_device(resources, &pointer, sizeof(int), "frame scan error flag", outError)) {
+                if (!allocate_scan_error_slot(resources, lock, outError)) {
                     return false;
                 }
-                int* pinned = nullptr;
-                const auto status = ResourceOperations::allocate_scan_error_host(&pinned);
-                if (status != cudaSuccess) {
-                    set_failure(outError, runtime_failure_status(status), "allocate pinned scan error buffer failed");
-                    free_owned_device_noexcept(resources, pointer, &outError);
-                    return false;
-                }
-                buffers.push_back({PinnedBuffer(pinned), {}, static_cast<int*>(pointer), false});
             }
-            available = std::ranges::find(buffers, false, &Resources::ScanErrorBufferSlot::leased);
         }
+        const auto available = std::ranges::find(buffers, false, &Resources::ScanErrorBufferSlot::leased);
         if (const auto status = available->event.destroy(); status != cudaSuccess) {
             set_failure(outError, runtime_failure_status(status), "retry scan error completion event destruction failed");
             return false;

@@ -266,6 +266,8 @@ namespace JuicerCuda {
             int width = 0;
             int height = 0;
             std::size_t capacityElements = 0;
+
+            bool operator==(const DeviceOpticsScratch&) const = default;
         };
 
         struct DefectTransmittanceView {
@@ -306,6 +308,8 @@ namespace JuicerCuda {
             // All owned DIR planes have this capacity. filterTemp borrows the
             // independently sized shared temporary for the current extent.
             std::size_t capacityElements = 0;
+
+            bool operator==(const DeviceSpatialDirScratch&) const = default;
 
             bool has_owned_filtered_plane() const noexcept {
                 return filteredCorrectionC || filteredCorrectionM || filteredCorrectionY;
