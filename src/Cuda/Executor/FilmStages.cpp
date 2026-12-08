@@ -1,9 +1,11 @@
 #include "Cuda/Executor/Stages.h"
 #include "Cuda/Film/FilmLaunchers.h"
 #include "Cuda/Scan/PostEffects.h"
+#include "Logging.h"
 
 #if defined(JUICER_TEST_SEAMS)
 namespace JuicerTest {
+    void before_capture_workspace_binding() noexcept;
     const void* meter_source(const void* source) noexcept;
     void observe_dir_build() noexcept;
     bool use_dedicated_glare_blur() noexcept;
@@ -426,6 +428,9 @@ namespace JuicerCuda {
                     failure);
             }
         }
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::before_capture_workspace_binding();
+#endif
         return workspace;
     }
 
@@ -1038,6 +1043,11 @@ namespace JuicerCuda {
             }
             return;
         }
+#if JUICER_DIAGNOSTICS_COMPILED
+        JuicerLogging::trace_best_effort(3, "GRAINLIFE", [] {
+            return "event=legacy_launch";
+        });
+#endif
         const auto status = juicer_cuda_apply_legacy_grain(
             &grain.payload,
             &grain.kernels,

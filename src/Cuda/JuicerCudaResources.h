@@ -258,6 +258,7 @@ namespace JuicerCuda {
             float* rgbB = nullptr;
             float* tmp = nullptr;
             float* blurred = nullptr;
+            std::size_t blurredCapacityElements = 0;
             float* aux = nullptr;
             float* grainTmp = nullptr;
             float* grainTmpShared = nullptr;

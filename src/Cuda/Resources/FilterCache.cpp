@@ -175,6 +175,22 @@ namespace JuicerCuda {
             return false;
         }
 
+#if JUICER_DIAGNOSTICS_COMPILED
+        const auto* const slot = &binding.slot;
+        const bool correlation = slot == &resources.grainBlurKernel || slot == &resources.grainBlurKernelMid ||
+                                 slot == &resources.grainBlurKernelCoarse;
+        const bool dyeCloud = std::ranges::any_of(resources.grainDyeKernel, [slot](const auto& layer) {
+            return std::ranges::any_of(layer, [slot](const auto& kernel) {
+                return slot == &kernel;
+            });
+        });
+        if (correlation || dyeCloud) {
+            JuicerLogging::trace_best_effort(3, "GRAINLIFE", [&] {
+                return std::string("event=legacy_gaussian_upload family=") + (correlation ? "correlation" : "dye-cloud") +
+                       " key=" + std::to_string(key) + " bytes=" + std::to_string(bytes);
+            });
+        }
+#endif
         auto* candidateWeights = static_cast<float*>(candidate);
         bool keepCandidate = false;
         bool success = false;

@@ -309,7 +309,8 @@ namespace JuicerCuda {
         PendingContextLossRecovery& recovery,
         FjAbortCallback abortCallback,
         std::string& diagnostic,
-        const FjHostPreparation* hostPreparation) {
+        const FjHostPreparation* hostPreparation,
+        bool thumbnail) {
         diagnostic.clear();
         PreparedDescriptors descriptors;
         if (!decode_prepared_descriptors(source, descriptors, diagnostic, frame.pixelSizeUm) || !validate_spans(source, diagnostic) ||
@@ -408,6 +409,11 @@ namespace JuicerCuda {
             diagnostic = "conflicting grain models";
             return false;
         }
+        if (thumbnail && (source.film_grain || descriptors.grain)) {
+            diagnostic = "thumbnail contains an active grain recipe";
+            return false;
+        }
+        preparation.thumbnail = thumbnail;
         if (print) {
             preparation.print = decode_print(source.print);
         }

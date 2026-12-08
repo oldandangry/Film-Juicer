@@ -139,6 +139,7 @@ namespace JuicerProcess {
             const JuicerCuda::HighlightBoostDescriptor* highlightBoostDescriptor = nullptr;
             const FjFilmGrain* grainV2 = nullptr;
             double enlargerExposureAbsBound = 0.0;
+            bool thumbnail = false;
         };
 
         class PreparedCudaFrame final {

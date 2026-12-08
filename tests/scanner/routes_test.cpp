@@ -17,6 +17,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>
 #include <numeric>
 #include <span>
 #include <stdexcept>
@@ -44,11 +45,38 @@
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
 #include "Cuda/Resources/ResourceInternals.h"
 #include "Hash.h"
+#include "Logging.h"
 #include "ProcessRoot.h"
 #include "juicer_cuda_api.h"
 #include "juicer_cuda_descriptors.h"
 #include "juicer_cuda_owner.h"
 #include "juicer_cuda_prepared.h"
+
+#if JUICER_DIAGNOSTICS_COMPILED
+namespace JuicerScannerTrace {
+    bool enabled(int minLevel);
+    void write(const char* tag, const std::string& msg, bool flush);
+} // namespace JuicerScannerTrace
+
+namespace JuicerTest {
+    static thread_local std::string_view throwingLegacyEvent;
+}
+
+namespace JuicerLogging {
+    bool enabled(int minLevel) {
+        return !JuicerTest::throwingLegacyEvent.empty() || JuicerScannerTrace::enabled(minLevel);
+    }
+
+    void write(const char* tag, const std::string& msg, bool flush) {
+        auto& event = JuicerTest::throwingLegacyEvent;
+        if (!event.empty() && tag && std::string_view(tag) == "GRAINLIFE" && msg.starts_with(event)) {
+            event = {};
+            throw std::bad_alloc{};
+        }
+        JuicerScannerTrace::write(tag, msg, flush);
+    }
+} // namespace JuicerLogging
+#endif
 
 namespace JuicerTest {
     enum class DirPlaneFault : std::uint8_t {
@@ -60,6 +88,10 @@ namespace JuicerTest {
     };
 
     struct DirObservation {
+        bool rejectBlurAllocation = false;
+        bool rejectBlurRetirement = false;
+        std::unique_ptr<float, decltype(&cudaFree)>* pendingBlurBacking = nullptr;
+        JuicerCuda::Resources* undersizeBlur = nullptr;
         struct Allocation {
             std::string_view label;
             void* pointer = nullptr;
@@ -138,6 +170,15 @@ namespace JuicerTest {
 
     cudaError_t allocate_tracked_device(void** pointer, std::size_t bytes, const char* label) {
         const std::string_view role(label ? label : "");
+        if (dirObservation && role == "scannerScratch.blurred") {
+            if (std::exchange(dirObservation->rejectBlurAllocation, false)) {
+                return cudaErrorMemoryAllocation;
+            }
+            if (auto* const backing = dirObservation->pendingBlurBacking) {
+                *pointer = backing->release();
+                return cudaSuccess;
+            }
+        }
         if (dirObservation && role == "scatter halation filter scratch") {
             ++dirObservation->halationFilterAllocations;
         }
@@ -179,7 +220,7 @@ namespace JuicerTest {
 
     void before_owned_retire_poll(JuicerCuda::Resources& resources, const void* pointer, const char* label) noexcept {
         if (dirObservation && dirObservation->beforeBlurRetirement && dirObservation->retiredGlareBlur == pointer && label &&
-            (std::string_view(label) == "unsharp scratch" || std::string_view(label) == "optics scratch") &&
+            (std::string_view(label) == "scannerScratch.blurred" || std::string_view(label) == "optics scratch") &&
             ++dirObservation->blurRetireAttempts == 1) {
             dirObservation->beforeBlurRetirement(resources, dirObservation->blurRetirementUser);
         }
@@ -221,6 +262,11 @@ namespace JuicerTest {
     }
 
     bool reject_dir_retirement_reservation(const char* label) noexcept {
+        if (dirObservation && std::string_view(label) == "scannerScratch.blurred growth" &&
+            std::exchange(dirObservation->rejectBlurRetirement, false)) {
+            ++dirObservation->retirementRejections;
+            return true;
+        }
         if (dirObservation && dirObservation->rejectMRetirement &&
             std::string_view(label) == "spatial DIR unused rawCorrectionM") {
             ++dirObservation->retirementRejections;
@@ -230,6 +276,15 @@ namespace JuicerTest {
             return true;
         }
         return false;
+    }
+
+    void before_capture_workspace_binding() noexcept {
+        if (dirObservation && dirObservation->undersizeBlur) {
+            auto& capacity = dirObservation->undersizeBlur->scannerScratch.blurredCapacityElements;
+            if (capacity > 0) {
+                --capacity;
+            }
+        }
     }
 
     cudaError_t spatial_dir_allocation_fault(const char* label) noexcept {
@@ -1613,6 +1668,28 @@ namespace {
             return input;
         }
 
+        void enable_legacy_grain(FjPreparedHostData& input) const {
+            static constexpr std::array<std::uint8_t, 1> noise{0};
+            input.film_grain = nullptr;
+            input.noise = {{noise.data(), noise.size()}, 1, 1, 1, {noise.data(), noise.size()}, {noise.data(), noise.size()}, 1, 1, 1, 1};
+            auto& grain = input.grain;
+            grain.flags = FJ_GRAIN_ACTIVE;
+            grain.recipe_hash = 91;
+            grain.session_seed = frame.session_seed;
+            grain.clip_token = frame.clip_token;
+            grain.render_extent = grain.full_frame_extent = input.spatial_dir.render_extent;
+            grain.pixel_size_um = frame.pixel_size_um;
+            grain.pitch_px = kHeight;
+            grain.sublayer_count = 1;
+            grain.debug_scale = grain.size_mix_gain = grain.size_mix_scale = grain.amplitude = 1.F;
+            grain.chroma_mix = grain.chroma_independent_weight = 1.F;
+            grain.size_mix_weights[0] = 1.F;
+            grain.wang_cell_mm = 1.F;
+            std::ranges::fill(grain.density_max_cmy, 1.F);
+            std::ranges::fill(grain.n_particles_cmy, 1.F);
+            std::ranges::fill(grain.od_particle_cmy, 0.1F);
+        }
+
         void read_pixels(Words& words) {
             ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
             ASSERT_EQ(cudaMemcpy(words.data(), output, sizeof(words), cudaMemcpyDeviceToHost), cudaSuccess);
@@ -1972,6 +2049,340 @@ namespace {
         check_optics_retirement_capacity_failure(true);
     }
 
+    TEST_F(DirLayouts, DedicatedBlurGrowthPreservesFailureAndFencesTheOldBacking) {
+        using namespace JuicerCuda;
+        const auto& full = fixture.at("cases").at(0);
+        const auto& small = fixture.at("cases").at(1);
+        const int fullWidth = full.at("width").get<int>();
+        const int fullHeight = full.at("height").get<int>();
+        const auto fullElements = static_cast<std::size_t>(fullWidth) * fullHeight;
+        const auto smallElements = small.at("width").get<std::size_t>() * small.at("height").get<std::size_t>();
+        ASSERT_GT(fullElements, smallElements);
+        const auto grain = test_grain_v2();
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        ASSERT_NO_FATAL_FAILURE(set_frame(full));
+        Observation primer;
+        auto prime = blurred_print(full, primer);
+        prime.film_grain = &grain;
+        ASSERT_EQ(observe(prime, primer).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_NE(probe.resources, nullptr);
+        auto& root = *probe.resources;
+        ASSERT_EQ(root.scannerScratch.capacityElements, fullElements);
+        ASSERT_EQ(root.scannerScratch.blurred, nullptr);
+
+        constexpr std::size_t guardWords = 8;
+        constexpr unsigned char guardByte = 0x5a;
+        float* replacement = nullptr;
+        ASSERT_EQ(cudaMalloc(&replacement, (fullElements + guardWords) * sizeof(float)), cudaSuccess);
+        auto* const fullPointer = replacement;
+        std::unique_ptr<float, decltype(&cudaFree)> backing(replacement, cudaFree);
+        ASSERT_EQ(cudaMemset(fullPointer + fullElements, guardByte, guardWords * sizeof(float)), cudaSuccess);
+        float* refusedPlane = nullptr;
+        float* strandedPlane = nullptr;
+        ASSERT_EQ(cudaMalloc(&refusedPlane, fullElements * sizeof(float)), cudaSuccess);
+        std::unique_ptr<float, decltype(&cudaFree)> refusedBacking(refusedPlane, cudaFree);
+        ASSERT_EQ(cudaMalloc(&strandedPlane, fullElements * sizeof(float)), cudaSuccess);
+        std::unique_ptr<float, decltype(&cudaFree)> strandedBacking(strandedPlane, cudaFree);
+        ASSERT_EQ(cudaMemset(strandedPlane, guardByte, fullElements * sizeof(float)), cudaSuccess);
+        ASSERT_NO_FATAL_FAILURE(set_frame(small));
+        Observation producer;
+        producer.dedicatedGlareBlur = true;
+        ASSERT_EQ(observe(blurred_print(small, producer), producer).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(probe.resources, &root);
+        ASSERT_NE(producer.glareBlur, nullptr);
+        auto* const smallPointer = root.scannerScratch.blurred;
+        ASSERT_EQ(smallPointer, producer.glareBlur);
+        ASSERT_EQ(root.scannerScratch.blurredCapacityElements, smallElements);
+        ASSERT_EQ(root.scannerScratch.capacityElements, fullElements);
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        Failure error;
+        std::size_t reclaimed = 0;
+        ASSERT_TRUE(reap_retired_allocations(root, reclaimed, error)) << error.diagnostic;
+
+        cudaStream_t nextStream = nullptr;
+        ASSERT_EQ(cudaStreamCreateWithFlags(&nextStream, cudaStreamNonBlocking), cudaSuccess);
+        const std::unique_ptr<std::remove_pointer_t<cudaStream_t>, decltype(&cudaStreamDestroy)> next(nextStream, cudaStreamDestroy);
+        constexpr std::uint64_t refusalLease = 90;
+        probe.candidates[0] = smallPointer;
+        probe.candidates[1] = fullPointer;
+        const auto ledger = root.deviceLedger;
+        const auto contextKey = root.ownerContextKey;
+        const auto epoch = root.contextEpoch;
+        const auto before = ledger->snapshot();
+        const auto records = ledger->record_count_for_context(contextKey, epoch);
+
+        ASSERT_TRUE(acquire_retained_frame_scratch_lease(root, refusalLease, next.get(), error)) << error.diagnostic;
+        ResourceManager::ScratchRequestDescriptor growth;
+        growth.requestedWidth = fullWidth;
+        growth.requestedHeight = fullHeight;
+        growth.needOptics = true;
+        growth.needBlurred = true;
+        growth.aliasScannerRgbFromSpatialDirFiltered = true;
+        bool canRetry = false;
+        Observation attempt;
+        attempt.rejectBlurAllocation = true;
+        auto* const previous = std::exchange(JuicerTest::dirObservation, &attempt);
+        const bool allocated = ensure_optics_scratch(root, growth, refusalLease, next.get(), canRetry, error);
+        JuicerTest::dirObservation = previous;
+        const auto refusal = error.status;
+        EXPECT_FALSE(allocated);
+        EXPECT_FALSE(attempt.rejectBlurAllocation);
+        EXPECT_TRUE(canRetry);
+        EXPECT_EQ(refusal.category, FJ_STATUS_ALLOCATION_FAILURE) << error.diagnostic;
+        EXPECT_EQ(refusal.api, FJ_API_CUDA_RUNTIME);
+        EXPECT_EQ(refusal.native_code, cudaErrorMemoryAllocation);
+        EXPECT_EQ(root.scannerScratch.blurred, producer.glareBlur);
+        EXPECT_EQ(root.scannerScratch.blurredCapacityElements, smallElements);
+        const auto afterFailure = ledger->snapshot();
+        EXPECT_EQ(afterFailure.reservedBytes, before.reservedBytes);
+        EXPECT_EQ(afterFailure.committedBytes, before.committedBytes);
+        EXPECT_EQ(afterFailure.retiringBytes, before.retiringBytes);
+        EXPECT_EQ(ledger->record_count_for_context(contextKey, epoch), records);
+        EXPECT_EQ(probe.frees[0], 0U);
+
+        for (auto* const pending : {&refusedBacking, &strandedBacking}) {
+            const bool failFree = pending == &strandedBacking;
+            auto* const pointer = pending->get();
+            SCOPED_TRACE(failFree);
+            probe.candidates[2] = pointer;
+            attempt = {};
+            attempt.rejectBlurRetirement = true;
+            attempt.pendingBlurBacking = pending;
+            attempt.trackedAllocation.label = "scannerScratch.blurred";
+            attempt.trackedAllocation.user = &root;
+            attempt.trackedAllocation.acquired = [](void* owner) {
+                auto& resources = *static_cast<Resources*>(owner);
+                EXPECT_TRUE(std::async(std::launch::async, [&] {
+                                std::unique_lock lock(resources.m, std::try_to_lock);
+                                return lock.owns_lock();
+                            }).get())
+                    << "growth allocation kept the resource mutex";
+            };
+            if (failFree) {
+                attempt.trackedAllocation.freeFault = cudaErrorInvalidValue;
+            }
+            canRetry = true;
+            JuicerTest::dirObservation = &attempt;
+            const bool grew = ensure_optics_scratch(root, growth, refusalLease, next.get(), canRetry, error);
+            JuicerTest::dirObservation = previous;
+            EXPECT_FALSE(grew);
+            EXPECT_FALSE(canRetry);
+            EXPECT_FALSE(attempt.rejectBlurRetirement);
+            EXPECT_EQ(attempt.retirementRejections, 1U);
+            EXPECT_EQ(attempt.trackedAllocation.pointer, pointer);
+            EXPECT_EQ(error.status.category, FJ_STATUS_ALLOCATION_FAILURE) << error.diagnostic;
+            EXPECT_EQ(error.status.api, FJ_API_NONE);
+            EXPECT_EQ(error.status.native_code, 0);
+            EXPECT_EQ(JuicerTest::calls.targetedDeviceFreeFault, cudaSuccess);
+            EXPECT_EQ(root.scannerScratch.blurred, smallPointer);
+            EXPECT_EQ(root.scannerScratch.blurredCapacityElements, smallElements);
+            EXPECT_EQ(probe.frees[0], 0U);
+            EXPECT_EQ(probe.frees[2], failFree ? 0U : 1U);
+            EXPECT_EQ(root.deviceAllocationRecords.contains(pointer), failFree);
+            const auto charge = ledger->snapshot();
+            EXPECT_EQ(charge.reservedBytes, before.reservedBytes);
+            EXPECT_EQ(charge.committedBytes, before.committedBytes);
+            EXPECT_EQ(charge.retiringBytes, before.retiringBytes + (failFree ? fullElements * sizeof(float) : 0));
+            EXPECT_EQ(ledger->record_count_for_context(contextKey, epoch), records + (failFree ? 1U : 0U));
+            // Count the next generation independently even if the driver reissues an address.
+            if (!failFree) {
+                probe.frees[2] = 0;
+            }
+        }
+        ASSERT_TRUE(release_retained_frame_scratch_lease(root, refusalLease, error)) << error.diagnostic;
+
+        // The refusal cases use a real cudaFree. Hold the producer only for the cross-stream success case.
+        constexpr std::uint64_t producingLease = 91;
+        constexpr std::uint64_t growthLease = 92;
+        StreamWork work;
+        work.stream = stream;
+        ASSERT_TRUE(acquire_retained_frame_scratch_lease(root, producingLease, stream, error)) << error.diagnostic;
+        ASSERT_EQ(cudaLaunchHostFunc(stream, StreamWork::finish, &work), cudaSuccess);
+        ASSERT_EQ(cudaMemsetAsync(smallPointer, 0, smallElements * sizeof(float), stream), cudaSuccess);
+        ASSERT_TRUE(record_frame_use_event(root, stream, "dedicated blur producer", error).succeeded()) << error.diagnostic;
+        ASSERT_TRUE(release_retained_frame_scratch_lease(root, producingLease, error)) << error.diagnostic;
+        ASSERT_TRUE(work.wait_until_entered());
+        ASSERT_FALSE(root.pendingFrameUseEvents.empty());
+        ASSERT_EQ(cudaEventQuery(root.pendingFrameUseEvents.back().event.get()), cudaErrorNotReady);
+        ASSERT_TRUE(acquire_retained_frame_scratch_lease(root, growthLease, next.get(), error)) << error.diagnostic;
+
+        // Bypass cudaMalloc's synchronization to exercise retirement while the
+        // producer is still pending. The replacement is real device memory.
+        attempt = {};
+        attempt.pendingBlurBacking = &backing;
+        JuicerTest::dirObservation = &attempt;
+        const bool grew = ensure_optics_scratch(root, growth, growthLease, next.get(), canRetry, error);
+        JuicerTest::dirObservation = previous;
+        ASSERT_TRUE(grew) << error.diagnostic;
+        ASSERT_EQ(root.scannerScratch.blurred, fullPointer);
+        ASSERT_EQ(root.scannerScratch.blurredCapacityElements, fullElements);
+        ASSERT_EQ(root.deviceAllocationRecords.at(fullPointer).bytes(), fullElements * sizeof(float));
+        const auto old = std::ranges::find_if(root.retireQueue, [&](const auto& entry) {
+            return entry.deviceBuffer.get() == producer.glareBlur;
+        });
+        ASSERT_NE(old, root.retireQueue.end());
+        EXPECT_EQ(old->deviceBuffer.bytes(), smallElements * sizeof(float));
+        EXPECT_EQ(old->bytes, smallElements * sizeof(float));
+        EXPECT_EQ(cudaEventQuery(old->completion.get()), cudaErrorNotReady);
+        EXPECT_GE(ledger->snapshot().retiringBytes, smallElements * sizeof(float));
+        EXPECT_EQ(probe.frees[0], 0U);
+        ASSERT_EQ(cudaMemsetAsync(fullPointer, 0, fullElements * sizeof(float), next.get()), cudaSuccess);
+        EXPECT_EQ(cudaStreamQuery(next.get()), cudaErrorNotReady);
+        ASSERT_TRUE(record_frame_use_event(root, next.get(), "dedicated blur growth", error).succeeded()) << error.diagnostic;
+        ASSERT_TRUE(release_retained_frame_scratch_lease(root, growthLease, error)) << error.diagnostic;
+        work.release();
+        ASSERT_EQ(cudaStreamSynchronize(next.get()), cudaSuccess);
+        std::vector<unsigned char> untouched(fullElements * sizeof(float));
+        ASSERT_EQ(cudaMemcpy(untouched.data(), strandedPlane, untouched.size(), cudaMemcpyDeviceToHost), cudaSuccess);
+        EXPECT_TRUE(std::ranges::all_of(untouched, [](auto byte) {
+            return byte == guardByte;
+        }));
+        EXPECT_TRUE(work.finished.load());
+        EXPECT_FALSE(work.timedOut.load());
+        ASSERT_TRUE(reap_retired_allocations(root, reclaimed, error)) << error.diagnostic;
+        EXPECT_EQ(probe.frees[0], 1U);
+        // The address can be reissued to an unrelated plane once this generation is free.
+        probe.candidates[0] = nullptr;
+
+        ASSERT_NO_FATAL_FAILURE(set_frame(full));
+        Observation grown;
+        ASSERT_EQ(observe(blurred_print(full, grown), grown).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(grown.glareBlur, fullPointer);
+        Words pixels{};
+        ASSERT_NO_FATAL_FAILURE(read_pixels(pixels));
+        std::array<unsigned char, guardWords * sizeof(float)> guard{};
+        ASSERT_EQ(cudaMemcpy(guard.data(), fullPointer + fullElements, guard.size(), cudaMemcpyDeviceToHost), cudaSuccess);
+        EXPECT_TRUE(std::ranges::all_of(guard, [](auto byte) {
+            return byte == guardByte;
+        }));
+
+        ASSERT_NO_FATAL_FAILURE(set_frame(small));
+        Observation reuse;
+        reuse.dedicatedGlareBlur = true;
+        ASSERT_EQ(observe(blurred_print(small, reuse), reuse).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(probe.resources, &root);
+        EXPECT_EQ(reuse.glareBlur, fullPointer);
+        EXPECT_EQ(root.scannerScratch.blurredCapacityElements, fullElements);
+        ASSERT_NO_FATAL_FAILURE(read_pixels(pixels));
+        ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(probe.frees[0], 1U);
+        EXPECT_EQ(probe.frees[1], 1U);
+        EXPECT_EQ(probe.frees[2], 1U);
+        EXPECT_EQ(ledger->record_count_for_context(contextKey, epoch), 0U);
+        const auto settled = ledger->snapshot();
+        EXPECT_EQ(settled.reservedBytes + settled.committedBytes + settled.retiringBytes, 0U);
+        std::printf("Dedicated blur growth: CUDA status %d, refusal charges %llu/%llu/%llu bytes, %llu records, %zu -> %zu bytes, %zu guard bytes\n",
+                    refusal.native_code,
+                    static_cast<unsigned long long>(afterFailure.reservedBytes),
+                    static_cast<unsigned long long>(afterFailure.committedBytes),
+                    static_cast<unsigned long long>(afterFailure.retiringBytes),
+                    static_cast<unsigned long long>(records),
+                    smallElements * sizeof(float),
+                    fullElements * sizeof(float),
+                    guard.size());
+    }
+
+#if JUICER_DIAGNOSTICS_COMPILED
+    TEST_F(DirLayouts, LegacyTraceFailurePreservesRenderOutcomes) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        Observation ordinary;
+        auto input = blurred_print(reference, ordinary);
+        input.scanner_post = {};
+        enable_legacy_grain(input);
+        ASSERT_EQ(observe(input, ordinary).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        Words expected{};
+        ASSERT_NO_FATAL_FAILURE(read_pixels(expected));
+
+        constexpr std::string_view bindingEvent = "event=legacy_bindings ";
+        Observation traced;
+        ASSERT_NO_FATAL_FAILURE(reset());
+        JuicerTest::throwingLegacyEvent = bindingEvent;
+        const auto success = observe(input, traced).status;
+        EXPECT_TRUE(std::exchange(JuicerTest::throwingLegacyEvent, {}).empty());
+        ASSERT_EQ(success.category, FJ_STATUS_SUCCESS) << diagnostic;
+        Words actual{};
+        ASSERT_NO_FATAL_FAILURE(read_pixels(actual));
+        EXPECT_EQ(actual, expected);
+
+        FjStatus failed{};
+        for (const auto event : {std::string_view{}, bindingEvent}) {
+            SCOPED_TRACE(event);
+            ASSERT_NO_FATAL_FAILURE(reset());
+            Observation rejected;
+            JuicerTest::throwingLegacyEvent = event;
+            JuicerTest::calls.scannerLaunchFault = cudaErrorInvalidValue;
+            const auto outcome = observe(input, rejected).status;
+            EXPECT_TRUE(std::exchange(JuicerTest::throwingLegacyEvent, {}).empty());
+            EXPECT_EQ(std::exchange(JuicerTest::calls.scannerLaunchFault, cudaSuccess), cudaSuccess);
+            ASSERT_EQ(outcome.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+            if (event.empty()) {
+                failed = outcome;
+            } else {
+                EXPECT_EQ(outcome.category, failed.category);
+                EXPECT_EQ(outcome.api, failed.api);
+                EXPECT_EQ(outcome.native_code, failed.native_code);
+            }
+        }
+    }
+#endif
+
+    TEST_F(DirLayouts, RejectsUndersizedBlurBeforeGlareOrLegacyScaleWork) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation primer;
+        ASSERT_EQ(observe(blurred_print(reference, primer), primer).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_NE(probe.resources, nullptr);
+        auto& root = *probe.resources;
+        for (const bool legacy : {false, true}) {
+            SCOPED_TRACE(legacy);
+            ASSERT_NO_FATAL_FAILURE(reset());
+            Observation rejected;
+            rejected.undersizeBlur = &root;
+            auto input = blurred_print(reference, rejected);
+            if (legacy) {
+                input.scanner_post = {};
+                enable_legacy_grain(input);
+            }
+            auto* const plane = root.scannerScratch.blurred;
+            const auto capacity = root.scannerScratch.blurredCapacityElements;
+            ASSERT_NE(plane, nullptr);
+            ASSERT_GT(capacity, 0U);
+            constexpr unsigned char sentinel = 0x5a;
+            ASSERT_EQ(cudaMemset(plane, sentinel, capacity * sizeof(float)), cudaSuccess);
+            const auto result = observe(input, rejected);
+            const auto undersized = std::exchange(root.scannerScratch.blurredCapacityElements, capacity);
+            EXPECT_EQ(undersized, capacity - 1);
+            EXPECT_EQ(result.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+            ASSERT_EQ(root.scannerScratch.blurred, plane);
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            Words words{};
+            ASSERT_EQ(cudaMemcpy(words.data(), output, sizeof(words), cudaMemcpyDeviceToHost), cudaSuccess);
+            EXPECT_TRUE(std::ranges::all_of(words, [](auto word) {
+                return word == std::bit_cast<std::uint32_t>(kCanary);
+            }));
+            std::vector<unsigned char> contents(capacity * sizeof(float));
+            ASSERT_EQ(cudaMemcpy(contents.data(), plane, contents.size(), cudaMemcpyDeviceToHost), cudaSuccess);
+            EXPECT_TRUE(std::ranges::all_of(contents, [](auto byte) {
+                return byte == sentinel;
+            }));
+            Observation recovered;
+            ASSERT_EQ(observe(input, recovered).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        }
+        const auto ledger = root.deviceLedger;
+        const auto key = root.ownerContextKey;
+        const auto epoch = root.contextEpoch;
+        probe.candidates[0] = root.scannerScratch.blurred;
+        ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(probe.frees[0], 1U);
+        EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
+        const auto settled = ledger->snapshot();
+        EXPECT_EQ(settled.reservedBytes + settled.committedBytes + settled.retiringBytes, 0U);
+    }
+
     TEST_F(DirLayouts, AbortedGlareKeepsBorrowedCUntilTheNextStreamWaits) {
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
@@ -2052,7 +2463,6 @@ namespace {
             Case{"legacy grain", Tier::Tier2, 3, 3, 3, {}, FJ_ROUTE_NEGATIVE_PRINT, Schedule::Planes, Glare::LegacyGrain},
             Case{"positive staged cache", Tier::Tier1IChannels, 3, 3, 0, {}, FJ_ROUTE_POSITIVE_PRINT},
             Case{"fused negative", Tier::Tier2, 3, 3, 3, {}, FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir}};
-        const std::array<std::uint8_t, 1> noise{0};
         for (const auto& test : cases) {
             SCOPED_TRACE(test.name);
             Words baseline{};
@@ -2080,25 +2490,8 @@ namespace {
                     input.scanner_post.glare_blur_radius = 0;
                 }
                 if (legacy) {
-                    input.film_grain = nullptr;
                     input.scanner_post.flags &= ~FJ_POST_GLARE;
-                    input.noise = {{noise.data(), noise.size()}, 1, 1, 1, {noise.data(), noise.size()}, {noise.data(), noise.size()}, 1, 1, 1, 1};
-                    auto& legacyGrain = input.grain;
-                    legacyGrain.flags = FJ_GRAIN_ACTIVE;
-                    legacyGrain.recipe_hash = 91;
-                    legacyGrain.session_seed = frame.session_seed;
-                    legacyGrain.clip_token = frame.clip_token;
-                    legacyGrain.render_extent = legacyGrain.full_frame_extent = input.spatial_dir.render_extent;
-                    legacyGrain.pixel_size_um = frame.pixel_size_um;
-                    legacyGrain.pitch_px = kHeight;
-                    legacyGrain.sublayer_count = 1;
-                    legacyGrain.debug_scale = legacyGrain.size_mix_gain = legacyGrain.size_mix_scale = legacyGrain.amplitude = 1.F;
-                    legacyGrain.chroma_mix = legacyGrain.chroma_independent_weight = 1.F;
-                    legacyGrain.size_mix_weights[0] = 1.F;
-                    legacyGrain.wang_cell_mm = 1.F;
-                    std::ranges::fill(legacyGrain.density_max_cmy, 1.F);
-                    std::ranges::fill(legacyGrain.n_particles_cmy, 1.F);
-                    std::ranges::fill(legacyGrain.od_particle_cmy, 0.1F);
+                    enable_legacy_grain(input);
                 } else if (test.schedule == Schedule::FusedDir) {
                     input.film_grain = nullptr;
                 }

@@ -458,7 +458,8 @@ namespace JuicerProcess {
     }
 
     void Root::PreparedCudaFrame::State::detach_device_allocations() noexcept {
-        if (!deviceAllocations) {
+        // Early abort can arrive before an exact-context owner is attached.
+        if (!resources || !deviceAllocations) {
             return;
         }
         const auto registration = *deviceAllocations;
@@ -2803,18 +2804,47 @@ namespace JuicerProcess {
             frame.abort();
             return frame;
         }
-        if (!frame.prepare_legacy_grain_resources(
-                *this,
-                request.noise,
-                deviceContextKey,
-                cudaStreamOpaque,
-                outError,
-                hostPreparation)) {
+        // A thumbnail omits grain for this frame while preserving the instance's Legacy resources.
+        if (!request.thumbnail && !frame.prepare_legacy_grain_resources(
+                                      *this,
+                                      request.noise,
+                                      deviceContextKey,
+                                      cudaStreamOpaque,
+                                      outError,
+                                      hostPreparation)) {
             frame._state->recovery.observe(frame.failure_stage_tag(), outError);
             appendRoute();
             frame.abort();
             return frame;
         }
+#if JUICER_DIAGNOSTICS_COMPILED
+        JuicerLogging::trace_best_effort(3, "GRAINLIFE", [&] {
+            const auto& resources = *frame._state->resources;
+            const auto* noise = frame._state->grainStaticResources;
+            std::string slots;
+            const auto append_slot = [&](const auto& slot) {
+                slots += ' ';
+                slots += std::to_string(reinterpret_cast<std::uintptr_t>(slot.weights));
+            };
+            append_slot(resources.grainBlurKernel);
+            append_slot(resources.grainBlurKernelMid);
+            append_slot(resources.grainBlurKernelCoarse);
+            for (const auto& layer : resources.grainDyeKernel) {
+                for (const auto& slot : layer) {
+                    append_slot(slot);
+                }
+            }
+            return "event=legacy_bindings context=" + std::to_string(reinterpret_cast<std::uintptr_t>(deviceContextKey.contextOpaque)) +
+                   " epoch=" + std::to_string(frame._state->transaction.contextEpoch) +
+                   " thumbnail=" + std::to_string(request.thumbnail) +
+                   " layers=" + std::to_string(resources.hasDensityCurvesLayers) +
+                   " noise_input=" + std::to_string(request.noise && !request.noise->stbn.empty()) +
+                   " noise=" + std::to_string(reinterpret_cast<std::uintptr_t>(noise ? noise->stbnData : nullptr)) +
+                   "," + std::to_string(reinterpret_cast<std::uintptr_t>(noise ? noise->wangTilesData : nullptr)) +
+                   "," + std::to_string(reinterpret_cast<std::uintptr_t>(noise ? noise->wangLutData : nullptr)) +
+                   " slots=" + slots;
+        });
+#endif
         return frame;
     }
 

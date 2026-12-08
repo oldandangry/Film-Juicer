@@ -127,6 +127,8 @@ typedef struct FjExtent {
 #define FJ_FRAME_STREAM_PRESENT 1U
 #define FJ_FRAME_TRACE_INFO 2U
 #define FJ_FRAME_TRACE_VERBOSE 4U
+/* Render-local grain omission preserves the instance's ordinary grain resources. */
+#define FJ_FRAME_THUMBNAIL 8U
 
 typedef struct FjImage {
     uintptr_t address; /* Image base at its own bounds origin; device storage. */

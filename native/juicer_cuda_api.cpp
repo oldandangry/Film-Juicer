@@ -346,7 +346,7 @@ static FjStatus inspect_frame(const FjFrame* frame, FjCudaContext* outContext, F
         if (!frame || !outContext || (error && error->capacity && !error->data)) {
             return status(FJ_STATUS_UNSUPPORTED_INPUT, error, "invalid CUDA inspection arguments");
         }
-        constexpr std::uint32_t knownFlags = FJ_FRAME_STREAM_PRESENT | FJ_FRAME_TRACE_INFO | FJ_FRAME_TRACE_VERBOSE;
+        constexpr std::uint32_t knownFlags = FJ_FRAME_STREAM_PRESENT | FJ_FRAME_TRACE_INFO | FJ_FRAME_TRACE_VERBOSE | FJ_FRAME_THUMBNAIL;
         if ((frame->flags & ~knownFlags) != 0 ||
             (!(frame->flags & FJ_FRAME_STREAM_PRESENT) && frame->stream != 0) ||
             !ordered_rect(frame->render_window) || !ordered_rect(frame->full_frame_extent) ||
@@ -596,7 +596,7 @@ FjRenderOutcome JuicerCuda::NativeCall::render(
             return {completion.status, flags, {}};
         };
         try {
-            if (!JuicerCuda::execute_prepared_host_data(_cuda->root, *prepared, execution, snapshot, recovery, abortCallback, diagnostic, hostPreparation)) {
+            if (!JuicerCuda::execute_prepared_host_data(_cuda->root, *prepared, execution, snapshot, recovery, abortCallback, diagnostic, hostPreparation, (frame->flags & FJ_FRAME_THUMBNAIL) != 0)) {
                 return {{FJ_STATUS_UNSUPPORTED_INPUT, FJ_API_NONE, 0}, 0, {}};
             }
         } catch (const ExecutionFailure& failure) {

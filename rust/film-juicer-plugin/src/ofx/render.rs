@@ -375,8 +375,8 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
         .as_ref()
         .map_or(Selection::Legacy, state::FrameInput::grain_v2);
     let film_active = film.controls().is_some();
-    let film_thumbnail = film_active && callback.thumbnail(&owner.handles);
-    let film_mapping = if film_active && !film_thumbnail {
+    let thumbnail = input.is_ok() && callback.thumbnail(&owner.handles);
+    let film_mapping = if film_active && !thumbnail {
         if !cuda::GRAIN_V2_TIME_RANGE.contains(&args.time) {
             return Err(grain_v2_time_error(callback, args.time));
         }
@@ -397,10 +397,10 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
         None
     };
 
-    let film_frame = if film_thumbnail {
-        film_juicer_core::recipe::GrainV2Frame::Thumbnail
+    let render_frame = if thumbnail {
+        film_juicer_core::recipe::RenderFrame::Thumbnail
     } else {
-        film_juicer_core::recipe::GrainV2Frame::Raster(Raster {
+        film_juicer_core::recipe::RenderFrame::Ordinary(Raster {
             rendered_long_edge_px: rendered_extent.width.max(rendered_extent.height),
             candidate_full_grid: film_mapping
                 .as_ref()
@@ -409,7 +409,7 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
     };
     let film_canonical = film_mapping.map(|mapping| mapping.canonical);
     let admitted = match input {
-        Ok(input) => owner.state.admit_frame(input, assets, film_frame),
+        Ok(input) => owner.state.admit_frame(input, assets, render_frame),
         Err(error) => Err(error),
     };
     let admitted = admitted.map_err(|error| {
@@ -496,6 +496,12 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
         0.0
     };
     let (time, frame_token) = frame_position(args.time)?;
+    let frame_flags = trace_flags
+        | if thumbnail {
+            cuda::sys::FJ_FRAME_THUMBNAIL
+        } else {
+            0
+        };
     callback.render_native(
         owner,
         state,
@@ -508,7 +514,7 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
         frame_token,
         frame_rate,
         effects,
-        trace_flags,
+        frame_flags,
     )
 }
 
@@ -613,7 +619,7 @@ mod tests {
             assets::Assets,
             capture,
             film::grain::grain_v2::{Controls, ProxyGrid, Raster, Selection},
-            recipe::{self, GrainV2Frame},
+            recipe::{self, RenderFrame},
             route::ScanRoute,
         };
         use std::path::Path;
@@ -675,7 +681,7 @@ mod tests {
                 texel_pitch_um: 1.0,
                 chroma_fraction: 1.0,
             });
-            let state = recipe::prepare_for_frame(&assets, &params, GrainV2Frame::Raster(raster))
+            let state = recipe::prepare_for_frame(&assets, &params, RenderFrame::Ordinary(raster))
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
             use crate::cuda::{self, sys};
             let [x1, y1, x2, y2] = bounds;
