@@ -14,6 +14,8 @@ namespace {
     constexpr int kLineThreads = 128;
     constexpr int kYvvTileSize = 32;
     constexpr int kYvvPrefetchRows = 8;
+    constexpr int kMaxFirTaps = static_cast<int>(ScatterHalationGaussianDescriptor{}.firWeights.size());
+    constexpr int kLongHorizontalFirMinRadius = 7;
 
     enum class AccumulationMode : std::uint8_t {
         Initialize,
@@ -22,7 +24,7 @@ namespace {
 
     struct FirKernelArguments {
         int radius = 0;
-        float weights[19]{};
+        float weights[kMaxFirTaps]{};
     };
 
     // NOLINTBEGIN(bugprone-easily-swappable-parameters) Private CUDA kernels keep fixed named launch bindings.
@@ -115,15 +117,32 @@ namespace {
         }
 
         float sum = 0.0f;
-        for (int offset = -filter.radius; offset <= filter.radius; ++offset) {
-            const int reflectedY = reflect_index(y - offset, height);
-            const float sample =
-                source[static_cast<std::size_t>(reflectedY) * sourceStride + x];
-            sum += sample * filter.weights[offset + filter.radius];
+        if (y >= filter.radius && y < height - filter.radius) {
+            const int tapCount = 2 * filter.radius + 1;
+            const std::size_t firstSample =
+                static_cast<std::size_t>(y + filter.radius) * sourceStride + x;
+            // Unrolling makes each weight a fixed kernel-parameter load.
+#pragma unroll
+            for (int tap = 0; tap < kMaxFirTaps; ++tap) {
+                if (tap == tapCount) {
+                    break;
+                }
+                const float sample =
+                    source[firstSample - static_cast<std::size_t>(tap) * sourceStride];
+                sum += sample * filter.weights[tap];
+            }
+        } else {
+            for (int offset = -filter.radius; offset <= filter.radius; ++offset) {
+                const int reflectedY = reflect_index(y - offset, height);
+                const float sample =
+                    source[static_cast<std::size_t>(reflectedY) * sourceStride + x];
+                sum += sample * filter.weights[offset + filter.radius];
+            }
         }
         temporary[static_cast<std::size_t>(y) * width + x] = sum;
     }
 
+    template <bool UseInterior>
     __global__ void fir_horizontal_accumulate_kernel(
         const float* temporary,
         float* accumulation,
@@ -139,14 +158,31 @@ namespace {
         }
 
         float sum = 0.0f;
-        for (int offset = -filter.radius; offset <= filter.radius; ++offset) {
-            const int reflectedX = reflect_index(x + offset, width);
-            sum += temporary[static_cast<std::size_t>(y) * width + reflectedX] *
-                   filter.weights[offset + filter.radius];
+        if (UseInterior && x >= filter.radius && x < width - filter.radius) {
+            const int tapCount = 2 * filter.radius + 1;
+            const float* firstSample =
+                temporary + static_cast<std::size_t>(y) * width + (x - filter.radius);
+            // Unrolling makes each weight a fixed kernel-parameter load.
+#pragma unroll
+            for (int tap = 0; tap < kMaxFirTaps; ++tap) {
+                if (tap == tapCount) {
+                    break;
+                }
+                sum += firstSample[tap] * filter.weights[tap];
+            }
+        } else {
+            for (int offset = -filter.radius; offset <= filter.radius; ++offset) {
+                const int reflectedX = reflect_index(x + offset, width);
+                sum += temporary[static_cast<std::size_t>(y) * width + reflectedX] *
+                       filter.weights[offset + filter.radius];
+            }
         }
         const std::size_t index = static_cast<std::size_t>(y) * width + x;
-        accumulation[index] = accumulate_weighted(
-            accumulation[index], sum, componentWeight, mode);
+        // Round the component product before adding the prior accumulator.
+        const float weighted = __fmul_rn(componentWeight, sum);
+        accumulation[index] = mode == AccumulationMode::Initialize
+                                  ? weighted
+                                  : accumulation[index] + weighted;
     }
 
     __global__ void fir_horizontal_scatter_core_kernel(
@@ -523,14 +559,21 @@ namespace {
                 if (const cudaError_t status = cudaGetLastError(); status != cudaSuccess) {
                     return status;
                 }
-                fir_horizontal_accumulate_kernel<<<grid, block, 0, stream>>>(
-                    temporary,
-                    accumulation,
-                    width,
-                    height,
-                    filter,
-                    componentWeight,
-                    mode);
+                const auto launchHorizontal = [&]<bool UseInterior>() {
+                    fir_horizontal_accumulate_kernel<UseInterior><<<grid, block, 0, stream>>>(
+                        temporary,
+                        accumulation,
+                        width,
+                        height,
+                        filter,
+                        componentWeight,
+                        mode);
+                };
+                if (filter.radius >= kLongHorizontalFirMinRadius) {
+                    launchHorizontal.operator()<true>();
+                } else {
+                    launchHorizontal.operator()<false>();
+                }
                 return cudaGetLastError();
             }
             case ScatterHalationGaussianKind::YvvReplicate:
