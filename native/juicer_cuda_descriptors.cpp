@@ -139,9 +139,12 @@ namespace {
         const FjHalationGaussian& source,
         ScatterHalationGaussianDescriptor& out,
         std::string& diagnostic) {
+        constexpr std::size_t kFirWeightCount = ScatterHalationGaussianDescriptor{}.firWeights.size();
+        static_assert(kFirWeightCount == std::size(FjHalationGaussian{}.fir_weights));
+        constexpr int kMaxFirRadius = static_cast<int>((kFirWeightCount - 1) / 2);
         const bool fir = source.kind == FJ_HALATION_FIR_REFLECT;
         if (source.kind > FJ_HALATION_YVV_REPLICATE_FACTORED ||
-            (fir ? source.radius < 1 || source.radius > 9 : source.radius != 0)) {
+            (fir ? source.radius < 1 || source.radius > kMaxFirRadius : source.radius != 0)) {
             return invalid_descriptor(diagnostic, "optics.scatter_halation.gaussian");
         }
         const std::size_t firCount = fir ? static_cast<std::size_t>(2 * source.radius + 1) : 0;
