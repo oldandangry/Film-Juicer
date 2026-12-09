@@ -928,10 +928,13 @@ cudaError_t build_spatial_dir_impl(
             !haveAliasedForwardYvvScratch) {
             return cudaErrorInvalidValue;
         }
-        const int threads = 128;
+        // The horizontal pass uses one thread per row in each channel, with
+        // one warp per block.
+        constexpr int horizontalThreads = 32;
+        constexpr int verticalThreads = 128;
         spatial_dir_iir_horizontal_channels_kernel<<<
-            dim3(static_cast<unsigned int>((params.height + threads - 1) / threads), 3),
-            threads,
+            dim3(static_cast<unsigned int>((params.height + horizontalThreads - 1) / horizontalThreads), 3),
+            horizontalThreads,
             0,
             stream>>>(
             raw0,
@@ -949,8 +952,8 @@ cudaError_t build_spatial_dir_impl(
             return e;
         }
         spatial_dir_iir_vertical_accumulate_channels_kernel<<<
-            dim3(static_cast<unsigned int>((params.width + threads - 1) / threads), 3),
-            threads,
+            dim3(static_cast<unsigned int>((params.width + verticalThreads - 1) / verticalThreads), 3),
+            verticalThreads,
             0,
             stream>>>(
             filterTemp,
