@@ -3,6 +3,7 @@ the README assets."""
 
 import ast
 import collections
+import datetime
 import hashlib
 import html
 import json
@@ -69,6 +70,58 @@ ATQ_R12_CLIP = """shape(
     curve to 18.34398px 0
       with 10.42088328px 0 from origin
       / 13.06191552px 0 from origin,
+    close
+  )"""
+ATQ_R12_TOP_CLIP = """shape(
+    from 18.34398px 0,
+    hline to calc(100% - 18.34398px),
+    curve to calc(100% - 7.57792548px) 0.89893668px
+      with calc(100% - 13.06191552px) 0 from origin
+      / calc(100% - 10.42088328px) 0 from origin,
+    curve to calc(100% - 0.89893668px) 7.57792548px
+      with calc(100% - 4.47388596px) 2.02871472px from origin
+      / calc(100% - 2.02871472px) 4.47388596px from origin,
+    curve to 100% 18.34398px
+      with 100% 10.42088328px from origin
+      / 100% 13.06191552px from origin,
+    vline to 100%,
+    hline to 0,
+    vline to 18.34398px,
+    curve to 0.89893668px 7.57792548px
+      with 0 13.06191552px from origin
+      / 0 10.42088328px from origin,
+    curve to 7.57792548px 0.89893668px
+      with 2.02871472px 4.47388596px from origin
+      / 4.47388596px 2.02871472px from origin,
+    curve to 18.34398px 0
+      with 10.42088328px 0 from origin
+      / 13.06191552px 0 from origin,
+    close
+  )"""
+ATQ_R12_BOTTOM_CLIP = """shape(
+    from 0 0,
+    hline to 100%,
+    vline to calc(100% - 18.34398px),
+    curve to calc(100% - 0.89893668px) calc(100% - 7.57792548px)
+      with 100% calc(100% - 13.06191552px) from origin
+      / 100% calc(100% - 10.42088328px) from origin,
+    curve to calc(100% - 7.57792548px) calc(100% - 0.89893668px)
+      with calc(100% - 2.02871472px) calc(100% - 4.47388596px) from origin
+      / calc(100% - 4.47388596px) calc(100% - 2.02871472px) from origin,
+    curve to calc(100% - 18.34398px) 100%
+      with calc(100% - 10.42088328px) 100% from origin
+      / calc(100% - 13.06191552px) 100% from origin,
+    hline to 18.34398px,
+    curve to 7.57792548px calc(100% - 0.89893668px)
+      with 13.06191552px 100% from origin
+      / 10.42088328px 100% from origin,
+    curve to 0.89893668px calc(100% - 7.57792548px)
+      with 4.47388596px calc(100% - 2.02871472px) from origin
+      / 2.02871472px calc(100% - 4.47388596px) from origin,
+    curve to 0 calc(100% - 18.34398px)
+      with 0 calc(100% - 10.42088328px) from origin
+      / 0 calc(100% - 13.06191552px) from origin,
+    vline to 0,
     close
   )"""
 # Attributes that make the browser load something, by element.
@@ -259,6 +312,10 @@ class ContinuousCornerTests(unittest.TestCase):
     def test_r12_clip_matches_atq(self):
         self.assert_matches_atq(BUILD_SITE["css_shape"](12), ATQ_R12_CLIP)
 
+    def test_top_and_bottom_clips_match_atq(self):
+        self.assert_matches_atq(BUILD_SITE["css_shape"](12, "top"), ATQ_R12_TOP_CLIP)
+        self.assert_matches_atq(BUILD_SITE["css_shape"](12, "bottom"), ATQ_R12_BOTTOM_CLIP)
+
     def test_tokens_define_every_corner_the_site_uses(self):
         tokens = BUILD_SITE["corner_tokens_css"]()
         defined = set(re.findall(r"(--continuous-corner-[a-z0-9-]+)\s*:", tokens))
@@ -279,15 +336,30 @@ class SiteRuleTests(unittest.TestCase):
                     self.assertTrue(allowed.fullmatch(part), f"{path.relative_to(ROOT)}: border-radius {value.strip()}")
 
     def test_rounded_rules_clip_with_the_same_token(self):
+        """A rule's border-radius and clip-path name the same token, and round the same corners:
+        all four, the top two (r r 0 0) or the bottom two (0 0 r r)."""
         stylesheet = styles_and_markup(SITE / "assets/css/site.css")
-        rounded = 0
+        rounded = collections.Counter()
         for body in re.findall(r"\{([^{}]*)\}", stylesheet):
-            radii = set(re.findall(r"border(?:-[a-z]+)*-radius\s*:[^;]*var\(--continuous-corner-([a-z0-9]+)\)", body))
-            if radii:
-                rounded += 1
-                clips = set(re.findall(r"clip-path\s*:\s*var\(--continuous-corner-([a-z0-9]+)-clip\)", body))
-                self.assertEqual(clips, radii, body)
-        self.assertGreater(rounded, 0)
+            radius = re.search(r"border-radius\s*:\s*([^;]*var\(--continuous-corner-[a-z0-9]+\)[^;]*);", body)
+            if radius is None:
+                continue
+            corners = radius.group(1).split()
+            names = {
+                re.fullmatch(r"var\(--continuous-corner-([a-z0-9]+)\)", part).group(1)
+                for part in corners
+                if part != "0"
+            }
+            self.assertEqual(len(names), 1, body)
+            name = names.pop()
+            variant = {1: "", 4: None}[len(corners)]
+            if variant is None:
+                variant = {"rr00": "-top", "00rr": "-bottom"}["".join("0" if part == "0" else "r" for part in corners)]
+            clip = re.search(r"clip-path\s*:\s*var\((--continuous-corner-[a-z0-9-]+)\)", body)
+            self.assertIsNotNone(clip, body)
+            self.assertEqual(clip.group(1), f"--continuous-corner-{name}{variant}-clip", body)
+            rounded[variant] += 1
+        self.assertEqual(set(rounded), {"", "-top", "-bottom"})
 
     def test_sources_hold_no_corner_geometry(self):
         for path in sorted(SITE.rglob("*")):
@@ -503,6 +575,207 @@ class StockDataTests(unittest.TestCase):
         self.assertEqual(names & forbidden, set())
 
 
+class ContentTests(unittest.TestCase):
+    """The content loader and the Markdown renderer, on small synthetic sources."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.parser = BUILD_SITE["markdown_parser"]()
+
+    def render(self, body, **options):
+        page = BUILD_SITE["MarkdownPage"](self.parser, "site/content/manual/09-test.md", 4, {"main"}, **options)
+        return page.render(body)
+
+    def test_unsupported_markdown_stops_the_build(self):
+        cases = {
+            "Text\n\n<div>raw</div>\n": "html_block",
+            "Text with <b>raw</b> inline.\n": "html_inline",
+            "Text\n\n![frame](frame.png)\n": "image",
+            "Text\n\n> quoted\n": "blockquote_open",
+            "Text\n\n    indented code\n": "code_block",
+            "Text\n\n---\n": "hr",
+            "# Title\n": "sections here start at ##",
+            "| A | B |\n| --- | --- |\n| 1 | 2 |\n": "a table needs a heading above it",
+            "## Same\n\n## Same\n": "the id same is already used on this page",
+            "## Main\n": "the id main is already used on this page",
+            "## Part\n\n##### Too deep\n": "headings go no deeper than ####",
+            "```python\nprint()\n```\n": "not 'python'",
+        }
+        for body, message in cases.items():
+            with self.subTest(body=body), self.assertRaisesRegex(BUILD_SITE["ContentError"], re.escape(message)):
+                self.render(body, chapter="09")
+
+    def test_errors_name_the_file_and_line(self):
+        with self.assertRaisesRegex(BUILD_SITE["ContentError"], r"^site/content/manual/09-test\.md:9: image "):
+            self.render("Text\n\nMore\n\n![frame](frame.png)\n", chapter="09")
+
+    def test_components_check_their_fields(self):
+        cases = {
+            '```note\ntitle = "T"\nobservation = "O"\n```\n': "missing consequence",
+            '```warning\ntitle = "T"\nobservation = "O"\naction = "A"\nextra = 1\n```\n': "unknown field extra",
+            '```exhibit\ncaption = "C"\nvariants = ["A", "B"]\n```\n': "needs a switch label",
+            '```exhibit\nvariants = ["A"]\n```\n': "missing caption",
+            '```exhibit\ncaption = "C"\nvariants = []\n```\n': "one or more different names",
+            '```note\ntitle = "T"\nobservation = "<b>raw</b>"\nconsequence = "C"\n```\n': "html_inline",
+            '```note\ntitle = "T\n```\n': "note: ",
+        }
+        for body, message in cases.items():
+            with self.subTest(body=body), self.assertRaisesRegex(BUILD_SITE["ContentError"], re.escape(message)):
+                self.render(body, chapter="09")
+        with self.assertRaisesRegex(BUILD_SITE["ContentError"], "belongs in a manual chapter"):
+            self.render('```warning\ntitle = "T"\nobservation = "O"\naction = "A"\n```\n')
+
+    def test_components_are_numbered_by_chapter(self):
+        note = '```note\ntitle = "Range"\nobservation = "O"\nconsequence = "C"\n```\n\n'
+        exhibit = '```exhibit\ncaption = "Held *all* controls."\nswitch = "Method"\nvariants = ["One", "Two"]\n```\n\n'
+        rendered = self.render(f"## Section\n\n{note}{note}{exhibit}{exhibit}", chapter="09").html
+        self.assertIn('<p class="note-label" id="note-09-1">Technical note 09-A / Range</p>', rendered)
+        self.assertIn('<p class="note-label" id="note-09-2">Technical note 09-B / Range</p>', rendered)
+        self.assertIn('<figure class="exhibit" id="exhibit-09-2" data-exhibit>', rendered)
+        self.assertIn("<figcaption><b>Exhibit 09-1</b> / Held <em>all</em> controls.</figcaption>", rendered)
+        self.assertIn(
+            '<div class="exhibit-switch" role="group" aria-label="Method" data-exhibit-switch hidden>', rendered
+        )
+        self.assertEqual(rendered.count('data-variant-button="exhibit-09-1-one" aria-pressed="true"'), 1)
+
+    def test_tables_have_header_cells_and_a_named_region(self):
+        rendered = self.render("## Controls\n\n| Control | Default |\n| --- | --- |\n| Gamma | `1.0` |\n").html
+        self.assertIn('<div class="table-scroll" tabindex="0" role="region" aria-labelledby="controls">', rendered)
+        self.assertIn('<th scope="col">Control</th>', rendered)
+        self.assertIn('<tr>\n<th scope="row">Gamma</th>\n<td><code>1.0</code></td>\n</tr>', rendered)
+
+    def test_sections_and_summary(self):
+        rendered = self.render("Opening **line**.\n\n## First part\n\n### Detail\n\n## Second\n", id_prefix="v1-")
+        self.assertEqual(rendered.summary, "Opening <strong>line</strong>.")
+        self.assertEqual(rendered.sections, (("v1-first-part", "First part"), ("v1-second", "Second")))
+        self.assertIsNone(self.render("## Heading first\n").summary)
+        with self.assertRaisesRegex(BUILD_SITE["ContentError"], "sections here start at ###"):
+            self.render("Text\n\n## Too high\n", top_heading="h3")
+
+    def test_code_blocks_are_escaped(self):
+        rendered = self.render("```sh\necho '<b>' && ls\n```\n").html
+        self.assertIn("<pre class=\"code\"><code>echo '&lt;b&gt;' &amp;&amp; ls</code></pre>", rendered)
+
+    def write(self, directory, name, text):
+        path = Path(directory) / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_front_matter_is_checked(self):
+        required, optional = BUILD_SITE["RELEASE_FIELDS"], BUILD_SITE["RELEASE_OPTIONAL_FIELDS"]
+        good = 'version = "2.0.0"\ntag = "v2.0.0"\ndate = 2027-01-02\ntitle = "T"\nkind = "K"\n'
+        cases = {
+            "no front matter\n": "expected TOML front matter",
+            "+++\nversion = \n+++\nBody\n": "front matter: ",
+            f"+++\n{good}colour = 1\n+++\nBody\n": "unknown field colour",
+            f"+++\n{good.replace('2027-01-02', chr(34) + '2027' + chr(34))}+++\nBody\n": "date must be a date",
+            f'+++\n{good}windows = "Setup 2.exe"\n+++\nBody\n': "windows 'Setup 2.exe' does not match",
+            '+++\ntitle = "T"\n+++\nBody\n': "missing version",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for text, message in cases.items():
+                path = self.write(directory, "2.0.0.md", text)
+                with self.subTest(text=text), self.assertRaisesRegex(BUILD_SITE["ContentError"], re.escape(message)):
+                    BUILD_SITE["read_content"](path, required, optional)
+            fields, body, line = BUILD_SITE["read_content"](
+                self.write(directory, "2.0.0.md", f"+++\n{good}+++\nBody\n"), required, optional
+            )
+        self.assertEqual((fields["date"], body, line), (datetime.date(2027, 1, 2), "Body\n", 7))
+
+    def test_latest_release_gives_downloads_and_requirements(self):
+        releases = BUILD_SITE["load_releases"]()
+        self.assertEqual(
+            [release.date for release in releases], sorted((release.date for release in releases), reverse=True)
+        )
+        latest = BUILD_SITE["latest_release"](releases)
+        self.assertFalse(latest.prerelease)
+        self.assertEqual(latest, next(release for release in releases if not release.prerelease))
+        bare = latest._replace(requirements=None, linux=None)
+        with self.assertRaisesRegex(BUILD_SITE["ContentError"], r"must give linux, requirements$"):
+            BUILD_SITE["latest_release"]([bare])
+        with self.assertRaisesRegex(BUILD_SITE["ContentError"], "no release that is not a pre-release"):
+            BUILD_SITE["latest_release"]([latest._replace(prerelease=True)])
+
+    def test_releases_and_chapters_are_unique_and_numbered(self):
+        release = '+++\nversion = "2.0.0"\ntag = "v2"\ndate = 2027-01-02\ntitle = "T"\nkind = "K"\n+++\nBody\n'
+        chapter = '+++\ntitle = "T"\nlede = "L"\n+++\nBody\n'
+        with tempfile.TemporaryDirectory() as directory:
+            self.write(directory, "a.md", release)
+            self.write(directory, "b.md", release.replace('tag = "v2"', 'tag = "v3"').replace("01-02", "01-03"))
+            with self.assertRaisesRegex(BUILD_SITE["ContentError"], "more than one release has the version 2.0.0"):
+                BUILD_SITE["load_releases"](Path(directory))
+        with tempfile.TemporaryDirectory() as directory:
+            self.write(directory, "01-one.md", chapter)
+            self.write(directory, "03-three.md", chapter)
+            with self.assertRaisesRegex(
+                BUILD_SITE["ContentError"], r"numbered 01 upwards without gaps, not \['01', '03'\]"
+            ):
+                BUILD_SITE["load_chapters"](Path(directory))
+            self.write(directory, "2-two.md", chapter)
+            with self.assertRaisesRegex(BUILD_SITE["ContentError"], "<two-digit number>-<page name>.md"):
+                BUILD_SITE["load_chapters"](Path(directory))
+
+    def test_placeholders_name_the_file(self):
+        with self.assertRaisesRegex(
+            BUILD_SITE["ContentError"], r"^a\.md: no value for template placeholders: \['nothing'\]"
+        ):
+            BUILD_SITE["filled"]("a.md", "{{nothing}}", {})
+
+    def test_missing_markdown_it_names_the_requirements(self):
+        with unittest.mock.patch.dict(sys.modules, {"markdown_it": None}):
+            with self.assertRaisesRegex(ModuleNotFoundError, "pip install -r scripts/site-requirements.txt"):
+                BUILD_SITE["markdown_parser"]()
+
+
+class PageControls(HTMLParser):
+    """Each control's accessible name, and any div or span posing as a control."""
+
+    INTERACTIVE_ROLES = {
+        "button",
+        "link",
+        "checkbox",
+        "radio",
+        "switch",
+        "tab",
+        "slider",
+        "menuitem",
+        "option",
+        "textbox",
+    }
+
+    def __init__(self):
+        super().__init__()
+        self.controls = []  # (tag, name)
+        self.fake_controls = []
+        self.handlers = []
+        self.open = []  # [tag, attributes, text] for controls named by their content
+        self.labels = 0
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        self.handlers += [f"{tag} {name}" for name in values if name.startswith("on")]
+        if tag in ("div", "span") and values.get("role") in self.INTERACTIVE_ROLES:
+            self.fake_controls.append(f"{tag} role={values['role']}")
+        if tag == "label":
+            self.labels += 1
+        named = values.get("aria-label") or values.get("aria-labelledby")
+        if tag in ("input", "select", "textarea"):
+            self.controls.append((tag, named or ("label" if self.labels else "")))
+        elif tag in ("a", "button") and (tag == "button" or "href" in values):
+            self.open.append([tag, named, ""])
+
+    def handle_endtag(self, tag):
+        if tag == "label":
+            self.labels -= 1
+        if self.open and self.open[-1][0] == tag:
+            control, named, text = self.open.pop()
+            self.controls.append((control, named or " ".join(text.split())))
+
+    def handle_data(self, data):
+        for control in self.open:
+            control[2] += data
+
+
 class BuiltSiteTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -515,7 +788,8 @@ class BuiltSiteTests(unittest.TestCase):
 
     def test_every_page_is_built(self):
         pages = BUILD_SITE["site_pages"](BUILD_SITE["load_stocks"]())
-        self.assertEqual(len(pages), 30)
+        # The landing page, the register, 28 sheets, the manual index, four chapters and the release notes.
+        self.assertEqual(len(pages), 36)
         for page in pages:
             self.assertTrue((self.output / page.path).is_file(), page.path)
         self.assertTrue((self.output / "assets/fonts/OFL.txt").is_file())
@@ -685,6 +959,162 @@ class BuiltSiteTests(unittest.TestCase):
         for label, count in (("Negative", 16), ("Reversal", 4), ("Print", 8), ("Stills", 21), ("Motion picture", 7)):
             self.assertIn(f"<dt>{label}</dt><dd>{count}</dd>", index)
 
+    def manual_pages(self):
+        return {
+            path.relative_to(self.output).as_posix(): path.read_text(encoding="utf-8")
+            for path in sorted((self.output / "manual").glob("*.html"))
+        }
+
+    def test_every_manual_page_has_one_h1_and_a_chapter_index(self):
+        chapters = BUILD_SITE["load_chapters"]()
+        pages = self.manual_pages()
+        self.assertEqual(
+            sorted(pages), sorted(["manual/index.html", *(f"manual/{chapter.name}.html" for chapter in chapters)])
+        )
+        for path, text in pages.items():
+            self.assertEqual(len(re.findall(r"<h1[ >]", text)), 1, path)
+            index = '<nav class="manual-index"' if path == "manual/index.html" else '<nav class="chapter-index"'
+            self.assertEqual(text.count(index), 1, path)
+        for chapter in chapters:
+            text = pages[f"manual/{chapter.name}.html"]
+            sections = re.findall(r'<h2 id="([a-z0-9-]+)">', text)
+            listed = re.findall(r'<li><a href="#([a-z0-9-]+)"><b>\d{2}</b> ', text)
+            self.assertTrue(sections, chapter.name)
+            self.assertEqual(listed, sections, chapter.name)
+
+    def test_ids_are_unique_on_every_page(self):
+        for path in sorted(self.output.rglob("*.html")):
+            ids = collections.Counter(re.findall(r'\sid="([^"]+)"', path.read_text(encoding="utf-8")))
+            self.assertEqual([name for name, count in ids.items() if count > 1], [], path.relative_to(self.output))
+
+    def test_template_ids_come_from_the_page_and_base_templates(self):
+        self.assertEqual(BUILD_SITE["template_ids"]("chapter.html"), {"main", "page-title", "chapter-index-title"})
+
+    def test_every_exhibit_has_a_caption(self):
+        exhibits = 0
+        for path, text in self.manual_pages().items():
+            for number, body in re.findall(
+                r'<figure class="exhibit" id="exhibit-(\d{2}-\d+)" data-exhibit>(.*?)</figure>', text, re.DOTALL
+            ):
+                exhibits += 1
+                caption = re.search(rf"<figcaption><b>Exhibit {number}</b> / (.+?)</figcaption>", body)
+                self.assertIsNotNone(caption, f"{path}: exhibit {number}")
+                self.assertTrue(caption.group(1).strip(), f"{path}: exhibit {number}")
+        self.assertGreater(exhibits, 0)
+
+    def test_controls_are_real_and_named(self):
+        checked = 0
+        for path in sorted(self.output.rglob("*.html")):
+            page = PageControls()
+            page.feed(path.read_text(encoding="utf-8"))
+            page.close()
+            name = path.relative_to(self.output).as_posix()
+            self.assertEqual(page.fake_controls, [], name)
+            self.assertEqual(page.handlers, [], name)
+            for tag, label in page.controls:
+                self.assertTrue(label, f"{name}: a {tag} without a name")
+                checked += 1
+        self.assertGreater(checked, 0)
+
+    def test_scripted_controls_start_hidden(self):
+        home = (self.output / "index.html").read_text(encoding="utf-8")
+        self.assertRegex(
+            home,
+            r'<input class="comparison-range" type="range" [^>]*aria-valuetext="50% before, 50% after" data-comparison-range hidden>',
+        )
+        self.assertIn('<span class="comparison-handle" aria-hidden="true" data-comparison-handle hidden>', home)
+        # Without the script there is no divider to drag, so the caption gives no instructions.
+        self.assertIn("<span data-comparison-hint hidden> Drag the divider", home)
+        process = (self.output / "manual/process.html").read_text(encoding="utf-8")
+        self.assertIn("data-exhibit-switch hidden>", process)
+        panels = re.findall(r'<div class="exhibit-panel" id="[a-z0-9-]+" data-variant="[a-z0-9-]+"( hidden)?>', process)
+        self.assertEqual(panels, ["", "", ""])
+
+    def test_downloads_name_github_release_assets(self):
+        releases = BUILD_SITE["load_releases"]()
+        latest = BUILD_SITE["latest_release"](releases)
+        base = BUILD_SITE["RELEASES_URL"]
+        notes = (self.output / "releases/index.html").read_text(encoding="utf-8")
+        for release in releases:
+            self.assertIn(f'<article class="release" id="v{release.version}"', notes)
+            self.assertIn(f'<a href="{base}/tag/{release.tag}">All files on GitHub</a>', notes)
+            for asset in (release.windows, release.linux):
+                if asset is not None:
+                    self.assertIn(f'href="{base}/download/{release.tag}/{asset}"', notes)
+        home = (self.output / "index.html").read_text(encoding="utf-8")
+        downloads = re.findall(r'<a class="download-row" href="([^"]+)">', home)
+        self.assertEqual(
+            downloads, [f"{base}/download/{latest.tag}/{asset}" for asset in (latest.windows, latest.linux)]
+        )
+        self.assertIn(f"<dd>v{latest.version} · Windows · x86-64 Linux</dd>", home)
+        self.assertIn(f"glibc {latest.requirements['glibc']}+", home)
+        self.assertIn(
+            f"NVIDIA {latest.requirements['gpu']} GPU or newer with a driver supporting CUDA {latest.requirements['cuda']}",
+            home,
+        )
+        install = (self.output / "manual/install.html").read_text(encoding="utf-8")
+        self.assertIn(f"<code>tar -xzf {latest.linux}", install)
+        notes_links = re.findall(r'<h3 class="case-note-title"><a href="releases/index.html#(v[^"]+)">', home)
+        self.assertEqual(notes_links, [f"v{release.version}" for release in releases[:3]])
+
+    def test_repository_links_name_existing_files(self):
+        prefix = BUILD_SITE["REPOSITORY_FILES"]
+        checked = 0
+        for path in sorted(self.output.rglob("*.html")):
+            for link in read_page(path).links:
+                if not link.startswith(prefix):
+                    continue
+                target, _, fragment = unquote(link.removeprefix(prefix)).partition("#")
+                self.assertTrue((ROOT / target).is_file(), f"{path.name}: {link}")
+                if fragment:
+                    self.assertIn(fragment, heading_anchors((ROOT / target).read_text(encoding="utf-8")), link)
+                checked += 1
+        self.assertGreater(checked, 5)
+
+    def test_landing_page_draws_the_process_and_register(self):
+        stocks = BUILD_SITE["load_stocks"]()
+        home = (self.output / "index.html").read_text(encoding="utf-8")
+        stages = BUILD_SITE["PROCESS_STAGES"]
+        self.assertEqual(
+            re.findall(r'<h3 class="stage-title">([A-Za-z]+)</h3>', home), [stage.title for stage in stages]
+        )
+        tracks = dict(
+            re.findall(
+                r'<p class="route-name" id="[a-z-]+">([A-Za-z ]+) <span.*?<ol class="route-track" [^>]*>(.*?)</ol>',
+                home,
+            )
+        )
+        printed = re.findall(r'<span class="visually-hidden">([A-Za-z]+)</span>', tracks["Print routes"])
+        direct = re.findall(r'<span class="visually-hidden">([A-Za-z]+)</span>', tracks["Direct routes"])
+        self.assertEqual(printed, [stage.title for stage in stages])
+        self.assertEqual(direct, [stage.title for stage in stages if not stage.print_only])
+        self.assertEqual(tracks["Direct routes"].count('<li class="route-skip"><span>No print</span></li>'), 1)
+        rows = re.findall(r'<tr><th scope="row"><a href="stocks/([a-z0-9_]+)\.html">', home)
+        by_key = {stock.key: stock for stock in stocks}
+        pairs = [(by_key[key].material, by_key[key].use) for key in rows]
+        self.assertEqual(len(set(pairs)), len(pairs))
+        self.assertEqual(set(pairs), {(stock.material, stock.use) for stock in stocks})
+        for stock in stocks:
+            if stock.default:
+                self.assertIn(stock.key, rows)
+        wavelengths = {len(stock.wavelengths) for stock in stocks}
+        self.assertEqual(len(wavelengths), 1)
+        self.assertIn(f"780 nm · {wavelengths.pop()} samples", home)
+
+    def test_navigation_marks_the_current_section(self):
+        expected = {
+            "index.html": [],
+            "manual/index.html": [("Manual", "page")],
+            "manual/process.html": [("Manual", "true")],
+            "stocks/index.html": [("Stocks", "page")],
+            "stocks/kodak_portra_400.html": [("Stocks", "true")],
+            "releases/index.html": [("Releases", "page")],
+        }
+        for path, marks in expected.items():
+            text = (self.output / path).read_text(encoding="utf-8")
+            current = re.findall(r'<a class="site-nav-link" href="[^"]+" aria-current="([a-z]+)">([A-Za-z]+)</a>', text)
+            self.assertEqual([(label, mark) for mark, label in current], marks, path)
+
     def test_generated_svg_uses_no_rx_or_ry(self):
         for path in [*self.output.rglob("*.html"), *self.output.rglob("*.svg")]:
             self.assertEqual(read_page(path).radius_attributes, [], path)
@@ -761,6 +1191,7 @@ class ReadmeAssetTests(unittest.TestCase):
             png[16:20] = (640).to_bytes(4)
             (assets / "social-preview.png").write_bytes(bytes(png))
             change(readme, "| Print&nbsp;·&nbsp;8 |", "| Print&nbsp;·&nbsp;9 |")
+            change(readme, "glibc 2.38 or newer", "glibc 2.39 or newer")
             problems = BUILD_SITE["check_readme"](readme, assets)
         self.assertEqual(
             problems,
@@ -771,9 +1202,35 @@ class ReadmeAssetTests(unittest.TestCase):
                 f"but Resources/profiles/kodak_portra_800.json is {digest}",
                 f"{assets / 'social-preview.png'}: 640 × 640 instead of 1280 × 640",
                 f"{assets / 'photographic_pipeline.svg'}: not a generated README asset",
-                f"{readme}: the stock table does not match the profiles",
+                f"{readme}: the stock-table section differs from its source",
+                f"{readme}: the install section differs from its source",
             ],
         )
+
+    def test_a_marked_section_needs_a_source_and_both_markers(self):
+        sections = {"install": "text"}
+        start, end = BUILD_SITE["readme_markers"]("install")
+        with self.assertRaisesRegex(ValueError, "no source for the generated sections badges"):
+            BUILD_SITE["replace_readme_sections"](
+                f"{start}\nold\n{end}\n{BUILD_SITE['readme_markers']('badges')[0]}\n", sections
+            )
+        with self.assertRaisesRegex(ValueError, "expected one install section"):
+            BUILD_SITE["replace_readme_sections"](f"{end}\nold\n{start}\n", sections)
+        self.assertEqual(
+            BUILD_SITE["replace_readme_sections"](f"before\n{start}\nold\n{end}\nafter\n", sections),
+            f"before\n{start}\ntext\n{end}\nafter\n",
+        )
+
+    def test_readme_names_the_latest_release(self):
+        latest = BUILD_SITE["latest_release"](BUILD_SITE["load_releases"]())
+        needs = latest.requirements
+        text = README.read_text(encoding="utf-8")
+        for asset in (latest.windows, latest.linux):
+            self.assertIn(f"]({BUILD_SITE['RELEASES_URL']}/download/{latest.tag}/{asset})", text)
+        self.assertIn(f"tar -xzf {latest.linux}", text)
+        self.assertIn(f"glibc {needs['glibc']} or newer", text)
+        self.assertIn(f'alt="Renderer: CUDA {needs["cuda"]} · {needs["gpu"]}+"', text)
+        self.assertIn(f"renderer-CUDA%20{needs['cuda']}%20%C2%B7%20{needs['gpu']}%2B", text)
 
     def test_profile_figures_plot_the_stored_samples(self):
         charts = {chart.slug: chart for chart in BUILD_SITE["CHARTS"]}
@@ -899,7 +1356,8 @@ class ReadmeAssetTests(unittest.TestCase):
 
     def test_stock_table_lists_every_profile_once(self):
         text = README.read_text(encoding="utf-8")
-        table = text[text.index(BUILD_SITE["STOCK_TABLE_START"]) : text.index(BUILD_SITE["STOCK_TABLE_END"])]
+        start, end = BUILD_SITE["readme_markers"]("stock-table")
+        table = text[text.index(start) : text.index(end)]
         rows = re.findall(r"^\| ([A-Za-z]+)&nbsp;·&nbsp;(\d+) \| (.+) \|$", table, re.MULTILINE)
         materials = BUILD_SITE["MATERIALS"]
         self.assertEqual([label for label, _, _ in rows], [material.label for material in materials.values()])
@@ -950,7 +1408,8 @@ class ReadmeAssetTests(unittest.TestCase):
                 BUILD_SITE["jost_faces"]()
 
     def test_only_the_pinned_fonttools_draws_the_assets(self):
-        pin = (ROOT / "scripts/site-requirements.txt").read_text(encoding="utf-8").strip().removeprefix("fonttools==")
+        requirements = (ROOT / "scripts/site-requirements.txt").read_text(encoding="utf-8")
+        pin = re.search(r"^fonttools==(\S+)$", requirements, re.MULTILINE).group(1)
         with unittest.mock.patch.object(sys.modules["fontTools"], "version", "4.0.0"):
             with self.assertRaisesRegex(
                 RuntimeError,

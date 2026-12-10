@@ -5,12 +5,14 @@
   </picture>
 </p>
 
+<!-- badges: written by scripts/build-site.py --readme-assets -->
 <p align="center">
   <a href="https://github.com/oldandangry/Film-Juicer/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/oldandangry/Film-Juicer?style=flat-square&amp;label=release&amp;labelColor=343230&amp;color=c44b2b"></a>
   <img alt="Platform: Windows · Linux" src="https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux-6b6661?style=flat-square&amp;labelColor=343230">
   <img alt="Renderer: CUDA 13.2 · Turing+" src="https://img.shields.io/badge/renderer-CUDA%2013.2%20%C2%B7%20Turing%2B-6b6661?style=flat-square&amp;labelColor=343230">
   <a href="LICENSE"><img alt="Licence: GPL-3.0-only" src="https://img.shields.io/badge/licence-GPL--3.0--only-6b6661?style=flat-square&amp;labelColor=343230"></a>
 </p>
+<!-- /badges -->
 
 <p align="center">
   <a href="#install">Install</a> · <a href="#getting-started">Getting started</a> · <a href="#the-process">The process</a> · <a href="#stocks">Stocks</a> · <a href="#build-from-source">Build</a> · <a href="#credits-and-licence">Credits</a>
@@ -25,6 +27,7 @@ Film-Juicer is under active development. Changes to the photographic model can c
 
 ## Install
 
+<!-- install: written by scripts/build-site.py --readme-assets -->
 - **Windows 10/11 x64**: close Resolve, run [**Juicer-Setup-1.1.1.exe**](https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/Juicer-Setup-1.1.1.exe), then find **Juicer** under **OpenFX → Negative-juice**.
 - **x86-64 Linux**: the [**juicer-Linux-v1.1.1-x86-64.tar.gz**](https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/juicer-Linux-v1.1.1-x86-64.tar.gz) bundle needs glibc 2.38 or newer and the NVIDIA driver's `libcuda.so.1`. Resolve on Linux has been reported working on Arch/CachyOS; other distributions are not yet broadly validated. Close Resolve. When updating, first move the old `juicer.ofx.bundle` out of the OFX search directories, because copying over it keeps files the new release no longer ships. Copy the whole bundle, keeping `Contents/Resources` and `Contents/Legal`:
 
@@ -35,6 +38,7 @@ Film-Juicer is under active development. Changes to the photographic model can c
   ```
 
 - Rendering needs Resolve set up for CUDA processing, an NVIDIA Turing GPU or newer and a driver supporting CUDA 13.2. There is no CPU, OpenCL or Metal path. The packages include the CUDA runtime, so you need no CUDA Toolkit, Python or spektrafilm.
+<!-- /install -->
 
 ## Getting started
 

@@ -1,15 +1,112 @@
-<section class="hero" aria-labelledby="page-title">
+<section class="landing-mosaic landing-hero" aria-labelledby="page-title">
+<div class="landing-lead">
 <p class="kicker"><span class="marker" aria-hidden="true"></span>ATQ-Graphics / Related case / OpenFX for DaVinci Resolve</p>
-<h1 id="page-title"><span class="line">Exposed, <span class="accent">developed,</span></span> <span class="line">printed, scanned.</span></h1>
+<h1 class="landing-title" id="page-title"><span class="line">Exposed, <span class="accent">developed,</span></span> <span class="line">printed, scanned.</span></h1>
 <p class="lede">Film-Juicer brings the exposure, development, printing and scanning of photographic film into DaVinci Resolve.</p>
+<div class="ruler" aria-hidden="true"><span>{{ruler_low}}</span><span class="ruler-scale" style="--sample-step: {{sample_step}}"></span><span>{{ruler_high}}</span></div>
+<figure class="comparison" aria-labelledby="comparison-caption" data-comparison>
+<div class="comparison-frame on-dark">
+<div class="comparison-before"></div>
+<div class="comparison-after" data-comparison-after></div>
+<div class="comparison-divider" aria-hidden="true" data-comparison-divider></div>
+<input class="comparison-range" type="range" min="0" max="100" step="1" value="50" aria-label="Before and after divider" aria-valuetext="50% before, 50% after" data-comparison-range hidden>
+<span class="comparison-handle" aria-hidden="true" data-comparison-handle hidden><svg width="22" height="12" viewBox="0 0 22 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 1 1 6l5 5M16 1l5 5-5 5"/></svg></span>
+<p class="frame-tag frame-tag-start">Before</p>
+<p class="frame-tag frame-tag-end">After / Film-Juicer</p>
+<p class="frame-tag frame-tag-foot">Not rendered yet</p>
+</div>
+<dl class="register-strip on-dark">
+<div><dt>Release</dt><dd>v{{version}} · Windows · x86-64 Linux</dd></div>
+<div><dt>Host</dt><dd>DaVinci Resolve · OpenFX plug-in</dd></div>
+<div><dt>Renderer</dt><dd>NVIDIA CUDA · {{gpu}} or newer</dd></div>
+</dl>
+<figcaption id="comparison-caption">Not rendered yet: the same frame and crop, before and after Film-Juicer, will appear here.<span data-comparison-hint hidden> Drag the divider, or focus it and use the arrow keys.</span></figcaption>
+</figure>
+</div>
+
+<div class="landing-modules">
+<section class="module landing-module" id="download" aria-labelledby="download-title">
+<div class="module-head">
+<h2 class="module-title" id="download-title"><span class="marker" aria-hidden="true"></span>Download</h2>
+<p class="module-meta">v{{version}}</p>
+</div>
+<ul class="download-list">
+<li><a class="download-row" href="{{windows_url}}"><span class="download-text"><span class="download-platform">Windows 10/11 x64</span><span class="download-file">Installer · .exe</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
+<li><a class="download-row" href="{{linux_url}}"><span class="download-text"><span class="download-platform">x86-64 Linux</span><span class="download-file">OFX bundle · .tar.gz · glibc {{glibc}}+</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
+</ul>
+<p class="module-note">Needs an NVIDIA {{gpu}} GPU or newer with a driver supporting CUDA {{cuda}}. No CUDA Toolkit, Python or spektrafilm install required.</p>
+<a class="more-link" href="{{root}}releases/index.html#{{release_anchor}}">Release notes</a>
 </section>
 
-<section class="module" aria-labelledby="requirements">
-<h2 class="module-title" id="requirements"><span class="marker" aria-hidden="true"></span>Requirements</h2>
-<ul class="module-list">
-<li>Windows 10/11 x64 or x86-64 Linux.</li>
-<li>DaVinci Resolve configured for CUDA GPU processing.</li>
-<li>An NVIDIA Turing GPU or newer (compute capability 7.5 or higher), with a driver that supports CUDA 13.2.</li>
-</ul>
-<p class="module-note">The release packages include the required CUDA runtime components. You do not need to install the CUDA Toolkit, Python or spektrafilm.</p>
+<section class="module landing-module" aria-labelledby="foundation-title">
+<h2 class="module-title" id="foundation-title"><span class="marker" aria-hidden="true"></span>Foundation</h2>
+<p class="foundation-claim">Built on spektrafilm.</p>
+<p class="module-text"><a href="{{author_url}}">Andrea Volpato</a>’s photographic model, profile data and reference implementation are the foundation of this plug-in. Film-Juicer would not exist without that work.</p>
+<a class="more-link" href="{{spektrafilm_url}}">Support spektrafilm</a>
+<p class="module-foot">Software GPL-3.0-only. Profiles, LUTs and their derivatives CC BY-SA 4.0.</p>
 </section>
+
+<section class="module landing-module" aria-labelledby="scenes-title">
+<div class="module-head module-head-stack">
+<h2 class="module-title" id="scenes-title"><span class="marker" aria-hidden="true"></span>Reference scenes</h2>
+<p class="module-sub">The same four frames, rendered through every stock.</p>
+</div>
+<p class="scenes-note">Not rendered yet.</p>
+{{scene_slots}}
+<a class="more-link" href="{{root}}stocks/index.html">Compare all {{stock_count}} stocks</a>
+</section>
+</div>
+</section>
+
+<section class="chain" aria-labelledby="chain-title">
+<div class="section-head">
+<div>
+<h2 class="section-title" id="chain-title"><span class="marker" aria-hidden="true"></span>Chain of custody</h2>
+<p class="section-sub">How a frame moves through Film-Juicer.</p>
+</div>
+<p class="section-meta">{{chain_meta}}</p>
+</div>
+<p class="chain-lede">This is quite a lot of machinery to put between two RGB images. The attraction is following an adjustment through to its consequences.</p>
+<div class="chain-card">
+<ol class="chain-stages">
+{{chain_stages}}
+</ol>
+<div class="chain-routes">
+{{route_tracks}}
+</div>
+</div>
+<a class="more-link" href="{{root}}manual/process.html">Read the process</a>
+</section>
+
+<div class="landing-mosaic">
+<section class="records" aria-labelledby="records-title">
+<div class="section-head">
+<h2 class="section-title" id="records-title"><span class="marker" aria-hidden="true"></span>Stock register</h2>
+<p class="section-meta">{{register_meta}}</p>
+</div>
+<div class="table-scroll" tabindex="0" role="region" aria-labelledby="records-title">
+<table class="records-table">
+<caption class="visually-hidden">One stock of each material and use; the register lists all {{stock_count}}.</caption>
+<thead><tr><th scope="col">Stock</th><th scope="col">Material</th><th scope="col">Use</th><th scope="col">Scan routes</th></tr></thead>
+<tbody>
+{{register_rows}}
+</tbody>
+</table>
+</div>
+<a class="more-link" href="{{root}}stocks/index.html">All {{stock_count}} records</a>
+</section>
+
+<section class="notes" id="notes" aria-labelledby="notes-title">
+<div class="section-head">
+<div>
+<h2 class="section-title" id="notes-title"><span class="marker" aria-hidden="true"></span>Case notes</h2>
+<p class="section-sub">Release notes.</p>
+</div>
+</div>
+<ol class="case-notes">
+{{case_notes}}
+</ol>
+<a class="more-link" href="{{root}}releases/index.html">All release notes</a>
+</section>
+</div>
+<script src="{{root}}assets/js/site.js" defer></script>

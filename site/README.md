@@ -7,18 +7,25 @@ outside the CMake product build and is not part of the shipping archive.
 | Path | Contents |
 | --- | --- |
 | `templates/` | Page templates. `base.html` is the shared header and footer; each page type has its own body template |
+| `content/manual/` | The manual chapters, `<number>-<page>.md` |
+| `content/releases/` | One file of release notes per GitHub release |
+| `content/readme/` | Sections of the repository `README.md` that come from the release facts |
 | `assets/css/site.css` | Colour, type and component styles |
 | `assets/js/stocks.js` | Register filters, chart tabs, the compare overlay and the chart value readout |
+| `assets/js/site.js` | The landing page's comparison divider and the manual's exhibit switches |
 | `assets/fonts/` | Jost, its licence and [provenance](assets/fonts/PROVENANCE.md) |
 | `assets/icon.svg` | Browser tab icon: the rust block of the FJ mark |
 
 ## Build and preview
 
 [`scripts/build-site.py`](../scripts/build-site.py) writes the complete site
-to `out/site/`. It uses only the Python 3.13 standard library, makes no
-network requests and writes the same bytes for the same inputs.
+to `out/site/`. It needs Python 3.13 and the Markdown renderer pinned in
+[`scripts/site-requirements.txt`](../scripts/site-requirements.txt), makes no
+network requests and writes the same bytes for the same inputs. In a virtual
+environment:
 
 ```sh
+python -m pip install -r scripts/site-requirements.txt
 python scripts/build-site.py
 python -m http.server 8765 --bind 127.0.0.1 --directory out/site
 ```
@@ -54,6 +61,62 @@ Placeholders in templates are written `{{name}}`, in lower case. A mistyped
 placeholder or one without a value stops the build. The site cannot be built
 into a folder inside `site/`.
 
+## Manual and release notes
+
+The manual and the release notes are Markdown with TOML front matter between
+`+++` lines:
+
+- `manual/index.html` lists the chapters, and each chapter
+  `content/manual/<number>-<page>.md` becomes `manual/<page>.html`. Chapters
+  are numbered 01 upwards without gaps. Front matter: `title` and `lede`.
+- `releases/index.html` holds every file under `content/releases/`, newest
+  first, each at the anchor `v<version>`. Front matter: `version`, `tag` (the
+  GitHub tag), `date`, `title` and `kind`; optionally `prerelease = true`,
+  `windows` and `linux` (the release's asset file names) and
+  `[requirements]`. Versions, tags and dates are unique; the date orders the
+  notes. The notes open with a paragraph, the summary the landing page's
+  case notes show.
+- The newest release that is not a pre-release is the latest. It must give
+  `windows`, `linux` and `[requirements]` (`gpu`, `compute_capability`,
+  `cuda`, `cuda_notes`, `linux_driver`, `glibc`). The landing page, the
+  install chapter and the README take the version, download links and
+  requirements from it, so a release changes them in one place. Download
+  links are GitHub release asset URLs, built from `tag` and the file names;
+  the build calls no API.
+- The placeholders change the numbers, not the statements around them. When
+  a new release becomes the latest, reread the Linux section of
+  `content/manual/01-install.md` and `content/readme/install.md`. Their
+  statements about the bundle, such as what it links statically and where
+  Resolve on Linux has been reported working, describe the release they were
+  written for.
+
+Text in content files may use these placeholders, filled before the Markdown
+is read: `version`, `release_url`, `windows_asset`, `windows_url`,
+`linux_asset`, `linux_url`, the `[requirements]` fields, `film_default` and
+`print_default` (links to the default stocks' sheets, for chapters and
+release notes only), `wavelength_count`, `wavelength_low`,
+`wavelength_high`, `repository_url` and `repository_files` (the base of
+links to repository files).
+
+Content uses paragraphs, `##` to `####` headings (release notes start at
+`###`, under the release's own title), lists, tables, inline code, emphasis
+and links. Raw HTML, images, quotes, indented code and rules stop the build,
+with the file and line. Headings take ids from their text, and an id the
+page already uses, in its template or elsewhere in the content, stops the
+build too. A table needs a heading above it, which names its scroll region,
+and its first column holds row headers. Fenced blocks are code (`sh`,
+`powershell`, `text`) or one of these components, written as TOML:
+
+| Fence | Fields | Renders as |
+| --- | --- | --- |
+| `note` | `title`, `observation`, `consequence`; optional `status` | Technical note `<chapter>-A`, `-B` … with a rust edge |
+| `warning` | `title`, `observation`, `action` | Warning with an ink edge |
+| `exhibit` | `caption`, `variants`; `switch` when there is more than one variant | Exhibit `<chapter>-1`, `-2` … on the surround: a frame and a 100 % crop per variant, with a switch between variants |
+
+Notes and exhibits are numbered by chapter and appear only in chapters.
+Field text may use the same inline Markdown as the body. Until reference
+renders exist, exhibit frames are labelled empty frames.
+
 [`tests/tooling/test_build_site.py`](../tests/tooling/test_build_site.py)
 builds the site into a temporary directory and checks the rules below. It runs
 with the other tooling checks:
@@ -65,8 +128,8 @@ python scripts/check.py tooling
 ## README assets
 
 The same script draws the README's figures under `Resources/readme/` and
-writes its stock table, from the same profiles, corners and colours as the
-site:
+writes its generated sections, from the same profiles, corners, colours and
+release facts as the site:
 
 | File | Contents |
 | --- | --- |
@@ -84,11 +147,9 @@ reader's GitHub theme. The light theme repeats the palette tokens of
 theme has its own colours. The banner and social preview keep a labelled
 frame for the hero render until the reference renders exist.
 
-Outlining needs fonttools, pinned in
-[`scripts/site-requirements.txt`](../scripts/site-requirements.txt); the site
-build does not. Because `--check` compares the figures byte for byte,
-`--readme-assets` and `--check` refuse any other fonttools version. In a
-virtual environment:
+Outlining needs fonttools, pinned in the same requirements file. Because
+`--check` compares the figures byte for byte, `--readme-assets` and
+`--check` refuse any other fonttools version. In a virtual environment:
 
 ```sh
 python -m pip install -r scripts/site-requirements.txt
@@ -96,13 +157,18 @@ python scripts/build-site.py --readme-assets
 python scripts/build-site.py --check
 ```
 
-`--readme-assets` rewrites the figures and the table between the
-`stock-table` markers in the repository `README.md`. `--check` writes
-nothing. It reports a figure that differs from a fresh render, a profile
-figure whose `data-profile-digest` is not its profile's SHA-256, a stock
-table that no longer matches the profiles, a missing social-preview PNG or
-one that is not 1280 × 640, and any other file in `Resources/readme/`. The
-tooling tests run the same comparison.
+`--readme-assets` rewrites the figures and the generated sections of the
+repository `README.md`, each between its markers
+`<!-- <name>: written by scripts/build-site.py --readme-assets -->` and
+`<!-- /<name> -->`: `stock-table` from the profiles, and `badges` and
+`install` from `content/readme/<name>.md` with the latest release's
+placeholders filled. `--check` writes nothing. It reports a figure that
+differs from a fresh render, a profile figure whose `data-profile-digest` is
+not its profile's SHA-256, a generated section that differs from its source,
+a missing social-preview PNG or one that is not 1280 × 640, and any other
+file in `Resources/readme/`. A marked section without a source, or a source
+without its markers, stops both commands. The tooling tests run the same
+comparison.
 
 After the social preview changes, export its PNG with a headless Chromium
 browser and an empty profile directory, for example on Windows:
@@ -150,7 +216,9 @@ px (`https://atq-graphics.com/assets/css/site.css`, read 10 December 2026).
   as the fallback plus `clip-path: var(--continuous-corner-r12-clip)`, built
   with `shape()`. Top-only and bottom-only outlines keep atq-graphics.com's
   names, `--continuous-corner-r12-top-clip` and
-  `--continuous-corner-r12-bottom-clip`.
+  `--continuous-corner-r12-bottom-clip`, and pair with
+  `border-radius: r r 0 0` and `0 0 r r`. A tooling test checks that every
+  rounded rule's radius and clip name the same token and corners.
 - **SVG:** the same outline as a `<path d>`, never `rx` or `ry`.
 - A box smaller than 2 × 1.52866483 × r on either side uses
   r = min(w, h) / (2 × 1.52866483), so the curves never overlap.
@@ -210,8 +278,13 @@ curve.
   No CDN, web font service, analytics or third-party script; links to other
   sites stay ordinary links.
 - Pages work without JavaScript. Scripts only add filtering, tabs,
-  comparison controls and the chart value readout; without them every chart
-  is shown, and its table lists the values the readout would give.
+  comparison controls, exhibit switches and the chart value readout; without
+  them every chart and exhibit variant is shown, the comparison rests at its
+  midpoint, and each chart's table lists the values the readout would give.
+- Controls are buttons, links or inputs with an accessible name. No `div` or
+  `span` takes an interactive role, and no element has an inline event
+  handler. Each page has one `h1`; a manual page also has its chapter index,
+  pinned beside the text at 1000 px and wider.
 - Every control is at least 44 × 44 px; only links inside running text are
   smaller. The focus ring is 2 px rust dark, 3 px clear of the element, shown
   for keyboard focus only and never removed. On darkroom and the surround it

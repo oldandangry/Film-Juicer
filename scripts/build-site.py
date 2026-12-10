@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Build the Film-Juicer website from site/ and the stock profiles into out/site/, and the README
-figures and stock table from the same profiles; never invoked by product builds."""
+figures and generated sections from the same sources; never invoked by product builds."""
 
 from __future__ import annotations
 
 import argparse
+import collections
+import datetime
 import hashlib
 import html
 import itertools
@@ -13,6 +15,7 @@ import math
 import re
 import shutil
 import sys
+import tomllib
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import quote
@@ -26,9 +29,11 @@ PROFILE_SOURCE = ROOT / "rust" / "film-juicer-core" / "src" / "profile.rs"
 # Marks a directory this script wrote, so a rebuild may replace it.
 OUTPUT_MARKER = ".build-site-output"
 
+REPOSITORY_URL = "https://github.com/oldandangry/Film-Juicer"
 # Outbound links to repository files name the branch that carries the grain banks;
 # publication settles the public branch.
-REPOSITORY_FILES = "https://github.com/oldandangry/Film-Juicer/blob/testing/"
+REPOSITORY_FILES = f"{REPOSITORY_URL}/blob/testing/"
+RELEASES_URL = f"{REPOSITORY_URL}/releases"
 SPEKTRAFILM_URL = "https://github.com/andreavolpato/spektrafilm"
 AUTHOR_URL = "https://github.com/andreavolpato"
 CC_BY_SA_URL = "https://creativecommons.org/licenses/by-sa/4.0/"
@@ -51,10 +56,18 @@ CORNER_FRAMES = {
     "bottom-left": (("near", "along"), ("far", "in")),
     "top-left": (("near", "in"), ("near", "along")),
 }
+# Outline variants, named as on atq-graphics.com: the plain outline rounds every
+# corner; "top" and "bottom" round that edge's two corners and keep the others square.
+CORNER_VARIANTS = {
+    "": tuple(CORNER_FRAMES),
+    "top": ("top-right", "top-left"),
+    "bottom": ("bottom-right", "bottom-left"),
+}
 # Radius tokens, named as on atq-graphics.com: r12 for modules, cards and
-# surrounds, r8 for images and image slots inside them. A radius joins this
-# list with its first consumer; none is typed inline.
-CORNER_TOKENS = (("r12", 12), ("r8", 8))
+# surrounds, r8 for images and image slots inside them, each with the outline
+# variants the site uses. A radius or variant joins this list with its first
+# consumer; none is typed inline.
+CORNER_TOKENS = (("r12", 12, ("", "top", "bottom")), ("r8", 8, ("",)))
 
 # A profile file stem, used unescaped in markup, URLs and output paths. "index" would
 # replace the register page.
@@ -83,6 +96,72 @@ MATERIALS = {
     "print": Material("Print", "PRT", "Print medium", ("Negative print scan", "Positive print scan")),
 }
 USES = {"still": "Stills", "cine": "Motion picture"}
+
+
+class ProcessStage(NamedTuple):
+    """One stage of the process, numbered by its place in PROCESS_STAGES. The README process
+    figure and the landing page's chain of custody both draw it."""
+
+    title: str
+    details: str  # the README figure's summary, as its description writes it; the figure capitalises it
+    print_only: bool  # only print routes pass through it; direct routes leave a gap
+    subtitle: str  # the landing page's line under the title
+    steps: tuple[str, ...]  # what happens at this stage, as the landing page lists it
+    handoff: str  # what the stage acts on, or what it hands on
+
+
+PROCESS_STAGES = (
+    ProcessStage(
+        "Capture",
+        "spectral exposure, diffusion, halation",
+        False,
+        "Spectral exposure",
+        (
+            "Hanatos, Arctic or Mallett reconstruction",
+            "Stock sensitivity, UV/IR filtration",
+            "Camera diffusion, scatter, halation",
+        ),
+        "Acts on / layer exposure",
+    ),
+    ProcessStage(
+        "Develop",
+        "dye density, DIR couplers, grain",
+        False,
+        "Dye density",
+        (
+            "Characteristic curves, film gamma",
+            "DIR couplers within and between layers",
+            "Grain in density space, film dust",
+        ),
+        "Acts on / dye density",
+    ),
+    ProcessStage(
+        "Print",
+        "enlarger, print exposure, print medium",
+        True,
+        "Optical print",
+        (
+            "Spectral enlarger, Y/M/C in CC units",
+            "Print exposure, preflash, print diffusion",
+            "Photographic papers and print films",
+        ),
+        "Acts on / print exposure",
+    ),
+    ProcessStage(
+        "Scan",
+        "XYZ, output RGB, finishing",
+        False,
+        "Scanner and finishing",
+        (
+            "Viewing illuminant → CIE XYZ → RGB",
+            "Black/white correction, print glare",
+            "Lens blur, unsharp mask, gate weave",
+        ),
+        "Hands off / RGB to Resolve",
+    ),
+)
+# The reference scenes every stock will be rendered from.
+SCENES = ("Skin", "Foliage", "Saturated light", "Highlights")
 # Profile columns follow spektrafilm's order: the red-, green- and blue-sensitive
 # layers, forming cyan, magenta and yellow dye. load_stock checks the dye columns'
 # order from their density peaks; the sensitivity columns cannot be checked that way.
@@ -187,8 +266,16 @@ class Page(NamedTuple):
     path: str  # under the output root, with forward slashes
     title: str
     description: str
-    section: str  # the primary navigation entry the page belongs to; "" for none
+    section: str  # the SECTIONS entry the page belongs to; "" for none
     main: str  # the page's main content, placeholders filled
+
+
+# Primary navigation: (section, label, index page).
+SECTIONS = (
+    ("manual", "Manual", "manual/index.html"),
+    ("stocks", "Stocks", "stocks/index.html"),
+    ("releases", "Releases", "releases/index.html"),
+)
 
 
 def corner_curves(corner, radius):
@@ -202,19 +289,26 @@ def corner_curves(corner, radius):
     return [("curve", *(place(point) for point in segment)) for segment in CORNER_SEGMENTS]
 
 
-def corner_outline(radius):
-    """Clockwise outline of a box with four continuous corners, starting on the top edge."""
-    near, far = ("near", CORNER_START * radius), ("far", CORNER_START * radius)
+def corner_outline(radius, rounded=CORNER_VARIANTS[""]):
+    """Clockwise outline of a box, starting on the top edge: each corner in rounded is a
+    continuous corner, and any other corner is square."""
+
+    def towards(corner, side):
+        return (side, CORNER_START * radius if corner in rounded else 0.0)
+
+    def curves(corner):
+        return corner_curves(corner, radius) if corner in rounded else []
+
     return [
-        ("from", (near, ("near", 0.0))),
-        ("hline", far),
-        *corner_curves("top-right", radius),
-        ("vline", far),
-        *corner_curves("bottom-right", radius),
-        ("hline", near),
-        *corner_curves("bottom-left", radius),
-        ("vline", near),
-        *corner_curves("top-left", radius),
+        ("from", (towards("top-left", "near"), ("near", 0.0))),
+        ("hline", towards("top-right", "far")),
+        *curves("top-right"),
+        ("vline", towards("bottom-right", "far")),
+        *curves("bottom-right"),
+        ("hline", towards("bottom-left", "near")),
+        *curves("bottom-left"),
+        ("vline", towards("top-left", "near")),
+        *curves("top-left"),
     ]
 
 
@@ -235,10 +329,10 @@ def css_point(point):
     return f"{css_coordinate(point[0])} {css_coordinate(point[1])}"
 
 
-def css_shape(radius):
+def css_shape(radius, variant=""):
     """The outline as a CSS shape() for clip-path, laid out as atq-graphics.com writes it."""
     commands = []
-    for command, *points in corner_outline(radius):
+    for command, *points in corner_outline(radius, CORNER_VARIANTS[variant]):
         match command:
             case "from":
                 commands.append(f"from {css_point(points[0])}")
@@ -257,9 +351,12 @@ def css_shape(radius):
 def corner_tokens_css():
     """Custom properties for every corner token, named as on atq-graphics.com."""
     lines = ["/* Continuous-corner tokens, generated by scripts/build-site.py. */", ":root {"]
-    for name, radius in CORNER_TOKENS:
+    for name, radius, variants in CORNER_TOKENS:
         lines.append(f"  --continuous-corner-{name}: {css_number(radius)}px;")
-        lines.append(f"  --continuous-corner-{name}-clip: {css_shape(radius)};")
+        for variant in variants:
+            lines.append(
+                f"  --continuous-corner-{name}{f'-{variant}' if variant else ''}-clip: {css_shape(radius, variant)};"
+            )
     lines.append("}")
     return "\n".join(lines) + "\n"
 
@@ -705,6 +802,420 @@ def curve_data(stock):
     }
 
 
+# Content: the manual chapters and release notes are Markdown under site/content/, each with TOML
+# front matter between +++ lines. {{name}} placeholders in their text, and in the README fragments
+# under site/content/readme/, take release facts and stock defaults from content_values().
+
+CONTENT = SITE / "content"
+FRONT_MATTER = re.compile(r"\+\+\+\n(.*?)\n\+\+\+\n", re.DOTALL)
+CHAPTER_FILE = re.compile(r"(\d{2})-([a-z]+)")  # number and page name, as in 02-process.md
+# Values placed in URLs or in Markdown unescaped.
+URL_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+-]*")
+DOTTED_NUMBER = re.compile(r"\d+(?:\.\d+)+")
+FIELD_PATTERNS = {
+    "version": URL_WORD,
+    "tag": URL_WORD,
+    "windows": URL_WORD,
+    "linux": URL_WORD,
+    "gpu": re.compile(r"[A-Z][a-z]+"),
+    "compute_capability": DOTTED_NUMBER,
+    "cuda": DOTTED_NUMBER,
+    "linux_driver": DOTTED_NUMBER,
+    "glibc": DOTTED_NUMBER,
+    "cuda_notes": re.compile(r"https://[^\s()<>]+"),
+}
+CHAPTER_FIELDS = {"title": str, "lede": str}
+RELEASE_FIELDS = {"version": str, "tag": str, "date": datetime.date, "title": str, "kind": str}
+RELEASE_OPTIONAL_FIELDS = {"prerelease": bool, "windows": str, "linux": str, "requirements": dict}
+# The latest release must state these, for the downloads and requirements the site and README show.
+LATEST_RELEASE_FIELDS = ("windows", "linux", "requirements")
+REQUIREMENT_FIELDS = {
+    "gpu": str,
+    "compute_capability": str,
+    "cuda": str,
+    "cuda_notes": str,
+    "linux_driver": str,
+    "glibc": str,
+}
+# Fenced components: their TOML fields, required and optional.
+COMPONENT_FIELDS = {
+    "note": ({"title": str, "observation": str, "consequence": str}, {"status": str}),
+    "warning": ({"title": str, "observation": str, "action": str}, {}),
+    "exhibit": ({"caption": str, "variants": list}, {"switch": str}),
+}
+CODE_LANGUAGES = {"sh", "powershell", "text"}
+# The Markdown content may use, by token type without _open or _close; anything else stops the build.
+BLOCK_KINDS = {
+    "heading",
+    "paragraph",
+    "inline",
+    "bullet_list",
+    "ordered_list",
+    "list_item",
+    "table",
+    "thead",
+    "tbody",
+    "tr",
+    "th",
+    "td",
+    "fence",
+}
+INLINE_KINDS = {"text", "softbreak", "code_inline", "strong", "em", "link"}
+FIELD_TYPES = {str: "text", bool: "true or false", dict: "a table", list: "a list", datetime.date: "a date"}
+
+
+class ContentError(ValueError):
+    """A content file the site cannot render; the message names the file and line."""
+
+
+class Chapter(NamedTuple):
+    number: str  # two digits, from the file name
+    name: str  # page name under manual/, from the file name
+    title: str
+    lede: str
+    body: str  # Markdown, placeholders unfilled
+    where: str  # the file, relative to the repository
+    body_line: int  # the file line before the body's first line
+
+
+class Release(NamedTuple):
+    version: str
+    tag: str
+    date: datetime.date
+    title: str
+    kind: str
+    prerelease: bool
+    windows: str | None  # asset file names
+    linux: str | None
+    requirements: dict | None  # REQUIREMENT_FIELDS
+    body: str
+    where: str
+    body_line: int
+
+
+class Rendered(NamedTuple):
+    html: str
+    sections: tuple[tuple[str, str], ...]  # (id, text) of each second-level heading
+    summary: str | None  # the opening paragraph as inline HTML, if the body opens with one
+
+
+def relative(path):
+    """A content path as diagnostics name it: relative to the repository when inside it."""
+    return path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else path.as_posix()
+
+
+def checked_fields(where, fields, required, optional):
+    """fields, once every required name is present, no other name appears and each value has
+    its type and, for values placed in URLs or Markdown, its pattern."""
+    problems = [f"missing {name}" for name in required if name not in fields]
+    problems += [f"unknown field {name}" for name in fields if name not in required and name not in optional]
+    for name, value in fields.items():
+        kind = required.get(name) or optional.get(name)
+        if kind is None:
+            continue
+        if type(value) is not kind:
+            problems.append(f"{name} must be {FIELD_TYPES[kind]}")
+        elif name in FIELD_PATTERNS and not FIELD_PATTERNS[name].fullmatch(value):
+            problems.append(f"{name} {value!r} does not match {FIELD_PATTERNS[name].pattern}")
+    if problems:
+        raise ContentError(f"{where}: {'; '.join(problems)}")
+    return fields
+
+
+def read_content(path, required, optional):
+    """A content file's checked front matter, its Markdown body and the line before the body."""
+    where = relative(path)
+    text = path.read_text(encoding="utf-8")
+    match = FRONT_MATTER.match(text)
+    if match is None:
+        raise ContentError(f"{where}: expected TOML front matter between +++ lines at the top")
+    try:
+        fields = tomllib.loads(match.group(1))
+    except tomllib.TOMLDecodeError as error:
+        raise ContentError(f"{where}: front matter: {error}") from error
+    return checked_fields(where, fields, required, optional), text[match.end() :], text.count("\n", 0, match.end())
+
+
+def load_chapters(directory=CONTENT / "manual"):
+    chapters = []
+    for path in sorted(directory.glob("*.md")):
+        name = CHAPTER_FILE.fullmatch(path.stem)
+        if name is None:
+            raise ContentError(f"{relative(path)}: a chapter file is named <two-digit number>-<page name>.md")
+        fields, body, body_line = read_content(path, CHAPTER_FIELDS, {})
+        chapters.append(Chapter(*name.groups(), fields["title"], fields["lede"], body, relative(path), body_line))
+    numbers = [chapter.number for chapter in chapters]
+    if not chapters or numbers != [f"{index:02d}" for index in range(1, len(chapters) + 1)]:
+        raise ContentError(f"{relative(directory)}: chapters must be numbered 01 upwards without gaps, not {numbers}")
+    return chapters
+
+
+def load_releases(directory=CONTENT / "releases"):
+    """Every release, newest first."""
+    releases = []
+    for path in sorted(directory.glob("*.md")):
+        fields, body, body_line = read_content(path, RELEASE_FIELDS, RELEASE_OPTIONAL_FIELDS)
+        requirements = fields.get("requirements")
+        if requirements is not None:
+            checked_fields(f"{relative(path)} [requirements]", requirements, REQUIREMENT_FIELDS, {})
+        releases.append(
+            Release(
+                fields["version"],
+                fields["tag"],
+                fields["date"],
+                fields["title"],
+                fields["kind"],
+                fields.get("prerelease", False),
+                fields.get("windows"),
+                fields.get("linux"),
+                requirements,
+                body,
+                relative(path),
+                body_line,
+            )
+        )
+    releases.sort(key=lambda release: release.date, reverse=True)
+    for key in ("version", "tag", "date"):
+        seen = collections.Counter(getattr(release, key) for release in releases)
+        repeated = sorted(str(value) for value, count in seen.items() if count > 1)
+        if repeated:
+            raise ContentError(f"{relative(directory)}: more than one release has the {key} {', '.join(repeated)}")
+    return releases
+
+
+def latest_release(releases):
+    """The newest release that is not a pre-release, which the downloads and README name."""
+    latest = next((release for release in releases if not release.prerelease), None)
+    if latest is None:
+        raise ContentError("site/content/releases: no release that is not a pre-release")
+    missing = [name for name in LATEST_RELEASE_FIELDS if getattr(latest, name) is None]
+    if missing:
+        raise ContentError(f"{latest.where}: the latest release must give {', '.join(missing)}")
+    return latest
+
+
+def download_url(release, asset):
+    return f"{RELEASES_URL}/download/{release.tag}/{asset}"
+
+
+def spectral_samples(stocks):
+    """The wavelengths every profile samples."""
+    sampled = {stock.wavelengths for stock in stocks}
+    if len(sampled) != 1:
+        raise ProfileError("the profiles do not share one set of wavelengths")
+    return sampled.pop()
+
+
+def content_values(stocks, latest):
+    """Placeholder values for content and README fragments. None holds a newline, so filling them
+    keeps every line in place. film_default and print_default are Markdown links relative to a
+    page one folder deep, such as manual/install.html, so README fragments cannot use them."""
+    film_default, print_default = default_stocks(stocks)
+    wavelengths = spectral_samples(stocks)
+    return {
+        "version": latest.version,
+        "release_url": f"{RELEASES_URL}/tag/{latest.tag}",
+        "windows_asset": latest.windows,
+        "windows_url": download_url(latest, latest.windows),
+        "linux_asset": latest.linux,
+        "linux_url": download_url(latest, latest.linux),
+        **latest.requirements,
+        "film_default": f"[{film_default.name}](../stocks/{film_default.key}.html)",
+        "print_default": f"[{print_default.name}](../stocks/{print_default.key}.html)",
+        "wavelength_count": str(len(wavelengths)),
+        "wavelength_low": axis_number(wavelengths[0]),
+        "wavelength_high": axis_number(wavelengths[-1]),
+        "repository_url": REPOSITORY_URL,
+        "repository_files": REPOSITORY_FILES,
+    }
+
+
+def filled(where, text, values):
+    try:
+        return render(text, values)
+    except ValueError as error:
+        raise ContentError(f"{where}: {error}") from error
+
+
+def markdown_parser():
+    try:
+        from markdown_it import MarkdownIt
+    except ModuleNotFoundError as error:
+        raise ModuleNotFoundError(
+            "the site build needs markdown-it-py: python -m pip install -r scripts/site-requirements.txt"
+        ) from error
+    # Raw HTML is parsed so that it stops the build, rather than appearing as escaped text.
+    return MarkdownIt("commonmark", {"html": True}).enable("table")
+
+
+def heading_id(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+class MarkdownPage:
+    """Renders one content body: the Markdown kinds in BLOCK_KINDS and INLINE_KINDS, headings with
+    ids, tables in a named scroll region, code blocks and the fenced components. Notes and exhibits
+    are numbered by chapter, so they belong in chapters only. reserved holds the ids the rest of
+    the page already uses; the body may not repeat them."""
+
+    def __init__(self, parser, where, body_line, reserved, chapter=None, id_prefix="", top_heading="h2"):
+        self.parser = parser
+        self.where = where
+        self.body_line = body_line
+        self.chapter = chapter
+        self.id_prefix = id_prefix
+        self.top_heading = top_heading  # the level sections start at; the page's own headings sit above it
+        self.ids = set(reserved)
+        self.counts = collections.Counter()
+
+    def at(self, token):
+        return f"{self.where}:{self.body_line + token.map[0] + 1}" if token.map else self.where
+
+    def unique_id(self, value, token):
+        if value in self.ids:
+            raise ContentError(f"{self.at(token)}: the id {value} is already used on this page")
+        self.ids.add(value)
+        return value
+
+    def check_inline(self, children, at):
+        for child in children:
+            kind = child.type.removesuffix("_open").removesuffix("_close")
+            if kind not in INLINE_KINDS:
+                raise ContentError(f"{at}: {child.type} is not supported in site content")
+
+    def inline(self, text, at):
+        """A component field's text as inline HTML, under the same rules as the body."""
+        tokens = self.parser.parseInline(text)
+        for token in tokens:
+            self.check_inline(token.children, at)
+        return self.parser.renderer.render(tokens, self.parser.options, {})
+
+    def render(self, body):
+        from markdown_it.token import Token
+
+        def raw(markup):
+            token = Token("html_block", "", 0)
+            token.content = markup + "\n"
+            return token
+
+        tokens = self.parser.parse(body)
+        summary = None
+        if tokens and tokens[0].type == "paragraph_open":
+            summary = self.parser.renderer.renderInline(tokens[1].children, self.parser.options, {})
+        output, sections = [], []
+        heading = None  # the latest heading's id, which names the tables under it
+        row_header = None  # "open" at a body row's first cell, "close" until that cell ends
+        for index, token in enumerate(tokens):
+            at = self.at(token)
+            kind = token.type.removesuffix("_open").removesuffix("_close")
+            if kind not in BLOCK_KINDS:
+                raise ContentError(f"{at}: {token.type} is not supported in site content")
+            if token.type == "inline":
+                self.check_inline(token.children, at)
+            elif token.type == "heading_open":
+                if token.tag < self.top_heading:
+                    raise ContentError(f"{at}: sections here start at {'#' * int(self.top_heading[1])}")
+                if token.tag > "h4":
+                    raise ContentError(f"{at}: headings go no deeper than ####")
+                text = "".join(child.content for child in tokens[index + 1].children)
+                heading = self.unique_id(self.id_prefix + heading_id(text), token)
+                token.attrSet("id", heading)
+                if token.tag == self.top_heading:
+                    sections.append((heading, text))
+            elif token.type == "table_open":
+                if heading is None:
+                    raise ContentError(f"{at}: a table needs a heading above it to name it")
+                output.append(raw(f'<div class="table-scroll" tabindex="0" role="region" aria-labelledby="{heading}">'))
+            elif token.type == "th_open":
+                token.attrSet("scope", "col")
+            elif token.type == "tr_open":
+                row_header = "open"
+            elif token.type == "td_open" and row_header == "open":
+                # The first cell of a body row names the row.
+                token.tag, row_header = "th", "close"
+                token.attrSet("scope", "row")
+            elif token.type == "td_close" and row_header == "close":
+                token.tag, row_header = "th", None
+            if token.type == "fence":
+                output.append(raw(self.fence(token, at)))
+            else:
+                output.append(token)
+            if token.type == "table_close":
+                output.append(raw("</div>"))
+        return Rendered(self.parser.renderer.render(output, self.parser.options, {}), tuple(sections), summary)
+
+    def fence(self, token, at):
+        language = token.info.strip()
+        if language in CODE_LANGUAGES:
+            code = html.escape(token.content.removesuffix("\n"), quote=False)
+            return f'<pre class="code"><code>{code}</code></pre>'
+        if language not in COMPONENT_FIELDS:
+            raise ContentError(
+                f"{at}: a fence is a code block ({', '.join(sorted(CODE_LANGUAGES))}) or a component ({', '.join(COMPONENT_FIELDS)}), not {language!r}"
+            )
+        if self.chapter is None:
+            raise ContentError(f"{at}: a {language} is numbered by chapter, so it belongs in a manual chapter")
+        try:
+            fields = tomllib.loads(token.content)
+        except tomllib.TOMLDecodeError as error:
+            raise ContentError(f"{at}: {language}: {error}") from error
+        checked_fields(f"{at}: {language}", fields, *COMPONENT_FIELDS[language])
+        self.counts[language] += 1
+        count = self.counts[language]
+        if language == "exhibit":
+            return self.exhibit(fields, count, token, at)
+        number = f"{self.chapter}-{chr(ord('A') + count - 1)}" if language == "note" else ""
+        element = self.unique_id(f"{language}-{self.chapter}-{count}", token)
+        label = f"Technical note {number}" if language == "note" else "Warning"
+        terms = ("observation", "consequence", "status") if language == "note" else ("observation", "action")
+        lines = "".join(
+            f"<div><dt>{term.capitalize()}</dt><dd>{self.inline(fields[term], at)}</dd></div>"
+            for term in terms
+            if term in fields
+        )
+        return (
+            f'<aside class="{language}" aria-labelledby="{element}">\n'
+            f'<p class="{language}-label" id="{element}">{label} / {html.escape(fields["title"])}</p>\n'
+            f'<dl class="note-lines">{lines}</dl>\n'
+            "</aside>"
+        )
+
+    def exhibit(self, fields, count, token, at):
+        variants = fields["variants"]
+        if not variants or any(type(variant) is not str for variant in variants) or len(set(variants)) != len(variants):
+            raise ContentError(f"{at}: exhibit variants must be one or more different names")
+        if len(variants) > 1 and "switch" not in fields:
+            raise ContentError(f"{at}: an exhibit with several variants needs a switch label")
+        number = f"{self.chapter}-{count}"
+        element = self.unique_id(f"exhibit-{number}", token)
+        keys = [self.unique_id(f"{element}-{heading_id(variant)}", token) for variant in variants]
+        switch = ""
+        if len(variants) > 1:
+            buttons = "".join(
+                f'<button type="button" class="facet-option" data-variant-button="{key}" '
+                f'aria-pressed="{"true" if index == 0 else "false"}">{html.escape(variant)}</button>'
+                for index, (key, variant) in enumerate(zip(keys, variants, strict=True))
+            )
+            switch = (
+                f'<div class="exhibit-switch" role="group" aria-label="{html.escape(fields["switch"])}" '
+                f"data-exhibit-switch hidden>{buttons}</div>\n"
+            )
+        panels = "".join(
+            f'<div class="exhibit-panel" id="{key}" data-variant="{key}">'
+            f'<p class="exhibit-tag">{html.escape(variant)}</p>'
+            f'<div class="exhibit-frame render-slot">Frame · not rendered yet</div>'
+            f'<div class="exhibit-crop render-slot">100 % crop · not rendered yet</div>'
+            "</div>"
+            for key, variant in zip(keys, variants, strict=True)
+        )
+        return (
+            f'<figure class="exhibit" id="{element}" data-exhibit>\n{switch}'
+            f'<div class="exhibit-surround">{panels}</div>\n'
+            f"<figcaption><b>Exhibit {number}</b> / {self.inline(fields['caption'], at)}</figcaption>\n"
+            "</figure>"
+        )
+
+
 # Pages
 
 
@@ -722,6 +1233,11 @@ def render(template, values):
 
 def read_template(name):
     return (SITE / "templates" / name).read_text(encoding="utf-8")
+
+
+def template_ids(name):
+    """The ids a page of this template carries outside its content: the template's and base.html's."""
+    return set(re.findall(r'\sid="([^"{]+)"', read_template("base.html") + read_template(name)))
 
 
 def root_of(path):
@@ -779,26 +1295,20 @@ def register(stocks, current):
     )
 
 
+def default_stocks(stocks):
+    """The plug-in's default capture and print stocks."""
+    film = next(stock for stock in stocks if stock.default and stock.material != "print")
+    paper = next(stock for stock in stocks if stock.default and stock.material == "print")
+    return film, paper
+
+
 def stock_link(stock):
     return f'<a href="{stock.key}.html">{html.escape(stock.name)}</a>'
 
 
-def home_page():
-    path = "index.html"
-    return Page(
-        path,
-        "Film-Juicer",
-        "Film-Juicer brings the exposure, development, printing and scanning of photographic film "
-        "into DaVinci Resolve.",
-        "",
-        render(read_template("home.html"), {"root": root_of(path)}),
-    )
-
-
 def register_page(stocks):
     path = "stocks/index.html"
-    film_default = next(stock for stock in stocks if stock.default and stock.material != "print")
-    print_default = next(stock for stock in stocks if stock.default and stock.material == "print")
+    film_default, print_default = default_stocks(stocks)
     versions = sorted({stock.version for stock in stocks})
     counts = "".join(f"<div><dt>{label}</dt><dd>{count}</dd></div>" for _, _, label, count in facet_counts(stocks))
     counts += f"<div><dt>Profile data</dt><dd>{html.escape(', '.join(versions))}</dd></div>"
@@ -878,6 +1388,7 @@ def sheet_page(stock, stocks):
         "author_url": AUTHOR_URL,
         "license_url": CC_BY_SA_URL,
         "grain": grain_aside(stock),
+        "scene_slots": scene_slots(),
     }
     return Page(
         path,
@@ -889,21 +1400,290 @@ def sheet_page(stock, stocks):
     )
 
 
+def scene_slots():
+    """Labelled empty frames for the reference scenes, until renders exist."""
+    slots = "".join(f'<li class="scene-slot">Scene {number:02d} · {name}</li>' for number, name in enumerate(SCENES, 1))
+    return f'<ul class="scene-slots">{slots}</ul>'
+
+
+def route_groups():
+    """(name, the plug-in's route labels, whether they print) for the direct and print routes."""
+    printing = MATERIALS["print"].routes
+    routes = dict.fromkeys(route for material in MATERIALS.values() for route in material.routes)
+    direct = tuple(route for route in routes if route not in printing)
+    return (("Direct routes", direct, False), ("Print routes", printing, True))
+
+
+def chain_stages():
+    items = []
+    for number, stage in enumerate(PROCESS_STAGES, 1):
+        subtitle = stage.subtitle + (" · print routes only" if stage.print_only else "")
+        steps = "".join(f"<li>{html.escape(step)}</li>" for step in stage.steps)
+        items.append(
+            f'<li class="stage"><span class="stage-number" aria-hidden="true">{number:02d}</span>'
+            f'<h3 class="stage-title">{stage.title}</h3><p class="stage-sub">{subtitle}</p>'
+            f'<ul class="stage-steps">{steps}</ul><p class="stage-handoff">{stage.handoff}</p></li>'
+        )
+    return "\n".join(items)
+
+
+def route_tracks():
+    """Each route group as a track of the stages it passes through, with a gap where it skips one."""
+    blocks = []
+    for name, routes, printing in route_groups():
+        label = f"route-{heading_id(name)}"
+        stops = []
+        for number, stage in enumerate(PROCESS_STAGES, 1):
+            if stage.print_only and not printing:
+                stops.append(f'<li class="route-skip"><span>No {stage.title.lower()}</span></li>')
+            else:
+                stops.append(
+                    f'<li class="route-stop"><span class="route-dot" aria-hidden="true">{number:02d}</span>'
+                    f'<span class="visually-hidden">{stage.title}</span></li>'
+                )
+        blocks.append(
+            f'<div class="route{" route-print" if printing else ""}">'
+            f'<p class="route-name" id="{label}">{name} <span class="route-list">· {" · ".join(routes)}</span></p>'
+            f'<ol class="route-track" aria-labelledby="{label}">{"".join(stops)}</ol></div>'
+        )
+    return "\n".join(blocks)
+
+
+def register_sample(stocks, root):
+    """Table rows for one stock of each material and use, in register order: the default
+    where one is, otherwise the first."""
+    chosen = {}
+    for stock in stocks:
+        held = chosen.get((stock.material, stock.use))
+        if held is None or (stock.default and not held.default):
+            chosen[(stock.material, stock.use)] = stock
+    order = [(material, use) for material in MATERIALS for use in USES]
+    return "\n".join(
+        f'<tr><th scope="row"><a href="{root}stocks/{stock.key}.html">{html.escape(stock.name)}</a></th>'
+        f"<td>{MATERIALS[stock.material].label}</td><td>{USES[stock.use]}</td>"
+        f"<td>{' · '.join(MATERIALS[stock.material].routes)}</td></tr>"
+        for stock in sorted(chosen.values(), key=lambda stock: order.index((stock.material, stock.use)))
+    )
+
+
+def release_anchor(release):
+    return f"v{release.version}"
+
+
+def case_notes(releases, summaries, root):
+    """The newest three releases as cards linking to their notes."""
+    return "\n".join(
+        f'<li class="case-note"><p class="case-note-meta">v{release.version} · {html.escape(release.kind)}</p>'
+        f'<h3 class="case-note-title"><a href="{root}releases/index.html#{release_anchor(release)}">'
+        f"{html.escape(release.title)}</a></h3>"
+        f'<p class="case-note-summary">{summaries[release.version]}</p></li>'
+        for release in releases[:3]
+    )
+
+
+def home_page(stocks, releases, summaries, latest):
+    path = "index.html"
+    root = root_of(path)
+    wavelengths = spectral_samples(stocks)
+    captured = sum(stock.material != "print" for stock in stocks)
+    route_count = sum(len(routes) for _, routes, _ in route_groups())
+    values = {
+        "root": root,
+        "ruler_low": f"{axis_number(wavelengths[0])} nm",
+        "ruler_high": f"{axis_number(wavelengths[-1])} nm · {len(wavelengths)} samples",
+        "sample_step": f"{css_number(100 / (len(wavelengths) - 1))}%",  # one short tick per sample
+        "version": latest.version,
+        "release_anchor": release_anchor(latest),
+        "windows_url": download_url(latest, latest.windows),
+        "linux_url": download_url(latest, latest.linux),
+        "gpu": latest.requirements["gpu"],
+        "cuda": latest.requirements["cuda"],
+        "glibc": latest.requirements["glibc"],
+        "spektrafilm_url": SPEKTRAFILM_URL,
+        "author_url": AUTHOR_URL,
+        "scene_slots": scene_slots(),
+        "stock_count": str(len(stocks)),
+        "chain_meta": f"{len(PROCESS_STAGES)} stages / {route_count} scan routes / {len(wavelengths)} wavelengths",
+        "chain_stages": chain_stages(),
+        "route_tracks": route_tracks(),
+        "register_meta": f"{captured} capture / {len(stocks) - captured} print",
+        "register_rows": register_sample(stocks, root),
+        "case_notes": case_notes(releases, summaries, root),
+    }
+    return Page(
+        path,
+        "Film-Juicer",
+        "Film-Juicer brings the exposure, development, printing and scanning of photographic film "
+        "into DaVinci Resolve.",
+        "",
+        render(read_template("home.html"), values),
+    )
+
+
+def chapter_page(chapter, rendered, chapters):
+    path = f"manual/{chapter.name}.html"
+    position = chapters.index(chapter)
+    index = "".join(
+        f'<li><a href="#{element}"><b>{number:02d}</b> {html.escape(text)}</a></li>'
+        for number, (element, text) in enumerate(rendered.sections, 1)
+    )
+    steps = ['<a class="chapter-step" href="index.html">← Return to the manual</a>']
+    if position + 1 < len(chapters):
+        following = chapters[position + 1]
+        steps.append(
+            f'<a class="chapter-step" href="{following.name}.html" rel="next">Next: {html.escape(following.title)} →</a>'
+        )
+    values = {
+        "root": root_of(path),
+        "number": chapter.number,
+        "title": html.escape(chapter.title),
+        "lede": html.escape(chapter.lede),
+        "index": index,
+        "body": rendered.html.strip("\n"),
+        "steps": "".join(steps),
+    }
+    return Page(
+        path,
+        f"{chapter.title} · Manual · Film-Juicer",
+        chapter.lede,
+        "manual",
+        render(read_template("chapter.html"), values),
+    )
+
+
+def manual_page(chapters, rendered):
+    path = "manual/index.html"
+    items = []
+    for chapter in chapters:
+        sections = "".join(
+            f'<li><a href="{chapter.name}.html#{element}">{html.escape(text)}</a></li>'
+            for element, text in rendered[chapter.number].sections
+        )
+        items.append(
+            f'<li class="manual-chapter"><a class="manual-chapter-link" href="{chapter.name}.html">'
+            f'<span class="manual-number">{chapter.number}</span>'
+            f'<span class="manual-title">{html.escape(chapter.title)}</span></a>'
+            f'<p class="manual-lede">{html.escape(chapter.lede)}</p>'
+            f'<ol class="manual-sections">{sections}</ol></li>'
+        )
+    values = {"chapter_count": str(len(chapters)), "chapters": "\n".join(items)}
+    return Page(
+        path,
+        "Manual · Film-Juicer",
+        "The Film-Juicer manual: installation, the photographic process, colour management and project status.",
+        "manual",
+        render(read_template("manual.html"), values),
+    )
+
+
+def release_entry(release, rendered):
+    anchor = release_anchor(release)
+    links = [
+        f'<a href="{download_url(release, asset)}">{label}</a>'
+        for asset, label in ((release.windows, "Windows installer"), (release.linux, "Linux bundle"))
+        if asset is not None
+    ]
+    links.append(f'<a href="{RELEASES_URL}/tag/{release.tag}">All files on GitHub</a>')
+    requirements = ""
+    if release.requirements is not None:
+        needs = release.requirements
+        linux = f" The Linux bundle needs glibc {needs['glibc']} or newer." if release.linux is not None else ""
+        requirements = (
+            f'<p class="release-needs">Needs an NVIDIA {needs["gpu"]} GPU or newer (compute capability '
+            f"{needs['compute_capability']}) with a driver supporting CUDA {needs['cuda']}.{linux}</p>\n"
+        )
+    return (
+        f'<article class="release" id="{anchor}" aria-labelledby="{anchor}-title">\n'
+        f'<p class="release-meta">v{release.version} · {html.escape(release.kind)} · '
+        f'<time datetime="{release.date.isoformat()}">{release.date.day} {release.date:%B %Y}</time></p>\n'
+        f'<h2 class="release-title" id="{anchor}-title">{html.escape(release.title)}</h2>\n'
+        f"{rendered.html}{requirements}"
+        f'<p class="release-links">{" · ".join(links)}</p>\n'
+        "</article>"
+    )
+
+
+def releases_page(releases, rendered):
+    path = "releases/index.html"
+    index = "".join(
+        f'<li><a href="#{release_anchor(release)}"><b>v{release.version}</b> {html.escape(release.title)}</a></li>'
+        for release in releases
+    )
+    values = {
+        "release_count": str(len(releases)),
+        "index": index,
+        "releases": "\n".join(release_entry(release, rendered[release.version]) for release in releases),
+    }
+    return Page(
+        path,
+        "Release notes · Film-Juicer",
+        "Every Film-Juicer release, newest first, with its downloads.",
+        "releases",
+        render(read_template("releases.html"), values),
+    )
+
+
 def site_pages(stocks):
-    return [home_page(), register_page(stocks), *(sheet_page(stock, stocks) for stock in stocks)]
+    """Every page: the content is loaded and rendered here, so a content error stops the build
+    before anything is written."""
+    chapters = load_chapters()
+    releases = load_releases()
+    latest = latest_release(releases)
+    values = content_values(stocks, latest)
+    parser = markdown_parser()
+    chapter_ids = template_ids("chapter.html")
+    chapter_bodies = {
+        chapter.number: MarkdownPage(parser, chapter.where, chapter.body_line, chapter_ids, chapter.number).render(
+            filled(chapter.where, chapter.body, values)
+        )
+        for chapter in chapters
+    }
+    # Every release shares one page, with the anchor and title ids release_entry gives each.
+    anchors = [release_anchor(release) for release in releases]
+    release_ids = template_ids("releases.html") | {*anchors, *(f"{anchor}-title" for anchor in anchors)}
+    release_bodies = {
+        release.version: MarkdownPage(
+            parser,
+            release.where,
+            release.body_line,
+            release_ids,
+            id_prefix=f"{release_anchor(release)}-",
+            top_heading="h3",
+        ).render(filled(release.where, release.body, values))
+        for release in releases
+    }
+    for release in releases:
+        if release_bodies[release.version].summary is None:
+            raise ContentError(f"{release.where}: release notes open with a paragraph, their summary")
+    summaries = {version: rendered.summary for version, rendered in release_bodies.items()}
+    return [
+        home_page(stocks, releases, summaries, latest),
+        register_page(stocks),
+        *(sheet_page(stock, stocks) for stock in stocks),
+        manual_page(chapters, chapter_bodies),
+        *(chapter_page(chapter, chapter_bodies[chapter.number], chapters) for chapter in chapters),
+        releases_page(releases, release_bodies),
+    ]
+
+
+def primary_navigation(page):
+    """The section links: the current section is marked, as the page itself on its index."""
+    links = []
+    for section, label, index in SECTIONS:
+        current = ""
+        if page.section == section:
+            current = ' aria-current="page"' if page.path == index else ' aria-current="true"'
+        links.append(f'<a class="site-nav-link" href="{root_of(page.path)}{index}"{current}>{label}</a>')
+    return "\n".join(links)
 
 
 def render_page(page):
-    root = root_of(page.path)
-    if page.section != "stocks":
-        stocks_current = ""
-    else:
-        stocks_current = ' aria-current="page"' if page.path == "stocks/index.html" else ' aria-current="true"'
     values = {
         "title": html.escape(page.title),
         "description": html.escape(page.description),
-        "root": root,
-        "stocks_current": stocks_current,
+        "root": root_of(page.path),
+        "navigation": primary_navigation(page),
+        "repository_url": REPOSITORY_URL,
         "main": page.main.strip("\n"),
     }
     return render(read_template("base.html"), values)
@@ -946,8 +1726,9 @@ def build(output=DEFAULT_OUTPUT):
 
 # README assets: SVG figures for the repository README under Resources/readme/. GitHub loads
 # no fonts into images, so text is outlined from Jost. --readme-assets writes them and the
-# README stock table; --check compares both with a fresh render. Both need fonttools
-# (scripts/site-requirements.txt); the site build does not.
+# README's generated sections: the stock table, and the fragments under site/content/readme/
+# filled from the latest release. --check compares all of them with a fresh render. Both need
+# fonttools (scripts/site-requirements.txt).
 
 README = ROOT / "README.md"
 README_ASSETS = ROOT / "Resources" / "readme"
@@ -955,8 +1736,8 @@ JOST = SITE / "assets" / "fonts" / "Jost-Variable.ttf"
 SITE_REQUIREMENTS = ROOT / "scripts" / "site-requirements.txt"
 JOST_WEIGHTS = (200, 300, 400, 500, 600)
 X_ADVANCE = 0x0004  # the OpenType ValueFormat bit for an advance adjustment
-STOCK_TABLE_START = "<!-- stock-table: written by scripts/build-site.py --readme-assets -->"
-STOCK_TABLE_END = "<!-- /stock-table -->"
+README_FRAGMENTS = CONTENT / "readme"
+README_SECTION_START = re.compile(r"<!-- ([a-z-]+): written by scripts/build-site\.py --readme-assets -->")
 # Exported from social-preview.svg with the command in site/README.md, for the owner to
 # upload in the repository settings; --check confirms it is there at the upload size.
 SOCIAL_PREVIEW_PNG = ("social-preview.png", 1280, 640)
@@ -1031,20 +1812,6 @@ THEMES = (
 )
 
 
-class ProcessStage(NamedTuple):
-    """One stage of the process figure, numbered by its place in PROCESS_STAGES."""
-
-    title: str
-    details: str  # as the description writes them; the figure capitalises the first letter
-    print_only: bool  # only print routes pass through it; direct routes leave a gap
-
-
-PROCESS_STAGES = (
-    ProcessStage("Capture", "spectral exposure, diffusion, halation", False),
-    ProcessStage("Develop", "dye density, DIR couplers, grain", False),
-    ProcessStage("Print", "enlarger, print exposure, print medium", True),
-    ProcessStage("Scan", "XYZ, output RGB, finishing", False),
-)
 TAGLINE = "Exposed, developed, printed, scanned."
 
 
@@ -1158,9 +1925,9 @@ def jost_faces():
     except ModuleNotFoundError as error:
         raise ModuleNotFoundError(f"the README assets need fonttools: {install}") from error
 
-    pin = re.fullmatch(r"fonttools==(\S+)\n", SITE_REQUIREMENTS.read_text(encoding="utf-8"))
+    pin = re.search(r"^fonttools==(\S+)$", SITE_REQUIREMENTS.read_text(encoding="utf-8"), re.MULTILINE)
     if pin is None:
-        raise ValueError(f"{SITE_REQUIREMENTS.name}: expected one line, fonttools==<version>")
+        raise ValueError(f"{SITE_REQUIREMENTS.name}: expected a line fonttools==<version>")
     if fontTools.version != pin.group(1):
         raise RuntimeError(
             f"the README assets are drawn with fonttools {pin.group(1)}, pinned in {SITE_REQUIREMENTS.name}, "
@@ -1601,6 +2368,34 @@ def readme_assets(stocks, faces):
     return files
 
 
+def readme_markers(name):
+    return f"<!-- {name}: written by scripts/build-site.py --readme-assets -->", f"<!-- /{name} -->"
+
+
+def readme_sections(stocks):
+    """The README's generated sections by marker name."""
+    values = content_values(stocks, latest_release(load_releases()))
+    sections = {"stock-table": stock_table(stocks)}
+    for path in sorted(README_FRAGMENTS.glob("*.md")):
+        sections[path.stem] = filled(relative(path), path.read_text(encoding="utf-8"), values).rstrip("\n")
+    return sections
+
+
+def replace_readme_sections(text, sections):
+    """The README with each named section replaced. Every marked section must have a source, and
+    each source's markers must appear once each, in order."""
+    unknown = sorted(set(README_SECTION_START.findall(text)) - sections.keys())
+    if unknown:
+        raise ValueError(f"{README.name}: no source for the generated sections {', '.join(unknown)}")
+    for name, content in sections.items():
+        start, end = readme_markers(name)
+        first, last = text.find(start), text.find(end)
+        if text.count(start) != 1 or text.count(end) != 1 or last < first:
+            raise ValueError(f"{README.name}: expected one {name} section between {start} and {end}")
+        text = text[:first] + f"{start}\n{content}\n" + text[last:]
+    return text
+
+
 def stock_table(stocks):
     """The README's stock table: profile names by material, grouped by maker."""
     rows = ["| Material | Profiles |", "| --- | --- |"]
@@ -1612,15 +2407,7 @@ def stock_table(stocks):
             makers.setdefault(maker, []).append(model)
         profiles = " · ".join(f"{maker} {', '.join(models)}" for maker, models in makers.items())
         rows.append(f"| {material.label}&nbsp;·&nbsp;{len(names)} | {profiles} |")  # one unbroken line
-    return "\n".join([STOCK_TABLE_START, *rows, STOCK_TABLE_END])
-
-
-def replace_stock_table(text, table):
-    """The README with its stock table replaced; the markers must appear once each, in order."""
-    start, end = text.find(STOCK_TABLE_START), text.find(STOCK_TABLE_END)
-    if text.count(STOCK_TABLE_START) != 1 or text.count(STOCK_TABLE_END) != 1 or end < start:
-        raise ValueError(f"{README.name}: expected one stock table between {STOCK_TABLE_START} and {STOCK_TABLE_END}")
-    return text[:start] + table + text[end + len(STOCK_TABLE_END) :]
+    return "\n".join(rows)
 
 
 def png_size(path):
@@ -1632,7 +2419,8 @@ def png_size(path):
 
 
 def check_readme(readme=README, assets=README_ASSETS):
-    """How the committed README assets and stock table differ from a fresh render; empty when they match."""
+    """How the committed README assets and generated sections differ from a fresh render; empty
+    when they match."""
     stocks = load_stocks()
     by_key = {stock.key: stock for stock in stocks}
     expected = readme_assets(stocks, jost_faces())
@@ -1660,16 +2448,20 @@ def check_readme(readme=README, assets=README_ASSETS):
     unexpected = sorted(path.name for path in assets.iterdir() if path.name not in {*expected, png})
     problems += [f"{assets / name}: not a generated README asset" for name in unexpected]
     text = readme.read_text(encoding="utf-8")
-    if replace_stock_table(text, stock_table(stocks)) != text:
-        problems.append(f"{readme}: the stock table does not match the profiles")
+    sections = readme_sections(stocks)
+    fresh = replace_readme_sections(text, sections)
+    for name in sections:
+        start, end = readme_markers(name)
+        if fresh[fresh.index(start) : fresh.index(end)] != text[text.index(start) : text.index(end)]:
+            problems.append(f"{readme}: the {name} section differs from its source")
     return problems
 
 
 def write_readme(readme=README, assets=README_ASSETS):
-    """Rewrite the generated README assets and the README stock table."""
+    """Rewrite the generated README assets and the README's generated sections."""
     stocks = load_stocks()
     files = readme_assets(stocks, jost_faces())
-    text = replace_stock_table(readme.read_text(encoding="utf-8"), stock_table(stocks))
+    text = replace_readme_sections(readme.read_text(encoding="utf-8"), readme_sections(stocks))
     for name, content in files.items():
         write_text(assets / name, content)
     write_text(readme, text)
@@ -1683,12 +2475,12 @@ def main():
     mode.add_argument(
         "--readme-assets",
         action="store_true",
-        help="write the README figures under Resources/readme/ and the README stock table, instead of the site",
+        help="write the README figures under Resources/readme/ and the README's generated sections, instead of the site",
     )
     mode.add_argument(
         "--check",
         action="store_true",
-        help="exit 1 if the README figures or stock table differ from a fresh render; writes nothing",
+        help="exit 1 if the README figures or generated sections differ from a fresh render; writes nothing",
     )
     arguments = parser.parse_args()
     if arguments.check:
@@ -1697,11 +2489,11 @@ def main():
             print(problem, file=sys.stderr)
         if problems:
             sys.exit(1)
-        print("README figures and stock table match the profiles")
+        print("README figures and generated sections match their sources")
     elif arguments.readme_assets:
         for name in write_readme():
             print(f"wrote {README_ASSETS / name}")
-        print(f"wrote the stock table in {README}")
+        print(f"wrote the generated sections in {README}")
     else:
         print(f"wrote {build(arguments.output)}")
 
