@@ -380,7 +380,7 @@ add_executable(JuicerScannerRouteTests
     "${JUICER_TEST_ROOT}/src/Cuda/Scan/PrintDevelop.cu"
     "${JUICER_TEST_ROOT}/src/Cuda/Resources/Lifecycle.cpp"
     "${JUICER_TEST_ROOT}/src/PreparedCudaFrameViews.cpp"
-    scanner/routes_test.cpp resource/allocation_fault.cpp resource/observed_operations.cpp
+    scanner/routes_test.cpp scanner/post_effects_test.cpp resource/allocation_fault.cpp resource/observed_operations.cpp
     ofx/cancellation_test.cpp ofx/instance_host.cpp ofx/production_images.cpp)
 target_include_directories(JuicerScannerRouteTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/scanner")
 target_compile_definitions(JuicerScannerRouteTests PRIVATE
