@@ -18,6 +18,15 @@
   --line: #d8d3cc;
   --rust: #c44b2b;
   --rust-dark: #9f3d23;
+  /* Chart dyes in the profile's layer order: cyan, magenta, yellow. Checked
+     with the dataviz palette validator on the chart surface. */
+  --dye-c: #0085a6;
+  --dye-m: #8e2f63;
+  --dye-y: #b07d14;
+  --chart-surface: #ffffff;
+  --chart-grid: #ebe7e0;
+  --chart-axis: #b9b3ab;
+  --slot: #e8e5df;
   --font: "Jost", "Avenir Next", "Century Gothic", Futura, sans-serif;
   --max: 1480px;
   --gutter: clamp(1.25rem, 4vw, 4.5rem);
@@ -27,6 +36,10 @@
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
 }
 
 html {
@@ -133,6 +146,25 @@ a:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem 2.2rem;
+}
+
+.site-nav-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  border-bottom: 2px solid transparent;
+  color: var(--ink);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-decoration: none;
+  text-transform: uppercase;
+}
+
+.site-nav-link:hover,
+.site-nav-link[aria-current] {
+  border-bottom-color: var(--rust);
+  color: var(--ink);
 }
 
 .site-source {
@@ -249,6 +281,622 @@ main {
   line-height: 1.4;
 }
 
+/* Stock register */
+
+code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.92em;
+}
+
+.register-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 2rem 4rem;
+}
+
+.register-title {
+  margin: 0;
+  font-size: clamp(3rem, 8vw, 7rem);
+  font-weight: 200;
+  line-height: 0.86;
+  text-transform: uppercase;
+}
+
+.register-lede {
+  max-width: 27rem;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.register-status {
+  min-width: 13rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--line);
+}
+
+.register-status-title {
+  margin: 0 0 0.7rem;
+  color: var(--rust-dark);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.register-status dl {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.register-status dl div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 1.5rem;
+  padding-top: 0.35rem;
+  border-top: 1px solid rgba(216, 211, 204, 0.7);
+}
+
+.register-status dt {
+  color: var(--muted);
+}
+
+.register-status dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+/* A zero minimum lets wide charts scroll in their frame instead of widening the page. */
+.register-area {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.6rem;
+}
+
+.facets {
+  display: grid;
+  gap: 0.1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.facet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 1.4rem;
+}
+
+.facet-label {
+  flex: 0 0 5.5rem;
+  color: var(--muted);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.facet-option {
+  min-height: 44px;
+  padding: 0 0.2rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.facet-option:hover {
+  color: var(--rust-dark);
+}
+
+.facet-option[aria-pressed="true"] {
+  border-bottom-color: var(--rust);
+}
+
+.facet-count {
+  margin-left: 0.2rem;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.register-layout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 2.5rem;
+}
+
+.register {
+  flex: 1 1 320px;
+  max-width: 400px;
+}
+
+/* The padding keeps each record's focus ring inside the scrolling list. */
+.register-list {
+  max-height: 26rem;
+  margin: 0;
+  padding: 5px;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--line);
+  list-style: none;
+}
+
+.record {
+  display: grid;
+  grid-template-columns: 2.6rem minmax(0, 1fr);
+  gap: 0.6rem;
+  align-items: baseline;
+  min-height: 44px;
+  padding: 0.55rem 0.5rem;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 0.92rem;
+  line-height: 1.3;
+  text-decoration: none;
+}
+
+.record:hover {
+  background: rgba(255, 255, 255, 0.45);
+  color: var(--ink);
+}
+
+.record[aria-current="page"] {
+  padding-left: 0.9rem;
+  background: rgba(255, 255, 255, 0.65);
+  box-shadow: inset 0.3rem 0 0 var(--rust);
+}
+
+.record[aria-current="page"] .record-name {
+  font-weight: 600;
+}
+
+.record-code {
+  color: var(--rust-dark);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+}
+
+.record-code-print {
+  color: var(--muted);
+}
+
+.record-sub {
+  display: block;
+  margin-top: 0.1rem;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 400;
+}
+
+.register-count,
+.register-empty {
+  margin: 0.8rem 0 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.register-about {
+  flex: 999 1 420px;
+}
+
+.register-about p {
+  margin: 0.9rem 0 0;
+}
+
+/* Specimen sheet */
+
+.sheet {
+  flex: 999 1 640px;
+  min-width: 0;
+  max-width: none;
+  padding: 1.4rem 1.5rem 1.6rem;
+  background: rgba(250, 249, 245, 0.9);
+}
+
+.sheet-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+  padding-bottom: 1.1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.sheet-role,
+.sheet-label {
+  margin: 0 0 0.5rem;
+  color: var(--rust-dark);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.sheet-title {
+  margin: 0;
+  font-size: clamp(2rem, 3.6vw, 3.2rem);
+  font-weight: 300;
+  line-height: 0.92;
+  text-transform: uppercase;
+}
+
+.sheet-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 2rem;
+  margin: 0;
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.sheet-facts dt {
+  color: var(--muted);
+}
+
+.sheet-facts dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.sheet-facts a,
+.grain a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.sheet-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 2rem;
+  margin-top: 0.6rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.chart-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.4rem;
+}
+
+.compare {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.4rem 0;
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.compare select {
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--chart-surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+/* Charts: stored samples joined by straight lines on the shared axes. */
+
+.chart {
+  margin: 1.4rem 0 0;
+}
+
+.chart-title {
+  margin: 0;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.4rem;
+  margin: 0.6rem 0 0.8rem;
+  padding: 0;
+  font-size: 0.82rem;
+  list-style: none;
+}
+
+.chart-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.legend-key {
+  width: 1.4rem;
+  border-top: 2px solid var(--ink);
+}
+
+.legend-c {
+  border-top-color: var(--dye-c);
+}
+
+.legend-m {
+  border-top-color: var(--dye-m);
+}
+
+.legend-y {
+  border-top-color: var(--dye-y);
+}
+
+.legend-min {
+  border-top: 2px dashed var(--muted);
+}
+
+.legend-mid {
+  border-top: 2px dotted var(--ink);
+}
+
+.legend-compare {
+  border-top: 2px dashed var(--ink);
+}
+
+/* Scrolls narrow charts sideways; the padding keeps the chart's focus ring visible. */
+.chart-frame {
+  margin: -5px;
+  padding: 5px;
+  overflow-x: auto;
+}
+
+.chart-plot {
+  display: block;
+  width: 100%;
+  min-width: 600px;
+  height: auto;
+  border: 1px solid var(--line);
+  background: var(--chart-surface);
+}
+
+.chart-grid {
+  fill: none;
+  stroke: var(--chart-grid);
+}
+
+.chart-axis {
+  fill: none;
+  stroke: var(--chart-axis);
+}
+
+.chart-ticks,
+.chart-axis-title {
+  fill: var(--muted);
+  font-family: var(--font);
+  font-size: 15px;
+}
+
+.chart-labels {
+  fill: var(--ink);
+  font-family: var(--font);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.series {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.series-c {
+  stroke: var(--dye-c);
+}
+
+.series-m {
+  stroke: var(--dye-m);
+}
+
+.series-y {
+  stroke: var(--dye-y);
+}
+
+.series-min {
+  stroke: var(--muted);
+  stroke-dasharray: 6 5;
+}
+
+.series-mid {
+  stroke: var(--ink);
+  stroke-dasharray: 1 5;
+}
+
+.chart-compare .series {
+  stroke-width: 1.5;
+  stroke-dasharray: 7 6;
+}
+
+.chart-cursor path {
+  stroke: var(--ink);
+}
+
+.chart-cursor circle {
+  fill: var(--chart-surface);
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.chart-readout {
+  min-height: 1.55em;
+  margin: 0.5rem 0 0;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-table summary {
+  padding: 0.85rem 0;
+  color: var(--rust-dark);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.table-scroll {
+  max-height: 24rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  background: var(--chart-surface);
+}
+
+.chart-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-table caption {
+  padding: 0.5rem 0.6rem;
+  color: var(--muted);
+  text-align: left;
+}
+
+.chart-table th,
+.chart-table td {
+  padding: 0.25rem 0.6rem;
+  border-bottom: 1px solid var(--chart-grid);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.chart-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--chart-surface);
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.chart-table tbody th {
+  font-weight: 500;
+}
+
+.sheet-provenance {
+  margin-top: 1rem;
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1.5;
+}
+
+.sheet-provenance p {
+  margin: 0.25rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.sheet-provenance b {
+  color: var(--ink);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.sheet-extras {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem 2rem;
+  margin-top: 1.5rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--line);
+}
+
+.scenes {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+
+.scenes-note {
+  margin: 0 0 0.8rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.scene-slots {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* An empty reference frame: r8 inside the sheet's r12. */
+.scene-slot {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 3 / 2;
+  padding: 0.5rem;
+  border-radius: var(--continuous-corner-r8);
+  clip-path: var(--continuous-corner-r8-clip);
+  background: var(--slot);
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.grain {
+  flex: 1 1 260px;
+  align-self: flex-start;
+  min-width: 0;
+  padding: 1rem 1.2rem;
+  border: 1px solid var(--line);
+  border-left: 0.45rem solid var(--rust);
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.grain p {
+  margin: 0.25rem 0;
+  font-size: 0.86rem;
+}
+
 /* Footer */
 
 .site-foot {
@@ -277,8 +925,19 @@ main {
   color: var(--ink);
 }
 
+@media (min-width: 900px) {
+  .register-list {
+    max-height: 52rem;
+  }
+}
+
 @media (max-width: 760px) {
   .site-word {
     font-size: 1.2rem;
+  }
+
+  .facet-label {
+    flex-basis: 100%;
+    padding-top: 0.6rem;
   }
 }

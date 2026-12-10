@@ -1,0 +1,39 @@
+<div class="register-area">
+{{facets}}
+<div class="register-layout">
+{{register}}
+<article class="module sheet" aria-labelledby="page-title">
+<header class="sheet-head">
+<div>
+<p class="sheet-role">Specimen sheet / {{role}}</p>
+<h1 class="sheet-title" id="page-title">{{name}}</h1>
+</div>
+<dl class="sheet-facts">{{facts}}</dl>
+</header>
+<div class="sheet-controls" data-sheet-controls hidden>
+<div class="chart-tabs" role="group" aria-label="Chart">{{chart_tabs}}</div>
+<label class="compare">Compare with <select data-compare data-curves="{{root}}assets/data/curves/">{{compare_options}}</select></label>
+</div>
+{{charts}}
+<div class="sheet-provenance">
+<p><b>Plotted from</b> <a href="{{profile_url}}">{{profile_file}}</a> · profile {{version}} · SHA-256 <code>{{digest}}</code></p>
+<p data-compare-provenance hidden></p>
+<p>Stored samples joined by straight lines on axes shared by all {{stock_count}} profiles. A line stops where its stored samples stop and is never extended or bridged. Data: <a href="{{spektrafilm_url}}">spektrafilm</a> profile by <a href="{{author_url}}">Andrea Volpato</a>, <a href="{{license_url}}">CC BY-SA 4.0</a>, plotted unmodified.</p>
+</div>
+<div class="sheet-extras">
+<section class="scenes" aria-labelledby="scenes-title">
+<h2 class="sheet-label" id="scenes-title">Reference scenes</h2>
+<p class="scenes-note">Not rendered yet. Every stock will be rendered from the same four frames, with the same crops and controls, so sheets can be compared.</p>
+<ul class="scene-slots">
+<li class="scene-slot">Scene 01 · Skin</li>
+<li class="scene-slot">Scene 02 · Foliage</li>
+<li class="scene-slot">Scene 03 · Saturated light</li>
+<li class="scene-slot">Scene 04 · Highlights</li>
+</ul>
+</section>
+{{grain}}
+</div>
+</article>
+</div>
+</div>
+<script src="{{root}}assets/js/stocks.js" defer></script>
