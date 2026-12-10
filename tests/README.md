@@ -1,7 +1,8 @@
 # Film-Juicer public tests
 
 Native tests use the CMake product toolchains. Install Python 3.13 for the
-host fixture and tooling checks.
+host fixture and tooling checks, with the tools pinned in
+`scripts/quality-requirements.txt` and `scripts/site-requirements.txt`.
 Install Rust 1.98.1 and prebuilt cargo-nextest 0.9.143 for the workspace tests.
 See the [build prerequisites](../docs/building.md).
 

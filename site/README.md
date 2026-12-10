@@ -62,6 +62,59 @@ with the other tooling checks:
 python scripts/check.py tooling
 ```
 
+## README assets
+
+The same script draws the README's figures under `Resources/readme/` and
+writes its stock table, from the same profiles, corners and colours as the
+site:
+
+| File | Contents |
+| --- | --- |
+| `banner-light.svg`, `banner-dark.svg` | The README banner, 1280 × 420 |
+| `process-light.svg`, `process-dark.svg` | The four stages and both families of scan route, 830 px wide |
+| `<key>-light.svg`, `<key>-dark.svg` | The three specimen-sheet charts of each README stock, 830 px wide |
+| `social-preview.svg`, `social-preview.png` | The repository's 1280 × 640 link-card image, light only |
+
+GitHub loads no fonts into README images, so their text is outlined from
+`assets/fonts/Jost-Variable.ttf`: each glyph is defined once per file and
+placed with `<use>`, kerned by the font's kern feature, without ligatures.
+The README shows the light or dark file through `<picture>`, following the
+reader's GitHub theme. The light theme repeats the palette tokens of
+`assets/css/site.css`, and a tooling test fails when they differ; the dark
+theme has its own colours. The banner and social preview keep a labelled
+frame for the hero render until the reference renders exist.
+
+Outlining needs fonttools, pinned in
+[`scripts/site-requirements.txt`](../scripts/site-requirements.txt); the site
+build does not. Because `--check` compares the figures byte for byte,
+`--readme-assets` and `--check` refuse any other fonttools version. In a
+virtual environment:
+
+```sh
+python -m pip install -r scripts/site-requirements.txt
+python scripts/build-site.py --readme-assets
+python scripts/build-site.py --check
+```
+
+`--readme-assets` rewrites the figures and the table between the
+`stock-table` markers in the repository `README.md`. `--check` writes
+nothing. It reports a figure that differs from a fresh render, a profile
+figure whose `data-profile-digest` is not its profile's SHA-256, a stock
+table that no longer matches the profiles, a missing social-preview PNG or
+one that is not 1280 × 640, and any other file in `Resources/readme/`. The
+tooling tests run the same comparison.
+
+After the social preview changes, export its PNG with a headless Chromium
+browser and an empty profile directory, for example on Windows:
+
+```powershell
+& "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless --disable-gpu --hide-scrollbars --user-data-dir=<empty directory> --window-size=1280,640 --screenshot=<repository>\Resources\readme\social-preview.png file:///<repository>/Resources/readme/social-preview.svg
+```
+
+`--check` confirms that the PNG is there at the upload size, not that it
+shows the current SVG. The PNG is uploaded in the repository settings;
+nothing in the README loads it.
+
 ## Site rules
 
 These rules bind the site, the README assets, figures and later design work.

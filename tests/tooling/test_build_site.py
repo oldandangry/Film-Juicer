@@ -1,17 +1,22 @@
-"""Check the website generator: corner geometry, the site rules, the stock data and the built site."""
+"""Check the website generator: corner geometry, the site rules, the stock data, the built site and
+the README assets."""
 
 import ast
 import collections
 import hashlib
+import html
 import json
 import re
 import runpy
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
 from html.parser import HTMLParser
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -99,6 +104,23 @@ SCAN_ROUTE_CHOICES = re.compile(
     r'Descriptor::parameter\(ParamId::ScanRoute, c"Scan route", &\[\s*StringChoices\(&\[(.*?)\]\)', re.DOTALL
 )
 PIXEL_TOLERANCE = 0.01
+README = ROOT / "README.md"
+README_ASSETS = ROOT / "Resources" / "readme"
+# README asset markup, as build-site.py writes it.
+OUTLINED_LINE = re.compile(
+    r'<g data-text="([^"]*)" data-size="([^"]+)" fill="[^"]+" transform="matrix\(([^)]*)\)">(.*?)</g>'
+)
+GLYPH_USE = re.compile(r'<use href="#([^"]+)"(?: x="-?[\d.]+")?/>')
+GLYPH_DEFINITION = re.compile(r'<path id="(g\d+)" d="[^"]+"/>')
+README_SERIES = re.compile(r'<path data-chart="([a-z]+)" data-series="([a-z]+)" [^>]*\bd="([^"]*)"/>')
+README_AXES = re.compile(r'<path data-axes="([a-z]+)" [^>]*\bd="M([\d.]+) ([\d.]+)H([\d.]+)M[\d.]+ ([\d.]+)V[\d.]+"/>')
+PICTURE = re.compile(
+    r'<picture>\s*<source media="\(prefers-color-scheme: dark\)" srcset="([^"]+)">\s*'
+    r'<img src="([^"]+)" alt="([^"]+)">\s*</picture>'
+)
+MARKDOWN_TARGET = re.compile(r'\]\(([^)\s]+)\)|\b(?:href|src|srcset)="([^"]+)"')
+# The README panels round both the drawn axes and the drawn points to 0.01 px.
+README_PIXEL_TOLERANCE = 0.02
 
 
 def site_text_files(root):
@@ -163,16 +185,16 @@ def stored_series(data, chart):
     return xs, series
 
 
-def exact_point(chart, x, y):
-    """The unrounded axis transform of a stored sample."""
-    left, right, top, bottom = (BUILD_SITE[name] for name in ("PLOT_LEFT", "PLOT_RIGHT", "PLOT_TOP", "PLOT_BOTTOM"))
+def exact_point(chart, x, y, plot=BUILD_SITE["SHEET_PLOT"]):
+    """The unrounded axis transform of a stored sample into a plot area."""
+    left, right, top, bottom = plot
     return (
         left + (x - chart.x.low) * (right - left) / (chart.x.high - chart.x.low),
         bottom - (y - chart.y.low) * (bottom - top) / (chart.y.high - chart.y.low),
     )
 
 
-def stored_runs(chart, xs, values):
+def stored_runs(chart, xs, values, plot=BUILD_SITE["SHEET_PLOT"]):
     """Each unbroken run of stored samples as exact pixel points."""
     runs, run = [], []
     for x, value in zip(xs, values, strict=True):
@@ -181,7 +203,7 @@ def stored_runs(chart, xs, values):
                 runs.append(run)
             run = []
         else:
-            run.append(exact_point(chart, x, value))
+            run.append(exact_point(chart, x, value, plot))
     return [*runs, run] if run else runs
 
 
@@ -205,6 +227,14 @@ def sheet_charts(text):
             "rows": [(x, label, TABLE_CELL.findall(cells)) for x, label, cells in TABLE_ROW.findall(body)],
         }
     return charts
+
+
+def heading_anchors(text):
+    """GitHub's anchors for a Markdown file's headings."""
+    return {
+        re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+        for heading in re.findall(r"^#+ (.+)$", text, re.MULTILINE)
+    }
 
 
 def synthetic_profiles(directory, change):
@@ -425,7 +455,7 @@ class StockDataTests(unittest.TestCase):
             stock = next(one for one in synthetic_profiles(directory, remove_sample) if one.key == "kodak_portra_400")
         chart = next(chart for chart in BUILD_SITE["CHARTS"] if chart.slug == "density")
         xs, series = BUILD_SITE["chart_series"](chart, stock)
-        runs = path_runs(BUILD_SITE["series_path"](chart, xs, series[0].values))
+        runs = path_runs(BUILD_SITE["series_path"](chart, xs, series[0].values, BUILD_SITE["SHEET_PLOT"]))
         stored = [index for index, value in enumerate(series[0].values) if value is not None]
         self.assertEqual(len(runs), 2)
         self.assertEqual(sum(len(run) for run in runs), len(stored))
@@ -436,7 +466,7 @@ class StockDataTests(unittest.TestCase):
     def test_lines_stop_at_the_first_and_last_stored_sample(self):
         chart = BUILD_SITE["CHARTS"][0]
         xs = [400.0, 450.0, 500.0, 550.0, 600.0, 650.0]
-        d = BUILD_SITE["series_path"](chart, xs, [None, -2.0, -1.0, None, 0.5, None])
+        d = BUILD_SITE["series_path"](chart, xs, [None, -2.0, -1.0, None, 0.5, None], BUILD_SITE["SHEET_PLOT"])
         runs = path_runs(d)
         self.assertEqual([len(run) for run in runs], [2, 1])
         self.assertTrue(d.endswith("h0"))
@@ -692,6 +722,264 @@ class BuiltSiteTests(unittest.TestCase):
         finally:
             if inside.exists():
                 shutil.rmtree(inside)
+
+
+class ReadmeAssetTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.stocks = BUILD_SITE["load_stocks"]()
+        cls.faces = BUILD_SITE["jost_faces"]()
+        cls.assets = BUILD_SITE["readme_assets"](cls.stocks, cls.faces)
+
+    def test_committed_assets_match_a_fresh_render(self):
+        self.assertEqual(BUILD_SITE["check_readme"](), [])
+        command = [sys.executable, str(ROOT / "scripts/build-site.py"), "--check"]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_check_reports_each_kind_of_drift(self):
+        digest = hashlib.sha256((PROFILES / "kodak_portra_800.json").read_bytes()).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            readme, assets = Path(directory) / "README.md", Path(directory) / "readme"
+            shutil.copyfile(README, readme)
+            shutil.copytree(README_ASSETS, assets)
+
+            def change(path, old, new):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn(old, text, path.name)
+                path.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
+
+            change(assets / "banner-light.svg", "#c44b2b", "#c44b2c")
+            change(
+                assets / "kodak_portra_800-dark.svg",
+                f'data-profile-digest="{digest}"',
+                f'data-profile-digest="{"0" * 64}"',
+            )
+            (assets / "process-dark.svg").unlink()
+            (assets / "photographic_pipeline.svg").write_text("<svg/>\n", encoding="utf-8")
+            png = bytearray((assets / "social-preview.png").read_bytes())
+            png[16:20] = (640).to_bytes(4)
+            (assets / "social-preview.png").write_bytes(bytes(png))
+            change(readme, "| Print&nbsp;·&nbsp;8 |", "| Print&nbsp;·&nbsp;9 |")
+            problems = BUILD_SITE["check_readme"](readme, assets)
+        self.assertEqual(
+            problems,
+            [
+                f"{assets / 'banner-light.svg'}: differs from a fresh render",
+                f"{assets / 'process-dark.svg'}: missing",
+                f"{assets / 'kodak_portra_800-dark.svg'}: embeds SHA-256 {'0' * 64}, "
+                f"but Resources/profiles/kodak_portra_800.json is {digest}",
+                f"{assets / 'social-preview.png'}: 640 × 640 instead of 1280 × 640",
+                f"{assets / 'photographic_pipeline.svg'}: not a generated README asset",
+                f"{readme}: the stock table does not match the profiles",
+            ],
+        )
+
+    def test_profile_figures_plot_the_stored_samples(self):
+        charts = {chart.slug: chart for chart in BUILD_SITE["CHARTS"]}
+        plotted = 0
+        for key in BUILD_SITE["README_PROFILES"]:
+            profile = stored_profile(key)
+            digest = hashlib.sha256((PROFILES / f"{key}.json").read_bytes()).hexdigest()
+            for theme in ("light", "dark"):
+                name = f"{key}-{theme}.svg"
+                text = self.assets[name]
+                self.assertIn(f'data-profile="{key}"', text)
+                self.assertIn(f'data-profile-digest="{digest}"', text)
+                version = profile["metadata"]["version"]
+                self.assertIn(
+                    f'data-text="Plotted unmodified from Resources/profiles/{key}.json · profile {version}"', text
+                )
+                self.assertIn(f'data-text="SHA-256 {digest}"', text)
+                axes = {
+                    slug: BUILD_SITE["Plot"](float(left), float(right), float(top), float(bottom))
+                    for slug, left, bottom, right, top in README_AXES.findall(text)
+                }
+                lines = collections.defaultdict(dict)
+                for slug, series, d in README_SERIES.findall(text):
+                    lines[slug][series] = d
+                self.assertEqual(axes.keys(), charts.keys(), name)
+                self.assertEqual(lines.keys(), charts.keys(), name)
+                for slug, chart in charts.items():
+                    xs, series = stored_series(profile["data"], slug)
+                    self.assertEqual(lines[slug].keys(), series.keys(), f"{name} {slug}")
+                    for one, values in series.items():
+                        d = lines[slug][one]
+                        self.assertTrue(STRAIGHT_PATH.fullmatch(d), f"{name} {slug} {one}: {d[:80]}")
+                        expected, drawn = stored_runs(chart, xs, values, axes[slug]), path_runs(d)
+                        self.assertEqual([len(run) for run in drawn], [len(run) for run in expected], f"{name} {slug}")
+                        for drawn_run, expected_run in zip(drawn, expected, strict=True):
+                            for (x, y), (exact_x, exact_y) in zip(drawn_run, expected_run, strict=True):
+                                self.assertLessEqual(
+                                    max(abs(x - exact_x), abs(y - exact_y)),
+                                    README_PIXEL_TOLERANCE,
+                                    f"{name} {slug} {one}",
+                                )
+                                plotted += 1
+        self.assertGreater(plotted, 2 * 2 * 81 * 6)
+
+    def test_text_is_outlined_complete_and_large_enough(self):
+        units = self.faces[400].units
+        for name, text in self.assets.items():
+            minimum = 28 if name.startswith(("banner-", "social-preview")) else 14
+            self.assertNotRegex(text, r"<text\b|font-family|@font-face|<image\b", name)
+            lines = OUTLINED_LINE.findall(text)
+            self.assertTrue(lines, name)
+            used = set()
+            for words, size, matrix, uses in lines:
+                self.assertGreaterEqual(float(size), minimum, f"{name}: {words}")
+                self.assertAlmostEqual(float(matrix.split()[0]) * units, float(size), places=3, msg=f"{name}: {words}")
+                glyphs = GLYPH_USE.findall(uses)
+                self.assertEqual(len(glyphs), len(html.unescape(words).replace(" ", "")), f"{name}: {words}")
+                used |= set(glyphs)
+            self.assertEqual(set(GLYPH_DEFINITION.findall(text)), used, name)
+
+    def test_assets_use_continuous_corners(self):
+        for name, text in self.assets.items():
+            self.assertNotRegex(text, r"\brx=|\bry=", name)
+        d = BUILD_SITE["corner_rect"](0, 0, 200, 100, 12)
+        # The top edge, then the top-right corner's three curves, from atq-graphics.com's r12 offsets.
+        published = [
+            *(18.34398, 0, 200 - 18.34398),
+            *(200 - 13.06191552, 0, 200 - 10.42088328, 0, 200 - 7.57792548, 0.89893668),
+            *(200 - 4.47388596, 2.02871472, 200 - 2.02871472, 4.47388596, 200 - 0.89893668, 7.57792548),
+            *(200, 10.42088328, 200, 13.06191552, 200, 18.34398),
+        ]
+        drawn = [float(number) for number in NUMBER.findall(d)][: len(published)]
+        for ours, theirs in zip(drawn, published, strict=True):
+            self.assertAlmostEqual(ours, theirs, delta=0.006)
+        # A box too small for r12 shrinks the radius to min(w, h) / (2 × 1.52866483): its top edge vanishes.
+        self.assertTrue(BUILD_SITE["corner_rect"](0, 0, 20, 30, 12).startswith("M10 0H10C"))
+
+    def test_readme_shows_every_figure_in_light_and_dark(self):
+        text = README.read_text(encoding="utf-8")
+        pictures = PICTURE.findall(text)
+        shown = set()
+        for dark, light, alt in pictures:
+            self.assertRegex(light, r"^Resources/readme/[a-z0-9_]+-light\.svg$")
+            self.assertEqual(dark, light.removesuffix("-light.svg") + "-dark.svg")
+            shown |= {Path(dark).name, Path(light).name}
+            if Path(light).name == "process-light.svg":
+                self.assertEqual(alt, BUILD_SITE["process_description"]())
+        self.assertEqual(shown, set(self.assets) - {"social-preview.svg"})
+        self.assertEqual(text.count("Resources/readme/"), 2 * len(pictures))
+
+    def test_direct_routes_skip_the_print_stage(self):
+        stages = BUILD_SITE["PROCESS_STAGES"]
+        print_stages = [number for number, stage in enumerate(stages, 1) if stage.print_only]
+        self.assertEqual([stage.title for stage in stages if stage.print_only], ["Print"])
+        for theme in ("light", "dark"):
+            name = f"process-{theme}.svg"
+            text = self.assets[name]
+            tracks = collections.defaultdict(list)
+            for centre, middle in re.findall(r'<circle cx="([\d.]+)" cy="([\d.]+)" r="17"', text):
+                tracks[float(middle)].append(float(centre))
+            direct, printed = (tracks[middle] for middle in sorted(tracks))
+            self.assertEqual(len(printed), len(stages), name)
+            self.assertEqual(direct, [x for number, x in enumerate(printed, 1) if number not in print_stages], name)
+            self.assertEqual(text.count('data-text="NO PRINT"'), len(print_stages), name)
+            self.assertIn('data-text="03 · PRINT ROUTES"', text, name)
+
+    def test_readme_links_resolve(self):
+        text = README.read_text(encoding="utf-8")
+        anchors = heading_anchors(text)
+        checked = 0
+        for markdown, attribute in MARKDOWN_TARGET.findall(text):
+            target = markdown or attribute
+            if is_external(target):
+                continue
+            path, _, fragment = target.partition("#")
+            if path:
+                self.assertTrue((ROOT / unquote(path)).exists(), target)
+            if fragment:
+                linked = (ROOT / path).read_text(encoding="utf-8") if path else text
+                self.assertIn(fragment, heading_anchors(linked) if path else anchors, target)
+            checked += 1
+        self.assertGreater(checked, 10)
+
+    def test_stock_table_lists_every_profile_once(self):
+        text = README.read_text(encoding="utf-8")
+        table = text[text.index(BUILD_SITE["STOCK_TABLE_START"]) : text.index(BUILD_SITE["STOCK_TABLE_END"])]
+        rows = re.findall(r"^\| ([A-Za-z]+)&nbsp;·&nbsp;(\d+) \| (.+) \|$", table, re.MULTILINE)
+        materials = BUILD_SITE["MATERIALS"]
+        self.assertEqual([label for label, _, _ in rows], [material.label for material in materials.values()])
+        listed = {}
+        for label, count, cell in rows:
+            names = []
+            for group in cell.split(" · "):
+                maker, _, models = group.partition(" ")
+                names += [f"{maker} {model}" for model in models.split(", ")]
+            self.assertEqual(len(names), int(count), label)
+            listed[label] = sorted(names)
+        expected = collections.defaultdict(list)
+        for stock in self.stocks:
+            expected[materials[stock.material].label].append(stored_profile(stock.key)["info"]["name"])
+        self.assertEqual(listed, {label: sorted(names) for label, names in expected.items()})
+
+    def test_text_is_kerned_and_tracked(self):
+        face = self.faces[400]
+        self.assertLess(face.width("AV", 100), face.width("A", 100) + face.width("V", 100))
+        self.assertAlmostEqual(face.width("AV", 100, 0.1), face.width("AV", 100) + 2 * 0.1 * 100)
+
+    def test_a_missing_glyph_or_unhandled_kerning_stops_the_render(self):
+        with self.assertRaisesRegex(ValueError, r"^Jost-Variable\.ttf has no glyph for '一' in 'Film 一'$"):
+            self.faces[400].width("Film 一", 14)
+        lookup = SimpleNamespace(LookupType=2, SubTable=[SimpleNamespace(Format=1)])
+        feature = SimpleNamespace(FeatureTag="kern", Feature=SimpleNamespace(LookupListIndex=[0]))
+        table = SimpleNamespace(
+            FeatureList=SimpleNamespace(FeatureRecord=[feature]), LookupList=SimpleNamespace(Lookup=[lookup])
+        )
+        with self.assertRaisesRegex(ValueError, r"^Jost-Variable\.ttf kern lookup 0: type 2 format 1 is not handled$"):
+            BUILD_SITE["kerning_lookups"]({"GPOS": SimpleNamespace(table=table)})
+        lookup.SubTable = [SimpleNamespace(Format=2, ValueFormat1=0x0005, ValueFormat2=0)]
+        with self.assertRaisesRegex(
+            ValueError, r"^Jost-Variable\.ttf kern lookup 0: value formats 5 and 0 adjust more"
+        ):
+            BUILD_SITE["kerning_lookups"]({"GPOS": SimpleNamespace(table=table)})
+
+    def test_readme_figures_name_existing_profiles(self):
+        with unittest.mock.patch.dict(
+            BUILD_SITE["readme_assets"].__globals__, {"README_PROFILES": ("kodak_gold_100",)}
+        ):
+            with self.assertRaisesRegex(ValueError, "^README_PROFILES names kodak_gold_100, which Resources/profiles"):
+                BUILD_SITE["readme_assets"](self.stocks, self.faces)
+
+    def test_missing_fonttools_names_the_requirements(self):
+        with unittest.mock.patch.dict(sys.modules, {"fontTools.ttLib": None}):
+            with self.assertRaisesRegex(ModuleNotFoundError, "pip install -r scripts/site-requirements.txt"):
+                BUILD_SITE["jost_faces"]()
+
+    def test_only_the_pinned_fonttools_draws_the_assets(self):
+        pin = (ROOT / "scripts/site-requirements.txt").read_text(encoding="utf-8").strip().removeprefix("fonttools==")
+        with unittest.mock.patch.object(sys.modules["fontTools"], "version", "4.0.0"):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                rf"^the README assets are drawn with fonttools {re.escape(pin)}, pinned in site-requirements\.txt, "
+                r"but this environment has 4\.0\.0: python -m pip install -r scripts/site-requirements\.txt$",
+            ):
+                BUILD_SITE["jost_faces"]()
+
+    def test_light_theme_uses_the_site_palette(self):
+        stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
+        root = re.search(r":root\s*\{(.*?)\}", stylesheet, re.DOTALL).group(1)
+        tokens = dict(re.findall(r"--([a-z-]+):\s*(#[0-9a-f]{6});", root))
+        light = BUILD_SITE["THEMES"][0]
+        self.assertEqual(light.name, "light")
+        drawn = {
+            "paper": light.ground,
+            "ink": light.ink,
+            "muted": light.muted,
+            "line": light.line,
+            "rust": BUILD_SITE["RUST"],
+            "rust-dark": light.label,
+            "dye-c": light.dyes[0],
+            "dye-m": light.dyes[1],
+            "dye-y": light.dyes[2],
+            "chart-surface": light.chart_surface,
+            "chart-grid": light.chart_grid,
+            "chart-axis": light.chart_axis,
+        }
+        self.assertEqual(drawn, {token: tokens.get(token) for token in drawn})
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Build the Film-Juicer website from site/ and the stock profiles into out/site/; never invoked
-by product builds."""
+"""Build the Film-Juicer website from site/ and the stock profiles into out/site/, and the README
+figures and stock table from the same profiles; never invoked by product builds."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import json
 import math
 import re
 import shutil
+import sys
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import quote
@@ -168,7 +169,18 @@ CHARTS = (
     ),
 )
 CHART_WIDTH, CHART_HEIGHT = 880, 360
-PLOT_LEFT, PLOT_RIGHT, PLOT_TOP, PLOT_BOTTOM = 70.0, 850.0, 30.0, 300.0
+
+
+class Plot(NamedTuple):
+    """A chart's plot area in SVG pixels."""
+
+    left: float
+    right: float
+    top: float
+    bottom: float
+
+
+SHEET_PLOT = Plot(70.0, 850.0, 30.0, 300.0)
 
 
 class Page(NamedTuple):
@@ -447,9 +459,9 @@ def axis_position(axis, value, start, end):
     return start + (value - axis.low) / (axis.high - axis.low) * (end - start)
 
 
-def chart_point(chart, x, y):
+def chart_point(chart, x, y, plot):
     """The pixel position of a stored sample, which load_stock has placed inside the axes."""
-    return axis_position(chart.x, x, PLOT_LEFT, PLOT_RIGHT), axis_position(chart.y, y, PLOT_BOTTOM, PLOT_TOP)
+    return axis_position(chart.x, x, plot.left, plot.right), axis_position(chart.y, y, plot.bottom, plot.top)
 
 
 def svg_number(value):
@@ -457,7 +469,7 @@ def svg_number(value):
     return "0" if text == "-0" else text
 
 
-def series_path(chart, xs, values):
+def series_path(chart, xs, values, plot):
     """Straight segments between stored samples only. A missing sample ends a line, a lone
     sample is a dot, and no line reaches past its first or last stored sample."""
     runs, run = [], []
@@ -467,7 +479,7 @@ def series_path(chart, xs, values):
                 runs.append(run)
             run = []
         else:
-            run.append(chart_point(chart, x, value))
+            run.append(chart_point(chart, x, value, plot))
     if run:
         runs.append(run)
     return "".join(
@@ -508,20 +520,20 @@ def spread(positions, gap, low, high):
     return result
 
 
-def direct_labels(chart, xs, layers):
+def direct_labels(chart, xs, layers, plot):
     """C, M and Y at each layer's stored peak, or past the last sample of each characteristic curve."""
     if chart.slug == "curves":
         ends = []
         for series in layers:
             last = [(x, value) for x, value in zip(xs, series.values, strict=True) if value is not None][-1]
-            ends.append(chart_point(chart, *last)[1] + 5)
+            ends.append(chart_point(chart, *last, plot)[1] + 5)
         return [
-            (series.name, PLOT_RIGHT + 6, y, "start")
-            for series, y in zip(layers, spread(ends, 15, 20, 305), strict=True)
+            (series.name, plot.right + 6, y, "start")
+            for series, y in zip(layers, spread(ends, 15, plot.top - 10, plot.bottom + 5), strict=True)
         ]
     labels = []
     for series in layers:
-        px, py = chart_point(chart, *peak(xs, series.values))
+        px, py = chart_point(chart, *peak(xs, series.values), plot)
         labels.append((series.name, px, py - 9, "middle"))
     return labels
 
@@ -566,36 +578,49 @@ def provenance(stock):
     )
 
 
-def chart_svg(chart, stock, xs, series):
-    grid = "".join(
-        f"M{svg_number(PLOT_LEFT)} {svg_number(axis_position(chart.y, tick, PLOT_BOTTOM, PLOT_TOP))}"
-        f"H{svg_number(PLOT_RIGHT)}"
+def grid_path(chart, plot):
+    """Grid lines at every tick of both axes."""
+    return "".join(
+        f"M{svg_number(plot.left)} {svg_number(axis_position(chart.y, tick, plot.bottom, plot.top))}"
+        f"H{svg_number(plot.right)}"
         for tick in chart.y.ticks
     ) + "".join(
-        f"M{svg_number(axis_position(chart.x, tick, PLOT_LEFT, PLOT_RIGHT))} {svg_number(PLOT_TOP)}"
-        f"V{svg_number(PLOT_BOTTOM)}"
+        f"M{svg_number(axis_position(chart.x, tick, plot.left, plot.right))} {svg_number(plot.top)}"
+        f"V{svg_number(plot.bottom)}"
         for tick in chart.x.ticks
     )
+
+
+def axis_path(plot):
+    """The x axis along the bottom and the y axis up the left of the plot."""
+    return (
+        f"M{svg_number(plot.left)} {svg_number(plot.bottom)}H{svg_number(plot.right)}"
+        f"M{svg_number(plot.left)} {svg_number(plot.top)}V{svg_number(plot.bottom)}"
+    )
+
+
+def chart_svg(chart, stock, xs, series):
+    plot = SHEET_PLOT
     ticks = "".join(
-        f'<text x="{svg_number(PLOT_LEFT - 8)}" y="{svg_number(axis_position(chart.y, tick, PLOT_BOTTOM, PLOT_TOP) + 5)}" '
+        f'<text x="{svg_number(plot.left - 8)}" y="{svg_number(axis_position(chart.y, tick, plot.bottom, plot.top) + 5)}" '
         f'text-anchor="end">{axis_number(tick)}</text>'
         for tick in chart.y.ticks
     ) + "".join(
-        f'<text x="{svg_number(axis_position(chart.x, tick, PLOT_LEFT, PLOT_RIGHT))}" y="{svg_number(PLOT_BOTTOM + 22)}" '
+        f'<text x="{svg_number(axis_position(chart.x, tick, plot.left, plot.right))}" y="{svg_number(plot.bottom + 22)}" '
         f'text-anchor="middle">{axis_number(tick)}</text>'
         for tick in chart.x.ticks
     )
-    middle_x, middle_y = (PLOT_LEFT + PLOT_RIGHT) / 2, (PLOT_TOP + PLOT_BOTTOM) / 2
+    middle_x, middle_y = (plot.left + plot.right) / 2, (plot.top + plot.bottom) / 2
     layers = series[: len(LAYERS)]
     compare = "".join(f'<path class="series series-{one.slug}" data-series="{one.slug}" d=""/>' for one in layers)
     # Reference lines first, so the dye lines draw over them.
     lines = "".join(
-        f'<path class="series series-{one.slug}" data-series="{one.slug}" d="{series_path(chart, xs, one.values)}"/>'
+        f'<path class="series series-{one.slug}" data-series="{one.slug}" d="{series_path(chart, xs, one.values, plot)}"/>'
         for one in [*series[len(LAYERS) :], *layers]
     )
     labels = "".join(
         f'<text x="{svg_number(x)}" y="{svg_number(y)}" text-anchor="{anchor}">{name}</text>'
-        for name, x, y, anchor in direct_labels(chart, xs, layers)
+        for name, x, y, anchor in direct_labels(chart, xs, layers, plot)
     )
     cursor = "".join(f'<circle class="cursor-{one.slug}" r="4" cx="0" cy="0"/>' for one in series)
     return (
@@ -603,9 +628,8 @@ def chart_svg(chart, stock, xs, series):
         f'aria-label="{html.escape(chart_summary(chart, stock, xs, series))}" data-profile="{stock.key}" '
         f'data-profile-version="{html.escape(stock.version)}" data-profile-digest="{stock.digest}">'
         f"<desc>{html.escape(provenance(stock))}</desc>"
-        f'<path class="chart-grid" d="{grid}"/>'
-        f'<path class="chart-axis" d="M{svg_number(PLOT_LEFT)} {svg_number(PLOT_BOTTOM)}H{svg_number(PLOT_RIGHT)}'
-        f'M{svg_number(PLOT_LEFT)} {svg_number(PLOT_TOP)}V{svg_number(PLOT_BOTTOM)}"/>'
+        f'<path class="chart-grid" d="{grid_path(chart, plot)}"/>'
+        f'<path class="chart-axis" d="{axis_path(plot)}"/>'
         f'<g class="chart-ticks">{ticks}</g>'
         f'<text class="chart-axis-title" x="{svg_number(middle_x)}" y="{CHART_HEIGHT - 8}" '
         f'text-anchor="middle">{chart.x.title}</text>'
@@ -615,7 +639,7 @@ def chart_svg(chart, stock, xs, series):
         f"<g>{lines}</g>"
         f'<g class="chart-labels">{labels}</g>'
         f'<g class="chart-cursor" data-chart-cursor display="none">'
-        f'<path d="M0 {svg_number(PLOT_TOP)}V{svg_number(PLOT_BOTTOM)}"/>{cursor}</g>'
+        f'<path d="M0 {svg_number(plot.top)}V{svg_number(plot.bottom)}"/>{cursor}</g>'
         "</svg>"
     )
 
@@ -631,8 +655,10 @@ def chart_table(chart, stock, xs, series):
             if value is None:
                 cells.append("<td>—</td>")
             else:
-                cells.append(f'<td data-y="{svg_number(chart_point(chart, x, value)[1])}">{stored_text(value)}</td>')
-        px = svg_number(axis_position(chart.x, x, PLOT_LEFT, PLOT_RIGHT))
+                cells.append(
+                    f'<td data-y="{svg_number(chart_point(chart, x, value, SHEET_PLOT)[1])}">{stored_text(value)}</td>'
+                )
+        px = svg_number(axis_position(chart.x, x, SHEET_PLOT.left, SHEET_PLOT.right))
         rows.append(f'<tr data-x="{px}"><th scope="row">{stored_text(x)}</th>{"".join(cells)}</tr>')
     return (
         '<details class="chart-table">'
@@ -669,7 +695,7 @@ def curve_data(stock):
     paths = {}
     for chart in CHARTS:
         xs, series = chart_series(chart, stock)
-        paths[chart.slug] = {one.slug: series_path(chart, xs, one.values) for one in series[: len(LAYERS)]}
+        paths[chart.slug] = {one.slug: series_path(chart, xs, one.values, SHEET_PLOT) for one in series[: len(LAYERS)]}
     return {
         "name": stock.name,
         "file": f"Resources/profiles/{stock.key}.json",
@@ -918,10 +944,766 @@ def build(output=DEFAULT_OUTPUT):
     return output
 
 
+# README assets: SVG figures for the repository README under Resources/readme/. GitHub loads
+# no fonts into images, so text is outlined from Jost. --readme-assets writes them and the
+# README stock table; --check compares both with a fresh render. Both need fonttools
+# (scripts/site-requirements.txt); the site build does not.
+
+README = ROOT / "README.md"
+README_ASSETS = ROOT / "Resources" / "readme"
+JOST = SITE / "assets" / "fonts" / "Jost-Variable.ttf"
+SITE_REQUIREMENTS = ROOT / "scripts" / "site-requirements.txt"
+JOST_WEIGHTS = (200, 300, 400, 500, 600)
+X_ADVANCE = 0x0004  # the OpenType ValueFormat bit for an advance adjustment
+STOCK_TABLE_START = "<!-- stock-table: written by scripts/build-site.py --readme-assets -->"
+STOCK_TABLE_END = "<!-- /stock-table -->"
+# Exported from social-preview.svg with the command in site/README.md, for the owner to
+# upload in the repository settings; --check confirms it is there at the upload size.
+SOCIAL_PREVIEW_PNG = ("social-preview.png", 1280, 640)
+# Profile figures in the README: one capture film and one print paper.
+README_PROFILES = ("kodak_portra_800", "kodak_ektacolor_edge")
+README_PANEL_PLOT_HEIGHT = 180.0
+RUST = "#c44b2b"
+SLOT, SLOT_INK = "#2a2926", "#b9b3ab"  # the empty picture frame, until reference renders exist
+
+
+class Theme(NamedTuple):
+    """Colours of the light or dark README assets: the site's palette, and its dark counterparts
+    for readers with GitHub's dark theme."""
+
+    name: str  # file name suffix
+    ground: str
+    card: str
+    ink: str
+    on_ink: str  # numerals on an ink disc
+    muted: str
+    line: str
+    grid: str
+    circle: str
+    tick: str
+    tick_fine: str
+    label: str  # small rust text
+    chart_surface: str
+    chart_grid: str
+    chart_axis: str
+    dyes: tuple[
+        str, str, str
+    ]  # LAYERS order; each trio checked for colour-blind separation and 3:1 contrast on chart_surface
+
+
+THEMES = (
+    Theme(
+        "light",
+        ground="#f4f3ef",
+        card="#faf9f5",
+        ink="#343230",
+        on_ink="#f4f3ef",
+        muted="#6b6661",
+        line="#d8d3cc",
+        grid="rgba(119,114,109,.11)",
+        circle="rgba(119,114,109,.18)",
+        tick="rgba(119,114,109,.5)",
+        tick_fine="rgba(119,114,109,.32)",
+        label="#9f3d23",
+        chart_surface="#ffffff",
+        chart_grid="#ebe7e0",
+        chart_axis="#b9b3ab",
+        dyes=("#0085a6", "#8e2f63", "#b07d14"),
+    ),
+    Theme(
+        "dark",
+        ground="#1c1c1b",
+        card="#242420",
+        ink="#f4f3ef",
+        on_ink="#1c1c1b",
+        muted="#b9b3ab",
+        line="rgba(244,243,239,.22)",
+        grid="rgba(244,243,239,.06)",
+        circle="rgba(244,243,239,.12)",
+        tick="rgba(244,243,239,.45)",
+        tick_fine="rgba(244,243,239,.25)",
+        label="#e0704f",
+        chart_surface="#242420",
+        chart_grid="rgba(244,243,239,.08)",
+        chart_axis="rgba(244,243,239,.3)",
+        dyes=("#0f9bc4", "#cc5794", "#bf9220"),
+    ),
+)
+
+
+class ProcessStage(NamedTuple):
+    """One stage of the process figure, numbered by its place in PROCESS_STAGES."""
+
+    title: str
+    details: str  # as the description writes them; the figure capitalises the first letter
+    print_only: bool  # only print routes pass through it; direct routes leave a gap
+
+
+PROCESS_STAGES = (
+    ProcessStage("Capture", "spectral exposure, diffusion, halation", False),
+    ProcessStage("Develop", "dye density, DIR couplers, grain", False),
+    ProcessStage("Print", "enlarger, print exposure, print medium", True),
+    ProcessStage("Scan", "XYZ, output RGB, finishing", False),
+)
+TAGLINE = "Exposed, developed, printed, scanned."
+
+
+class Face:
+    """One weight of Jost: advances, kerning and outlines in font units."""
+
+    def __init__(self, font, weight):
+        from fontTools.varLib.instancer import instantiateVariableFont
+
+        static = instantiateVariableFont(font, {"wght": weight})
+        self.weight = weight
+        self.units = static["head"].unitsPerEm
+        self.ascent, self.descent = static["hhea"].ascent, -static["hhea"].descent
+        self.cmap = static.getBestCmap()
+        self.metrics = static["hmtx"].metrics
+        self.glyphs = static.getGlyphSet()
+        self.kerning = kerning_lookups(static)
+
+    def kern(self, left, right):
+        """The kern feature's adjustment between two glyphs: in each lookup, the first subtable
+        whose coverage holds the left glyph applies."""
+        total = 0
+        for subtables in self.kerning:
+            for coverage, subtable in subtables:
+                if left in coverage:
+                    first = subtable.ClassDef1.classDefs.get(left, 0)
+                    second = subtable.ClassDef2.classDefs.get(right, 0)
+                    value = subtable.Class1Record[first].Class2Record[second].Value1
+                    total += getattr(value, "XAdvance", 0) or 0
+                    break
+        return total
+
+    def placed(self, text, tracking):
+        """Each glyph with its x offset, and the run's advance: kerning, then CSS letter-spacing
+        (tracking, in em) after every glyph. Kerning is Jost's only default feature; its GSUB holds
+        ss01 and tnum, which browsers leave off."""
+        names = []
+        for character in text:
+            if ord(character) not in self.cmap:
+                raise ValueError(f"{JOST.name} has no glyph for {character!r} in {text!r}")
+            names.append(self.cmap[ord(character)])
+        x, glyphs = 0.0, []
+        for index, name in enumerate(names):
+            glyphs.append((name, x))
+            x += self.metrics[name][0] + tracking * self.units
+            if index + 1 < len(names):
+                x += self.kern(name, names[index + 1])
+        return glyphs, x
+
+    def width(self, text, size, tracking=0.0):
+        return self.placed(text, tracking)[1] * size / self.units
+
+    def outline(self, name):
+        """A glyph's outline in font units, y up; empty for a blank glyph such as the space."""
+        from fontTools.pens.svgPathPen import SVGPathPen
+
+        pen = SVGPathPen(self.glyphs, ntos=svg_number)
+        self.glyphs[name].draw(pen)
+        return pen.getCommands()
+
+    def line_height(self, size):
+        """CSS line-height: normal."""
+        return (self.ascent + self.descent) * size / self.units
+
+    def baseline(self, top, size, line_height=None):
+        """The baseline in a line box that starts at top, as CSS centres the glyphs in it;
+        line_height is a multiple of size, or None for normal."""
+        box = self.line_height(size) if line_height is None else line_height * size
+        return top + (box - self.line_height(size)) / 2 + self.ascent * size / self.units
+
+
+def kerning_lookups(font):
+    """The kern feature's lookups in order, each a list of its pair subtables with their coverage
+    as a set. Jost kerns by class-based pair positioning that adjusts the first glyph's advance;
+    any other form stops the render rather than being set wrongly."""
+    gpos = font["GPOS"].table
+    indices = sorted(
+        {
+            index
+            for record in gpos.FeatureList.FeatureRecord
+            if record.FeatureTag == "kern"
+            for index in record.Feature.LookupListIndex
+        }
+    )
+    lookups = []
+    for index in indices:
+        lookup = gpos.LookupList.Lookup[index]
+        subtables = []
+        for subtable in lookup.SubTable:
+            if lookup.LookupType != 2 or subtable.Format != 2:
+                raise ValueError(
+                    f"{JOST.name} kern lookup {index}: type {lookup.LookupType} format {subtable.Format} is not handled"
+                )
+            if subtable.ValueFormat1 not in (0, X_ADVANCE) or subtable.ValueFormat2 != 0:
+                raise ValueError(
+                    f"{JOST.name} kern lookup {index}: value formats {subtable.ValueFormat1} and "
+                    f"{subtable.ValueFormat2} adjust more than the first glyph's advance"
+                )
+            subtables.append((set(subtable.Coverage.glyphs), subtable))
+        lookups.append(subtables)
+    return lookups
+
+
+def jost_faces():
+    """Every Jost weight the README assets use. --check compares the figures byte for byte, so only
+    the pinned fonttools may draw them."""
+    install = "python -m pip install -r scripts/site-requirements.txt"
+    try:
+        import fontTools
+        from fontTools.ttLib import TTFont
+    except ModuleNotFoundError as error:
+        raise ModuleNotFoundError(f"the README assets need fonttools: {install}") from error
+
+    pin = re.fullmatch(r"fonttools==(\S+)\n", SITE_REQUIREMENTS.read_text(encoding="utf-8"))
+    if pin is None:
+        raise ValueError(f"{SITE_REQUIREMENTS.name}: expected one line, fonttools==<version>")
+    if fontTools.version != pin.group(1):
+        raise RuntimeError(
+            f"the README assets are drawn with fonttools {pin.group(1)}, pinned in {SITE_REQUIREMENTS.name}, "
+            f"but this environment has {fontTools.version}: {install}"
+        )
+    font = TTFont(JOST)
+    return {weight: Face(font, weight) for weight in JOST_WEIGHTS}
+
+
+class Typesetter:
+    """Outlined Jost for one SVG document: each glyph it sets is defined once, in font units,
+    and placed with <use> wherever it appears."""
+
+    def __init__(self, faces):
+        self.faces = faces
+        self.glyph_ids = {}  # (weight, glyph name) -> element id, or None for a blank glyph
+        self.definitions = []
+
+    def glyph(self, face, name):
+        key = (face.weight, name)
+        if key not in self.glyph_ids:
+            outline = face.outline(name)
+            self.glyph_ids[key] = f"g{len(self.definitions) + 1}" if outline else None
+            if outline:
+                self.definitions.append(f'<path id="{self.glyph_ids[key]}" d="{outline}"/>')
+        return self.glyph_ids[key]
+
+    def line(self, text, x, baseline, size, weight, fill, tracking=0.0, anchor="start"):
+        """One line of text with x at its start, middle or end. data-text and data-size carry
+        the words and pixel size for review and tests; the image's title and description
+        carry them for readers."""
+        face = self.faces[weight]
+        glyphs, advance = face.placed(text, tracking)
+        scale = size / face.units
+        x -= {"start": 0.0, "middle": 0.5, "end": 1.0}[anchor] * advance * scale
+        uses = []
+        for name, offset in glyphs:
+            glyph = self.glyph(face, name)
+            if glyph:
+                uses.append(f'<use href="#{glyph}"' + (f' x="{svg_number(offset)}"' if offset else "") + "/>")
+        return (
+            f'<g data-text="{html.escape(text)}" data-size="{svg_number(size)}" fill="{fill}" '
+            f'transform="matrix({scale:.6g} 0 0 {-scale:.6g} {svg_number(x)} {svg_number(baseline)})">'
+            + "".join(uses)
+            + "</g>"
+        )
+
+    def defs(self):
+        return "<defs>" + "".join(self.definitions) + "</defs>"
+
+
+def wrap(face, text, size, width, tracking=0.0):
+    """Words in lines no wider than width, breaking at spaces as a browser does."""
+    lines, line = [], ""
+    for word in text.split(" "):
+        candidate = f"{line} {word}" if line else word
+        if line and face.width(candidate, size, tracking) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = candidate
+    return [*lines, line]
+
+
+def corner_rect(x, y, width, height, radius):
+    """A rectangle with four continuous corners, as SVG path data from the same outline as the
+    CSS tokens. The radius shrinks to min(width, height) / (2 × CORNER_START) on a small box,
+    so the curves never overlap."""
+    radius = min(radius, min(width, height) / (2 * CORNER_START))
+
+    def place(coordinate, origin, extent):
+        side, distance = coordinate
+        return svg_number(origin + distance if side == "near" else origin + extent - distance)
+
+    def point(coordinates):
+        return f"{place(coordinates[0], x, width)} {place(coordinates[1], y, height)}"
+
+    commands = []
+    for command, *points in corner_outline(radius):
+        match command:
+            case "from":
+                commands.append(f"M{point(points[0])}")
+            case "hline":
+                commands.append(f"H{place(points[0], x, width)}")
+            case "vline":
+                commands.append(f"V{place(points[0], y, height)}")
+            case "curve":
+                commands.append("C" + " ".join(point(one) for one in points))
+    return "".join(commands) + "Z"
+
+
+def svg_document(width, height, title, description, setter, parts, attributes=""):
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-labelledby="title desc"{attributes}>\n'
+        f'<title id="title">{html.escape(title)}</title>\n'
+        f'<desc id="desc">{html.escape(description)}</desc>\n'
+        f"{setter.defs()}\n" + "\n".join(parts) + "\n</svg>\n"
+    )
+
+
+# Banner and social preview: the FJ mark and kicker, the title, the exposure ruler and the tagline
+# beside the picture frame, over a grid and a hairline circle.
+
+
+def backdrop(theme, width, height, grid_left, circle_left, circle_top, circle_size):
+    """The ground, the grid over the right side and the hairline circle. Grid lines are 1 px,
+    47 px into each 48 px tile: columns from grid_left, rows up from the bottom edge. The
+    circle has a 1 px border outside a circle_size box, as CSS draws it."""
+    columns = "".join(
+        f"M{svg_number(grid_left + x)} 0h1v{height}h-1Z" for x in range(47, math.ceil(width - grid_left), 48)
+    )
+    rows = "".join(
+        f"M{svg_number(grid_left)} {y}H{width}v1H{svg_number(grid_left)}Z" for y in range(height - 48, -1, -48)
+    )
+    centre = circle_size / 2 + 1
+    return [
+        f'<path fill="{theme.ground}" d="M0 0h{width}v{height}h-{width}Z"/>',
+        f'<path fill="{theme.grid}" d="{columns}{rows}"/>',
+        f'<circle cx="{svg_number(circle_left + centre)}" cy="{svg_number(circle_top + centre)}" '
+        f'r="{svg_number(circle_size / 2 + 0.5)}" fill="none" stroke="{theme.circle}"/>',
+    ]
+
+
+def mark_row(setter, theme, x, top, kicker):
+    """The rust FJ block, 60 px square, and the kicker beside it, both centred on the block."""
+    face = setter.faces[600]
+    baseline = face.baseline(top + 30 - face.line_height(28) / 2, 28)
+    return [
+        f'<path fill="{RUST}" d="M{svg_number(x)} {svg_number(top)}h60v60h-60Z"/>',
+        setter.line("FJ", x + 30, baseline, 28, 600, "#ffffff", -0.05, "middle"),
+        setter.line(kicker, x + 76, baseline, 28, 600, theme.muted, 0.08),
+    ]
+
+
+def title_line(setter, theme, x, baseline, size, words):
+    """Title words set one after another on a baseline; words are (text, weight, rust)."""
+    parts = []
+    for text, weight, rust in words:
+        parts.append(setter.line(text, x, baseline, size, weight, RUST if rust else theme.ink, -0.01))
+        x += setter.faces[weight].width(text, size, -0.01)
+    return parts
+
+
+def ruler(theme, x, top, width):
+    """The exposure scale under the title: fine and coarse ticks, its base line and the rust mark."""
+    bottom = top + 12
+    fine = "".join(f"M{svg_number(x + index * width / 80)} {svg_number(bottom - 4)}h1v4h-1Z" for index in range(80))
+    coarse = "".join(f"M{svg_number(x + index * width / 8)} {svg_number(bottom - 9)}h1v9h-1Z" for index in range(8))
+    return [
+        f'<path fill="{theme.tick_fine}" d="{fine}"/>',
+        f'<path fill="{theme.tick}" d="{coarse}"/>',
+        f'<path fill="{theme.line}" d="M{svg_number(x)} {svg_number(bottom)}h{svg_number(width)}v1h-{svg_number(width)}Z"/>',
+        f'<path fill="{RUST}" d="M{svg_number(x + 0.575 * width)} {svg_number(bottom - 4)}h40v7h-40Z"/>',
+    ]
+
+
+def picture_slot(setter, x, y, width, height):
+    """The frame a hero render will fill, labelled until the reference renders exist."""
+    face = setter.faces[400]
+    baseline = face.baseline(y + height / 2 - face.line_height(28) / 2, 28)
+    return [
+        f'<path fill="{SLOT}" d="{corner_rect(x, y, width, height, 12)}"/>',
+        setter.line("HERO RENDER", x + width / 2, baseline, 28, 400, SLOT_INK, 0.1, "middle"),
+    ]
+
+
+def banner(faces, theme):
+    """The README banner, 1280 × 420: nothing in it is under 28 px."""
+    setter = Typesetter(faces)
+    width, height, left, top, column = 1280, 420, 56, 52, 700
+    parts = backdrop(theme, width, height, 0.52 * width, 470, -300, 560)
+    parts += mark_row(setter, theme, left, top, "OPENFX FOR DAVINCI RESOLVE")
+    title_top = top + 60 + 26
+    words = (("FILM-", 200, False), ("JUICER", 300, True))
+    parts += title_line(setter, theme, left, faces[200].baseline(title_top, 120, 0.86), 120, words)
+    ruler_top = title_top + 0.86 * 120 + 24
+    parts += ruler(theme, left, ruler_top, column)
+    tagline_top = ruler_top + 13 + 20
+    parts.append(setter.line(TAGLINE, left, faces[300].baseline(tagline_top, 30, 1.2), 30, 300, theme.ink))
+    slot_left = left + column + 48
+    parts += picture_slot(setter, slot_left, top, width - left - slot_left, height - 2 * top)
+    description = f"Film-Juicer, OpenFX for DaVinci Resolve. {TAGLINE}"
+    return svg_document(width, height, "Film-Juicer", description, setter, parts)
+
+
+def social_preview(faces, theme):
+    """The repository's link-card image, 1280 × 640: nothing in it is under 28 px."""
+    setter = Typesetter(faces)
+    width, height, margin, column = 1280, 640, 56, 600
+    parts = backdrop(theme, width, height, 0.46 * width, 330, -240, 600)
+    parts += mark_row(setter, theme, margin, margin, "OPENFX · DAVINCI RESOLVE")
+    title_top = margin + 60 + 34
+    line = 0.86 * 136
+    parts += title_line(setter, theme, margin, faces[200].baseline(title_top, 136, 0.86), 136, (("FILM-", 200, False),))
+    parts += title_line(
+        setter, theme, margin, faces[300].baseline(title_top + line, 136, 0.86), 136, (("JUICER", 300, True),)
+    )
+    ruler_top = title_top + 2 * line + 28
+    parts += ruler(theme, margin, ruler_top, column)
+    tagline_top = ruler_top + 13 + 24
+    parts.append(setter.line(TAGLINE, margin, faces[300].baseline(tagline_top, 30, 1.2), 30, 300, theme.ink))
+    credit_top = height - margin - faces[600].line_height(28)
+    parts.append(
+        setter.line("BUILT ON SPEKTRAFILM", margin, faces[600].baseline(credit_top, 28), 28, 600, theme.muted, 0.08)
+    )
+    slot_left = margin + column + 56
+    parts += picture_slot(setter, slot_left, margin, width - margin - slot_left, height - 2 * margin)
+    description = f"Film-Juicer, OpenFX for DaVinci Resolve. {TAGLINE} Built on spektrafilm."
+    return svg_document(width, height, "Film-Juicer", description, setter, parts)
+
+
+# The process figure: four stages and both families of scan route.
+
+
+def process_description():
+    """The process figure's description, which the README repeats as the figure's alt text."""
+    stages = " ".join(
+        f"{number:02d} {stage.title}{', on print routes only' if stage.print_only else ''}: {stage.details}."
+        for number, stage in enumerate(PROCESS_STAGES, 1)
+    )
+    direct = ", ".join(f"{number:02d}" for number, stage in enumerate(PROCESS_STAGES, 1) if not stage.print_only)
+    printed = ", ".join(f"{number:02d}" for number in range(1, len(PROCESS_STAGES) + 1))
+    return f"Film-Juicer pipeline. {stages} Direct routes go {direct}; print routes go {printed}."
+
+
+def process_figure(faces, theme):
+    """The pipeline at the README's 830 px width, text 14 px or larger."""
+    setter = Typesetter(faces)
+    width, inner_left, inner_right = 830, 18.0, 812.0
+    column = (inner_right - inner_left) / len(PROCESS_STAGES)
+    body, bottoms = [], []
+    for index, stage in enumerate(PROCESS_STAGES):
+        left = inner_left + index * column + (1 if index else 0) + 14
+        text_width = inner_left + (index + 1) * column - 14 - left
+        y = inner_left + 14
+        number = f"{index + 1:02d}" + (" · Print routes only" if stage.print_only else "")
+        for line in wrap(faces[600], number.upper(), 14, text_width, 0.1):
+            body.append(setter.line(line, left, faces[600].baseline(y, 14), 14, 600, theme.label, 0.1))
+            y += faces[600].line_height(14)
+        y += 4
+        body.append(setter.line(stage.title.upper(), left, faces[600].baseline(y, 18), 18, 600, theme.ink))
+        y += faces[600].line_height(18) + 4
+        for line in wrap(faces[400], stage.details[:1].upper() + stage.details[1:], 14, text_width):
+            body.append(setter.line(line, left, faces[400].baseline(y, 14, 1.35), 14, 400, theme.muted))
+            y += 14 * 1.35
+        bottoms.append(y + 14)
+    stages_bottom = max(bottoms)
+    dividers = "".join(
+        f"M{svg_number(inner_left + index * column)} {svg_number(inner_left)}h1V{svg_number(stages_bottom)}h-1Z"
+        for index in range(1, len(PROCESS_STAGES))
+    )
+    rule = (
+        f"M{svg_number(inner_left)} {svg_number(stages_bottom)}H{svg_number(inner_right)}v1H{svg_number(inner_left)}Z"
+    )
+    body.append(f'<path fill="{theme.line}" d="{dividers}{rule}"/>')
+
+    track_left, track_right = inner_left + 14, inner_right - 14
+    slot = (track_right - track_left) / len(PROCESS_STAGES)
+    centres = [track_left + (index + 0.5) * slot for index in range(len(PROCESS_STAGES))]
+    routes = (
+        ("Direct routes", "Negative / Positive direct scan", theme.ink, theme.ink, theme.on_ink, False),
+        ("Print routes", "Negative / Positive print scan", theme.label, RUST, "#ffffff", True),
+    )
+    numeral_top = -faces[600].line_height(14) / 2  # from the middle of a 36 px track row
+    y = stages_bottom + 1 + 14
+    for index, (name, named_routes, label, colour, numeral_ink, printed) in enumerate(routes):
+        if index:
+            y += 12
+        head = f"{name.upper()} "
+        baseline = faces[600].baseline(y, 14)
+        body.append(setter.line(head, track_left, baseline, 14, 600, label, 0.08))
+        named = f"· {named_routes}"
+        body.append(setter.line(named, track_left + faces[600].width(head, 14, 0.08), baseline, 14, 500, theme.muted))
+        middle = y + faces[600].line_height(14) + 8 + 18
+        body.append(
+            f'<path fill="{colour}" d="M{svg_number(centres[0])} {svg_number(middle - 1)}'
+            f'H{svg_number(centres[-1])}v2H{svg_number(centres[0])}Z"/>'
+        )
+        numeral_baseline = faces[600].baseline(middle + numeral_top, 14)
+        for number, (stage, centre) in enumerate(zip(PROCESS_STAGES, centres, strict=True), 1):
+            if stage.print_only and not printed:
+                skip = "NO PRINT"
+                skip_width = faces[600].width(skip, 14, 0.08) + 16
+                skip_height = faces[600].line_height(14)
+                body.append(
+                    f'<path fill="{theme.card}" d="M{svg_number(centre - skip_width / 2)} {svg_number(middle + numeral_top)}'
+                    f'h{svg_number(skip_width)}v{svg_number(skip_height)}h-{svg_number(skip_width)}Z"/>'
+                )
+                body.append(setter.line(skip, centre, numeral_baseline, 14, 600, theme.muted, 0.08, "middle"))
+                continue
+            body.append(f'<circle cx="{svg_number(centre)}" cy="{svg_number(middle)}" r="17" fill="{colour}"/>')
+            body.append(setter.line(f"{number:02d}", centre, numeral_baseline, 14, 600, numeral_ink, 0, "middle"))
+        y = middle + 18
+    card_bottom = y + 14
+    height = math.ceil(card_bottom + 1 + 16 + 1)
+    frame = [
+        f'<path fill="{theme.ground}" stroke="{theme.line}" d="{corner_rect(0.5, 0.5, width - 1, height - 1, 12)}"/>',
+        f'<path fill="{theme.card}" stroke="{theme.line}" d="{corner_rect(17.5, 17.5, width - 35, card_bottom - 17, 8)}"/>',
+    ]
+    return svg_document(width, height, "Film-Juicer pipeline", process_description(), setter, frame + body)
+
+
+# Profile figures: the three specimen-sheet charts of one stock, from its stored samples.
+
+
+def series_style(theme, slug):
+    """Stroke for a series, as the specimen sheets draw it."""
+    match slug:
+        case "min":
+            return f'stroke="{theme.muted}" stroke-dasharray="6 5"'
+        case "mid":
+            return f'stroke="{theme.ink}" stroke-dasharray="1 5"'
+    return f'stroke="{theme.dyes["cmy".index(slug)]}"'
+
+
+def legend(setter, theme, items, left, top, width):
+    """Swatch-and-label items flowing in lines across width; returns the parts and the bottom."""
+    face, size, gap, swatch = setter.faces[400], 14, 18, 22
+    line_height = face.line_height(size) + 4
+    parts, x, y = [], left, top
+    for slug, label in items:
+        item = swatch + 8 + face.width(label, size)
+        if x > left and x + item > left + width:
+            x, y = left, y + line_height
+        baseline = face.baseline(y, size)
+        parts.append(
+            f'<path fill="none" stroke-width="2" stroke-linecap="round" {series_style(theme, slug)} '
+            f'd="M{svg_number(x + 1)} {svg_number(baseline - 5)}H{svg_number(x + swatch - 1)}"/>'
+        )
+        parts.append(setter.line(label, x + swatch + 8, baseline, size, 400, theme.muted))
+        x += item + gap
+    return parts, y + line_height
+
+
+def axis_caption(chart):
+    return f"{chart.y.title} / {chart.x.title}"
+
+
+def profile_panel(setter, theme, chart, stock, left, top, width, caption_lines):
+    """One chart in a card: title, axis names, ticks, the stored lines and their direct labels."""
+    faces = setter.faces
+    xs, series = chart_series(chart, stock)
+    parts = []
+    y = top + 14
+    parts.append(setter.line(chart.title.upper(), left + 14, faces[600].baseline(y, 14), 14, 600, theme.ink, 0.1))
+    y += faces[600].line_height(14)
+    for line in wrap(faces[400], axis_caption(chart), 14, width - 28):
+        parts.append(setter.line(line, left + 14, faces[400].baseline(y, 14), 14, 400, theme.muted))
+        y += faces[400].line_height(14)
+    y = top + 14 + faces[600].line_height(14) + caption_lines * faces[400].line_height(14) + 12
+    plot = Plot(left + 40, left + width - 22, y, y + README_PANEL_PLOT_HEIGHT)
+    parts.append(f'<path fill="none" stroke="{theme.chart_grid}" d="{grid_path(chart, plot)}"/>')
+    parts.append(f'<path data-axes="{chart.slug}" fill="none" stroke="{theme.chart_axis}" d="{axis_path(plot)}"/>')
+    face = faces[400]
+    for tick in chart.y.ticks:
+        middle = axis_position(chart.y, tick, plot.bottom, plot.top)
+        baseline = face.baseline(middle - face.line_height(14) / 2, 14)
+        parts.append(setter.line(axis_number(tick), plot.left - 6, baseline, 14, 400, theme.muted, 0, "end"))
+    for tick in chart.x.ticks:
+        position = axis_position(chart.x, tick, plot.left, plot.right)
+        baseline = face.baseline(plot.bottom + 4, 14)
+        parts.append(setter.line(axis_number(tick), position, baseline, 14, 400, theme.muted, 0, "middle"))
+    layers = series[: len(LAYERS)]
+    for one in [*series[len(LAYERS) :], *layers]:
+        parts.append(
+            f'<path data-chart="{chart.slug}" data-series="{one.slug}" fill="none" stroke-width="2" '
+            f'stroke-linecap="round" stroke-linejoin="round" {series_style(theme, one.slug)} '
+            f'd="{series_path(chart, xs, one.values, plot)}"/>'
+        )
+    for name, x, y, anchor in direct_labels(chart, xs, layers, plot):
+        parts.append(setter.line(name, x, y, 14, 600, theme.ink, 0, anchor))
+    bottom = plot.bottom + 4 + face.line_height(14) + 10
+    card = corner_rect(left + 0.5, top + 0.5, width - 1, bottom - top - 1, 8)
+    return [f'<path fill="{theme.chart_surface}" stroke="{theme.line}" d="{card}"/>', *parts], bottom
+
+
+def profile_figure(faces, theme, stock):
+    """Spectral sensitivity, characteristic curves and spectral dye density of one stock, plotted
+    unmodified from its profile on the specimen sheets' shared axes, at 830 px."""
+    setter = Typesetter(faces)
+    width, margin, gap = 830, 24, 12
+    parts = []
+    y = margin
+    kicker = f"Specimen sheet / {MATERIALS[stock.material].role}".upper()
+    parts.append(setter.line(kicker, margin, faces[600].baseline(y, 14), 14, 600, theme.label, 0.14))
+    y += faces[600].line_height(14) + 4
+    parts.append(setter.line(stock.name.upper(), margin, faces[300].baseline(y, 30, 1.0), 30, 300, theme.ink))
+    y += 30 + 14
+    density = next(chart for chart in CHARTS if chart.slug == "density")
+    items = [(one.slug, one.legend) for one in chart_series(density, stock)[1]]
+    legend_parts, y = legend(setter, theme, items, margin, y, width - 2 * margin)
+    parts += legend_parts
+    y += 10
+    panel_width = (width - 2 * margin - 2 * gap) / len(CHARTS)
+    caption_lines = max(len(wrap(faces[400], axis_caption(chart), 14, panel_width - 28)) for chart in CHARTS)
+    bottoms = []
+    for index, chart in enumerate(CHARTS):
+        left = margin + index * (panel_width + gap)
+        panel, bottom = profile_panel(setter, theme, chart, stock, left, y, panel_width, caption_lines)
+        parts += panel
+        bottoms.append(bottom)
+    y = max(bottoms) + 16
+    footer = (
+        (f"Plotted unmodified from Resources/profiles/{stock.key}.json · profile {stock.version}", theme.ink),
+        (f"SHA-256 {stock.digest}", theme.muted),
+        ("Data: spektrafilm by Andrea Volpato, CC BY-SA 4.0.", theme.muted),
+    )
+    for text, fill in footer:
+        parts.append(setter.line(text, margin, faces[400].baseline(y, 14), 14, 400, fill))
+        y += faces[400].line_height(14)
+    height = math.ceil(y + margin)
+    frame = (
+        f'<path fill="{theme.ground}" stroke="{theme.line}" d="{corner_rect(0.5, 0.5, width - 1, height - 1, 12)}"/>'
+    )
+    summaries = [chart_summary(chart, stock, *chart_series(chart, stock)) for chart in CHARTS]
+    attributes = (
+        f' data-profile="{stock.key}" data-profile-version="{html.escape(stock.version)}" '
+        f'data-profile-digest="{stock.digest}"'
+    )
+    title = f"{stock.name}: profile curves"
+    description = " ".join([*summaries, provenance(stock)])
+    return svg_document(width, height, title, description, setter, [frame, *parts], attributes)
+
+
+def readme_assets(stocks, faces):
+    """Every generated README asset by file name under Resources/readme/."""
+    by_key = {stock.key: stock for stock in stocks}
+    missing = [key for key in README_PROFILES if key not in by_key]
+    if missing:
+        raise ProfileError(f"README_PROFILES names {', '.join(missing)}, which Resources/profiles does not hold")
+    files = {"social-preview.svg": social_preview(faces, THEMES[0])}
+    for theme in THEMES:
+        files[f"banner-{theme.name}.svg"] = banner(faces, theme)
+        files[f"process-{theme.name}.svg"] = process_figure(faces, theme)
+        for key in README_PROFILES:
+            files[f"{key}-{theme.name}.svg"] = profile_figure(faces, theme, by_key[key])
+    return files
+
+
+def stock_table(stocks):
+    """The README's stock table: profile names by material, grouped by maker."""
+    rows = ["| Material | Profiles |", "| --- | --- |"]
+    for key, material in MATERIALS.items():
+        names = [stock.name for stock in stocks if stock.material == key]
+        makers = {}
+        for name in names:
+            maker, _, model = name.partition(" ")
+            makers.setdefault(maker, []).append(model)
+        profiles = " · ".join(f"{maker} {', '.join(models)}" for maker, models in makers.items())
+        rows.append(f"| {material.label}&nbsp;·&nbsp;{len(names)} | {profiles} |")  # one unbroken line
+    return "\n".join([STOCK_TABLE_START, *rows, STOCK_TABLE_END])
+
+
+def replace_stock_table(text, table):
+    """The README with its stock table replaced; the markers must appear once each, in order."""
+    start, end = text.find(STOCK_TABLE_START), text.find(STOCK_TABLE_END)
+    if text.count(STOCK_TABLE_START) != 1 or text.count(STOCK_TABLE_END) != 1 or end < start:
+        raise ValueError(f"{README.name}: expected one stock table between {STOCK_TABLE_START} and {STOCK_TABLE_END}")
+    return text[:start] + table + text[end + len(STOCK_TABLE_END) :]
+
+
+def png_size(path):
+    """The width and height in a PNG file's header."""
+    header = path.read_bytes()[:24]
+    if header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+        raise ValueError(f"{path}: not a PNG file")
+    return int.from_bytes(header[16:20]), int.from_bytes(header[20:24])
+
+
+def check_readme(readme=README, assets=README_ASSETS):
+    """How the committed README assets and stock table differ from a fresh render; empty when they match."""
+    stocks = load_stocks()
+    by_key = {stock.key: stock for stock in stocks}
+    expected = readme_assets(stocks, jost_faces())
+    problems = []
+    for name, text in expected.items():
+        path = assets / name
+        if not path.is_file():
+            problems.append(f"{path}: missing")
+            continue
+        committed = path.read_text(encoding="utf-8")
+        key = name.rsplit("-", 1)[0]
+        digest = re.search(r'data-profile-digest="([0-9a-f]{64})"', committed)
+        if key in by_key and (digest is None or digest.group(1) != by_key[key].digest):
+            found = digest.group(1) if digest else "none"
+            problems.append(
+                f"{path}: embeds SHA-256 {found}, but Resources/profiles/{key}.json is {by_key[key].digest}"
+            )
+        elif committed != text:
+            problems.append(f"{path}: differs from a fresh render")
+    png, png_width, png_height = SOCIAL_PREVIEW_PNG
+    if not (assets / png).is_file():
+        problems.append(f"{assets / png}: missing")
+    elif (size := png_size(assets / png)) != (png_width, png_height):
+        problems.append(f"{assets / png}: {size[0]} × {size[1]} instead of {png_width} × {png_height}")
+    unexpected = sorted(path.name for path in assets.iterdir() if path.name not in {*expected, png})
+    problems += [f"{assets / name}: not a generated README asset" for name in unexpected]
+    text = readme.read_text(encoding="utf-8")
+    if replace_stock_table(text, stock_table(stocks)) != text:
+        problems.append(f"{readme}: the stock table does not match the profiles")
+    return problems
+
+
+def write_readme(readme=README, assets=README_ASSETS):
+    """Rewrite the generated README assets and the README stock table."""
+    stocks = load_stocks()
+    files = readme_assets(stocks, jost_faces())
+    text = replace_stock_table(readme.read_text(encoding="utf-8"), stock_table(stocks))
+    for name, content in files.items():
+        write_text(assets / name, content)
+    write_text(readme, text)
+    return sorted(files)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="site directory (default: out/site)")
-    print(f"wrote {build(parser.parse_args().output)}")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="site directory (default: out/site)")
+    mode.add_argument(
+        "--readme-assets",
+        action="store_true",
+        help="write the README figures under Resources/readme/ and the README stock table, instead of the site",
+    )
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="exit 1 if the README figures or stock table differ from a fresh render; writes nothing",
+    )
+    arguments = parser.parse_args()
+    if arguments.check:
+        problems = check_readme()
+        for problem in problems:
+            print(problem, file=sys.stderr)
+        if problems:
+            sys.exit(1)
+        print("README figures and stock table match the profiles")
+    elif arguments.readme_assets:
+        for name in write_readme():
+            print(f"wrote {README_ASSETS / name}")
+        print(f"wrote the stock table in {README}")
+    else:
+        print(f"wrote {build(arguments.output)}")
 
 
 if __name__ == "__main__":

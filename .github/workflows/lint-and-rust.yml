@@ -27,7 +27,9 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: scripts/quality-requirements.txt
+          cache-dependency-path: |
+            scripts/quality-requirements.txt
+            scripts/site-requirements.txt
       - name: Install lint tools
         run: |
           curl -fsSLo "$RUNNER_TEMP/llvm.asc" https://apt.llvm.org/llvm-snapshot.gpg.key
@@ -36,7 +38,7 @@ jobs:
           echo 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' | sudo tee /etc/apt/sources.list.d/llvm-22.list
           sudo apt-get update
           sudo apt-get install -y clang-format-22
-          python -m pip install -r scripts/quality-requirements.txt
+          python -m pip install -r scripts/quality-requirements.txt -r scripts/site-requirements.txt
       - name: Check formatting, hygiene and tooling
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
