@@ -1641,20 +1641,21 @@ namespace {
             const int wrapped = ((coordinate % period) + period) % period;
             return std::min(wrapped, period - 1 - wrapped);
         };
-        const auto blur = [](const auto& sample) {
-            double sum = 0.0;
+        const auto blur = [](const auto& sample, auto sum) {
+            using Accumulator = decltype(sum);
             for (std::size_t tap = 0; tap < kRadiusTwoUnsharpTaps.size(); ++tap) {
                 const int offset = static_cast<int>(tap) - radius;
-                sum = std::fma(static_cast<double>(sample(offset)),
-                               static_cast<double>(kRadiusTwoUnsharpTaps[tap]),
+                sum = std::fma(static_cast<Accumulator>(sample(offset)),
+                               static_cast<Accumulator>(kRadiusTwoUnsharpTaps[tap]),
                                sum);
             }
             return static_cast<float>(sum);
         };
         const auto horizontal = [&](int x, int y, std::size_t channel) {
-            return blur([&](int offset) {
+            const auto sample = [&](int offset) {
                 return bypass[index(reflect(x + offset, kWidth), y, channel)];
-            });
+            };
+            return blur(sample, 0.0);
         };
 
         // The paired renders share the materialized capture path. Interior
@@ -1666,9 +1667,10 @@ namespace {
                     const auto word = index(x, y, channel);
                     ASSERT_GT(bypass[word], 0.0F) << x << ' ' << y << ' ' << channel;
                     ASSERT_LT(bypass[word], 1.0F) << x << ' ' << y << ' ' << channel;
-                    const float blurred = blur([&](int offset) {
+                    const auto vertical = [&](int offset) {
                         return horizontal(x, reflect(y + offset, kHeight), channel);
-                    });
+                    };
+                    const float blurred = blur(vertical, 0.0F);
                     const double original = static_cast<double>(bypass[word]);
                     const float expected = static_cast<float>(
                         std::fma(static_cast<double>(amount), original - static_cast<double>(blurred), original));

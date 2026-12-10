@@ -57,6 +57,107 @@ namespace {
         }
     }
 
+    TEST(ScannerPostEffects, RadiusTwoUnsharpMatchesFloat64AtFloat32RangeLimit) {
+        struct GaussianCase {
+            std::uint32_t sigmaWord;
+            std::array<std::uint32_t, 5> weights;
+            std::array<std::uint32_t, 3> input;
+            std::array<std::uint32_t, 3> expected;
+        };
+        // Float32 GaussianKernel words for sigma 0.5 and 0.505. Constant planes at
+        // 1 x 1 make both reflected passes use the same sample on every tap.
+        constexpr std::array cases{
+            GaussianCase{0x3f000000U,
+                         {0x398a575fU, 0x3dda02ddU, 0x3f495cb3U, 0x3dda02ddU, 0x398a575fU},
+                         {0x7f7fffffU, 0xff7fffffU, 0x7f7fffffU},
+                         {0x7f7fffffU, 0xff7fffffU, 0x7f7fffffU}},
+            GaussianCase{0x3f0147aeU,
+                         {0x39a09287U, 0x3de0d470U, 0x3f47a2c0U, 0x3de0d470U, 0x39a09287U},
+                         {0x7f7ffffeU, 0xff7ffffeU, 0x7f7ffffeU},
+                         {0U, 0U, 0U}},
+        };
+        constexpr std::array<float, 4> source{0.0F, 0.0F, 0.0F, 1.0F};
+        constexpr std::size_t rgbaWords = source.size();
+
+        float* device = nullptr;
+        ASSERT_EQ(cudaMalloc(&device, (3 * rgbaWords + cases.front().weights.size()) * sizeof(float)), cudaSuccess);
+        const std::unique_ptr<float, decltype(&cudaFree)> allocation(device, cudaFree);
+        const JuicerCuda::FocusedRgbPlanes rgb{device, device + 1, device + 2};
+        float* const scratch = device + 3;
+        float* const deviceSource = device + rgbaWords;
+        float* const deviceOutput = device + 2 * rgbaWords;
+        float* const weights = device + 3 * rgbaWords;
+        ASSERT_EQ(cudaMemcpy(deviceSource, source.data(), sizeof(source), cudaMemcpyHostToDevice), cudaSuccess);
+
+        JuicerCuda::FilmScanRunParams params{};
+        params.src = deviceSource;
+        params.dst = deviceOutput;
+        params.srcRowBytes = params.dstRowBytes = sizeof(source);
+        params.width = 1;
+        params.height = 1;
+        params.nComponents = 4;
+
+        for (const auto& test : cases) {
+            SCOPED_TRACE(::testing::Message() << "sigma " << std::bit_cast<float>(test.sigmaWord));
+            ASSERT_EQ(cudaMemcpy(device, test.input.data(), sizeof(test.input), cudaMemcpyHostToDevice), cudaSuccess);
+            ASSERT_EQ(cudaMemcpy(weights, test.weights.data(), sizeof(test.weights), cudaMemcpyHostToDevice), cudaSuccess);
+            ASSERT_EQ(juicer_cuda_focused_scanner_post_output(
+                          &params, rgb, scratch, nullptr, 0, weights, 2, 0.5F, nullptr, nullptr, nullptr, 0, 0, nullptr),
+                      cudaSuccess);
+
+            std::array<std::uint32_t, 3> actual{};
+            ASSERT_EQ(cudaMemcpy(actual.data(), device, sizeof(actual), cudaMemcpyDeviceToHost), cudaSuccess);
+            EXPECT_EQ(actual, test.expected);
+        }
+    }
+
+    TEST(ScannerPostEffects, RadiusTwoUnsharpRangeGuardUsesAmount) {
+        // Float32 GaussianKernel taps for sigma 0.7f (0x3f333333), radius two.
+        constexpr std::array taps{0x3c1d9d71U, 0x3e525a96U, 0x3f11e5c9U, 0x3e525a96U, 0x3c1d9d71U};
+        constexpr std::array plane{0xff0d9bb1U, 0xff0d9babU, 0x7e000000U, 0xff0d9babU, 0xff0d9babU};
+        constexpr std::size_t pixels = plane.size();
+        constexpr std::size_t rgbaWords = 4 * pixels;
+        constexpr std::array<float, rgbaWords> source{};
+        // At 0.375, FP64 taps would store 0x7e700000. At 3.0, omitting the
+        // amount from the guard would use FP32 taps and store 0x7f7fffff.
+        constexpr std::array cases{std::pair{0.375F, 0x7e6fffffU}, std::pair{3.0F, 0x7f800000U}};
+
+        float* device = nullptr;
+        ASSERT_EQ(cudaMalloc(&device, (3 * rgbaWords + taps.size()) * sizeof(float)), cudaSuccess);
+        const std::unique_ptr<float, decltype(&cudaFree)> allocation(device, cudaFree);
+        const JuicerCuda::FocusedRgbPlanes rgb{device, device + pixels, device + 2 * pixels};
+        float* const scratch = device + 3 * pixels;
+        float* const deviceSource = device + rgbaWords;
+        float* const deviceOutput = device + 2 * rgbaWords;
+        float* const weights = device + 3 * rgbaWords;
+        ASSERT_EQ(cudaMemcpy(deviceSource, source.data(), sizeof(source), cudaMemcpyHostToDevice), cudaSuccess);
+        ASSERT_EQ(cudaMemcpy(weights, taps.data(), sizeof(taps), cudaMemcpyHostToDevice), cudaSuccess);
+
+        JuicerCuda::FilmScanRunParams params{};
+        params.src = deviceSource;
+        params.dst = deviceOutput;
+        params.srcRowBytes = params.dstRowBytes = 4 * sizeof(float);
+        params.width = 1;
+        params.height = static_cast<int>(pixels);
+        params.nComponents = 4;
+
+        for (const auto& [amount, expected] : cases) {
+            SCOPED_TRACE(::testing::Message() << "amount " << amount);
+            for (auto* channel : {rgb.r, rgb.g, rgb.b}) {
+                ASSERT_EQ(cudaMemcpy(channel, plane.data(), sizeof(plane), cudaMemcpyHostToDevice), cudaSuccess);
+            }
+            ASSERT_EQ(juicer_cuda_focused_scanner_post_output(
+                          &params, rgb, scratch, nullptr, 0, weights, 2, amount, nullptr, nullptr, nullptr, 0, 0, nullptr),
+                      cudaSuccess);
+
+            std::array<std::uint32_t, 3 * pixels> actual{};
+            ASSERT_EQ(cudaMemcpy(actual.data(), device, sizeof(actual), cudaMemcpyDeviceToHost), cudaSuccess);
+            for (std::size_t center = pixels / 2; center < actual.size(); center += pixels) {
+                EXPECT_EQ(actual[center], expected);
+            }
+        }
+    }
+
     TEST(ScannerPostEffects, UnsharpPreservesFloat32WordsAtTileEdges) {
         constexpr std::array extents{
             std::pair{1, 1}, std::pair{2, 3}, std::pair{31, 7}, std::pair{32, 8}, std::pair{35, 17}};
@@ -117,6 +218,15 @@ namespace {
             for (const auto& [radius, amount] : cases) {
                 SCOPED_TRACE(::testing::Message() << width << "x" << height << ", radius " << radius << ", amount " << amount);
                 const bool enabled = radius > 0 && amount > 0.0F;
+                const auto blur = [&](const auto& sample, auto sum) {
+                    using Accumulator = decltype(sum);
+                    for (int tap = 0; tap <= 2 * radius; ++tap) {
+                        sum = std::fma(static_cast<Accumulator>(sample(tap - radius)),
+                                       static_cast<Accumulator>(kernel[static_cast<std::size_t>(tap)]),
+                                       sum);
+                    }
+                    return float_result(sum);
+                };
                 ASSERT_EQ(cudaMemcpy(device, planes.data(), planes.size() * sizeof(float), cudaMemcpyHostToDevice), cudaSuccess);
                 ASSERT_EQ(juicer_cuda_focused_scanner_post_output(
                               &params, {device, device + pixels, device + 2 * pixels}, enabled ? scratch : nullptr, nullptr, 0, weights, radius, amount, nullptr, nullptr, nullptr, 0, 0, nullptr),
@@ -129,13 +239,10 @@ namespace {
                     if (enabled) {
                         for (int y = 0; y < height; ++y) {
                             for (int x = 0; x < width; ++x) {
-                                double acc = 0.0;
-                                for (int tap = 0; tap <= 2 * radius; ++tap) {
-                                    acc = std::fma(static_cast<double>(original[index(reflect(x + tap - radius, width), y)]),
-                                                   static_cast<double>(kernel[static_cast<std::size_t>(tap)]),
-                                                   acc);
-                                }
-                                horizontal[index(x, y)] = float_result(acc);
+                                const auto sample = [&](int offset) {
+                                    return original[index(reflect(x + offset, width), y)];
+                                };
+                                horizontal[index(x, y)] = blur(sample, 0.0);
                             }
                         }
                     }
@@ -144,15 +251,14 @@ namespace {
                             const auto pixel = index(x, y);
                             float value = original[pixel];
                             if (enabled) {
-                                double acc = 0.0;
-                                for (int tap = 0; tap <= 2 * radius; ++tap) {
-                                    acc = std::fma(static_cast<double>(horizontal[index(x, reflect(y + tap - radius, height))]),
-                                                   static_cast<double>(kernel[static_cast<std::size_t>(tap)]),
-                                                   acc);
-                                }
+                                const auto vertical = [&](int offset) {
+                                    return horizontal[index(x, reflect(y + offset, height))];
+                                };
+                                // Only the five-tap vertical pass rounds each FMA to Float32.
+                                const float blurred = radius == 2 ? blur(vertical, 0.0F) : blur(vertical, 0.0);
                                 const double v0 = static_cast<double>(value);
                                 value = float_result(std::fma(static_cast<double>(amount),
-                                                              v0 - static_cast<double>(float_result(acc)),
+                                                              v0 - static_cast<double>(blurred),
                                                               v0));
                             }
                             ASSERT_EQ(std::bit_cast<std::uint32_t>(actualPlanes[channel * pixels + pixel]),
