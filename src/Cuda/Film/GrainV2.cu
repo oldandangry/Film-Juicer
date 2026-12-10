@@ -25,7 +25,6 @@ namespace JuicerCuda::GrainV2 {
         if (!sums || !planes.cyan || !planes.magenta || !planes.yellow || frame.width <= 0 || frame.height <= 0 || frame.stride < frame.width)
             return cudaErrorInvalidValue;
         auto* const cudaStream = reinterpret_cast<cudaStream_t>(stream);
-        const dim3 threads{32, 8};
         if (frame.proxy.step[0] == 0.0 && frame.proxy.step[1] == 0.0) {
             const auto& [left, top, right, bottom] = frame.calibratedBorder;
             frame.width -= left + right;
@@ -38,7 +37,14 @@ namespace JuicerCuda::GrainV2 {
             planes.cyan += offset;
             planes.magenta += offset;
             planes.yellow += offset;
-            const dim3 blocks{(static_cast<unsigned>(frame.width) + 31U) / 32U, (static_cast<unsigned>(frame.height) + 7U) / 8U};
+            // Smaller blocks keep a scanline per warp and leave room for more
+            // resident warps to cover grain-bank read latency.
+            constexpr int rowsPerBlock = 2;
+            constexpr int maxGridRows = 65535;
+            // Keep the taller block when the image needs more grid rows.
+            const dim3 threads{32, frame.height <= rowsPerBlock * maxGridRows ? rowsPerBlock : 8U};
+            const dim3 blocks{(static_cast<unsigned>(frame.width) + threads.x - 1) / threads.x,
+                              (static_cast<unsigned>(frame.height) + threads.y - 1) / threads.y};
             apply_quad<<<blocks, threads, 0, cudaStream>>>(sums, tables, frame, planes);
             return cudaGetLastError();
         }
@@ -46,6 +52,7 @@ namespace JuicerCuda::GrainV2 {
         if (samples == 0)
             return cudaErrorInvalidValue;
         if (samples <= kProxySerialSamples) {
+            const dim3 threads{32, 8};
             const dim3 blocks{(static_cast<unsigned>(frame.width) + 31U) / 32U, (static_cast<unsigned>(frame.height) + 7U) / 8U};
             apply_proxy<<<blocks, threads, 0, cudaStream>>>(sums, tables, frame, planes);
             return cudaGetLastError();

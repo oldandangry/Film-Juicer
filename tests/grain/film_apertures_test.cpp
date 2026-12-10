@@ -362,6 +362,48 @@ namespace {
         check_production_apertures(JUICER_GRAIN_TEST_BANK, JUICER_GRAIN_TEST_TABLES, 1);
     }
 
+    TEST(GrainV2Apertures, CalibratedRasterCrossesTwoRowGridLimit) {
+        ASSERT_EQ(cudaSetDevice(0), cudaSuccess);
+        constexpr int twoRowGridHeight = 2 * 65535;
+        constexpr int tallHeight = twoRowGridHeight + 1;
+        constexpr std::size_t bankBytes = std::size_t{Film::kRecords} * Film::kLevels *
+                                          Film::kTileSide * Film::kTileSide * sizeof(Film::FilmQuad);
+        constexpr std::size_t planeBytes = tallHeight * sizeof(float);
+        const auto freeDevice = [](void* data) {
+            EXPECT_EQ(cudaFree(data), cudaSuccess);
+        };
+        Film::FilmQuad* bank = nullptr;
+        ASSERT_EQ(cudaMalloc(&bank, bankBytes), cudaSuccess);
+        const std::unique_ptr<Film::FilmQuad, decltype(freeDevice)> bankOwner(bank, freeDevice);
+        ASSERT_EQ(cudaMemset(bank, 0, bankBytes), cudaSuccess);
+        float* density = nullptr;
+        ASSERT_EQ(cudaMalloc(&density, Film::kRecords * planeBytes), cudaSuccess);
+        const std::unique_ptr<float, decltype(freeDevice)> densityOwner(density, freeDevice);
+        auto* const magenta = density + tallHeight;
+        const Film::FilmPlanes planes{density, magenta, magenta + tallHeight};
+        Film::FilmTables tables{};
+        tables.footprint = 1.F;
+        for (auto& record : tables.records) {
+            record.maximumGross = 1.F;
+            std::ranges::fill(record.levels, Film::FilmLevel{1.F, -1.F, 1.F});
+        }
+        Film::FilmFrame frame{};
+        frame.width = frame.stride = 1;
+        frame.pitch = tables.footprint;
+        for (const int height : {twoRowGridHeight, tallHeight}) {
+            SCOPED_TRACE(height);
+            frame.height = height;
+            ASSERT_EQ(cudaMemset(density, 0, Film::kRecords * planeBytes), cudaSuccess);
+            ASSERT_EQ(Film::apply(bank, tables, frame, planes, nullptr), cudaSuccess);
+            ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+            for (const auto* plane : {planes.cyan, planes.magenta, planes.yellow}) {
+                float last = 0.F;
+                ASSERT_EQ(cudaMemcpy(&last, plane + height - 1, sizeof(last), cudaMemcpyDeviceToHost), cudaSuccess);
+                EXPECT_GT(last, 0.F);
+            }
+        }
+    }
+
     TEST(GrainV2Apertures, GoldProductionBindingAndSignedDensity) {
         check_production_apertures(JUICER_GRAIN_GOLD_BANK, JUICER_GRAIN_GOLD_REFERENCE, 2);
     }

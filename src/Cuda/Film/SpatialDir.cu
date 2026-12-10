@@ -413,6 +413,23 @@ namespace {
         return channel == 0 ? p0 : (channel == 1 ? p1 : p2);
     }
 
+    // A full 4 × 2 tile occupies eight contiguous floats and fits in one 32-byte
+    // sector when its start is sector aligned. Band offsets depend on width.
+    // Right and bottom tiles pack only their valid columns and rows, so each
+    // scratch plane still contains exactly width × height floats.
+    // Both passes already carry scalar (x, y) coordinates and (width, height)
+    // extents. Keep that fixed order so producer and consumer share the same index.
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+    __device__ __forceinline__ std::size_t spatial_dir_channel_scratch_index(int x, int y, int width, int height) {
+        const int tileX = x & ~3;
+        const int tileY = y & ~1;
+        const int tileWidth = min(4, width - tileX);
+        const int tileHeight = min(2, height - tileY);
+        return static_cast<std::size_t>(tileY) * width +
+               static_cast<std::size_t>(tileX) * tileHeight +
+               static_cast<std::size_t>((y - tileY) * tileWidth) + (x - tileX);
+    }
+
     // Channel-fused YVV kernels intentionally group Y/M/C plane pointers and YVV coefficients.
     // NOLINTBEGIN(bugprone-easily-swappable-parameters)
     __global__ void spatial_dir_iir_horizontal_channels_kernel(
@@ -451,12 +468,16 @@ namespace {
         }
         for (int x = 0; x < width; ++x) {
             const size_t index = row + static_cast<size_t>(x);
+            // Every eight logical columns, hint x + 16 in the input row when valid.
+            if ((x & 7) == 0 && x < width - 16) {
+                asm volatile("prefetch.global.L1 [%0];" : : "l"(input + index + 16));
+            }
             const double value =
                 coefficients.feedforward * static_cast<double>(input[index]) +
                 coefficients.feedback[0] * state[0] +
                 coefficients.feedback[1] * state[1] +
                 coefficients.feedback[2] * state[2];
-            output[index] = static_cast<float>(value);
+            output[spatial_dir_channel_scratch_index(x, y, width, height)] = static_cast<float>(value);
             state[2] = state[1];
             state[1] = state[0];
             state[0] = value;
@@ -471,15 +492,20 @@ namespace {
                          (state[terminalSize - 1 - terminalColumn] - last);
             }
             terminal[terminalRow] = value;
-            output[row + static_cast<std::size_t>(
-                             width - terminalSize + terminalRow)] =
-                static_cast<float>(value);
+            const int x = width - terminalSize + terminalRow;
+            output[spatial_dir_channel_scratch_index(x, y, width, height)] = static_cast<float>(value);
         }
         for (int history = 0; history < terminalSize; ++history) {
             state[history] = terminal[history];
         }
         for (int x = width - terminalSize - 1; x >= 0; --x) {
-            const size_t index = row + static_cast<size_t>(x);
+            const size_t index = spatial_dir_channel_scratch_index(x, y, width, height);
+            // Every four logical columns, hint x - 8 through the packed mapping,
+            // which accounts for right and bottom tile compaction.
+            if ((x & 3) == 0 && x >= 8) {
+                const std::size_t ahead = spatial_dir_channel_scratch_index(x - 8, y, width, height);
+                asm volatile("prefetch.global.L1 [%0];" : : "l"(output + ahead));
+            }
             const double value =
                 coefficients.feedforward * static_cast<double>(output[index]) +
                 coefficients.feedback[0] * state[0] +
@@ -523,14 +549,11 @@ namespace {
         if (!input || !forwardTemp || !inOut) {
             return;
         }
-        const size_t visualTop =
-            static_cast<size_t>(height - 1) * static_cast<size_t>(width) + static_cast<size_t>(x);
+        const size_t visualTop = spatial_dir_channel_scratch_index(x, height - 1, width, height);
         const double anchor = static_cast<double>(input[visualTop]);
         double state[3] = {anchor, anchor, anchor};
         for (int sample = 0; sample < boundary.initialWeightLength; ++sample) {
-            const size_t index = static_cast<size_t>(height - 1 - sample) *
-                                     static_cast<size_t>(width) +
-                                 static_cast<size_t>(x);
+            const size_t index = spatial_dir_channel_scratch_index(x, height - 1 - sample, width, height);
             const double delta = static_cast<double>(input[index]) - anchor;
 #pragma unroll
             for (int history = 0; history < 3; ++history) {
@@ -541,7 +564,7 @@ namespace {
         }
         for (int visualY = 0; visualY < height; ++visualY) {
             const int y = height - 1 - visualY;
-            const size_t index = static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x);
+            const size_t index = spatial_dir_channel_scratch_index(x, y, width, height);
             const double value =
                 coefficients.feedforward * static_cast<double>(input[index]) +
                 coefficients.feedback[0] * state[0] +
@@ -574,8 +597,9 @@ namespace {
         for (int visualY = height - terminalSize - 1; visualY >= 0; --visualY) {
             const int y = height - 1 - visualY;
             const size_t index = static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x);
+            const size_t scratch = spatial_dir_channel_scratch_index(x, y, width, height);
             const double value =
-                coefficients.feedforward * static_cast<double>(forwardTemp[index]) +
+                coefficients.feedforward * static_cast<double>(forwardTemp[scratch]) +
                 coefficients.feedback[0] * state[0] +
                 coefficients.feedback[1] * state[1] +
                 coefficients.feedback[2] * state[2];
