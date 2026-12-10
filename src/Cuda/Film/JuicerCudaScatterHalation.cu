@@ -258,10 +258,17 @@ namespace {
         // through one row. Out-of-frame lanes still reach every warp barrier.
         for (int firstColumn = 0; firstColumn < width; firstColumn += kYvvTileSize) {
             const int x = firstColumn + lane;
+            const bool prefetchNext = width - x > kYvvTileSize;
+#pragma unroll
             for (int row = 0; row < kYvvTileSize; ++row) {
                 const int sourceY = firstRow + row;
+                const std::size_t index = static_cast<std::size_t>(sourceY) * sourceStride + x;
+                // Use the current tile's recurrence to give the next tile's reads time to arrive.
+                if (sourceY < height && prefetchNext) {
+                    asm volatile("prefetch.global.L1 [%0];" : : "l"(source + (index + kYvvTileSize)));
+                }
                 tile[row][lane] = sourceY < height && x < width
-                                      ? source[static_cast<std::size_t>(sourceY) * sourceStride + x]
+                                      ? source[index]
                                       : 0.0f;
             }
             __syncwarp();
@@ -290,10 +297,16 @@ namespace {
              firstColumn >= 0;
              firstColumn -= kYvvTileSize) {
             const int x = firstColumn + lane;
+            const bool prefetchNext = firstColumn >= kYvvTileSize;
+#pragma unroll
             for (int row = 0; row < kYvvTileSize; ++row) {
                 const int sourceY = firstRow + row;
+                const std::size_t index = static_cast<std::size_t>(sourceY) * width + x;
+                if (sourceY < height && prefetchNext) {
+                    asm volatile("prefetch.global.L1 [%0];" : : "l"(temporary + (index - kYvvTileSize)));
+                }
                 tile[row][lane] = sourceY < height && x < width
-                                      ? temporary[static_cast<std::size_t>(sourceY) * width + x]
+                                      ? temporary[index]
                                       : 0.0f;
             }
             __syncwarp();
@@ -359,12 +372,17 @@ namespace {
         float y1 = terminal;
         float y2 = terminal;
         float y3 = Factored ? 0.0f : terminal;
+        const bool initialize = mode == AccumulationMode::Initialize;
         for (int firstRow = 0; firstRow < height; firstRow += kYvvPrefetchRows) {
             float values[kYvvPrefetchRows];
+            float prior[kYvvPrefetchRows];
+            // Issue the independent accumulator reads alongside the reverse-sweep inputs.
 #pragma unroll
             for (int row = 0; row < kYvvPrefetchRows; ++row) {
                 const int y = firstRow + row;
-                values[row] = y < height ? temporary[static_cast<std::size_t>(y) * width + x] : 0.0f;
+                const std::size_t index = static_cast<std::size_t>(y) * width + x;
+                values[row] = y < height ? temporary[index] : 0.0f;
+                prior[row] = !initialize && y < height ? accumulation[index] : 0.0f;
             }
 #pragma unroll
             for (int row = 0; row < kYvvPrefetchRows; ++row) {
@@ -372,8 +390,8 @@ namespace {
                 if (y < height) {
                     const std::size_t index = static_cast<std::size_t>(y) * width + x;
                     const float value = yvv_step<Factored>(values[row], B, B1, B2, B3, y1, y2, y3);
-                    accumulation[index] = accumulate_weighted(
-                        accumulation[index], value, componentWeight, mode);
+                    accumulation[index] = initialize ? componentWeight * value
+                                                     : __fmaf_rn(componentWeight, value, prior[row]);
                 }
             }
         }
