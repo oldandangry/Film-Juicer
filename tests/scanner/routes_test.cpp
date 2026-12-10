@@ -1001,6 +1001,8 @@ namespace {
     constexpr std::array kFilmDensity{0.25F, 0.5F, 0.75F};
     constexpr std::array kPaperDensity{0.4F, 0.25F, 0.6F};
     constexpr std::array kDirStrength{0.25F, 0.5F, 0.75F};
+    constexpr std::array kRadiusTwoUnsharpTaps{0.0625F, 0.25F, 0.375F, 0.25F, 0.0625F};
+    constexpr float kRadiusTwoUnsharpSigma = 0.75F;
     constexpr float kFilmSlope = 0.125F;
     constexpr float kPaperSlope = 0.0625F;
     constexpr std::array kD50{0.96422F, 1.F, 0.82521F};
@@ -1032,6 +1034,11 @@ namespace {
     FjStatus gaussian(void*, const FjGaussianKernelInput* input, FjGaussianKernelView* output, FjGaussianKernelFailure* failure, FjErrorBuffer*) {
         static constexpr std::array weights{0.25F, 0.5F, 0.25F};
         static constexpr std::array identity{0.F, 1.F, 0.F};
+        if (input && input->radius == 2 && input->sigma_px == kRadiusTwoUnsharpSigma) {
+            *failure = {};
+            *output = {input->radius, input->sigma_px, span(kRadiusTwoUnsharpTaps)};
+            return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
+        }
         if (!input || input->radius != 1) {
             return {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         }
@@ -1588,6 +1595,98 @@ namespace {
         auto recovered = backing.prepared(FJ_ROUTE_POSITIVE_DIRECT, Schedule::Source);
         ASSERT_EQ(render(recovered, 1).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         compare({kFilmDensity, kD50, 0.F});
+    }
+
+    TEST_F(ProductionScan, NegativeDirectRadiusTwoUnsharpMatchesExactWords) {
+        const Input backing(true);
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Planes);
+        input.scanner_post = {};
+        input.scanner_correction = {0, 1.F, 0.F, 1.F};
+        input.output_color.flags = FJ_COLOR_INPUT_IS_OUTPUT_SPACE;
+        const auto index = [](int x, int y, std::size_t channel) {
+            return static_cast<std::size_t>(y) * kPitch + static_cast<std::size_t>(x) * 4 + channel;
+        };
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                const float exposure = (x < kWidth / 2 ? 0.05F : 0.35F) + (y < kHeight / 2 ? 0.125F : 0.0F);
+                pixels[index(x, y, 0)] = exposure;
+                pixels[index(x, y, 1)] = 0.75F * exposure;
+                pixels[index(x, y, 2)] = 0.5F * exposure;
+                pixels[index(x, y, 3)] = static_cast<float>((x + 3 * y) % 9) * 0.125F;
+            }
+        }
+        pixels[index(0, 0, 3)] = -0.0F;
+        ASSERT_EQ(cudaMemcpyAsync(source, pixels.data(), sizeof(pixels), cudaMemcpyHostToDevice, stream), cudaSuccess);
+
+        const auto read = [&](std::uint64_t id, std::array<float, kFrameWords>& image) {
+            ASSERT_EQ(render(input, id).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_EQ(cudaMemcpyAsync(image.data(), output, sizeof(image), cudaMemcpyDeviceToHost, stream), cudaSuccess);
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        };
+        std::array<float, kFrameWords> bypass{};
+        ASSERT_NO_FATAL_FAILURE(read(1, bypass));
+
+        constexpr int radius = 2;
+        constexpr float amount = 0.5F;
+        input.scanner_post.hash = 13;
+        input.scanner_post.unsharp_radius = radius;
+        input.scanner_post.unsharp_sigma_px = kRadiusTwoUnsharpSigma;
+        input.scanner_post.unsharp_amount = amount;
+        ASSERT_NO_FATAL_FAILURE(reset());
+        std::array<float, kFrameWords> actual{};
+        ASSERT_NO_FATAL_FAILURE(read(2, actual));
+
+        const auto reflect = [](int coordinate, int extent) {
+            const int period = 2 * extent;
+            const int wrapped = ((coordinate % period) + period) % period;
+            return std::min(wrapped, period - 1 - wrapped);
+        };
+        const auto blur = [](const auto& sample) {
+            double sum = 0.0;
+            for (std::size_t tap = 0; tap < kRadiusTwoUnsharpTaps.size(); ++tap) {
+                const int offset = static_cast<int>(tap) - radius;
+                sum = std::fma(static_cast<double>(sample(offset)),
+                               static_cast<double>(kRadiusTwoUnsharpTaps[tap]),
+                               sum);
+            }
+            return static_cast<float>(sum);
+        };
+        const auto horizontal = [&](int x, int y, std::size_t channel) {
+            return blur([&](int offset) {
+                return bypass[index(reflect(x + offset, kWidth), y, channel)];
+            });
+        };
+
+        // The paired renders share the materialized capture path. Interior
+        // RGB values make the bypass output a Float32 oracle input without clamping.
+        bool differsFromBypass = false;
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                for (std::size_t channel = 0; channel < 3; ++channel) {
+                    const auto word = index(x, y, channel);
+                    ASSERT_GT(bypass[word], 0.0F) << x << ' ' << y << ' ' << channel;
+                    ASSERT_LT(bypass[word], 1.0F) << x << ' ' << y << ' ' << channel;
+                    const float blurred = blur([&](int offset) {
+                        return horizontal(x, reflect(y + offset, kHeight), channel);
+                    });
+                    const double original = static_cast<double>(bypass[word]);
+                    const float expected = static_cast<float>(
+                        std::fma(static_cast<double>(amount), original - static_cast<double>(blurred), original));
+                    ASSERT_GT(expected, 0.0F) << x << ' ' << y << ' ' << channel;
+                    ASSERT_LT(expected, 1.0F) << x << ' ' << y << ' ' << channel;
+                    const auto expectedWord = std::bit_cast<std::uint32_t>(expected);
+                    differsFromBypass |= expectedWord != std::bit_cast<std::uint32_t>(bypass[word]);
+                    EXPECT_EQ(std::bit_cast<std::uint32_t>(actual[word]), expectedWord) << x << ' ' << y << ' ' << channel;
+                }
+                const auto alpha = index(x, y, 3);
+                EXPECT_EQ(std::bit_cast<std::uint32_t>(actual[alpha]), std::bit_cast<std::uint32_t>(pixels[alpha])) << x << ' ' << y;
+            }
+            const auto row = static_cast<std::size_t>(y) * kPitch;
+            for (std::size_t lane = std::size_t{kWidth} * 4; lane < kPitch; ++lane) {
+                EXPECT_EQ(std::bit_cast<std::uint32_t>(actual[row + lane]), std::bit_cast<std::uint32_t>(kCanary)) << y << ' ' << lane;
+            }
+        }
+        EXPECT_TRUE(differsFromBypass);
     }
 
     TEST_F(ProductionScan, MaterializedDirFiltersNonuniformDensity) {

@@ -15,6 +15,48 @@
 #include <gtest/gtest.h>
 
 namespace {
+    TEST(ScannerPostEffects, RadiusTwoUnsharpProducesNegativeZero) {
+        constexpr std::array plane{0.0F, 0x1p-100F};
+        constexpr std::array taps{0.0625F, 0.25F, 0.375F, 0.25F, 0.0625F};
+        constexpr float amount = 0x1p-60F;
+        constexpr std::size_t rgbaWords = 4 * plane.size();
+        constexpr std::array<float, rgbaWords> source{};
+        static_assert(std::bit_cast<std::uint32_t>(plane.front()) == 0x00000000U);
+
+        float* device = nullptr;
+        ASSERT_EQ(cudaMalloc(&device, (3 * rgbaWords + taps.size()) * sizeof(float)), cudaSuccess);
+        const std::unique_ptr<float, decltype(&cudaFree)> allocation(device, cudaFree);
+        float* const scratch = device + 3 * plane.size();
+        float* const deviceSource = device + rgbaWords;
+        float* const deviceOutput = device + 2 * rgbaWords;
+        float* const weights = device + 3 * rgbaWords;
+        const JuicerCuda::FocusedRgbPlanes rgb{device, device + plane.size(), device + 2 * plane.size()};
+        for (auto* channel : {rgb.r, rgb.g, rgb.b}) {
+            ASSERT_EQ(cudaMemcpy(channel, plane.data(), sizeof(plane), cudaMemcpyHostToDevice), cudaSuccess);
+        }
+        ASSERT_EQ(cudaMemcpy(deviceSource, source.data(), sizeof(source), cudaMemcpyHostToDevice), cudaSuccess);
+        ASSERT_EQ(cudaMemcpy(weights, taps.data(), sizeof(taps), cudaMemcpyHostToDevice), cudaSuccess);
+
+        JuicerCuda::FilmScanRunParams params{};
+        params.src = deviceSource;
+        params.dst = deviceOutput;
+        params.srcRowBytes = params.dstRowBytes = 4 * sizeof(float);
+        params.width = 1;
+        params.height = 2;
+        params.nComponents = 4;
+        ASSERT_EQ(juicer_cuda_focused_scanner_post_output(
+                      &params, rgb, scratch, nullptr, 0, weights, 2, amount, nullptr, nullptr, nullptr, 0, 0, nullptr),
+                  cudaSuccess);
+
+        // Row zero's reflected taps read rows 1, 0, 0, 1, 1. Its vertical blur
+        // is 3 * 2^-103 and the FP64 combine is -3 * 2^-163 before conversion.
+        std::array<float, 3 * plane.size()> actual{};
+        ASSERT_EQ(cudaMemcpy(actual.data(), device, sizeof(actual), cudaMemcpyDeviceToHost), cudaSuccess);
+        for (std::size_t rowZero = 0; rowZero < actual.size(); rowZero += plane.size()) {
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(actual[rowZero]), 0x80000000U);
+        }
+    }
+
     TEST(ScannerPostEffects, UnsharpPreservesFloat32WordsAtTileEdges) {
         constexpr std::array extents{
             std::pair{1, 1}, std::pair{2, 3}, std::pair{31, 7}, std::pair{32, 8}, std::pair{35, 17}};
