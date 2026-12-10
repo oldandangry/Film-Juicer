@@ -23,9 +23,11 @@
 /out/
 /target/
 /CMakeUserPresets.json
-# Product CMake inputs remain visible even with a local *.txt exclusion.
+# Product CMake inputs and the site's font licence remain visible even with a
+# local *.txt exclusion.
 !CMakeLists.txt
 !/third_party/**/*.txt
+!/site/assets/fonts/OFL.txt
 [Bb]in/
 [Oo]bj/
 Debug*/

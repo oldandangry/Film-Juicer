@@ -64,6 +64,7 @@ CMakeLists.txt text
 *.npy  binary -text
 *.npz  binary -text
 *.dat  binary -text
+*.ttf  binary -text
 
 *.csv text eol=lf
 
@@ -129,3 +130,6 @@ rust/film-juicer-core/tests/fixtures/grain/frame/*.json -text whitespace=cr-at-e
 
 # Physical-effects frame fixtures preserve exact capture/expectation transport bytes.
 rust/film-juicer-core/tests/fixtures/film/effects-frame/*.json -text whitespace=cr-at-eol
+
+# The site's font licence keeps its upstream bytes, including one line ending in a space.
+site/assets/fonts/OFL.txt -whitespace
