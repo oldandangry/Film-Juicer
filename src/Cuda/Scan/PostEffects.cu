@@ -109,14 +109,27 @@ namespace {
         __syncthreads();
 
         if (x < width && y < height) {
-            double acc = 0.0;
+            float acc = 0.0f;
 #pragma unroll
             for (int tap = 0; tap < tapCount; ++tap) {
-                acc += static_cast<double>(tile[localY + tap][localX]) *
-                       static_cast<double>(weights[tap]);
+                acc = __fmaf_rn(tile[localY + tap][localX], weights[tap], acc);
             }
             const auto idx = static_cast<std::size_t>(y) * width + x;
-            store_unsharp(input, acc, input.output + idx);
+            float* const pixel = input.output + idx;
+
+            // Five finite FP32 tap roundings and a finite control blur store differ by less than 2^106.
+            // Leave room for that error and the sharpening gain before either Float32 narrowing.
+            constexpr float blurErrorBound = 0x1p106f;
+            const float magnitude = fmaxf(blurErrorBound, fmaxf(fabsf(acc), fabsf(*pixel)));
+            double sum = static_cast<double>(acc);
+            if (__fmaf_rn(magnitude, input.amount, magnitude) >= 0x1p126f) {
+                sum = 0.0;
+#pragma unroll
+                for (int tap = 0; tap < tapCount; ++tap) {
+                    sum = __fma_rn(static_cast<double>(tile[localY + tap][localX]), static_cast<double>(weights[tap]), sum);
+                }
+            }
+            store_unsharp(input, sum, pixel);
         }
     }
 
