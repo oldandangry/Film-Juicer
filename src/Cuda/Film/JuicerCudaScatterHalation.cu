@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 #include <cuda_runtime.h>
 
@@ -184,6 +185,143 @@ namespace {
                                   ? weighted
                                   : accumulation[index] + weighted;
     }
+
+    constexpr int kTailPairTileWidth = 64;
+    constexpr int kTailPairTileHeight = 8;
+    constexpr int kTailPairBlockWidth = 32;
+    constexpr int kFirstTailRadius = 3;
+    constexpr int kTailPairMaxHeight = 65535 * kTailPairTileHeight;
+
+    template <int SecondRadius>
+    __global__ void fir_scatter_tail_pair_kernel(
+        const float* source,
+        std::size_t sourceStride,
+        float* accumulation,
+        int width,
+        int height,
+        FirKernelArguments first,
+        FirKernelArguments second,
+        float firstWeight,
+        float secondWeight) {
+        constexpr int tileWidth = kTailPairTileWidth + 2 * SecondRadius;
+        constexpr int tileHeight = kTailPairTileHeight + 2 * SecondRadius;
+        constexpr int firstTapOffset = SecondRadius - kFirstTailRadius;
+        __shared__ float input[tileHeight][tileWidth];
+        __shared__ float firstVertical[kTailPairTileHeight][tileWidth];
+        __shared__ float secondVertical[kTailPairTileHeight][tileWidth];
+
+        const int baseX = static_cast<int>(blockIdx.x) * kTailPairTileWidth;
+        const int baseY = static_cast<int>(blockIdx.y) * kTailPairTileHeight;
+        // The fixed launch uses these exact tile dimensions.
+        const auto threadColumn = threadIdx.x;
+        const auto threadRow = threadIdx.y;
+        const int lane = threadColumn < kTailPairBlockWidth ? static_cast<int>(threadColumn) : 0;
+        const int row = threadRow < kTailPairTileHeight ? static_cast<int>(threadRow) : 0;
+        const bool interiorX = baseX >= SecondRadius && baseX + kTailPairTileWidth <= width - SecondRadius;
+        const bool interiorY = baseY >= SecondRadius && baseY + kTailPairTileHeight <= height - SecondRadius;
+
+        for (int tileY = row; tileY < tileHeight; tileY += kTailPairTileHeight) {
+            const int sourceY = baseY + tileY - SecondRadius;
+            const int reflectedY = interiorY ? sourceY : reflect_index(sourceY, height);
+            const float* sourceRow = source + static_cast<std::size_t>(reflectedY) * sourceStride;
+#pragma unroll
+            for (int chunk = 0; chunk < tileWidth; chunk += kTailPairBlockWidth) {
+                const int tileX = chunk + lane;
+                if (tileX < tileWidth) {
+                    const int sourceX = baseX + tileX - SecondRadius;
+                    const int reflectedX = interiorX ? sourceX : reflect_index(sourceX, width);
+                    input[tileY][tileX] = sourceRow[reflectedX];
+                }
+            }
+        }
+        __syncthreads();
+
+#pragma unroll
+        for (int chunk = 0; chunk < tileWidth; chunk += kTailPairBlockWidth) {
+            const int tileX = chunk + lane;
+            if (tileX < tileWidth) {
+                float firstSum = 0.0f;
+                float secondSum = 0.0f;
+#pragma unroll
+                for (int tap = 0; tap <= 2 * SecondRadius; ++tap) {
+                    const float sample = input[row + 2 * SecondRadius - tap][tileX];
+                    secondSum = __fmaf_rn(sample, second.weights[tap], secondSum);
+                    if (tap >= firstTapOffset && tap <= firstTapOffset + 2 * kFirstTailRadius) {
+                        firstSum = __fmaf_rn(sample, first.weights[tap - firstTapOffset], firstSum);
+                    }
+                }
+                firstVertical[row][tileX] = firstSum;
+                secondVertical[row][tileX] = secondSum;
+            }
+        }
+        __syncthreads();
+
+        const int y = baseY + row;
+        if (y >= height) {
+            return;
+        }
+#pragma unroll
+        for (int chunk = 0; chunk < kTailPairTileWidth; chunk += kTailPairBlockWidth) {
+            const int tileX = chunk + lane;
+            const int x = baseX + tileX;
+            if (x < width) {
+                float firstSum = 0.0f;
+                float secondSum = 0.0f;
+#pragma unroll
+                for (int tap = 0; tap <= 2 * SecondRadius; ++tap) {
+                    secondSum = __fmaf_rn(secondVertical[row][tileX + tap], second.weights[tap], secondSum);
+                    if (tap >= firstTapOffset && tap <= firstTapOffset + 2 * kFirstTailRadius) {
+                        firstSum = __fmaf_rn(firstVertical[row][tileX + tap], first.weights[tap - firstTapOffset], firstSum);
+                    }
+                }
+
+                // Preserve both rounded component products before the Add.
+                const float firstWeighted = __fmul_rn(firstWeight, firstSum);
+                const float secondWeighted = __fmul_rn(secondWeight, secondSum);
+                accumulation[static_cast<std::size_t>(y) * width + x] =
+                    __fadd_rn(firstWeighted, secondWeighted);
+            }
+        }
+    }
+
+    cudaError_t launch_fir_scatter_tail_pair(
+        const float* source,
+        std::size_t sourceStride,
+        float* accumulation,
+        int width,
+        int height,
+        const ScatterHalationGaussianDescriptor& first,
+        const ScatterHalationGaussianDescriptor& second,
+        cudaStream_t stream) {
+        FirKernelArguments firstFilter{};
+        FirKernelArguments secondFilter{};
+        for (std::size_t tap = 0; tap < first.firWeights.size(); ++tap) {
+            firstFilter.weights[tap] = first.firWeights[tap];
+            secondFilter.weights[tap] = second.firWeights[tap];
+        }
+
+        const dim3 grid((width - 1) / kTailPairTileWidth + 1, (height - 1) / kTailPairTileHeight + 1);
+        const dim3 block(kTailPairBlockWidth, kTailPairTileHeight);
+        const auto launch = [&]<int SecondRadius>() {
+            fir_scatter_tail_pair_kernel<SecondRadius><<<grid, block, 0, stream>>>(
+                source,
+                sourceStride,
+                accumulation,
+                width,
+                height,
+                firstFilter,
+                secondFilter,
+                Spektrafilm::kScatterHalationExponentialAmplitudes[0],
+                Spektrafilm::kScatterHalationExponentialAmplitudes[1]);
+        };
+        if (second.radius == 7) {
+            launch.operator()<7>();
+        } else {
+            launch.operator()<8>();
+        }
+        return cudaGetLastError();
+    }
+
 
     __global__ void fir_horizontal_scatter_core_kernel(
         const float* temporary,
@@ -793,21 +931,50 @@ namespace JuicerCuda {
             if (!skipScatter) {
                 cudaError_t status = cudaSuccess;
                 if (schedule.tailWeight > 0.0f) {
-                    status = launch_clear(
-                        view.weightedAccumulation,
-                        view.fullFrameWidth,
-                        view.fullFrameHeight,
-                        stream);
-                    if (status != cudaSuccess) {
-                        return failure(
-                            status,
-                            ScatterHalationLaunchStage::ScatterAccumulatorClear,
-                            channel);
+                    const auto& first = schedule.tail[0];
+                    const auto& second = schedule.tail[1];
+                    const bool fusedPair =
+                        view.fullFrameWidth <= std::numeric_limits<int>::max() / 2 &&
+                        view.fullFrameHeight <= kTailPairMaxHeight &&
+                        first.kind == ScatterHalationGaussianKind::FirReflect &&
+                        second.kind == ScatterHalationGaussianKind::FirReflect &&
+                        first.radius == kFirstTailRadius &&
+                        (second.radius == 7 || second.radius == 8);
+                    std::size_t gaussianIndex = 0;
+                    if (fusedPair) {
+                        // Each output is initialized by the pair before the
+                        // third tail component consumes the accumulator.
+                        status = launch_fir_scatter_tail_pair(
+                            plane,
+                            carrier.rowStrideFloats,
+                            view.weightedAccumulation,
+                            view.fullFrameWidth,
+                            view.fullFrameHeight,
+                            first,
+                            second,
+                            stream);
+                        if (status != cudaSuccess) {
+                            return failure(
+                                status,
+                                ScatterHalationLaunchStage::ScatterTailPair,
+                                channel);
+                        }
+                        gaussianIndex = 2;
+                    } else {
+                        status = launch_clear(
+                            view.weightedAccumulation,
+                            view.fullFrameWidth,
+                            view.fullFrameHeight,
+                            stream);
+                        if (status != cudaSuccess) {
+                            return failure(
+                                status,
+                                ScatterHalationLaunchStage::ScatterAccumulatorClear,
+                                channel);
+                        }
                     }
 
-                    for (std::size_t gaussianIndex = 0;
-                         gaussianIndex < schedule.tail.size();
-                         ++gaussianIndex) {
+                    for (; gaussianIndex < schedule.tail.size(); ++gaussianIndex) {
                         status = launch_weighted_gaussian(
                             plane,
                             carrier.rowStrideFloats,

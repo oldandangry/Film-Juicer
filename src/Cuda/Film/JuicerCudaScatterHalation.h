@@ -33,7 +33,8 @@ namespace JuicerCuda {
         ScatterCore,
         BackReflectionAccumulatorClear,
         BackReflectionBounce,
-        BackReflectionFinalize
+        BackReflectionFinalize,
+        ScatterTailPair
     };
 
     enum class ScatterHalationLaunchChannel : std::uint8_t {

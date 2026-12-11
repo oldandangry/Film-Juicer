@@ -149,6 +149,8 @@ namespace JuicerCuda {
                     return "ScatterAccumulatorClear";
                 case JuicerCuda::ScatterHalationLaunchStage::ScatterTail:
                     return "ScatterTail";
+                case JuicerCuda::ScatterHalationLaunchStage::ScatterTailPair:
+                    return "ScatterTailPair";
                 case JuicerCuda::ScatterHalationLaunchStage::ScatterCore:
                     return "ScatterCore";
                 case JuicerCuda::ScatterHalationLaunchStage::BackReflectionAccumulatorClear:
@@ -275,7 +277,9 @@ namespace JuicerCuda {
             outDiagnostic += " observing_channel=";
             outDiagnostic += channel;
         }
-        if (result.gaussianIndex >= 0) {
+        if (result.stage == JuicerCuda::ScatterHalationLaunchStage::ScatterTailPair) {
+            outDiagnostic += " observing_gaussian_indices=0,1";
+        } else if (result.gaussianIndex >= 0) {
             outDiagnostic += " observing_gaussian_index=" +
                              std::to_string(result.gaussianIndex);
         }
