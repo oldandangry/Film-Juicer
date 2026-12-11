@@ -7,8 +7,8 @@ use super::{
     edge::Failure,
     sys::{
         FjDirBoundaryInput, FjDirGaussian, FjExtent, FjSpatialDir, FJ_DIR_OPERATOR_FIR_REFLECT,
-        FJ_DIR_OPERATOR_IDENTITY, FJ_DIR_OPERATOR_NONE, FJ_DIR_OPERATOR_YVV_REFLECT,
-        FJ_STATUS_PREPARATION_FAILURE,
+        FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT, FJ_DIR_OPERATOR_IDENTITY, FJ_DIR_OPERATOR_NONE,
+        FJ_DIR_OPERATOR_YVV_REFLECT, FJ_STATUS_PREPARATION_FAILURE,
     },
 };
 
@@ -62,6 +62,7 @@ fn component(v: &Component) -> FjDirGaussian {
             Operator::Identity => FJ_DIR_OPERATOR_IDENTITY,
             Operator::FirReflect => FJ_DIR_OPERATOR_FIR_REFLECT,
             Operator::YvvReflect => FJ_DIR_OPERATOR_YVV_REFLECT,
+            Operator::HalfGridYvvReflect => FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT,
         },
         feedforward: c[0],
         feedback: [c[1], c[2], c[3]],
@@ -75,20 +76,24 @@ fn component(v: &Component) -> FjDirGaussian {
     }
 }
 
-pub(crate) fn projection(
-    recipe_hash: u64,
-    render: Domain,
-    full: Domain,
-    count: usize,
-    components: &[Component; 4],
-) -> Result<FjSpatialDir, Failure> {
-    let mut projected = components.each_ref().map(component);
-    for item in &mut projected[..count] {
-        if item.reference_operator == FJ_DIR_OPERATOR_YVV_REFLECT && item.weight > 0.0 {
+pub(crate) fn projection(plan: &frame::Plan) -> Result<FjSpatialDir, Failure> {
+    let full = plan.full_frame_extent();
+    let mut projected = EMPTY_MATH.components;
+    for (item, (resolved, [width, height])) in projected
+        .iter_mut()
+        .zip(plan.components_with_filter_grids())
+    {
+        *item = component(resolved);
+        let operator = resolved.operator();
+        if matches!(
+            operator,
+            Operator::YvvReflect | Operator::HalfGridYvvReflect
+        ) && item.weight > 0.0
+        {
             let input = FjDirBoundaryInput {
                 component: *item,
-                width: full.width,
-                height: full.height,
+                width,
+                height,
             };
             item.boundary_identity = super::dir_boundary::project(&input)
                 .map_err(|_| {
@@ -102,9 +107,9 @@ pub(crate) fn projection(
         }
     }
     Ok(FjSpatialDir {
-        component_count: count,
-        recipe_hash,
-        render_extent: extent(render),
+        component_count: plan.component_count(),
+        recipe_hash: plan.recipe_hash(),
+        render_extent: extent(plan.render_extent()),
         full_frame_extent: extent(full),
         filter_domain_extent: extent(full),
         components: projected,
@@ -134,3 +139,86 @@ const MESSAGES: [&str; 13] = [
     "SpatialDirFrameFailure field=iir_output",
     "SpatialDirFrameFailure field=empty_plan",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projects_only_tail_two_on_the_half_grid() {
+        for (width, height, active, half_grid) in [
+            (160, 96, true, true),
+            (159, 96, true, false),
+            (160, 95, true, false),
+            (1, 96, true, false),
+            (160, 6, true, false),
+            (160, 96, false, false),
+        ] {
+            let full = Domain {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            let plan = frame::Plan::new(frame::Input {
+                active,
+                diffusion_size_um: 8.0,
+                diffusion_tail_um: 36.0,
+                diffusion_tail_weight: 1.0,
+                pixel_size_um: 1.0,
+                render_extent: full,
+                full_frame_extent: full,
+                recipe_hash: 1,
+            })
+            .unwrap();
+            let Some(plan) = plan else {
+                assert!(!active);
+                assert_eq!(empty_math().component_count, 0);
+                continue;
+            };
+            let prepared =
+                projection(&plan).unwrap_or_else(|failure| panic!("{}", failure.diagnostic));
+            assert_eq!(prepared.components[0].weight, 0.0);
+            for (slot, (projected, (resolved, grid))) in prepared
+                .components
+                .iter()
+                .zip(plan.components_with_filter_grids())
+                .enumerate()
+            {
+                let reduced = half_grid && slot == 3;
+                let stride = if reduced { 2 } else { 1 };
+                assert_eq!(grid, [width / stride, height / stride]);
+                assert_eq!(projected.weight, resolved.weight());
+                assert_eq!(projected.sigma_px, resolved.sigma_px());
+                assert_eq!(projected.radius, resolved.radius());
+                assert_eq!(projected.feedforward, resolved.coefficients()[0]);
+                assert_eq!(
+                    projected.reference_operator,
+                    if reduced {
+                        FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT
+                    } else {
+                        FJ_DIR_OPERATOR_YVV_REFLECT
+                    }
+                );
+                if reduced {
+                    assert_eq!(projected.radius, 0);
+                    let input = FjDirBoundaryInput {
+                        component: *projected,
+                        width: width / stride,
+                        height: height / stride,
+                    };
+                    assert_eq!(
+                        super::super::dir_boundary::project(&input)
+                            .unwrap_or_else(|failure| panic!(
+                                "DIR boundary error {}",
+                                failure.reason
+                            ))
+                            .key()
+                            .value(),
+                        projected.boundary_identity
+                    );
+                }
+            }
+        }
+    }
+}

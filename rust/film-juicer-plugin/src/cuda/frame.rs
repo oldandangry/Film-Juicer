@@ -168,13 +168,7 @@ fn dir_math(
         )
     })?;
     match result {
-        Ok(Some(plan)) => crate::cuda::dir_frame::projection(
-            plan.recipe_hash(),
-            plan.render_extent(),
-            plan.full_frame_extent(),
-            plan.component_count(),
-            plan.components(),
-        ),
+        Ok(Some(plan)) => crate::cuda::dir_frame::projection(&plan),
         Ok(None) => Ok(crate::cuda::dir_frame::empty_math()),
         Err(error) => Err(fail(
             sys::FJ_STATUS_PREPARATION_FAILURE,

@@ -176,6 +176,7 @@ namespace JuicerCuda {
         SpatialDirIirCoefficients iir{};
         SpatialDirBoundarySpec horizontalBoundary{};
         SpatialDirBoundarySpec verticalBoundary{};
+        bool halfGrid = false;
     };
 
     struct SpatialDirBuildRequest {

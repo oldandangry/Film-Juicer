@@ -56,6 +56,7 @@ namespace JuicerTest {
     void visit_detached_frame_allocation(const JuicerCuda::Resources& resources, void* pointer, const JuicerCuda::TrackedDeviceBuffer& allocation, bool invalidating);
     void removed_frame_registration(const JuicerCuda::Resources& resources);
     cudaError_t free_frame_device(void* pointer, cudaError_t (*freeDevice)(void*));
+    cudaError_t stream_wait_for_frame_use(cudaStream_t stream, cudaEvent_t event) noexcept;
     void before_frame_use_wait();
     void observe_gaussian_frame_use(JuicerCuda::Resources& resources);
 } // namespace JuicerTest
@@ -1008,7 +1009,11 @@ namespace JuicerCuda {
                 continue;
             }
             const cudaEvent_t ev = entry.event.get();
+#if defined(JUICER_TEST_SEAMS)
+            const cudaError_t waitErr = JuicerTest::stream_wait_for_frame_use(stream, ev);
+#else
             const cudaError_t waitErr = cudaStreamWaitEvent(stream, ev, 0);
+#endif
             if (waitErr != cudaSuccess) {
                 std::array<char, 320> diagnostic{};
                 std::snprintf(diagnostic.data(), diagnostic.size(), "cudaStreamWaitEvent before %s update failed", label ? label : "resource");

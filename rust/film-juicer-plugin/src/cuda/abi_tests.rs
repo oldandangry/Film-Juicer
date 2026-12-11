@@ -614,6 +614,7 @@ static FACTS: &[usize] = &[
     FJ_DIR_OPERATOR_IDENTITY as usize,
     FJ_DIR_OPERATOR_FIR_REFLECT as usize,
     FJ_DIR_OPERATOR_YVV_REFLECT as usize,
+    FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT as usize,
     FJ_GRAIN_ACTIVE as usize,
     FJ_GRAIN_SUBLAYERS as usize,
     FJ_GRAIN_FULL_FRAME as usize,
@@ -734,7 +735,7 @@ mod tests {
             })
             .map(|value| value.trim().parse().unwrap())
             .collect();
-        assert_eq!(expected.len(), 682);
+        assert_eq!(expected.len(), 683);
         assert_eq!(FACTS, expected);
     }
 

@@ -387,6 +387,7 @@ target_compile_definitions(JuicerScannerRouteTests PRIVATE
     JUICER_FAILURE_TEST_SEAMS=1
     JUICER_TEST_SEAMS=1
     JUICER_DIR_LAYOUT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/scanner/dir-layouts.json"
+    JUICER_DIR_HALF_GRID_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/scanner/dir-half-grid.json"
     JUICER_DIFFUSION_FRAME_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/diffusion/frame-fixtures/native-payload.json")
 target_link_libraries(JuicerScannerRouteTests PRIVATE
     juicer_core film_juicer_rust juicer_dependencies juicer_ofx_headers CUDA::cuda_driver

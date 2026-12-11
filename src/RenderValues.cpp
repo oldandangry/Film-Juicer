@@ -153,6 +153,9 @@ namespace {
                 hash_value(hash, component.boundaryTruncationAccuracy);
                 hash_value(hash, component.boundaryCertificationTolerance);
                 hash_value(hash, component.boundaryDerivationVersion);
+                if (component.halfGrid) {
+                    hash_value(hash, component.halfGrid);
+                }
             }
         }
     }

@@ -140,6 +140,7 @@ namespace Spektrafilm {
         double boundaryCertificationTolerance = 5.0e-7;
         std::uint32_t boundaryDerivationVersion = 1u;
         std::uint64_t boundaryIdentity = 0;
+        bool halfGrid = false;
     };
 
     struct DirFilterPlan {

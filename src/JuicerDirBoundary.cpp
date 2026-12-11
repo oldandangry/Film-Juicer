@@ -102,6 +102,22 @@ namespace JuicerDirBoundary {
         return input;
     }
 
+    Derivation derivation(const FjDirBoundaryInput& input) {
+        const auto& c = input.component;
+        const std::array coefficients{
+            c.feedforward, c.feedback[0], c.feedback[1], c.feedback[2], c.normalization_denominator, c.feedforward_numerator, c.feedback_numerators[0], c.feedback_numerators[1], c.feedback_numerators[2]};
+        Derivation result{};
+        std::ranges::transform(coefficients, result.coefficients.begin(), [](double value) {
+            return std::bit_cast<std::uint64_t>(value);
+        });
+        result.truncationAccuracy = std::bit_cast<std::uint64_t>(c.boundary_truncation_accuracy);
+        result.certificationTolerance = std::bit_cast<std::uint64_t>(c.boundary_certification_tolerance);
+        result.identity = c.boundary_identity;
+        result.extent = {input.width, input.height};
+        result.version = c.boundary_derivation_version;
+        return result;
+    }
+
     bool prepare(const FjHostPreparation* host, const FjDirBoundaryInput& input, FjDirBoundaryView& view, JuicerCuda::Failure& out) {
         if (!host || !host->dir_boundary) {
             JuicerCuda::set_failure(out, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "missing spatial DIR boundary callback");

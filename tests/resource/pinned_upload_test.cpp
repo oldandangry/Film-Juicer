@@ -613,7 +613,7 @@ namespace {
         ASSERT_TRUE(ensure()) << failure.diagnostic;
         ASSERT_TRUE(gate);
         EXPECT_NE(boundary.weights, first);
-        EXPECT_EQ(boundary.identity, component.boundaryIdentity);
+        EXPECT_EQ(boundary.derivation.identity, component.boundaryIdentity);
         EXPECT_EQ(preparation.calls, 3U);
         EXPECT_EQ(cudaStreamQuery(stream), cudaErrorNotReady);
         candidate.reset();
