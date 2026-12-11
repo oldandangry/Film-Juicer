@@ -318,11 +318,13 @@ namespace JuicerCuda {
                 for (int level = 0; level < GrainV2::kLevels; ++level) {
                     const auto index = static_cast<std::size_t>(record) * GrainV2::kLevels + level;
                     const float* source = input.sums.data + index * GrainV2::kTileEntries;
-                    auto* target = packed.data() + index * GrainV2::kTileSide * GrainV2::kTileSide;
+                    const auto layout = GrainV2::film_quad_level_layout(record, level);
+                    auto* target = packed.data() + layout.offset;
                     for (int y = 0; y < GrainV2::kTileSide; ++y) {
                         for (int x = 0; x < GrainV2::kTileSide; ++x) {
                             const auto at = static_cast<std::size_t>(y) * GrainV2::kTileStride + x;
-                            target[y * GrainV2::kTileSide + x] = {source[at], source[at + 1], source[at + GrainV2::kTileStride], source[at + GrainV2::kTileStride + 1]};
+                            const int texel = y * GrainV2::kTileSide + x;
+                            target[static_cast<std::ptrdiff_t>(texel * layout.texelStride)] = {source[at], source[at + 1], source[at + GrainV2::kTileStride], source[at + GrainV2::kTileStride + 1]};
                         }
                     }
                 }

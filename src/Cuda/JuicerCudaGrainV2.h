@@ -60,7 +60,20 @@ namespace JuicerCuda::GrainV2 {
         float bottomRight;
     };
     static_assert(sizeof(FilmQuad) == 16 && alignof(FilmQuad) == 16);
-    constexpr std::size_t kQuadEntries = static_cast<std::size_t>(kRecords) * kLevels * kTileSide * kTileSide;
+    constexpr int kQuadsPerLevel = kTileSide * kTileSide;
+    constexpr std::size_t kQuadEntries = static_cast<std::size_t>(kRecords) * kLevels * kQuadsPerLevel;
+
+    struct FilmQuadLevelLayout {
+        std::ptrdiff_t offset;
+        int texelStride;
+    };
+
+    // Paired levels occupy the two quads of each 32-byte sector.
+    // The final level occupies a contiguous tile.
+    __host__ __device__ constexpr FilmQuadLevelLayout film_quad_level_layout(int record, int level) {
+        const auto firstLevel = static_cast<std::ptrdiff_t>(record) * kLevels + (level & ~1);
+        return {firstLevel * kQuadsPerLevel + (level & 1), level == kLevels - 1 ? 1 : 2};
+    }
 
     struct ProxyGrid {
         double extent[2]{};

@@ -101,13 +101,22 @@ namespace JuicerCuda::GrainV2 {
                 grained[record] = grainPivot - log10f(fraction * grainLight[record] + sharedScale * inputLight[record]);
         }
 
+        struct FilmQuadLevel {
+            const FilmQuad* quads;
+            int texelStride;
+
+            __device__ const FilmQuad& operator[](int texel) const {
+                return quads[static_cast<std::ptrdiff_t>(texel * texelStride)];
+            }
+        };
+
         template <typename Scalar>
-        __device__ Scalar sum_inside_quad(const FilmQuad* sums, Scalar x, Scalar y) {
+        __device__ Scalar sum_inside_quad(FilmQuadLevel sums, Scalar x, Scalar y) {
             const int ix = min(static_cast<int>(x), kTileSide - 1);
             const int iy = min(static_cast<int>(y), kTileSide - 1);
             const Scalar ax = x - static_cast<Scalar>(ix);
             const Scalar ay = y - static_cast<Scalar>(iy);
-            const FilmQuad q = sums[static_cast<std::ptrdiff_t>(iy) * kTileSide + ix];
+            const FilmQuad q = sums[iy * kTileSide + ix];
             const auto a = static_cast<Scalar>(q.topLeft);
             const auto b = static_cast<Scalar>(q.topRight);
             const auto c = static_cast<Scalar>(q.bottomLeft);
@@ -118,7 +127,7 @@ namespace JuicerCuda::GrainV2 {
 
         // The horizontal and vertical wrap corrections retain their original order.
         // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-        __device__ float sum_wrapped_quad(const FilmQuad* sums, float x, float y) {
+        __device__ float sum_wrapped_quad(FilmQuadLevel sums, float x, float y) {
             const bool wrapX = x >= kTileSide;
             const bool wrapY = y >= kTileSide;
             const float tx = wrapX ? x - kTileSide : x;
@@ -129,11 +138,11 @@ namespace JuicerCuda::GrainV2 {
             if (wrapY)
                 total += sum_inside_quad(sums, tx, static_cast<float>(kTileSide));
             if (wrapX && wrapY)
-                total += sums[kTileSide * kTileSide - 1].bottomRight;
+                total += sums[kQuadsPerLevel - 1].bottomRight;
             return total;
         }
 
-        __device__ float density_delta_quad(const FilmQuad* sums, const FilmBox& box, float area, FilmLevel level) {
+        __device__ float density_delta_quad(FilmQuadLevel sums, const FilmBox& box, float area, FilmLevel level) {
             const float integrated = sum_wrapped_quad(sums, box.right, box.bottom) -
                                      sum_wrapped_quad(sums, box.left, box.bottom) -
                                      sum_wrapped_quad(sums, box.right, box.top) +
@@ -142,13 +151,13 @@ namespace JuicerCuda::GrainV2 {
             return -log10f(fmaxf(light, 1e-9F)) - level.meanDensity;
         }
 
-        __device__ double texel_delta(const FilmQuad* sums, int x, int y) {
+        __device__ double texel_delta(FilmQuadLevel sums, int x, int y) {
             const FilmQuad q = sums[(y % kTileSide) * kTileSide + (x % kTileSide)];
             return (static_cast<double>(q.bottomRight) - q.bottomLeft) -
                    (static_cast<double>(q.topRight) - q.topLeft);
         }
 
-        __device__ float density_delta_subtexel(const FilmQuad* sums, const FilmBox& box, double width, FilmLevel level) {
+        __device__ float density_delta_subtexel(FilmQuadLevel sums, const FilmBox& box, double width, FilmLevel level) {
             // The placement margin keeps these edges positive. Each axis
             // crosses at most one texel edge. Difference the SAT at texel
             // corners before weighting, so the light error does not grow as
@@ -163,7 +172,7 @@ namespace JuicerCuda::GrainV2 {
             return -log10f(fmaxf(light, 1e-9F)) - level.meanDensity;
         }
         // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) SAT coordinates are ordered x, y.
-        __device__ double periodic_prefix_quad(const FilmQuad* sums, double x, double y) {
+        __device__ double periodic_prefix_quad(FilmQuadLevel sums, double x, double y) {
             const double nx = floor(x / kTileSide);
             const double ny = floor(y / kTileSide);
             const double tx = x - nx * kTileSide;
@@ -173,10 +182,10 @@ namespace JuicerCuda::GrainV2 {
             return sum_inside_quad(sums, tx, ty) +
                    nx * sum_inside_quad(sums, side, ty) +
                    ny * sum_inside_quad(sums, tx, side) +
-                   nx * ny * sums[kTileSide * kTileSide - 1].bottomRight;
+                   nx * ny * sums[kQuadsPerLevel - 1].bottomRight;
         }
 
-        __device__ float density_delta_periodic(const FilmQuad* sums, const FilmBox& center, double width, FilmLevel level) {
+        __device__ float density_delta_periodic(FilmQuadLevel sums, const FilmBox& center, double width, FilmLevel level) {
             const double left = center.left - width * 0.5;
             const double top = center.top - width * 0.5;
             const double x0 = left - floor(left / kTileSide) * kTileSide;
@@ -193,7 +202,7 @@ namespace JuicerCuda::GrainV2 {
 
         // One blend and footprint at this film-space center for the chosen lane.
         // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-        __device__ float sample_laying_quad(const FilmQuad* lowSums, const FilmLevel* levels, float fraction, float footprint, float cx, float cy, std::uint32_t seed, int laying, int record) {
+        __device__ float sample_laying_quad(FilmQuadLevel lowSums, FilmQuadLevel highSums, const FilmLevel* levels, float fraction, float footprint, float cx, float cy, std::uint32_t seed, int laying, int record) {
             const int firstX = static_cast<int>(floorf((cx - kSeam) / kPlacementBlock));
             const int lastX = static_cast<int>(floorf((cx + kSeam) / kPlacementBlock));
             const int firstY = static_cast<int>(floorf((cy - kSeam) / kPlacementBlock));
@@ -202,7 +211,6 @@ namespace JuicerCuda::GrainV2 {
             const bool wide = footprint > kCalibratedMaxFootprint;
             const bool subtexel = footprint < 1.0F;
             const bool periodic = footprint > kSingleWrapMaxFootprint;
-            const FilmQuad* highSums = lowSums + static_cast<std::ptrdiff_t>(kTileSide) * kTileSide;
             float value = 0;
             float normSquared = 0;
             for (int by = firstY; by <= lastY; ++by) {
@@ -273,14 +281,16 @@ namespace JuicerCuda::GrainV2 {
                                 (kLevels - 1);
             const int low = min(static_cast<int>(level), kLevels - 2);
             const float fraction = level - static_cast<float>(low);
-            const auto offset = (static_cast<std::ptrdiff_t>(Record) * kLevels + low) * (static_cast<std::ptrdiff_t>(kTileSide) * kTileSide);
-            const FilmQuad* lowSums = sums + offset;
+            const auto lowLayout = film_quad_level_layout(Record, low);
+            const auto highLayout = film_quad_level_layout(Record, low + 1);
+            const FilmQuadLevel lowSums{sums + lowLayout.offset, lowLayout.texelStride};
+            const FilmQuadLevel highSums{sums + highLayout.offset, highLayout.texelStride};
             const float cx = (static_cast<float>(x) + 0.5F) * pitch;
             const float cy = (static_cast<float>(y) + 0.5F) * pitch;
             float sum = 0;
             for (int laying = 0; laying < kLayings; ++laying) {
                 const float shift = static_cast<float>(kPlacementBlock * laying / kLayings);
-                sum += sample_laying_quad(lowSums, table.levels + low, fraction, tables.footprint, cx + shift, cy + shift, seed, laying, Record);
+                sum += sample_laying_quad(lowSums, highSums, table.levels + low, fraction, tables.footprint, cx + shift, cy + shift, seed, laying, Record);
             }
             const float other = 1 - fraction;
             const float kept = other * other + fraction * fraction +
