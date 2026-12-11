@@ -324,26 +324,26 @@ impl Plan {
             return Ok(None);
         };
         let full = progress.full_frame_extent;
-        const TAIL_2: usize = 3;
-        let tail = progress.components[TAIL_2];
-        if tail.operator == Operator::YvvReflect
-            && tail.weight > 0.0
-            && tail.sigma_px >= 32.0
-            && full.width >= 8
-            && full.height >= 8
-            && full.width % 2 == 0
-            && full.height % 2 == 0
-        {
-            let mut reduced = Component {
-                operator: Operator::HalfGridYvvReflect,
-                sigma_px: tail.sigma_px * 0.5,
-                radius: 0,
-                ..tail
-            };
-            reduced
-                .build_iir()
-                .map_err(|field| progress.rejected(field, TAIL_2))?;
-            progress.components[TAIL_2] = reduced;
+        if full.width >= 8 && full.height >= 8 && full.width % 2 == 0 && full.height % 2 == 0 {
+            // The Gaussian and tail 0 retain their full-grid sampling.
+            for slot in 2..=3 {
+                let tail = progress.components[slot];
+                if tail.operator == Operator::YvvReflect
+                    && tail.weight > 0.0
+                    && tail.sigma_px >= 32.0
+                {
+                    let mut reduced = Component {
+                        operator: Operator::HalfGridYvvReflect,
+                        sigma_px: tail.sigma_px * 0.5,
+                        radius: 0,
+                        ..tail
+                    };
+                    reduced
+                        .build_iir()
+                        .map_err(|field| progress.rejected(field, slot))?;
+                    progress.components[slot] = reduced;
+                }
+            }
         }
         Ok(Some(Self { progress }))
     }
@@ -483,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn resolves_only_the_last_tail_and_its_sampling_units() {
+    fn resolves_eligible_tails_in_their_sampling_units() {
         let full = Domain {
             x: 7,
             y: -3,
@@ -492,8 +492,8 @@ mod tests {
         };
         let input = Input {
             active: true,
-            diffusion_size_um: 8.0,
-            diffusion_tail_um: 16.0,
+            diffusion_size_um: 40.0,
+            diffusion_tail_um: 80.0,
             diffusion_tail_weight: 0.125,
             pixel_size_um: 1.0,
             render_extent: full,
@@ -509,7 +509,7 @@ mod tests {
             .enumerate()
         {
             assert_eq!(a.weight(), b.weight());
-            if i == 3 {
+            if i >= 2 {
                 assert_eq!(b.operator(), Operator::HalfGridYvvReflect);
                 assert_eq!(grid, [9, 4]);
                 assert_eq!(b.sigma_px(), a.sigma_px() * 0.5);
@@ -539,20 +539,47 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-            let (tail, grid) = plan.components_with_filter_grids()[3];
-            assert_eq!(tail.operator(), Operator::YvvReflect);
-            assert_eq!(grid, [width, height]);
-            assert_eq!(tail.coefficients(), original.components[3].coefficients());
+            for (slot, (tail, grid)) in plan.components_with_filter_grids().into_iter().enumerate()
+            {
+                assert_eq!(tail.operator(), original.components[slot].operator());
+                assert_eq!(grid, [width, height]);
+                assert_eq!(
+                    tail.coefficients(),
+                    original.components[slot].coefficients()
+                );
+            }
         }
-        let below = Plan::new(Input {
-            diffusion_tail_um: 11.0,
-            ..input
-        })
-        .unwrap()
-        .unwrap();
-        let (tail, grid) = below.components_with_filter_grids()[3];
-        assert_eq!(tail.operator(), Operator::YvvReflect);
-        assert_eq!(grid, [18, 8]);
+        use Operator::{HalfGridYvvReflect, None as Inactive, YvvReflect};
+        for (sigma, weight, expected) in [
+            (16.0, 0.125, [YvvReflect, HalfGridYvvReflect]),
+            (11.0, 0.125, [YvvReflect, YvvReflect]),
+            (80.0, 0.0, [Inactive, Inactive]),
+        ] {
+            let plan = Plan::new(Input {
+                diffusion_tail_um: sigma,
+                diffusion_tail_weight: weight,
+                ..input
+            })
+            .unwrap()
+            .unwrap();
+            for ((tail, grid), operator) in plan.components_with_filter_grids()[2..]
+                .iter()
+                .zip(expected)
+            {
+                assert_eq!(tail.operator(), operator);
+                assert_eq!(
+                    *grid,
+                    if operator == HalfGridYvvReflect {
+                        [9, 4]
+                    } else {
+                        [18, 8]
+                    }
+                );
+                if operator == Inactive {
+                    assert_eq!(tail.weight(), 0.0);
+                }
+            }
+        }
     }
 
     #[test]

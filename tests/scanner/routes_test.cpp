@@ -2475,6 +2475,24 @@ namespace {
         EXPECT_EQ(hit.planes, valid.planes);
     }
 
+    TEST_F(DirLayouts, HalfGridAdmitsTheSameFilterInEitherTailSlot) {
+        const auto boundary = half_grid_fixture();
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kHalfGridFrameCapacity));
+        Observation last;
+        const auto input = half_grid_input(boundary, last, FJ_ROUTE_NEGATIVE_DIRECT, DirAccumulation::Add);
+        ASSERT_EQ(observe(input, last).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_NO_FATAL_FAILURE(new_owner());
+        ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
+        Observation previous;
+        auto moved = half_grid_input(boundary, previous, FJ_ROUTE_NEGATIVE_DIRECT, DirAccumulation::Add);
+        std::swap(moved.spatial_dir.components[2], moved.spatial_dir.components[3]);
+        ASSERT_EQ(observe(moved, previous).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        EXPECT_EQ(previous.boundaryCalls, 1U);
+        EXPECT_EQ(previous.halfGridDownsamples, 1U);
+        EXPECT_EQ(previous.halfGridAccumulatedChannels, 3U);
+        EXPECT_EQ(previous.planes, last.planes);
+    }
+
     TEST_F(DirLayouts, HalfGridRejectsMalformedRawEligibilityBeforePreparation) {
         const auto boundary = half_grid_fixture();
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kHalfGridFrameCapacity));
@@ -2495,7 +2513,7 @@ namespace {
             read_half_grid_output(outputPixels, false);
         };
         ASSERT_NO_FATAL_FAILURE(reject("wrong slot", [](FjSpatialDir& dir) {
-            std::swap(dir.components[2], dir.components[3]);
+            std::swap(dir.components[1], dir.components[3]);
         }));
         ASSERT_NO_FATAL_FAILURE(reject("nonzero radius", [](FjSpatialDir& dir) {
             dir.components[3].radius = 1;
