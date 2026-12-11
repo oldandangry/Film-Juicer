@@ -44,6 +44,7 @@ Checks: >
   performance-unnecessary-copy-initialization,
   performance-unnecessary-value-param,
   readability-duplicate-include,
+  readability-identifier-naming,
   readability-inconsistent-declaration-parameter-name,
   readability-misleading-indentation,
   readability-qualified-auto,
@@ -53,6 +54,20 @@ Checks: >
   readability-redundant-member-init,
   readability-redundant-preprocessor
 
+CheckOptions:
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.UnionCase: CamelCase
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.TypeAliasCase: CamelCase
+  readability-identifier-naming.TypedefCase: CamelCase
+  # ABI tests name a field's type after the OFX struct and field.
+  readability-identifier-naming.TypedefIgnoredRegexp: 'FjOfxType_[A-Za-z0-9]+_[A-Za-z0-9]+'
+  readability-identifier-naming.GlobalConstantCase: CamelCase
+  readability-identifier-naming.GlobalConstantPrefix: k
+  readability-identifier-naming.FunctionCase: lower_case
+  # Established colour and photographic spellings keep their case inside a snake_case name.
+  readability-identifier-naming.FunctionIgnoredRegexp: '([a-z0-9]+|Y|XYZ|CAT02|BT2020|sRGB|logE|ProPhoto|DaVinciIntermediate)(_([a-z0-9]+|Y|XYZ|CAT02|BT2020|sRGB|logE|ProPhoto|DaVinciIntermediate))*'
 WarningsAsErrors: ''
 HeaderFilterRegex: '^(.*[\\/])?(src|native|tests)[\\/].*'
 ExcludeHeaderFilterRegex: '^(.*[\\/])?(third_party|external|Program Files|Windows Kits|NVIDIA GPU Computing Toolkit)[\\/].*'

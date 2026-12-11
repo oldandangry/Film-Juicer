@@ -323,6 +323,212 @@ class BundleArchiveTests(unittest.TestCase):
                         CHECK["check_archive"](archive, bundle, hashes, set())
 
 
+class SourceHygieneTests(unittest.TestCase):
+    def problems(self, path, *lines):
+        return "\n".join(CHECK["native_problems"](Path(path), "\n".join(lines)))
+
+    def repository(self, files):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.git(root, "init", "-q")
+        self.git(root, "config", "core.autocrlf", "false")
+        self.write(root, files)
+        return root
+
+    def write(self, root, files):
+        for path, text in files.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text, encoding="utf-8", newline="\n")
+        self.git(root, "add", "-A")
+
+    def git(self, root, *arguments):
+        subprocess.run(["git", "-C", root, *arguments], check=True, capture_output=True)
+
+    def test_suppressions_need_a_reason(self):
+        for line in (
+            "// NOLINTNEXTLINE",
+            "// NOLINTNEXTLINE(bugprone-branch-clone)",
+            "// NOLINTBEGIN(bugprone-branch-clone):",
+            "int radius, // NOLINT",
+            "int radius, // NOLINT(bugprone-branch-clone)",
+        ):
+            with self.subTest(line=line):
+                for previous in ("", "    int x = 0;", "//", "// --", "// NOLINTEND(bugprone-branch-clone)"):
+                    self.assertIn("src/a.cpp:2: NOLINT", self.problems("src/a.cpp", previous, line))
+                self.assertEqual(self.problems("src/a.cpp", "    // Coordinates are ordered x, y.", line), "")
+                for reason in (" Ordered x, y.", ": Ordered x, y.", " - Ordered x, y.", " `x` precedes `y`."):
+                    self.assertEqual(self.problems("src/a.cpp", line.rstrip(":") + reason), "")
+        self.assertEqual(self.problems("src/a.cpp", "// NOLINTEND(bugprone-branch-clone)"), "")
+
+    def test_only_the_log_opens_files_and_reads_the_environment(self):
+        for line in (
+            "#include <filesystem>",
+            "#include <fstream>",
+            "# include <fcntl.h>",
+            "#include <io.h>",
+            'const char* path = std::getenv("JUICER_PATH");',
+            '_dupenv_s(&path, &size, "JUICER_PATH");',
+            "extern char** environ;",
+            'GetEnvironmentVariableW(L"JUICER_PATH", path, size);',
+            "const wchar_t* block = GetEnvironmentStringsW();",
+            'FILE* file = fopen("curve.csv", "rb");',
+            'FILE* file = _wfopen(path, L"rb");',
+            'FILE* file = _wfsopen(path, L"rb", _SH_DENYNO);',
+            "std::ifstream stream(path);",
+            "std::wofstream stream(path);",
+            "if (std::filesystem::exists(path)) {",
+            "HANDLE file = CreateFileW(path, GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);",
+            """if (separator == '"') file = fopen(path, "rb");""",
+            """if (separator == '\\'') file = fopen(path, "rb");""",
+            'report("https://example.com"); file = fopen(path, "rb");',
+            "const int size = 1'000; FILE* file = fopen(path, mode); const char end = 'x';",
+            '/* The host selects the mode. */ auto mode = std::getenv("JUICER_MODE");',
+            '/* The host selects\nthe mode.\n */ auto mode = std::getenv("JUICER_MODE");',
+        ):
+            with self.subTest(line=line):
+                number = line.count("\n") + 1
+                for path in ("src/Cuda/a.cu", "src/Cuda/JuicerCudaDriver.cpp", "native/a.cpp"):
+                    self.assertIn(f"{path}:{number}: file or environment access", self.problems(path, line))
+                self.assertEqual(self.problems("src/Logging.cpp", line), "")
+                self.assertEqual(self.problems("tests/ofx/a.cpp", line), "")
+        for text in (
+            "driver.open(libraryName);",
+            "if (!open(libraryName)) {",
+            'HMODULE library = LoadLibraryA("nvcuda.dll");',
+            'void* library = dlopen("libcuda.so.1", RTLD_NOW);',
+            "// Do not use std::getenv here.",
+            "/* std::getenv is reserved for the log. */ int x = 0;",
+            "/* The caller selects the policy.\n   Avoid std::getenv here because the callback can reenter. */",
+            "/* The caller selects the policy.\n * Avoid std::getenv here.\n */",
+            'report("fopen failed");',
+            'const char* help = R"msg(Host "diagnostics"\nDo not call std::getenv)msg";',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.problems("src/a.cpp", text), "")
+
+    def test_private_workbench_references(self):
+        # Joined here so that the check does not find this test.
+        workbench, guide, archive = "." + "juicer-local/plan.md", "AGENTS" + ".md", "ArchiveOld" + "TestingFiles/a.cpp"
+        tools, validation = "tools" + "/curve.h", "validation" + "/private.cmake"
+        windows_tools = "\\tools" + "\\curve.h"
+        allowed = {
+            ".gitignore": workbench,
+            "ruff.toml": workbench,
+            "tests/film/preflash-fixtures/manifest.json": f"{workbench} {tools}",
+            "tests/output.cmake": f"set(a out/{validation} tests/{tools})\nset(b ${{out}}/{validation} ${{BINARY_DIR}}/{tools})\n",
+            "docs/overview.md": f"[build]({tools}) [host]({validation})\n",
+        }
+        found = {
+            "README.md": f"see {workbench}",
+            "docs/guide.md": f"see {guide}",
+            "rust/build.rs": f"//! {archive}",
+            "scripts/run.ps1": f"& .{windows_tools}",
+            "scripts/run.sh": f"python3 {tools}",
+            "src/Loader.cpp": f'#include "../{tools}"',
+            "src/Windows.cpp": f'#include "..{windows_tools}"',
+            "tests/film/preflash-fixtures/load.py": f'open("{workbench}")',
+            "tests/private.cmake": f"include({validation})",
+            "tests/rooted.cmake": f"include(${{CMAKE_SOURCE_DIR}}/{validation})",
+        }
+        root = self.repository(allowed)
+        self.assertEqual(CHECK["private_references"](root), [])
+        self.write(root, found)
+        self.assertCountEqual(CHECK["private_references"](root), [f"{path}:1:{text}" for path, text in found.items()])
+
+    def test_document_links(self):
+        guide = "# Build `x` & Test\n## [Linked](other.md) title\n## Windows\n  ## Windows\n"
+        tracked = [
+            Path(path) for path in ("README.md", "docs/guide.md", "docs/image.png", "docs/a b.md", "docs/a(b).md")
+        ]
+
+        def broken(text):
+            return CHECK["broken_links"]({Path("README.md"): text, Path("docs/guide.md"): guide}, tracked)
+
+        valid = """[a](docs/guide.md) [b](docs/guide.md#build-x--test) [c](<docs/guide.md#linked-title>) [d](docs/)
+[e](https://example.com/missing.md) [f](mailto:a@example.com) <img src="docs/image.png"> [g](#top)
+[h](/docs/guide.md) [i](<docs/a b.md>) [j](docs/a%20b.md) [k](docs/a(b).md) [l]( docs/guide.md "Title" )
+[m](docs/guide.md#windows) [n](docs/guide.md#windows-1) [`o`](docs/guide.md) [p][guide] a footnote[^1]
+`[example](missing.md)` ``[`example`](missing.md)``
+# Top
+
+[guide]: docs/guide.md
+[^1]: Footnote text.
+```
+[example](missing.md)
+```
+~~~text
+[example](missing.md)
+~~~
+"""
+        guide_link = ["docs/guide.md: link to an untracked or missing path: other.md"]
+        self.assertEqual(broken(valid), guide_link)
+        for link, problem in (
+            ("[a](docs/Guide.md)", "an untracked or missing path: docs/Guide.md"),
+            ("[a](../outside.md)", "an untracked or missing path: ../outside.md"),
+            ("[a]( missing.md )", "an untracked or missing path: missing.md"),
+            ("[a](/missing.md)", "an untracked or missing path: /missing.md"),
+            ("[a](<missing file.md>)", "an untracked or missing path: missing file.md"),
+            ("[a][guide]\n\n[guide]: missing.md", "an untracked or missing path: missing.md"),
+            ("[`a`]\n\n[`a`]: missing.md", "an untracked or missing path: missing.md"),
+            ("`code` [a](missing.md) `code`", "an untracked or missing path: missing.md"),
+            ("```code```\n[a](missing.md)", "an untracked or missing path: missing.md"),
+            ('<img src="docs/missing.png">', "an untracked or missing path: docs/missing.png"),
+            ('<a href="missing.md">', "an untracked or missing path: missing.md"),
+            ("[a](docs/guide.md#absent)", "a missing heading: docs/guide.md#absent"),
+            ("[a](docs/guide.md#windows-2)", "a missing heading: docs/guide.md#windows-2"),
+            ("[a](#absent)", "a missing heading: #absent"),
+        ):
+            with self.subTest(link=link):
+                self.assertEqual(broken(link), [f"README.md: link to {problem}", *guide_link])
+
+    def test_hygiene_command(self):
+        root = self.repository(
+            {
+                "scripts/check.py": (ROOT / "scripts/check.py").read_text(encoding="utf-8"),
+                "README.md": "[guide](docs/café.md#café)\n",
+                "docs/café.md": "# Café\n",
+                "src/Loader.cpp": "int load();\n",
+            }
+        )
+
+        def commit():
+            identity = ("-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false")
+            self.git(root, *identity, "commit", "-q", "-m", "state")
+
+        def hygiene(*options):
+            # Only the streams are UTF-8, so the command still has to decode Git's paths itself.
+            return subprocess.run(
+                [sys.executable, root / "scripts/check.py", "hygiene", *options],
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                capture_output=True,
+                encoding="utf-8",
+                check=False,
+            )
+
+        commit()
+        clean = hygiene()
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        native = {"src/Loader.cpp": 'int load(); // NOLINT\nauto* file = fopen(path, "rb");\n'}
+        documents = {"docs/café.md": "# Café\n[a](missing.md)\n", "docs/private.md": "." + "juicer-local/plan.md\n"}
+        self.write(root, native | documents)
+        native_problems = ("src/Loader.cpp:1: NOLINT", "src/Loader.cpp:2: file or environment access")
+        document_problems = ("docs/café.md: link to an untracked or missing path", "docs/private.md:1:")
+        commit()
+        for options, reported, skipped in (
+            ((), native_problems + document_problems, ()),
+            (("--base", "HEAD~1"), native_problems + document_problems, ()),
+            (("--base", "HEAD"), document_problems, native_problems),
+        ):
+            with self.subTest(options=options):
+                result = hygiene(*options)
+                self.assertNotEqual(result.returncode, 0)
+                for problem in reported:
+                    self.assertIn(problem, result.stderr)
+                for problem in skipped:
+                    self.assertNotIn(problem, result.stderr)
+
+
 class MaintenanceEntryTests(unittest.TestCase):
     def test_import_probe_with_unrelated_argv(self):
         source = """

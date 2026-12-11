@@ -354,7 +354,7 @@ namespace {
         int width,
         int height,
         const float* JUICER_RESTRICT kernel,
-        int radius, // NOLINT(bugprone-easily-swappable-parameters)
+        int radius, // NOLINT(bugprone-easily-swappable-parameters) Filter radius, then this component's weight, then overwrite or add.
         float weight,
         int initialize) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
@@ -1032,7 +1032,7 @@ cudaError_t build_spatial_dir_impl(
         }
     }
 
-    auto accumulate_fir_plane = [&](const float* rawCorrection, float* filteredCorrection, const float* k, int r, float sigma, // NOLINT(bugprone-easily-swappable-parameters)
+    auto accumulate_fir_plane = [&](const float* rawCorrection, float* filteredCorrection, const float* k, int r, float sigma, // NOLINT(bugprone-easily-swappable-parameters) Radius and sigma describe the same FIR kernel.
                                     float weight,
                                     bool initialize)
         -> cudaError_t {
