@@ -145,11 +145,10 @@ were found. Do not invent findings to demonstrate coverage.
 
 ## Required checks
 
-### Cleanup workflow on testing
+### Workflow
 
-Base each cleanup PR on the current `testing` tip. Qualify one candidate
-commit for independent review and land the reviewed commit on `testing`
-before starting the next PR.
+Base each PR on the current `testing` tip. Qualify one candidate commit for
+independent review and land the reviewed commit on `testing`.
 
 Use CMake presets for the native build, shipping Rust archive and staged
 bundle. Run native cases with CTest and Rust cases directly with locked
@@ -160,10 +159,9 @@ CTest enforces a 300-second per-test timeout. See the executable commands in
 the [build](docs/building.md) and [test](tests/README.md) guides.
 
 Use standard runner results. A failed case or an empty requested selection
-fails its job. The historical `archive/spectral-cutover-2026-11` tag preserves
-the migration baseline and the original scope of its qualification groups,
-command and row receipts, offline collection, and receipt closeout.
-[Historical migration checks](https://github.com/oldandangry/Film-Juicer/blob/archive/spectral-cutover-2026-11/CONTRIBUTING.md#required-checks)
+fails its job. The `archive/spectral-cutover-2026-11` tag preserves the
+migration baseline and its
+[historical checks](https://github.com/oldandangry/Film-Juicer/blob/archive/spectral-cutover-2026-11/CONTRIBUTING.md#required-checks).
 
 ### Rules the checks enforce
 
