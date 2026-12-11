@@ -83,8 +83,8 @@ Review declarations and representative consumers together, and keep shared
 concepts searchable through their owning module or explicit boundary mapping.
 Rust types and variants use `PascalCase`; functions, modules, fields, and values
 use `snake_case`; constants use `SCREAMING_SNAKE_CASE`. Familiar type acronyms
-are `Rgb`, `Lut`, `Ofx`, and `Cuda`. New native free functions use
-`snake_case`, while retained owners may keep their established readable member
+are `Rgb`, `Lut`, `Ofx`, and `Cuda`. Native functions and methods use
+`snake_case`, while retained owners may keep their established readable field
 casing. Preserve unit and representation names such as `camera_ev`,
 `sigma_px`, `radius_um`, `row_bytes`, `density_cmy`, and `context_epoch`.
 External OFX strings, profile keys, ABI tags, and fixture identifiers do not
@@ -164,6 +164,28 @@ fails its job. The historical `archive/spectral-cutover-2026-11` tag preserves
 the migration baseline and the original scope of its qualification groups,
 command and row receipts, offline collection, and receipt closeout.
 [Historical migration checks](https://github.com/oldandangry/Film-Juicer/blob/archive/spectral-cutover-2026-11/CONTRIBUTING.md#required-checks)
+
+### Rules the checks enforce
+
+- `scripts/check.py rust`: library code outside tests does not use `unwrap()`,
+  `unwrap_err()` or the print macros. Functions take at most three `bool`
+  parameters, except `extern "C"` functions. Test names have no `test_` prefix.
+- `scripts/check.py tidy`: native types, aliases and typedefs use `PascalCase`,
+  functions and methods `snake_case`, and global constants `kPascalCase`.
+  The `IgnoredRegexp` entries in `.clang-tidy` list the accepted colour,
+  photographic and OFX spellings, such as `logE`.
+- `scripts/check.py hygiene` reports:
+  - A `NOLINT` without words beside it or in a `//` comment on the line above.
+    Whether the words explain the warning is for review.
+  - In `src/` and `native/`, an include or name used to open files or read the
+    environment (`HOST_ACCESS` in the script) outside `src/Logging.cpp`.
+  - A private workbench path (`private_references` in the script) in a tracked
+    file. `.gitignore`, `ruff.toml` and fixture JSON may name them.
+  - A local link in a Markdown document outside `third_party` that leads to no
+    tracked file or folder, or to no `#` heading in such a document.
+
+  With `--base`, the first two cover only changed and untracked native files. The
+  last two always cover every tracked file and skip untracked drafts.
 
 ### Selecting checks
 

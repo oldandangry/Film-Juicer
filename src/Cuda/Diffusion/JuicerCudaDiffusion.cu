@@ -407,7 +407,7 @@ namespace JuicerCuda::Diffusion::Detail {
         transform[row + layout.width + 1] = 0.0f;
     }
 
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) The signed index precedes its axis extent.
     __device__ long long reflect_index(long long index, int extent) {
         const long long period = 2LL * static_cast<long long>(extent - 1);
         long long value = index % period;

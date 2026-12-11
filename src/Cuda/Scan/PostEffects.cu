@@ -262,7 +262,7 @@ namespace {
         return static_cast<float>(acc);
     }
 
-    // NOLINTBEGIN(bugprone-easily-swappable-parameters)
+    // NOLINTBEGIN(bugprone-easily-swappable-parameters) Each byte stride follows its buffer, then width, height and channel count.
     __global__ void focused_scan_output_encode_kernel(
         const void* source,
         std::size_t sourceRowBytes,

@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -21,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE_DIRS = {"native", "src", "tests"}
@@ -66,7 +68,8 @@ def pinned(executable, version_argument, pattern):
 
 
 def git_paths(*arguments):
-    return {Path(path) for path in run(["git", *arguments, "-z"], capture=True).split("\0") if path}
+    output = subprocess.run(["git", *arguments, "-z"], cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
+    return {Path(path) for path in output.decode("utf-8").split("\0") if path}
 
 
 def source_paths(base=None):
@@ -101,18 +104,134 @@ def check_format(args):
             run([formatter, "--style=file", *flags, *paths[start : start + 100]])
 
 
+# The log is the only native code that opens files or reads the environment, so only it needs these.
+HOST_ACCESS_OWNER = "src/Logging.cpp"
+HOST_ACCESS = re.compile(
+    r"#\s*include\s*<(?:filesystem|fstream|fcntl\.h|io\.h)>|"
+    r"\b(?:_?w?getenv(?:_s)?|secure_getenv|_w?dupenv_s|_?environ|GetEnvironment(?:Variable|Strings)[AW]?|"
+    r"_?w?f(?:re|s)?open(?:_s)?|CreateFile(?:2|[AW])?|std::w?[io]?fstream|std::filesystem)\b"
+)
+COMMENT_OR_LITERAL = re.compile(
+    r"//[^\n]*|/\*.*?(?:\*/|\Z)|"
+    r"R\"([^\s()\\]*)\(.*?\)\1\"|\"(?:\\.|[^\"\\\n])*\"|'(?:\\[^\n][^'\n]*|[^'\\\n])'",
+    re.DOTALL,
+)
+SUPPRESSION = re.compile(r"NOLINT(?!END)(?:NEXTLINE|BEGIN)?(?:\([^)]*\))?\W*(?P<reason>\w?)")
+
+
+def native_line_problem(path, line, code, previous):
+    """Name the rule a native source line breaks, if any. Its code has no comments or literals."""
+    if line.rstrip(" \t") != line:
+        return "trailing whitespace"
+    if re.search(r"^(<<<<<<< |=======$|>>>>>>> |\|\|\|\|\|\|\| )", line):
+        return "conflict marker"
+    if re.search(r"\b(?:std::endl|JUICER_TESTS|JUICER_BUILD_VALIDATION)\b", line):
+        return "std::endl or a retired build flag"
+    if path.suffix in HEADERS and re.match(r"^\s*using\s+namespace\b", line):
+        return "using namespace in a header"
+    suppression = SUPPRESSION.search(line)
+    if suppression and not suppression["reason"]:
+        if not re.match(r"\s*//.*\w", previous) or "NOLINT" in previous:
+            return "NOLINT without a reason beside it or in a // comment on the line above"
+    if path.parts[0] in {"src", "native"} and path.as_posix() != HOST_ACCESS_OWNER and HOST_ACCESS.search(code):
+        return f"file or environment access outside {HOST_ACCESS_OWNER}"
+    return None
+
+
+def native_problems(path, text):
+    """Each native source line that breaks a rule, with its number and the rule."""
+    code = COMMENT_OR_LITERAL.sub(lambda match: " " + "\n" * match[0].count("\n"), text)
+    problems = []
+    previous = ""
+    for number, (line, line_code) in enumerate(zip(text.split("\n"), code.split("\n"), strict=True), 1):
+        if problem := native_line_problem(path, line, line_code, previous):
+            problems.append(f"{path.as_posix()}:{number}: {problem}: {line.strip()}")
+        previous = line
+    return problems
+
+
+def private_references(root=ROOT):
+    """Tracked lines that name private workbench paths. Fixture JSON may record them as provenance."""
+    # Bracket expressions keep these searches from finding themselves.
+    names = "[.]juicer-local|AGENTS[.]md|Archive[O]ldTestingFiles"
+    # The ignored folders in the project root. The link check already covers Markdown.
+    root_folders = r"(^|[^[:alnum:]_./\}-]|[.][/\]|SOURCE_DIR[}]/)(tools|validation)[/\]"
+    exclusions = (".gitignore", "ruff.toml", "**/*fixtures*/**/*.json")
+    found = []
+    for pattern, excluded in ((names, exclusions), (root_folders, (*exclusions, "**/*.md"))):
+        pathspecs = [f":(exclude,glob){path}" for path in excluded]
+        result = subprocess.run(
+            ["git", "grep", "-nIE", pattern, "--", ".", *pathspecs],
+            cwd=root,
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if result.returncode > 1:  # 1 means no match
+            raise ValueError(f"git grep failed: {result.stderr.strip()}")
+        found += result.stdout.splitlines()
+    return found
+
+
+# A fence of backticks has no further backtick on its opening line.
+FENCED_CODE = re.compile(r"^[ \t]*(`{3,}(?=[^`\n]*$)|~{3,}).*?(?:^[ \t]*\1|\Z)", re.MULTILINE | re.DOTALL)
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(?:[^\n]|\n(?!\s*\n))+?(?<!`)\1(?!`)")
+# An inline link or reference definition, then an HTML attribute.
+LINK = re.compile(
+    r"(?:\]\(|^ {0,3}\[(?!\^)[^]\n]+\]:)\s*(?:<([^>\n]+)>|((?:\([^()\s]*\)|[^()\s])+))|\b(?:src|href)=\"([^\"]+)\"",
+    re.MULTILINE,
+)
+
+
+def heading_anchors(text):
+    """The fragment GitHub gives each Markdown heading. A repeated heading gets a numbered one."""
+    anchors = set()
+    for heading in re.findall(r"^ {0,3}#+[ \t]+(.+?)[ \t]*#*$", text, re.MULTILINE):
+        title = re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", heading).lower()
+        anchor = slug = re.sub(r"[^\w\- ]", "", title).replace(" ", "-")
+        repeat = 0
+        while anchor in anchors:
+            repeat += 1
+            anchor = f"{slug}-{repeat}"
+        anchors.add(anchor)
+    return anchors
+
+
+def broken_links(documents, tracked):
+    """Local links in Markdown documents, given as text by path, that lead to no tracked path or heading."""
+    texts = {path: FENCED_CODE.sub("", text) for path, text in documents.items()}
+    targets = {path.as_posix() for path in tracked} | {
+        parent.as_posix() for path in tracked for parent in PurePosixPath(path).parents
+    }
+    broken = []
+    for path, text in texts.items():
+        for match in LINK.finditer(CODE_SPAN.sub("`", text)):
+            link = match[1] or match[2] or match[3]
+            if re.match(r"[a-z][a-z+.-]*:", link, re.IGNORECASE):
+                continue
+            file, _, anchor = link.partition("#")
+            base = "" if file.startswith("/") else path.parent.as_posix()
+            target = posixpath.normpath(posixpath.join(base, unquote(file).lstrip("/"))) if file else path.as_posix()
+            if target not in targets:
+                broken.append(f"{path.as_posix()}: link to an untracked or missing path: {link}")
+            elif anchor and Path(target) in texts and unquote(anchor) not in heading_anchors(texts[Path(target)]):
+                broken.append(f"{path.as_posix()}: link to a missing heading: {link}")
+    return broken
+
+
 def check_hygiene(args):
     run(["git", "diff", "--check", args.base or "HEAD"])
     failed = []
     for path in native_paths(source_paths(args.base)):
-        for line_number, line in enumerate((ROOT / path).read_text(encoding="utf-8").splitlines(), 1):
-            if (
-                line.rstrip(" \t") != line
-                or re.search(r"^(<<<<<<< |=======$|>>>>>>> |\|\|\|\|\|\|\| )", line)
-                or re.search(r"\b(?:std::endl|JUICER_TESTS|JUICER_BUILD_VALIDATION)\b", line)
-                or (path.suffix in HEADERS and re.match(r"^\s*using\s+namespace\b", line))
-            ):
-                failed.append(f"{path}:{line_number}: {line}")
+        failed += native_problems(path, (ROOT / path).read_text(encoding="utf-8"))
+    failed += [f"{line} (private workbench path)" for line in private_references()]
+    tracked = [path for path in git_paths("ls-files") if (ROOT / path).is_file()]
+    documents = {
+        path: (ROOT / path).read_text(encoding="utf-8")
+        for path in sorted(tracked)
+        if path.suffix == ".md" and path.parts[0] != "third_party"
+    }
+    failed += broken_links(documents, tracked)
     if failed:
         raise ValueError("source hygiene violations:\n" + "\n".join(failed))
     shipping_json = [

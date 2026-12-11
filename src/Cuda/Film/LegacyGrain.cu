@@ -141,7 +141,7 @@ namespace {
         return static_cast<float>(static_cast<std::uint32_t>(h & 0xFFFFFFFFu)) * kInvU32;
     }
 
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) Noise lattice corner x, y, then the seed they are hashed with.
     __device__ __forceinline__ float grain_spatial_hash01_device(int x, int y, std::uint64_t seed) {
         const std::uint32_t seedLow = static_cast<std::uint32_t>(seed);
         const std::uint32_t seedHigh = static_cast<std::uint32_t>(seed >> 32);

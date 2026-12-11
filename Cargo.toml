@@ -29,6 +29,8 @@ allow_attributes_without_reason = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
+fn_params_excessive_bools = "deny"
+redundant_test_prefix = "deny"
 
 [profile.dev]
 opt-level = 3

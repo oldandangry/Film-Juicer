@@ -269,9 +269,8 @@ namespace JuicerCuda::GrainV2 {
             return value / sqrtf(fmaxf(normSquared, 1e-12F));
         }
 
-        // Pitch, seed and pixel coordinates follow the original sampler's operands.
         template <int Record>
-        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) Pitch, seed and pixel coordinates follow the original sampler's operands.
         __device__ float sample_quad(const FilmQuad* sums, const FilmTables& tables, float pitch, std::uint32_t seed, int x, int y, float net) {
             const auto& table = tables.records[Record];
             // Reversal bank levels advance toward lower developed density.
@@ -298,9 +297,8 @@ namespace JuicerCuda::GrainV2 {
             return sum / sqrtf(fmaxf(kept * kLayings, 1e-12F));
         }
 
-        // Seed pair, amount and pixel coordinates keep their frame semantics.
         template <int Record>
-        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) Time blends the seed sample into the nextSeed sample, then amount scales the result.
         __device__ float grain_quad(const FilmQuad* sums, const FilmTables& tables, float pitch, std::uint32_t seed, std::uint32_t nextSeed, float time, float amount, int x, int y, float density, bool& changed) {
             const float delta = sample_quad<Record>(sums, tables, pitch, seed, x, y, density);
             float blended = delta;

@@ -37,17 +37,4 @@ namespace OutputEncoding {
 
     inline constexpr std::size_t kColorSpaceCount = static_cast<std::size_t>(ColorSpace::Count);
 
-    constexpr int toIndex(ColorSpace cs) {
-        return static_cast<int>(cs);
-    }
-
-    constexpr ColorSpace colorSpaceFromIndex(int index) {
-        if (index < 0)
-            return ColorSpace::sRGB;
-        const int maxIndex = static_cast<int>(ColorSpace::Count) - 1;
-        if (index > maxIndex)
-            return ColorSpace::sRGB;
-        return static_cast<ColorSpace>(index);
-    }
-
 } // namespace OutputEncoding

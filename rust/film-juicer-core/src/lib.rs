@@ -1,6 +1,10 @@
 //! Safe model and application logic for Film-Juicer.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::print_stdout, clippy::print_stderr)
+)]
 
 pub mod route;
 pub mod film;

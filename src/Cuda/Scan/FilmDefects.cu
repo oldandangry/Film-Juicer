@@ -538,7 +538,7 @@ namespace {
 } // namespace
 
 namespace {
-    // NOLINTBEGIN(bugprone-easily-swappable-parameters)
+    // NOLINTBEGIN(bugprone-easily-swappable-parameters) The launch binds extent, C/M/Y planes and dust output by position.
     __global__ void apply_film_defects_kernel(
         JuicerCuda::FilmDefectsPayload defects, int width, int height, float* ioC, float* ioM, float* ioY, float* dustTransmittance) {
         __shared__ DefectPrimitive batch[32];
