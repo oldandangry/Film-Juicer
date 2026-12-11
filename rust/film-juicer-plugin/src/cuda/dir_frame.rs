@@ -145,7 +145,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn projects_only_tail_two_on_the_half_grid() {
+    fn projects_eligible_tails_with_distinct_half_grid_boundaries() {
         for (width, height, active, half_grid) in [
             (160, 96, true, true),
             (159, 96, true, false),
@@ -185,7 +185,7 @@ mod tests {
                 .zip(plan.components_with_filter_grids())
                 .enumerate()
             {
-                let reduced = half_grid && slot == 3;
+                let reduced = half_grid && slot >= 2;
                 let stride = if reduced { 2 } else { 1 };
                 assert_eq!(grid, [width / stride, height / stride]);
                 assert_eq!(projected.weight, resolved.weight());
@@ -218,6 +218,12 @@ mod tests {
                         projected.boundary_identity
                     );
                 }
+            }
+            if half_grid {
+                assert_ne!(
+                    prepared.components[2].boundary_identity,
+                    prepared.components[3].boundary_identity
+                );
             }
         }
     }
