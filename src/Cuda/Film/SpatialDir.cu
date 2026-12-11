@@ -757,6 +757,114 @@ namespace {
     }
     // NOLINTEND(bugprone-easily-swappable-parameters)
 
+    template <typename T>
+    struct DirPlanes {
+        T* y = nullptr;
+        T* m = nullptr;
+        T* c = nullptr;
+    };
+
+    __global__ void spatial_dir_half_grid_downsample_kernel(
+        DirPlanes<const float> raw,
+        DirPlanes<float> reduced,
+        int width,
+        int height) {
+        const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        if (x >= width || y >= height) {
+            return;
+        }
+        const int channel = static_cast<int>(blockIdx.z);
+        const float* input = spatial_dir_select_input_channel_device(raw.y, raw.m, raw.c, channel);
+        float* output = spatial_dir_select_output_channel_device(reduced.y, reduced.m, reduced.c, channel);
+        const std::size_t stride = static_cast<std::size_t>(width) * 2;
+        const std::size_t source = static_cast<std::size_t>(y) * 2 * stride + static_cast<std::size_t>(2 * x);
+        output[static_cast<std::size_t>(y) * width + x] =
+            (input[source] * 0.25f + input[source + 1] * 0.25f) +
+            (input[source + stride] * 0.25f + input[source + stride + 1] * 0.25f);
+    }
+
+    __global__ void spatial_dir_half_grid_reconstruct_kernel(
+        DirPlanes<const float> reduced,
+        DirPlanes<float> accumulators,
+        int width,
+        int height,
+        float weight,
+        bool initialize) {
+        const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        if (x >= width || y >= height) {
+            return;
+        }
+        const int channel = static_cast<int>(blockIdx.z);
+        const float* input = spatial_dir_select_input_channel_device(reduced.y, reduced.m, reduced.c, channel);
+        float* output = spatial_dir_select_output_channel_device(accumulators.y, accumulators.m, accumulators.c, channel);
+        const int halfWidth = width / 2;
+        const int homeX = x / 2;
+        const int homeY = y / 2;
+        // Reduced sample j is centred at full-grid coordinate 2*j + 0.5.
+        // A bilinear tap can reach only one sample beyond an edge. Reflect
+        // about the outer half-pixel, which duplicates the endpoint there.
+        const int nextX = min(max(homeX + ((x & 1) != 0 ? 1 : -1), 0), halfWidth - 1);
+        const int nextY = min(max(homeY + ((y & 1) != 0 ? 1 : -1), 0), height / 2 - 1);
+        const float* home = input + static_cast<std::size_t>(homeY) * halfWidth;
+        const float* next = input + static_cast<std::size_t>(nextY) * halfWidth;
+        const float near = home[homeX] * 0.75f + home[nextX] * 0.25f;
+        const float far = next[homeX] * 0.75f + next[nextX] * 0.25f;
+        const float weighted = (near * 0.75f + far * 0.25f) * weight;
+        const std::size_t index = static_cast<std::size_t>(y) * width + x;
+        output[index] = initialize ? weighted : output[index] + weighted;
+    }
+
+    cudaError_t accumulate_half_grid_tail(
+        DirPlanes<const float> raw,
+        DirPlanes<float> accumulators,
+        DirPlanes<float> temps,
+        dim3 frame,
+        const JuicerCuda::SpatialDirFilterSpec& tail,
+        bool initialize,
+        cudaStream_t stream) {
+        const unsigned int width = frame.x / 2;
+        const unsigned int height = frame.y / 2;
+        const std::size_t count = static_cast<std::size_t>(width) * height;
+        // Two disjoint quarter-frame ranges per active temporary. The
+        // vertical reverse sweep writes over the now-dead area averages.
+        const DirPlanes<float> forward{
+            temps.y + count,
+            temps.m ? temps.m + count : nullptr,
+            temps.c ? temps.c + count : nullptr};
+        const dim3 threads(32, 8);
+        const dim3 reducedBlocks((width + 31) / 32, (height + 7) / 8, frame.z);
+        spatial_dir_half_grid_downsample_kernel<<<reducedBlocks, threads, 0, stream>>>(
+            raw, temps, static_cast<int>(width), static_cast<int>(height));
+        cudaError_t error = cudaGetLastError();
+        if (error != cudaSuccess) {
+            return error;
+        }
+#if defined(JUICER_TEST_SEAMS)
+        error = JuicerTest::after_half_grid_downsample(dim3(width, height, frame.z), initialize, stream);
+        if (error != cudaSuccess) {
+            return error;
+        }
+#endif
+        spatial_dir_iir_horizontal_channels_kernel<<<dim3((height + 31) / 32, frame.z), 32, 0, stream>>>(
+            temps.y, temps.m, temps.c, forward.y, forward.m, forward.c, static_cast<int>(width), static_cast<int>(height), tail.iir, tail.horizontalBoundary);
+        error = cudaGetLastError();
+        if (error != cudaSuccess) {
+            return error;
+        }
+        spatial_dir_iir_vertical_accumulate_channels_kernel<<<dim3((width + 127) / 128, frame.z), 128, 0, stream>>>(
+            forward.y, forward.m, forward.c, forward.y, forward.m, forward.c, temps.y, temps.m, temps.c, static_cast<int>(width), static_cast<int>(height), tail.iir, tail.verticalBoundary, 1.0f, 1);
+        error = cudaGetLastError();
+        if (error != cudaSuccess) {
+            return error;
+        }
+        const dim3 fullBlocks((frame.x + 31) / 32, (frame.y + 7) / 8, frame.z);
+        spatial_dir_half_grid_reconstruct_kernel<<<fullBlocks, threads, 0, stream>>>(
+            {temps.y, temps.m, temps.c}, accumulators, static_cast<int>(frame.x), static_cast<int>(frame.y), tail.weight, initialize);
+        return cudaGetLastError();
+    }
+
 } // namespace
 
 template <typename Params>
@@ -819,9 +927,8 @@ cudaError_t build_spatial_dir_impl(
         &request.tails[1],
         &request.tails[2]};
     bool anyActiveComponent = false;
-    for (int componentIndex = 0; componentIndex < 4; ++componentIndex) {
-        const JuicerCuda::SpatialDirFilterSpec& component =
-            *componentSpecs[componentIndex];
+    for (const auto* spec : componentSpecs) {
+        const auto& component = *spec;
         if (!std::isfinite(component.weight) || component.weight < 0.0f) {
             return cudaErrorInvalidValue;
         }
@@ -830,6 +937,14 @@ cudaError_t build_spatial_dir_impl(
         }
         anyActiveComponent = true;
         if (!std::isfinite(component.sigma) || component.sigma < 0.0f) {
+            return cudaErrorInvalidValue;
+        }
+        // The raw decoder admits half-grid eligibility. The resamplers need
+        // even axes and at least one sample on each reduced axis.
+        if (component.halfGrid &&
+            (component.filterOperator != JuicerCuda::SpatialDirFilterOperator::YvvReflect ||
+             params.width < 2 || params.width % 2 != 0 ||
+             params.height < 2 || params.height % 2 != 0)) {
             return cudaErrorInvalidValue;
         }
         switch (component.filterOperator) {
@@ -864,8 +979,8 @@ cudaError_t build_spatial_dir_impl(
                     !std::isfinite(component.iir.feedback[1]) ||
                     !std::isfinite(component.iir.feedback[2]) ||
                     !std::isfinite(dc) || std::abs(dc - 1.0) > 1.0e-12 ||
-                    !validBoundary(component.horizontalBoundary, params.width) ||
-                    !validBoundary(component.verticalBoundary, params.height)) {
+                    !validBoundary(component.horizontalBoundary, params.width / (component.halfGrid ? 2 : 1)) ||
+                    !validBoundary(component.verticalBoundary, params.height / (component.halfGrid ? 2 : 1))) {
                     return cudaErrorInvalidValue;
                 }
                 break;
@@ -1187,6 +1302,32 @@ cudaError_t build_spatial_dir_impl(
                                     const JuicerCuda::SpatialDirFilterSpec& component,
                                     bool initialize)
         -> cudaError_t {
+        if (component.halfGrid) {
+#if defined(JUICER_TEST_SEAMS)
+            JuicerTest::observe_yvv_layout(
+                haveAliasedForwardYvvScratch   ? JuicerTest::YvvLayout::ThreeTemp
+                : haveLowScratchPairYvvScratch ? JuicerTest::YvvLayout::TwoTempPair
+                                               : JuicerTest::YvvLayout::Sequential);
+#endif
+            if (haveAliasedForwardYvvScratch) {
+                return accumulate_half_grid_tail(
+                    {rawCorrectionY, rawCorrectionM, rawCorrectionC},
+                    {filteredCorrectionY, filteredCorrectionM, filteredCorrectionC},
+                    {filterTemp, filterTempM, filterTempC},
+                    dim3(static_cast<unsigned int>(params.width), static_cast<unsigned int>(params.height), 3),
+                    component,
+                    initialize,
+                    stream);
+            }
+            for (int channel = 0; channel < 3; ++channel) {
+                const cudaError_t error = accumulate_half_grid_tail(
+                    {rawCorrections[channel]}, {filteredCorrections[channel]}, {filterTemp}, dim3(static_cast<unsigned int>(params.width), static_cast<unsigned int>(params.height)), component, initialize, stream);
+                if (error != cudaSuccess) {
+                    return error;
+                }
+            }
+            return cudaSuccess;
+        }
         if (component.filterOperator == JuicerCuda::SpatialDirFilterOperator::Identity) {
             const std::size_t count =
                 static_cast<std::size_t>(params.width) * params.height;
@@ -1265,6 +1406,15 @@ cudaError_t build_spatial_dir_impl(
             return cudaErrorInvalidValue;
         }
         float* filteredCorrection = filteredCorrections[static_cast<std::size_t>(channel)];
+        if (component.halfGrid) {
+#if defined(JUICER_TEST_SEAMS)
+            if (channel == 0) {
+                JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::Streamed);
+            }
+#endif
+            return accumulate_half_grid_tail(
+                {rawCorrectionY}, {filteredCorrection}, {filterTemp}, dim3(static_cast<unsigned int>(params.width), static_cast<unsigned int>(params.height)), component, initialize, stream);
+        }
         if (component.filterOperator == JuicerCuda::SpatialDirFilterOperator::Identity) {
             const std::size_t count =
                 static_cast<std::size_t>(params.width) * params.height;

@@ -7,7 +7,7 @@ nextest and doctests without the CUDA toolchain.
 `Ffi.Host.ProductionCudaAbi` checks the frozen size, alignment, offset and
 value facts in [the CUDA inventory](../tests/ffi/cuda_abi_facts.inc), plus the
 flat call and preparation callback signatures and diffusion lane counts.
-Locked nextest also checks 682 size, alignment, offset and value facts against
+Locked nextest also checks 683 size, alignment, offset and value facts against
 the generated Rust bindings. The C11 OFX ABI case
 checks vendored suite field types and signatures. The loaded module and OFX
 host cases exercise discovery, variadic suite calls, reentry, and image leases.

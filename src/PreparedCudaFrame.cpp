@@ -1757,8 +1757,8 @@ namespace JuicerProcess {
                            _state->resources
                                ->spatialDirBoundaries[static_cast<std::size_t>(slot)],
                            component,
-                           descriptor.filterDomainExtent.width,
-                           descriptor.filterDomainExtent.height,
+                           descriptor.filterDomainExtent.width / (component.halfGrid ? 2 : 1),
+                           descriptor.filterDomainExtent.height / (component.halfGrid ? 2 : 1),
                            cudaStreamOpaque,
                            outError,
                            hostPreparation)) {

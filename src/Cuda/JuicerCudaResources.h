@@ -28,6 +28,7 @@
 #include "Cuda/Diffusion/JuicerCudaDiffusionResources.h"
 #include "Cuda/JuicerCudaPayloads.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceCore.h"
+#include "JuicerDirBoundary.h"
 #include "RenderValues.h"
 
 struct FjHostPreparation;
@@ -249,7 +250,7 @@ namespace JuicerCuda {
             int verticalTerminalSize = 0;
             std::array<double, 9> horizontalTerminalMatrix{};
             std::array<double, 9> verticalTerminalMatrix{};
-            std::uint64_t identity = 0;
+            JuicerDirBoundary::Derivation derivation{};
         };
 
         struct DeviceOpticsScratch {

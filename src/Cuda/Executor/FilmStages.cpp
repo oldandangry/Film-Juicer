@@ -13,7 +13,8 @@ namespace JuicerTest {
     void observe_dir_final(const JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView&,
                            int width,
                            int height,
-                           cudaStream_t);
+                           cudaStream_t,
+                           bool fused);
 } // namespace JuicerTest
 #endif
 
@@ -350,6 +351,7 @@ namespace JuicerCuda {
         const JuicerProcess::Root::PreparedCudaFrame::SpatialDirPreparedView::BoundaryView&
             boundary) noexcept {
         destination.iir.feedforward = component.iir.feedforward;
+        destination.halfGrid = component.halfGrid;
         std::copy(
             component.iir.feedback.begin(),
             component.iir.feedback.end(),
@@ -1026,7 +1028,8 @@ namespace JuicerCuda {
             }
         }
 #if defined(JUICER_TEST_SEAMS)
-        JuicerTest::observe_dir_final(finalScratch, run.width, run.height, static_cast<cudaStream_t>(stream));
+        JuicerTest::observe_dir_final(
+            finalScratch, run.width, run.height, static_cast<cudaStream_t>(stream), execution == CaptureExecution::FusedDirScanner);
 #endif
         bind_spatial_dir_final_develop_to_payload(run.filmDevelop, finalScratch);
 

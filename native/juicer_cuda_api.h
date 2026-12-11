@@ -490,10 +490,12 @@ typedef struct FjOptics {
 #define FJ_DIR_OPERATOR_IDENTITY 1U
 #define FJ_DIR_OPERATOR_FIR_REFLECT 2U
 #define FJ_DIR_OPERATOR_YVV_REFLECT 3U
+/* Tail 2 only. Sigma and coefficients use the half grid. Radius is zero. */
+#define FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT 4U
 typedef struct FjDirGaussian {
-    float sigma_px;
+    float sigma_px; /* Samples on the operator's grid. */
     float weight;
-    int32_t radius;
+    int32_t radius;              /* FIR taps per side. Full-grid YVV retains nominal support. */
     uint32_t reference_operator; /* FJ_DIR_OPERATOR_* */
     double feedforward;
     double feedback[3];
@@ -851,7 +853,7 @@ typedef struct FjGaussianKernelFailure {
 #define FJ_DIR_BOUNDARY_NO_ROW 3U
 typedef struct FjDirBoundaryInput {
     FjDirGaussian component;
-    int32_t width, height;
+    int32_t width, height; /* Sample counts on the already resolved YVV grid. */
 } FjDirBoundaryInput;
 typedef struct FjDirBoundaryView {
     const double* weights;

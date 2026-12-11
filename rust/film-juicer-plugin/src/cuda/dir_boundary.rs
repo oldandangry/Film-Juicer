@@ -141,7 +141,13 @@ unsafe fn call(
 
 pub(super) fn project(raw: &FjDirBoundaryInput) -> Result<Input, FjDirBoundaryFailure> {
     let c = &raw.component;
-    if !(c.reference_operator == FJ_DIR_OPERATOR_YVV_REFLECT && c.weight > 0.0) {
+    // Both tags carry coefficients and extents already expressed in samples
+    // on the selected grid. The boundary solve uses only those values.
+    if !(matches!(
+        c.reference_operator,
+        FJ_DIR_OPERATOR_YVV_REFLECT | FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT
+    ) && c.weight > 0.0)
+    {
         return Err(failure(FJ_DIR_BOUNDARY_REQUEST));
     }
     Input::new(

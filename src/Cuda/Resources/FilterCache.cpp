@@ -272,14 +272,14 @@ namespace JuicerCuda {
             return false;
         }
         const auto input = JuicerDirBoundary::project_input(component, {width, height});
-        const auto identity = component.boundaryIdentity;
+        const auto derivation = JuicerDirBoundary::derivation(input);
         {
             std::lock_guard<std::mutex> lock(resources.m);
             if (!validate_resource_owner_locked(resources, outError) ||
                 !reap_retire_queue_checked_locked(resources, outError)) {
                 return false;
             }
-            if (boundary.weights && boundary.identity == identity) {
+            if (boundary.weights && boundary.derivation == derivation) {
                 return true;
             }
         }
@@ -307,7 +307,7 @@ namespace JuicerCuda {
             std::lock_guard<std::mutex> lock(resources.m);
             if (validate_resource_owner_locked(resources, outError) &&
                 reap_retire_queue_checked_locked(resources, outError)) {
-                if (boundary.weights && boundary.identity == identity) {
+                if (boundary.weights && boundary.derivation == derivation) {
                     keepCandidate = false;
                     success = true;
                 } else if (!boundary.weights ||
@@ -327,7 +327,7 @@ namespace JuicerCuda {
                     boundary.verticalTerminalSize = view.vertical_terminal_size;
                     std::copy_n(view.horizontal_terminal, boundary.horizontalTerminalMatrix.size(), boundary.horizontalTerminalMatrix.begin());
                     std::copy_n(view.vertical_terminal, boundary.verticalTerminalMatrix.size(), boundary.verticalTerminalMatrix.begin());
-                    boundary.identity = identity;
+                    boundary.derivation = derivation;
                     keepCandidate = true;
                     success = true;
                 }

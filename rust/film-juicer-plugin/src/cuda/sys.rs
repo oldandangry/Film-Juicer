@@ -98,6 +98,7 @@ pub const FJ_DIR_OPERATOR_NONE: u32 = 0;
 pub const FJ_DIR_OPERATOR_IDENTITY: u32 = 1;
 pub const FJ_DIR_OPERATOR_FIR_REFLECT: u32 = 2;
 pub const FJ_DIR_OPERATOR_YVV_REFLECT: u32 = 3;
+pub const FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT: u32 = 4;
 pub const FJ_GRAIN_ACTIVE: u32 = 1;
 pub const FJ_GRAIN_SUBLAYERS: u32 = 2;
 pub const FJ_GRAIN_FULL_FRAME: u32 = 4;

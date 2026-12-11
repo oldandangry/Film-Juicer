@@ -353,16 +353,29 @@ namespace {
         descriptor.filterPlan.componentCount = static_cast<int>(source.component_count);
         for (std::size_t index = 0; index < source.component_count; ++index) {
             const FjDirGaussian& input = source.components[index];
+            const bool halfGrid = input.reference_operator == FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT;
+            const bool yvv = halfGrid || input.reference_operator == FJ_DIR_OPERATOR_YVV_REFLECT;
+            if (halfGrid &&
+                (index != 3 || input.radius != 0 ||
+                 !std::isfinite(input.weight) || !(input.weight > 0.0f) ||
+                 !std::isfinite(input.sigma_px) || !(input.sigma_px >= 16.0f) ||
+                 descriptor.filterDomainExtent.width < 8 || descriptor.filterDomainExtent.width % 2 != 0 ||
+                 descriptor.filterDomainExtent.height < 8 || descriptor.filterDomainExtent.height % 2 != 0)) {
+                return invalid_descriptor(diagnostic, "spatial_dir.half_grid_tail");
+            }
             if (input.reference_operator == FJ_DIR_OPERATOR_NONE ||
-                input.reference_operator > FJ_DIR_OPERATOR_YVV_REFLECT ||
-                (input.boundary_identity != 0) != (input.reference_operator == FJ_DIR_OPERATOR_YVV_REFLECT && input.weight > 0.0f)) {
+                input.reference_operator > FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT ||
+                (input.boundary_identity != 0) != (yvv && input.weight > 0.0f)) {
                 return invalid_descriptor(diagnostic, "spatial_dir.reference_operator");
             }
             Spektrafilm::DirGaussianComponentPlan& output = descriptor.filterPlan.components[index];
             output.sigmaPixels = input.sigma_px;
             output.weight = input.weight;
             output.radius = input.radius;
-            output.referenceOperator = static_cast<Spektrafilm::DirReferenceOperator>(input.reference_operator);
+            output.referenceOperator = yvv
+                                           ? Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect
+                                           : static_cast<Spektrafilm::DirReferenceOperator>(input.reference_operator);
+            output.halfGrid = halfGrid;
             output.iir.feedforward = input.feedforward;
             std::copy_n(input.feedback, 3, output.iir.feedback.begin());
             output.iir.normalizationDenominator = input.normalization_denominator;

@@ -21,6 +21,16 @@ pub enum Operator {
     Identity,
     FirReflect,
     YvvReflect,
+    HalfGridYvvReflect,
+}
+
+impl Operator {
+    fn sample_spacing(self) -> i32 {
+        match self {
+            Self::HalfGridYvvReflect => 2,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -42,12 +52,15 @@ impl Component {
         coefficients: [0.0; 9],
     };
 
+    /// Standard deviation in samples of the resolved operator's grid.
     pub fn sigma_px(&self) -> f32 {
         self.sigma_px
     }
     pub fn weight(&self) -> f32 {
         self.weight
     }
+    /// FIR radius in samples. Full-grid YVV retains its nominal support
+    /// estimate from the full-grid plan. Half-grid YVV uses zero.
     pub fn radius(&self) -> i32 {
         self.radius
     }
@@ -219,9 +232,6 @@ impl Progress {
         self.component_count += 1;
         Ok(())
     }
-}
-
-impl Plan {
     #[expect(
         clippy::result_large_err,
         reason = "ordinary failure preserves a bounded four-slot diagnostic trace without a heap owner"
@@ -230,7 +240,7 @@ impl Plan {
         clippy::neg_cmp_op_on_partial_ord,
         reason = "the native inactivity comparison deliberately masks NaN before consuming frame facts"
     )]
-    pub fn new(input: Input) -> Result<Option<Self>, Error> {
+    fn full_grid(input: Input) -> Result<Option<Self>, Error> {
         if !input.active || !(input.diffusion_size_um > 0.0) {
             return Ok(None);
         }
@@ -300,6 +310,41 @@ impl Plan {
         {
             return Err(progress.rejected(Field::EmptyPlan, 4));
         }
+        Ok(Some(progress))
+    }
+}
+
+impl Plan {
+    #[expect(
+        clippy::result_large_err,
+        reason = "report the same bounded component progress for reduced coefficient failure"
+    )]
+    pub fn new(input: Input) -> Result<Option<Self>, Error> {
+        let Some(mut progress) = Progress::full_grid(input)? else {
+            return Ok(None);
+        };
+        let full = progress.full_frame_extent;
+        const TAIL_2: usize = 3;
+        let tail = progress.components[TAIL_2];
+        if tail.operator == Operator::YvvReflect
+            && tail.weight > 0.0
+            && tail.sigma_px >= 32.0
+            && full.width >= 8
+            && full.height >= 8
+            && full.width % 2 == 0
+            && full.height % 2 == 0
+        {
+            let mut reduced = Component {
+                operator: Operator::HalfGridYvvReflect,
+                sigma_px: tail.sigma_px * 0.5,
+                radius: 0,
+                ..tail
+            };
+            reduced
+                .build_iir()
+                .map_err(|field| progress.rejected(field, TAIL_2))?;
+            progress.components[TAIL_2] = reduced;
+        }
         Ok(Some(Self { progress }))
     }
 
@@ -315,8 +360,13 @@ impl Plan {
     pub fn component_count(&self) -> usize {
         self.progress.component_count
     }
-    pub fn components(&self) -> &[Component; 4] {
-        &self.progress.components
+    /// Resolved components paired with filter width and height in samples.
+    pub fn components_with_filter_grids(&self) -> [(&Component, [i32; 2]); 4] {
+        let full = self.full_frame_extent();
+        self.progress.components.each_ref().map(|component| {
+            let spacing = component.operator().sample_spacing();
+            (component, [full.width / spacing, full.height / spacing])
+        })
     }
 }
 
@@ -433,6 +483,79 @@ mod tests {
     }
 
     #[test]
+    fn resolves_only_the_last_tail_and_its_sampling_units() {
+        let full = Domain {
+            x: 7,
+            y: -3,
+            width: 18,
+            height: 8,
+        };
+        let input = Input {
+            active: true,
+            diffusion_size_um: 8.0,
+            diffusion_tail_um: 16.0,
+            diffusion_tail_weight: 0.125,
+            pixel_size_um: 1.0,
+            render_extent: full,
+            full_frame_extent: full,
+            recipe_hash: 1,
+        };
+        let original = Progress::full_grid(input).unwrap().unwrap();
+        let plan = Plan::new(input).unwrap().unwrap();
+        for (i, (a, (b, grid))) in original
+            .components
+            .iter()
+            .zip(plan.components_with_filter_grids())
+            .enumerate()
+        {
+            assert_eq!(a.weight(), b.weight());
+            if i == 3 {
+                assert_eq!(b.operator(), Operator::HalfGridYvvReflect);
+                assert_eq!(grid, [9, 4]);
+                assert_eq!(b.sigma_px(), a.sigma_px() * 0.5);
+                assert_eq!(b.radius(), 0);
+                let mut expected = *a;
+                expected.sigma_px *= 0.5;
+                expected.build_iir().unwrap();
+                assert_eq!(b.coefficients(), expected.coefficients());
+            } else {
+                assert_eq!(b.operator(), a.operator());
+                assert_eq!(grid, [18, 8]);
+                assert_eq!(b.sigma_px(), a.sigma_px());
+                assert_eq!(b.radius(), a.radius());
+                assert_eq!(b.coefficients(), a.coefficients());
+            }
+        }
+        for (width, height) in [(7, 8), (8, 7), (9, 8), (8, 9), (1, 8)] {
+            let domain = Domain {
+                width,
+                height,
+                ..full
+            };
+            let plan = Plan::new(Input {
+                render_extent: domain,
+                full_frame_extent: domain,
+                ..input
+            })
+            .unwrap()
+            .unwrap();
+            let (tail, grid) = plan.components_with_filter_grids()[3];
+            assert_eq!(tail.operator(), Operator::YvvReflect);
+            assert_eq!(grid, [width, height]);
+            assert_eq!(tail.coefficients(), original.components[3].coefficients());
+        }
+        let below = Plan::new(Input {
+            diffusion_tail_um: 11.0,
+            ..input
+        })
+        .unwrap()
+        .unwrap();
+        let (tail, grid) = below.components_with_filter_grids()[3];
+        assert_eq!(tail.operator(), Operator::YvvReflect);
+        assert_eq!(grid, [18, 8]);
+    }
+
+    #[test]
     fn unchanged_whole_native_words_and_failure_progress() {
         let root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dir/frame");
@@ -480,10 +603,10 @@ mod tests {
         {
             let name = row["input"]["name"].as_str().unwrap();
             let case = AsRef::<str>::as_ref(&(format!("{group}/{name}"))).to_owned();
-            let result = Plan::new(input(&row["input"]));
+            let result = Progress::full_grid(input(&row["input"]));
             assert_eq!(result.is_ok(), row["success"].as_bool().unwrap(), "{name}");
             match result {
-                Ok(Some(plan)) => compare(&plan.progress, &row["native"]),
+                Ok(Some(progress)) => compare(&progress, &row["native"]),
                 Ok(None) => assert_eq!(row["native"]["support"], 1, "{name}"),
                 Err(error) => {
                     assert_eq!(
