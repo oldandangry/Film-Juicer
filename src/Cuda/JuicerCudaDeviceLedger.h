@@ -86,6 +86,7 @@ namespace JuicerCuda {
             DeviceLedgerBudget budget,
             std::string& outError);
 
+        ~DeviceAllocationLedger() = default;
         DeviceAllocationLedger(const DeviceAllocationLedger&) = delete;
         DeviceAllocationLedger& operator=(const DeviceAllocationLedger&) = delete;
 

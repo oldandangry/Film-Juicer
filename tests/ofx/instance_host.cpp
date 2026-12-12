@@ -22,7 +22,9 @@ namespace ofx_test {
     struct InstanceHost::Impl {
         struct Bag {
             Bag(Impl* owner, std::string name) : owner(owner), name(std::move(name)) {}
-            Bag(Bag&&) = delete;
+            ~Bag() = default;
+            Bag(const Bag&) = delete;
+            Bag& operator=(const Bag&) = delete;
             Impl* owner;
             std::string name;
             std::map<std::string, std::vector<InstanceValue>> properties;
@@ -31,7 +33,9 @@ namespace ofx_test {
         struct Param {
             Param(Impl* owner, const std::string& name, InstanceParamKind kind)
                 : bag(owner, name), presentation(owner, name + ".presentation"), kind(kind) {}
-            Param(Param&&) = delete;
+            ~Param() = default;
+            Param(const Param&) = delete;
+            Param& operator=(const Param&) = delete;
             Bag bag;
             Bag presentation;
             InstanceParamKind kind;
@@ -54,7 +58,9 @@ namespace ofx_test {
                 image_properties[kOfxImageEffectPropRenderScale] = {1.0, 1.0};
                 image_properties[kOfxImagePropPixelAspectRatio] = {1.0};
             }
-            Clip(Clip&&) = delete;
+            ~Clip() = default;
+            Clip(const Clip&) = delete;
+            Clip& operator=(const Clip&) = delete;
             Bag bag;
             OfxRectD region{0.0, 0.0, 0.0, 0.0};
             OfxStatus image_status = kOfxStatOK;
@@ -71,7 +77,9 @@ namespace ofx_test {
         };
         struct Effect {
             Effect(Impl* owner, const std::string& name) : bag(owner, name), param_set(owner, name + ".params") {}
-            Effect(Effect&&) = delete;
+            ~Effect() = default;
+            Effect(const Effect&) = delete;
+            Effect& operator=(const Effect&) = delete;
             Bag bag;
             Bag param_set;
             std::map<std::string, std::unique_ptr<Param>> params;

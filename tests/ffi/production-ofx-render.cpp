@@ -351,6 +351,8 @@ namespace {
         CUcontext original = nullptr;
         bool restored = false;
         ContextRestore(const CudaDriver& cudaDriver, CUcontext value) noexcept : driver(cudaDriver), original(value) {}
+        ContextRestore(const ContextRestore&) = delete;
+        ContextRestore& operator=(const ContextRestore&) = delete;
         ~ContextRestore() {
             if (!restored) {
                 (void)driver.set_current(original);
@@ -365,6 +367,9 @@ namespace {
         }
     };
     struct DeviceBuffers final : ofx_test::ImageBuffers {
+        DeviceBuffers() = default;
+        DeviceBuffers(const DeviceBuffers&) = delete;
+        DeviceBuffers& operator=(const DeviceBuffers&) = delete;
         ~DeviceBuffers() {
             if (stream) {
                 (void)cudaStreamSynchronize(stream);
@@ -394,6 +399,8 @@ namespace {
     class Lifecycle final {
     public:
         Lifecycle(OfxPlugin* plugin, InstanceHost& host) : plugin_(plugin), host_(host) {}
+        Lifecycle(const Lifecycle&) = delete;
+        Lifecycle& operator=(const Lifecycle&) = delete;
         ~Lifecycle() {
             for (auto* effect : effects_) {
                 if (effect) {
@@ -537,6 +544,8 @@ namespace {
             require_cuda(cudaLaunchHostFunc(stream, &wait, this), "gate supplied render stream");
         }
 
+        StreamGate(const StreamGate&) = delete;
+        StreamGate& operator=(const StreamGate&) = delete;
         ~StreamGate() {
             open();
             (void)cudaStreamSynchronize(stream_);
@@ -681,6 +690,8 @@ namespace {
             require(std::filesystem::create_directory(directory_), "create isolated fixture bundle");
         }
 
+        ScratchBundle(const ScratchBundle&) = delete;
+        ScratchBundle& operator=(const ScratchBundle&) = delete;
         ~ScratchBundle() noexcept {
             try {
                 std::error_code error;

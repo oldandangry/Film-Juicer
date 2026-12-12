@@ -45,6 +45,8 @@ namespace {
         explicit UploadGate(cudaStream_t stream) : _stream(stream) {
             require_cuda(cudaLaunchHostFunc(stream, &UploadGate::wait, this));
         }
+        UploadGate(const UploadGate&) = delete;
+        UploadGate& operator=(const UploadGate&) = delete;
         ~UploadGate() {
             release();
             // The fixture checks CUDA completion; teardown must not throw while

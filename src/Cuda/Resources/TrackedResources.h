@@ -26,6 +26,7 @@ namespace JuicerCuda {
     public:
         TrackedDeviceBuffer() noexcept = default;
         TrackedDeviceBuffer(void* pointer, DeviceByteReservation reservation) noexcept;
+        ~TrackedDeviceBuffer() = default;
         TrackedDeviceBuffer(const TrackedDeviceBuffer&) = delete;
         TrackedDeviceBuffer& operator=(const TrackedDeviceBuffer&) = delete;
         TrackedDeviceBuffer(TrackedDeviceBuffer&& other) noexcept;
@@ -62,6 +63,7 @@ namespace JuicerCuda {
     public:
         RetiredEvent() noexcept = default;
         explicit RetiredEvent(cudaEvent_t event) noexcept : _event(event) {}
+        ~RetiredEvent() = default;
         RetiredEvent(const RetiredEvent&) = delete;
         RetiredEvent& operator=(const RetiredEvent&) = delete;
         RetiredEvent(RetiredEvent&& other) noexcept : _event(other.release()) {}
@@ -87,6 +89,7 @@ namespace JuicerCuda {
     public:
         PinnedBuffer() noexcept = default;
         explicit PinnedBuffer(void* pointer) noexcept : _pointer(pointer) {}
+        ~PinnedBuffer() = default;
         PinnedBuffer(const PinnedBuffer&) = delete;
         PinnedBuffer& operator=(const PinnedBuffer&) = delete;
         PinnedBuffer(PinnedBuffer&& other) noexcept : _pointer(std::exchange(other._pointer, nullptr)) {}

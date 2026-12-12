@@ -673,6 +673,9 @@ namespace {
             wake.notify_all();
         }
 
+        StreamWork() = default;
+        StreamWork(const StreamWork&) = delete;
+        StreamWork& operator=(const StreamWork&) = delete;
         ~StreamWork() {
             release();
             (void)cudaStreamSynchronize(stream);
@@ -767,6 +770,8 @@ namespace {
             JuicerTest::calls.afterGaussianCopy = GaussianObservations::copied;
             JuicerTest::calls.gaussianCopyUser = &probe;
         }
+        ObserveGaussians(const ObserveGaussians&) = delete;
+        ObserveGaussians& operator=(const ObserveGaussians&) = delete;
         ~ObserveGaussians() {
             gaussianObservations = nullptr;
             JuicerTest::calls.afterDeviceFree = nullptr;
@@ -827,6 +832,8 @@ namespace {
         explicit ObserveAllocations(AllocationRetirement& retirement) {
             observedAllocations = &retirement;
         }
+        ObserveAllocations(const ObserveAllocations&) = delete;
+        ObserveAllocations& operator=(const ObserveAllocations&) = delete;
         ~ObserveAllocations() {
             observedAllocations = nullptr;
         }
@@ -5965,6 +5972,9 @@ namespace {
         struct Destinations {
             std::array<cudaStream_t, 2> streams{};
             std::array<float*, 3> outputs{};
+            Destinations() = default;
+            Destinations(const Destinations&) = delete;
+            Destinations& operator=(const Destinations&) = delete;
             ~Destinations() noexcept {
                 for (auto* selected : streams) {
                     if (selected) {
@@ -6012,6 +6022,9 @@ namespace {
         // stream with a dependency on the other one, even on assertion failure.
         const struct ReleaseHolds {
             std::array<StreamWork, 2>& holds;
+            explicit ReleaseHolds(std::array<StreamWork, 2>& work) noexcept : holds(work) {}
+            ReleaseHolds(const ReleaseHolds&) = delete;
+            ReleaseHolds& operator=(const ReleaseHolds&) = delete;
             ~ReleaseHolds() {
                 for (auto& hold : holds) {
                     hold.release();

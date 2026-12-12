@@ -221,6 +221,7 @@ namespace JuicerCuda {
             TrackedDeviceBuffer deviceBuffer;
 
             RetireEntry() noexcept = default;
+            ~RetireEntry() = default;
             RetireEntry(const RetireEntry&) = delete;
             RetireEntry& operator=(const RetireEntry&) = delete;
             RetireEntry(RetireEntry&&) noexcept = default;
