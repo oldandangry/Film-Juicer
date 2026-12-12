@@ -1209,7 +1209,7 @@ namespace {
     }
 
     void final_instance_check_rollback(OfxPlugin* plugin, InstanceHost& host, const Reference& reference) {
-        for (bool detach_fails : {false, true}) {
+        for (const bool detach_fails : {false, true}) {
             require(call(plugin, kOfxActionLoad) == kOfxStatOK, "rollback load");
             auto* effect = host.create_effect();
             const auto scope = host.effect_scope(effect);

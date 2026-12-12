@@ -281,7 +281,7 @@ namespace {
             require(address != nullptr, std::string("missing module export: ") + name);
             return address;
         }
-        bool loaded_from(const std::filesystem::path& path) const {
+        [[nodiscard]] bool loaded_from(const std::filesystem::path& path) const {
 #ifdef _WIN32
             std::array<wchar_t, 32768> filename{};
             const auto length = GetModuleFileNameW(handle_, filename.data(), static_cast<DWORD>(filename.size()));
@@ -544,13 +544,13 @@ namespace {
 
         void open() {
             {
-                std::lock_guard lock(mutex_);
+                const std::lock_guard lock(mutex_);
                 open_ = true;
             }
             wake_.notify_one();
         }
 
-        bool timed_out() const {
+        [[nodiscard]] bool timed_out() const {
             return timedOut_.load();
         }
 
@@ -632,7 +632,7 @@ namespace {
         require(!expected || fixtureMatch == true, "rendered " + std::string(test.id) + (holdStream ? " with its stream gated" : "") + " differs from accepted fixture");
         std::vector<std::uint32_t> outputWords;
         outputWords.reserve(activeOutput.size());
-        for (float value : activeOutput) {
+        for (const float value : activeOutput) {
             outputWords.push_back(std::bit_cast<std::uint32_t>(value));
         }
         if (pass == "cold") {
@@ -690,7 +690,7 @@ namespace {
             }
         }
 
-        const std::filesystem::path& directory() const {
+        [[nodiscard]] const std::filesystem::path& directory() const {
             return directory_;
         }
 
@@ -1341,7 +1341,7 @@ namespace {
             if (missing) {
                 require(std::filesystem::remove(bank), "remove bank from fixture copy");
             } else {
-                std::ofstream invalid(bank, std::ios::binary | std::ios::trunc);
+                const std::ofstream invalid(bank, std::ios::binary | std::ios::trunc);
                 require(static_cast<bool>(invalid), "truncate bank in fixture copy");
             }
             const auto modulePath = bundle / input.module.lexically_relative(product);
@@ -1421,9 +1421,9 @@ namespace {
         driver.check(driver.init(0), "initialize CUDA driver");
         CUcontext original = nullptr;
         driver.check(driver.get_current(&original), "read original CUDA context");
-        ContextRestore restore(driver, original);
+        const ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select CUDA device");
-        Module module(path);
+        const Module module(path);
         InstanceHost host;
         Lifecycle lifecycle(check_discovery(module, path, "com.juicer.Juicer"), host);
         require(lifecycle.load() == kOfxStatOK, "load staged Portra diffusion effect");
@@ -3082,7 +3082,7 @@ namespace {
                         }
                         for (const auto& [preset, mm] : std::array{std::pair{2, 36.0}, std::pair{5, 120.0}}) {
                             select_format(preset, mm);
-                            for (double size : {0.5, 1.0, 4.0}) {
+                            for (const double size : {0.5, 1.0, 4.0}) {
                                 (void)film_frame(mm, size);
                             }
                         }
@@ -3171,7 +3171,7 @@ namespace {
                     device.release_images();
                     continue;
                 }
-                for (int divisor : {1, 2, 4, 8}) {
+                for (const int divisor : {1, 2, 4, 8}) {
                     geometry(divisor);
                     change("GrainActive", {0});
                     const auto off = render(37.0);
@@ -3575,7 +3575,7 @@ int main(int argc, char** argv) {
         for (auto& row : rows) {
             row["context_restored"] = restore.restored;
         }
-        Json report{{"rows", std::move(rows)}, {"lifecycle", {{"module_load_status", load}, {"effects_created", effectsCreated}, {"effects_destroyed", effectsDestroyed}, {"destroy_statuses", std::move(destroyStatuses)}, {"module_unload_status", unload}, {"context_restored", restore.restored}}}};
+        const Json report{{"rows", std::move(rows)}, {"lifecycle", {{"module_load_status", load}, {"effects_created", effectsCreated}, {"effects_destroyed", effectsDestroyed}, {"destroy_statuses", std::move(destroyStatuses)}, {"module_unload_status", unload}, {"context_restored", restore.restored}}}};
         const auto output = report.dump();
         if (std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fputc('\n', stdout) == EOF || std::fflush(stdout) != 0) {
             return 1;

@@ -156,7 +156,7 @@ namespace Spektrafilm {
         int filterTempPlanes = 0;
         int cachedLogRawPlanes = 0;
 
-        int total_float_planes() const noexcept {
+        [[nodiscard]] int total_float_planes() const noexcept {
             return rawCorrectionPlanes +
                    filteredCorrectionPlanes +
                    filterTempPlanes +

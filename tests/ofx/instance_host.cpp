@@ -787,7 +787,7 @@ namespace ofx_test {
             auto& e = effect(raw);
             va_list args;
             va_start(args, message_format);
-            OfxStatus status = guarded(*e.bag.owner, [&] {
+            const OfxStatus status = guarded(*e.bag.owner, [&] {
                 va_list copy;
                 va_copy(copy, args);
                 const int size = std::vsnprintf(nullptr, 0, message_format, copy);

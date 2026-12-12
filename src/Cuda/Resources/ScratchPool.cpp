@@ -434,7 +434,7 @@ namespace JuicerCuda {
             return false;
         }
 
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
@@ -471,7 +471,7 @@ namespace JuicerCuda {
             return false;
         }
 
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         if (resources.retainedScratchLeaseGeneration == 0) {
             return true;
         }
@@ -602,7 +602,7 @@ namespace JuicerCuda {
 
         bool retireOptics = false;
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             retireOptics = resources.retainedScratchLeaseGeneration == 0 &&
                            optics_transition_retires_scratch(resources.scannerScratch, scratchRequest, requiredElements);
         }
@@ -616,7 +616,7 @@ namespace JuicerCuda {
 
         bool syncBeforeReap = false;
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             if (!validate_resource_owner_locked(resources, outError)) {
                 return false;
             }
@@ -722,7 +722,7 @@ namespace JuicerCuda {
         outError = {};
 
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             if (resources.retainedScratchLeaseGeneration != 0) {
                 return true;
             }
@@ -735,7 +735,7 @@ namespace JuicerCuda {
 
         bool syncBeforeReap = false;
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             if (!validate_resource_owner_locked(resources, outError)) {
                 return false;
             }
@@ -901,7 +901,7 @@ namespace JuicerCuda {
             request.needGateTransmittance ? static_cast<std::size_t>(request.gateWidth) * request.gateHeight : 0};
         std::array<bool, 2> replace{};
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             if (!validate_resource_owner_locked(resources, outError)) {
                 return std::nullopt;
             }
@@ -988,7 +988,7 @@ namespace JuicerCuda {
         }
         std::size_t retiringBytes = 0;
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             if (resources.retainedScratchLeaseGeneration != expectedLease || resources.contextEpoch != epoch ||
                 !(resources.ownerContextKey == context) || _defectTransmittance != previousView ||
                 resources.contextInvalidatedByProvenLoss || resources.frameUseFenceQuarantined) {
@@ -996,7 +996,7 @@ namespace JuicerCuda {
                 return std::nullopt;
             }
             // State precedes allocation bookkeeping; no CUDA call occurs under either lock.
-            std::lock_guard<std::mutex> recordsLock(resources.deviceAllocationRecordsMutex);
+            const std::lock_guard<std::mutex> recordsLock(resources.deviceAllocationRecordsMutex);
             std::size_t retiringCount = 0;
             std::array<TrackedDeviceAllocations::iterator, 2> retiring;
             for (int i = 0; i < 2; ++i) {

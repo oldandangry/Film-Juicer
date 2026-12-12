@@ -470,7 +470,7 @@ namespace JuicerProcess {
         }
         const auto registration = *deviceAllocations;
         {
-            std::lock_guard lock(resources->m);
+            const std::lock_guard lock(resources->m);
             if (registration->records.empty()) {
                 resources->frameDeviceAllocations.erase(registration);
             } else {
@@ -1565,18 +1565,18 @@ namespace JuicerProcess {
             const bool aliasTarget =
                 spatial_dir_alias_target_uses_build_roles(workspace.layout());
             if (aliasTarget) {
-                Spektrafilm::DirScratchPlaneRoles cachedLogRawBuild =
+                const Spektrafilm::DirScratchPlaneRoles cachedLogRawBuild =
                     strict_yvv_cached_lograw_alias_plane_roles();
-                Spektrafilm::DirScratchPlaneRoles cachedLogRawTarget = cachedLogRawBuild;
+                const Spektrafilm::DirScratchPlaneRoles cachedLogRawTarget = cachedLogRawBuild;
                 add_scratch_candidate(strict_yvv_workspace_candidate(
                     workspace.layout(),
                     Spektrafilm::DirScratchTier::Tier2,
                     cachedLogRawBuild,
                     Spektrafilm::DirScratchTier::Tier2,
                     cachedLogRawTarget));
-                Spektrafilm::DirScratchPlaneRoles cachedLogRawBgBuild =
+                const Spektrafilm::DirScratchPlaneRoles cachedLogRawBgBuild =
                     strict_yvv_cached_lograw_bg_alias_plane_roles();
-                Spektrafilm::DirScratchPlaneRoles cachedLogRawBgTarget = cachedLogRawBgBuild;
+                const Spektrafilm::DirScratchPlaneRoles cachedLogRawBgTarget = cachedLogRawBgBuild;
                 add_scratch_candidate(strict_yvv_workspace_candidate(
                     workspace.layout(),
                     Spektrafilm::DirScratchTier::Tier2,
@@ -1585,7 +1585,7 @@ namespace JuicerProcess {
                     cachedLogRawBgTarget));
             }
             add_scratch_candidate(workspace.layout());
-            Spektrafilm::DirScratchPlaneRoles lowScratchBuild =
+            const Spektrafilm::DirScratchPlaneRoles lowScratchBuild =
                 strict_yvv_low_scratch_plane_roles();
             Spektrafilm::DirScratchPlaneRoles lowScratchTarget = lowScratchBuild;
             lowScratchTarget.cachedLogRawPlanes =
@@ -1597,7 +1597,7 @@ namespace JuicerProcess {
                 aliasTarget ? Spektrafilm::DirScratchTier::Tier1IChannels : descriptor.targetScratchTier,
                 lowScratchTarget));
 
-            Spektrafilm::DirScratchPlaneRoles singleTempBuild =
+            const Spektrafilm::DirScratchPlaneRoles singleTempBuild =
                 strict_yvv_single_temp_sequential_plane_roles();
             Spektrafilm::DirScratchPlaneRoles singleTempTarget = singleTempBuild;
             singleTempTarget.cachedLogRawPlanes =
@@ -1609,9 +1609,9 @@ namespace JuicerProcess {
                 aliasTarget ? Spektrafilm::DirScratchTier::Tier1IChannels : descriptor.targetScratchTier,
                 singleTempTarget));
 
-            Spektrafilm::DirScratchPlaneRoles streamedBuild =
+            const Spektrafilm::DirScratchPlaneRoles streamedBuild =
                 strict_yvv_component_streamed_plane_roles();
-            Spektrafilm::DirScratchPlaneRoles streamedTarget = streamedBuild;
+            const Spektrafilm::DirScratchPlaneRoles streamedTarget = streamedBuild;
             add_scratch_candidate(strict_yvv_workspace_candidate(
                 workspace.layout(),
                 Spektrafilm::DirScratchTier::Tier1IChannels,
@@ -2270,7 +2270,7 @@ namespace JuicerProcess {
         _state->preparedGrainDensityLayers =
             JuicerCuda::LegacyGrainPreparedDensityLayersView{};
         if (descriptor.densityCurvesLayersHash != 0) {
-            JuicerCuda::Resources& resources = *_state->resources;
+            const JuicerCuda::Resources& resources = *_state->resources;
             if (!resources.hasDensityCurvesLayers ||
                 resources.filmDensityLayersHash !=
                     descriptor.densityCurvesLayersHash) {
@@ -2694,7 +2694,7 @@ namespace JuicerProcess {
         }
         try {
             auto& resources = *frame._state->resources;
-            std::lock_guard lock(resources.m);
+            const std::lock_guard lock(resources.m);
             frame._state->deviceAllocations = resources.frameDeviceAllocations.emplace(resources.frameDeviceAllocations.end());
         } catch (...) {
             JuicerLogging::discard_current_exception();

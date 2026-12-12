@@ -312,7 +312,7 @@ FjStatus fj_cuda_create(FjCuda** out_cuda, FjErrorBuffer* error) {
         auto candidate = std::make_unique<FjCuda>();
         bool published = false;
         {
-            std::lock_guard<std::mutex> lock(gOwnerMutex);
+            const std::lock_guard<std::mutex> lock(gOwnerMutex);
             if (!gOwner.load(std::memory_order_acquire)) {
                 *out_cuda = candidate.release();
                 gOwner.store(*out_cuda, std::memory_order_release);
@@ -635,7 +635,7 @@ FjStatus fj_cuda_retire_context(FjCuda* cuda, const FjCudaRetirement* identity, 
         return status(FJ_STATUS_UNSUPPORTED_INPUT, error, "invalid CUDA context retirement identity");
     }
     try {
-        JuicerCuda::NativeCall call(cuda);
+        const JuicerCuda::NativeCall call(cuda);
         JuicerCuda::Failure failure;
         if (!call.root().retire_context(*identity, failure)) {
             return JuicerCuda::write_status(failure.status, failure.diagnostic, error);
@@ -671,7 +671,7 @@ FjStatus fj_cuda_retire_instance(FjCuda* cuda, uint64_t instance_token, FjErrorB
         if (!cuda || instance_token == 0) {
             return status(FJ_STATUS_UNSUPPORTED_INPUT, error, "invalid CUDA instance retirement arguments");
         }
-        JuicerCuda::NativeCall call(cuda);
+        const JuicerCuda::NativeCall call(cuda);
         cuda->retire_instance(instance_token);
         return status(FJ_STATUS_SUCCESS, error, "");
     } catch (const JuicerCuda::ExecutionFailure& detail) {
@@ -715,7 +715,7 @@ FjStatus fj_cuda_shutdown(FjCuda* cuda, FjErrorBuffer* error) {
         JuicerTest::failure_point(JuicerTest::FailurePoint::ShutdownAdmission);
 #endif
         {
-            std::lock_guard<std::mutex> lock(gOwnerMutex);
+            const std::lock_guard<std::mutex> lock(gOwnerMutex);
             if (cuda != gOwner.load(std::memory_order_acquire)) {
                 return status(FJ_STATUS_PREPARATION_FAILURE, error, "CUDA shutdown requires the registered owner");
             }
@@ -756,7 +756,7 @@ FjStatus fj_cuda_destroy(FjCuda* cuda, FjErrorBuffer* error) {
         JuicerTest::failure_point(JuicerTest::FailurePoint::DestroyAdmission);
 #endif
         {
-            std::lock_guard<std::mutex> lock(gOwnerMutex);
+            const std::lock_guard<std::mutex> lock(gOwnerMutex);
             if (cuda != gOwner.load(std::memory_order_acquire)) {
                 return status(FJ_STATUS_PREPARATION_FAILURE, nativeError, "CUDA destroy requires the registered owner");
             }
@@ -793,7 +793,7 @@ namespace JuicerCuda {
 
 #if defined(JUICER_FAILURE_TEST_SEAMS)
     bool registered_owner_closed(FjCuda* cuda) {
-        std::lock_guard<std::mutex> lock(gOwnerMutex);
+        const std::lock_guard<std::mutex> lock(gOwnerMutex);
         return cuda && cuda == gOwner.load(std::memory_order_acquire) &&
                cuda->lifecycle.load(std::memory_order_acquire) == FjCuda::Lifecycle::Closed;
     }

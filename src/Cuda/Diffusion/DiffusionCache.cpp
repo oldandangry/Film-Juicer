@@ -488,7 +488,7 @@ namespace JuicerCuda::Diffusion {
             outError = {};
             outError.status = {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
             {
-                std::lock_guard<std::mutex> lock(resources.metadataMutex);
+                const std::lock_guard<std::mutex> lock(resources.metadataMutex);
                 resources.acceptingPreparations = false;
                 if (resources.hostLeaseActive) {
                     set_failure(outError, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "ResourceDescriptorMismatch component=diffusion field=drain_with_active_host_lease");
@@ -571,7 +571,7 @@ namespace JuicerCuda::Diffusion {
     void invalidate_diffusion_resources_after_proven_context_loss(
         DiffusionContextResources& resources) noexcept {
         try {
-            std::lock_guard<std::mutex> lock(resources.metadataMutex);
+            const std::lock_guard<std::mutex> lock(resources.metadataMutex);
             resources.acceptingPreparations = false;
             resources.hostLeaseActive = false;
             for (DiffusionSpectrumEntry& entry : resources.spectra) {

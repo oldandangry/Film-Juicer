@@ -154,8 +154,10 @@ namespace {
     void check_case(Shape shape, int width, int height, float densityMinimum, const std::array<float, 3>& weights, float timeAlpha) {
         const std::size_t count = static_cast<std::size_t>(width) * height;
         const std::size_t bytes = count * sizeof(float);
-        DeviceBuffer storage(count * 9), curves(12), kernels(9);
-        DeviceBuffer uniforms((sizeof(JuicerCuda::GrainFrameUniforms) + sizeof(float) - 1) / sizeof(float));
+        const DeviceBuffer storage(count * 9);
+        const DeviceBuffer curves(12);
+        const DeviceBuffer kernels(9);
+        const DeviceBuffer uniforms((sizeof(JuicerCuda::GrainFrameUniforms) + sizeof(float) - 1) / sizeof(float));
         const std::array<float, 12> curveValues{0.0f, 1.0f, 2.0f, 0.0f, 0.2f, 0.7f, 0.0f, 0.3f, 0.6f, 0.0f, 0.5f, 0.7f};
         require_cuda(cudaMemcpy(curves.data, curveValues.data(), sizeof(curveValues), cudaMemcpyHostToDevice));
         for (int layer = 0; layer < 3; ++layer) {
@@ -261,10 +263,10 @@ int main() try {
     require(ids.size() == 154 && std::set<std::string>(ids.begin(), ids.end()).size() == ids.size(), "grain numerical case membership");
     require_cuda(cudaSetDevice(0));
     std::size_t case_index = 0;
-    for (Shape shape : {Shape::Triplet, Shape::SeparateLayers, Shape::FinalLayerUnblurred, Shape::Unblurred, Shape::Simple}) {
+    for (const Shape shape : {Shape::Triplet, Shape::SeparateLayers, Shape::FinalLayerUnblurred, Shape::Unblurred, Shape::Simple}) {
         for (const auto extent : {std::array{1, 1}, std::array{1, 11}, std::array{33, 9}}) {
-            for (float minimum : {0.0f, -0.0f, 0.08f, -0.08f, -std::numeric_limits<float>::max()}) {
-                for (float time : {0.0f, 0.375f}) {
+            for (const float minimum : {0.0f, -0.0f, 0.08f, -0.08f, -std::numeric_limits<float>::max()}) {
+                for (const float time : {0.0f, 0.375f}) {
                     const auto id = numerical_case_id(shape, extent[0], extent[1], minimum, time);
                     require(ids.at(case_index++) == id, "grain numerical case dimensions match intended membership");
                     check_case(shape, extent[0], extent[1], minimum, {0.25f, 0.5f, 0.25f}, time);
@@ -272,7 +274,7 @@ int main() try {
             }
         }
     }
-    for (Shape shape : {Shape::Triplet, Shape::SeparateLayers}) {
+    for (const Shape shape : {Shape::Triplet, Shape::SeparateLayers}) {
         for (const auto& [weight, weight_name] : {
                  std::pair{std::numeric_limits<float>::max(), "max"},
                  std::pair{std::numeric_limits<float>::quiet_NaN(), "nan"}}) {

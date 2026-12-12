@@ -1058,7 +1058,7 @@ namespace JuicerCuda {
             return;
         }
 
-        JuicerCuda::GrainV2::FilmPlanes planes{density.c, density.m, density.y};
+        const JuicerCuda::GrainV2::FilmPlanes planes{density.c, density.m, density.y};
         const bool direct = route == CaptureRoute::Direct;
         if (model == GrainModel::GrainV2) {
             const auto result = JuicerCuda::GrainV2::launch_developed(

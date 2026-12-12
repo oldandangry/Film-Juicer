@@ -172,7 +172,7 @@ namespace {
             EXPECT_EQ(cudaFree(images.source), cudaSuccess);
         }
 
-        std::size_t bytes() const {
+        [[nodiscard]] std::size_t bytes() const {
             return source.size() * sizeof(float);
         }
 

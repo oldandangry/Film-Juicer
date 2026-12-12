@@ -295,7 +295,7 @@ namespace JuicerCuda {
             resources.grainV2Banks.emplace(input.bank_hash, slot);
         }
         const auto publish = [&](GrainV2::FilmQuad* bank) {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             slot->bank = bank;
             slot->failure = error.status;
             slot->loading = false;
@@ -385,7 +385,7 @@ namespace JuicerCuda {
             }
         } observation;
 #endif
-        std::lock_guard<std::mutex> servingUpdateLock(resources.servingUpdateMutex);
+        const std::lock_guard<std::mutex> servingUpdateLock(resources.servingUpdateMutex);
         std::unique_lock<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
@@ -566,7 +566,7 @@ namespace JuicerCuda {
             return false;
         }
 
-        std::lock_guard<std::mutex> servingUpdateLock(resources.servingUpdateMutex);
+        const std::lock_guard<std::mutex> servingUpdateLock(resources.servingUpdateMutex);
         std::unique_lock<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
@@ -864,7 +864,7 @@ namespace JuicerCuda {
             PrintPreparationReceipt* receipt) {
             const PrintResourceDescriptors& descriptors = input.descriptors;
             outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
-            std::lock_guard<std::mutex> servingUpdateLock(resources.servingUpdateMutex);
+            const std::lock_guard<std::mutex> servingUpdateLock(resources.servingUpdateMutex);
             std::unique_lock<std::mutex> lock(resources.m);
             if (!validate_resource_owner_locked(resources, outError)) {
                 return false;
@@ -1107,7 +1107,7 @@ namespace JuicerCuda {
                     "The preflash exposure does not match the prepared print settings.";
                 return false;
             }
-            for (float raw : prepared.preflashRawCmy) {
+            for (const float raw : prepared.preflashRawCmy) {
                 if (!std::isfinite(raw) || raw < 0.0f) {
                     diagnostic =
                         "The raw preflash exposure does not match the prepared print settings.";

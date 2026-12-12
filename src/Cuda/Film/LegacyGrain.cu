@@ -372,8 +372,8 @@ namespace {
         const float u2S = value_noise_device(
             secondaryCoordinate,
             frame->clumpStaticSeed ^ 0xBF58476D1CE4E5B9ULL);
-        float u1 = fminf(fmaxf(u1S, 1e-6f), 1.0f - 1e-6f);
-        float u2 = fminf(fmaxf(u2S, 0.0f), 1.0f);
+        const float u1 = fminf(fmaxf(u1S, 1e-6f), 1.0f - 1e-6f);
+        const float u2 = fminf(fmaxf(u2S, 0.0f), 1.0f);
         const float r = sqrtf(-2.0f * logf(u1));
         constexpr float kTwoPi = 6.28318530717958647692f;
         const float nStatic = r * cosf(kTwoPi * u2);
@@ -545,7 +545,7 @@ namespace {
         float probability = density / densityMax;
         probability = fminf(fmaxf(probability, 1e-6f), 1.0f - 1e-6f);
 
-        float uniform = device_isfinite(uniformity) ? fminf(fmaxf(uniformity, 0.0f), 1.0f) : 0.0f;
+        const float uniform = device_isfinite(uniformity) ? fminf(fmaxf(uniformity, 0.0f), 1.0f) : 0.0f;
         float saturation = 1.0f - probability * uniform * (1.0f - 1e-6f);
         if (!device_isfinite(saturation) || saturation <= 0.0f) {
             saturation = 1e-6f;
@@ -1006,8 +1006,8 @@ __global__ void grain_apply_simple_kernel(
     const float odParticle = grain.odParticle[channelIndex];
     const float uniformity = grain.uniformity[channelIndex];
     const int nSubLayers = (grain.nSubLayers > 0) ? grain.nSubLayers : 1;
-    float mixWeight = grain.sizeMixWeight;
-    float mixScale = grain.sizeMixScale;
+    const float mixWeight = grain.sizeMixWeight;
+    const float mixScale = grain.sizeMixScale;
     const float timeAlpha = grain.timeAlpha;
     const bool useRetime = (timeAlpha > 1e-6f && timeAlpha < 0.999999f);
     const bool wantNext = useRetime;
@@ -1140,8 +1140,8 @@ __global__ void __maxnreg__(79) grain_layer_kernel(
     const float nParticles = grain.nParticlesLayers[sublayerIndex][channelIndex];
     const float odParticle = grain.odParticleLayers[sublayerIndex][channelIndex];
     const float uniformity = grain.uniformity[channelIndex];
-    float mixWeight = grain.sizeMixWeight;
-    float mixScale = grain.sizeMixScale;
+    const float mixWeight = grain.sizeMixWeight;
+    const float mixScale = grain.sizeMixScale;
     const float timeAlpha = grain.timeAlpha;
     const bool useRetime = (timeAlpha > 1e-6f && timeAlpha < 0.999999f);
     const bool wantNext = useRetime;

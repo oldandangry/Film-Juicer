@@ -190,8 +190,8 @@ cudaError_t launch_focused_print_continuation_from_capture_density(
 
     cudaStream_t stream =
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
-    dim3 threads(32, 8);
-    dim3 blocks(
+    const dim3 threads(32, 8);
+    const dim3 blocks(
         (hParams->width + threads.x - 1) / threads.x,
         (hParams->height + threads.y - 1) / threads.y);
 #if defined(JUICER_TEST_SEAMS)
@@ -256,8 +256,8 @@ cudaError_t launch_focused_enlarger_print_linear_exposure(
 
     cudaStream_t stream =
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
-    dim3 threads(32, 8);
-    dim3 blocks(
+    const dim3 threads(32, 8);
+    const dim3 blocks(
         (hParams->width + threads.x - 1) / threads.x,
         (hParams->height + threads.y - 1) / threads.y);
 #if defined(JUICER_TEST_SEAMS)
@@ -299,8 +299,8 @@ cudaError_t launch_focused_print_develop_from_enlarger_linear(
 
     cudaStream_t stream =
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
-    dim3 threads(32, 8);
-    dim3 blocks(
+    const dim3 threads(32, 8);
+    const dim3 blocks(
         (hParams->width + threads.x - 1) / threads.x,
         (hParams->height + threads.y - 1) / threads.y);
 #if defined(JUICER_TEST_SEAMS)

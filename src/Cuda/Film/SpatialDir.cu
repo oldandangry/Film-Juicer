@@ -1069,7 +1069,7 @@ cudaError_t build_spatial_dir_impl(
         }
         spatial_dir_blur_horizontal_reflect_kernel<<<blocks2D, threads2D, 0, stream>>>(
             rawCorrection, filterTemp, params.width, params.height, k, r);
-        cudaError_t e = cudaGetLastError();
+        const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
             return e;
         }
@@ -1110,7 +1110,7 @@ cudaError_t build_spatial_dir_impl(
             params.height,
             component.iir,
             component.horizontalBoundary);
-        cudaError_t e = cudaGetLastError();
+        const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
             return e;
         }
@@ -1301,7 +1301,7 @@ cudaError_t build_spatial_dir_impl(
             params.height,
             component.iir,
             component.horizontalBoundary);
-        cudaError_t e = cudaGetLastError();
+        const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
             return e;
         }
@@ -1404,7 +1404,7 @@ cudaError_t build_spatial_dir_impl(
             return cudaErrorInvalidValue;
         }
         for (int channel = 0; channel < 3; ++channel) {
-            cudaError_t componentErr = accumulate_fir_plane(
+            const cudaError_t componentErr = accumulate_fir_plane(
                 rawCorrections[channel],
                 filteredCorrections[channel],
                 component.kernel,
@@ -1478,9 +1478,10 @@ cudaError_t build_spatial_dir_impl(
             // Group adjacent active tails only. A full-grid contribution
             // between two reduced filters must keep its position.
             std::size_t count = 1;
-            bool shareResampling = remaining.front()->halfGrid;
 #if defined(JUICER_TEST_SEAMS)
-            shareResampling = shareResampling && !JuicerTest::force_sequential_half_grid();
+            const bool shareResampling = remaining.front()->halfGrid && !JuicerTest::force_sequential_half_grid();
+#else
+            const bool shareResampling = remaining.front()->halfGrid;
 #endif
             while (shareResampling && count < 3 && count < remaining.size() && remaining[count]->halfGrid) {
                 ++count;
@@ -1540,8 +1541,8 @@ cudaError_t build_spatial_dir_cached_log_raw_impl(
     }
 
     cudaStream_t stream = cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
-    dim3 threads2D(32, 8);
-    dim3 blocks2D(
+    const dim3 threads2D(32, 8);
+    const dim3 blocks2D(
         static_cast<unsigned int>((params.width + threads2D.x - 1) / threads2D.x),
         static_cast<unsigned int>((params.height + threads2D.y - 1) / threads2D.y));
     dir_cached_log_raw_build_kernel<<<blocks2D, threads2D, 0, stream>>>(

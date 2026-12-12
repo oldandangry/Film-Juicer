@@ -142,12 +142,12 @@ namespace {
             if (component.referenceOperator ==
                 Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect) {
                 hash_value(hash, component.iir.feedforward);
-                for (double coefficient : component.iir.feedback) {
+                for (const double coefficient : component.iir.feedback) {
                     hash_value(hash, coefficient);
                 }
                 hash_value(hash, component.iir.normalizationDenominator);
                 hash_value(hash, component.iir.feedforwardNumerator);
-                for (double numerator : component.iir.feedbackNumerators) {
+                for (const double numerator : component.iir.feedbackNumerators) {
                     hash_value(hash, numerator);
                 }
                 hash_value(hash, component.boundaryTruncationAccuracy);

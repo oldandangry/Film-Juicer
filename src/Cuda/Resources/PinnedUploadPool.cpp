@@ -164,7 +164,7 @@ namespace JuicerCuda {
         Failure& failure) {
         std::vector<PinnedUploadCompletionProbe> probes;
         {
-            std::lock_guard<std::mutex> lock(policyState.mutex);
+            const std::lock_guard<std::mutex> lock(policyState.mutex);
             for (auto& poolEntry : policyState.pools) {
                 if (!allContexts && !(poolEntry.first == requestingOwner)) {
                     continue;
@@ -199,7 +199,7 @@ namespace JuicerCuda {
             std::size_t blockBytes = 0;
             bool transitioned = false;
             {
-                std::lock_guard<std::mutex> lock(policyState.mutex);
+                const std::lock_guard<std::mutex> lock(policyState.mutex);
                 PinnedUploadBlock* block =
                     find_pinned_upload_block_locked(
                         policyState,
@@ -385,7 +385,7 @@ namespace JuicerCuda {
         }
 
         PinnedUploadStagingPolicyState& policyState = pinned_upload_staging_policy_state();
-        std::lock_guard<std::mutex> reservationLock(
+        const std::lock_guard<std::mutex> reservationLock(
             policyState.reservationMutex);
         Failure retirementFailure{{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
         refresh_pinned_block_completions(policyState, result.key, false, retirementFailure);
@@ -396,7 +396,7 @@ namespace JuicerCuda {
 
         bool capPressure = false;
         {
-            std::lock_guard<std::mutex> lock(policyState.mutex);
+            const std::lock_guard<std::mutex> lock(policyState.mutex);
             if (reserve_reusable_pinned_upload_block_locked(
                     policyState,
                     result.key,
@@ -422,7 +422,7 @@ namespace JuicerCuda {
             std::size_t totalBytesAfterTrim = 0;
             std::size_t requiredTrimBytes = 0;
             {
-                std::lock_guard<std::mutex> lock(policyState.mutex);
+                const std::lock_guard<std::mutex> lock(policyState.mutex);
                 if (reserve_reusable_pinned_upload_block_locked(
                         policyState,
                         result.key,
@@ -452,7 +452,7 @@ namespace JuicerCuda {
                 totalBytesAfterTrim,
                 retirementFailure);
             {
-                std::lock_guard<std::mutex> lock(policyState.mutex);
+                const std::lock_guard<std::mutex> lock(policyState.mutex);
                 for (auto& [key, block] : detachedBlocks) {
                     if (!block.buffer && !block.completion) {
                         continue;
@@ -498,7 +498,7 @@ namespace JuicerCuda {
         PinnedUploadBlock* block = nullptr;
         std::size_t totalBytes = 0;
         try {
-            std::lock_guard<std::mutex> lock(policyState.mutex);
+            const std::lock_guard<std::mutex> lock(policyState.mutex);
             pool = &policyState.pools[result.key];
             block = &pool->blocks.emplace_back();
             block->id = pool->nextBlockId++;
@@ -522,7 +522,7 @@ namespace JuicerCuda {
             record_cleanup_context_loss(outError, runtime_failure_status(eventStatus));
             record_cleanup_context_loss(outError, runtime_failure_status(hostStatus));
             if (hostStatus == cudaSuccess) {
-                std::lock_guard<std::mutex> lock(policyState.mutex);
+                const std::lock_guard<std::mutex> lock(policyState.mutex);
                 pool->totalBytes -= block->capacity;
                 policyState.totalBytesAllContexts -= block->capacity;
                 block->capacity = 0;
@@ -563,7 +563,7 @@ namespace JuicerCuda {
         }
 
         {
-            std::lock_guard<std::mutex> lock(policyState.mutex);
+            const std::lock_guard<std::mutex> lock(policyState.mutex);
             block->lastTouchedMs = pinned_upload_now_ms();
             block->state = PinnedUploadBlockState::Reserved;
             result.blockId = block->id;
@@ -590,7 +590,7 @@ namespace JuicerCuda {
         }
 
         PinnedUploadStagingPolicyState& policyState = pinned_upload_staging_policy_state();
-        std::lock_guard<std::mutex> lock(policyState.mutex);
+        const std::lock_guard<std::mutex> lock(policyState.mutex);
         PinnedUploadBlock* block = find_pinned_upload_block_locked(
             policyState,
             reservation.key,
@@ -811,10 +811,10 @@ namespace JuicerCuda {
         Failure& failure) noexcept try {
         const PinnedUploadContextKey key{deviceId, contextOpaque, epoch};
         auto& state = pinned_upload_staging_policy_state();
-        std::lock_guard<std::mutex> reservationLock(state.reservationMutex);
+        const std::lock_guard<std::mutex> reservationLock(state.reservationMutex);
         PinnedUploadPool* pool = nullptr;
         {
-            std::lock_guard<std::mutex> lock(state.mutex);
+            const std::lock_guard<std::mutex> lock(state.mutex);
             const auto found = state.pools.find(key);
             if (found == state.pools.end()) {
                 return true;
@@ -833,7 +833,7 @@ namespace JuicerCuda {
         }
         bool drainRequired = false;
         if (currentOwner) {
-            std::lock_guard<std::mutex> lock(state.mutex);
+            const std::lock_guard<std::mutex> lock(state.mutex);
             drainRequired = std::ranges::any_of(pool->blocks, [](const auto& block) {
                 return block.state == PinnedUploadBlockState::Reserved ||
                        block.state == PinnedUploadBlockState::Quarantined;
@@ -869,14 +869,14 @@ namespace JuicerCuda {
                 return false;
             }
             {
-                std::lock_guard<std::mutex> lock(state.mutex);
+                const std::lock_guard<std::mutex> lock(state.mutex);
                 pool->totalBytes -= block.capacity;
                 state.totalBytesAllContexts -= block.capacity;
                 block.capacity = 0;
                 publish_pinned_upload_staging_bytes(state.totalBytesAllContexts);
             }
         }
-        std::lock_guard<std::mutex> lock(state.mutex);
+        const std::lock_guard<std::mutex> lock(state.mutex);
         state.pools.erase(key);
         return true;
     } catch (...) {

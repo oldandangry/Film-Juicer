@@ -147,7 +147,7 @@ namespace {
             dyes[0] = dyes[4] = dyes[8] = 1.F;
         }
 
-        FjPreparedHostData prepare(const Aperture& row, const FjFilmGrain& grain, FjAutoExposure meter, CapturePolarity polarity) const {
+        [[nodiscard]] FjPreparedHostData prepare(const Aperture& row, const FjFilmGrain& grain, FjAutoExposure meter, CapturePolarity polarity) const {
             FjPreparedHostData value{};
             const bool positive = polarity == CapturePolarity::Positive;
             value.route = positive
@@ -332,7 +332,7 @@ namespace {
                     return row.print ? (0.75 - scannerDensity) * 8. : scannerDensity;
                 };
                 for (int y = 0; y < height; ++y) {
-                    for (int x : {0, 1, 3, 127, 255, width - 1}) {
+                    for (const int x : {0, 1, 3, 127, 255, width - 1}) {
                         const auto index = 1 + static_cast<std::size_t>(y) * pitch + 4 * static_cast<std::size_t>(x) + channel;
                         const double cleanDensity = positive ? film_density(clean[index]) : net[channel];
                         const double actual = film_density(host[index]) - cleanDensity;

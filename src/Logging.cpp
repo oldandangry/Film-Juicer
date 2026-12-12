@@ -43,7 +43,7 @@ namespace JuicerLogging {
                 return fallback;
             }
             char* end = nullptr;
-            long parsed = std::strtol(v, &end, 10);
+            const long parsed = std::strtol(v, &end, 10);
             if (end == v) {
                 return fallback;
             }
@@ -95,7 +95,7 @@ namespace JuicerLogging {
         void init_from_environment_once() {
             std::call_once(init_once_flag(), []() {
                 // Default: OFF
-                int level = clamp_level(parse_env_int("JUICER_DIAGNOSTICS", 0));
+                const int level = clamp_level(parse_env_int("JUICER_DIAGNOSTICS", 0));
 #if defined(JUICER_LOGGING_TEST_SEAMS)
                 TestSupport::before_path_initialization();
 #endif
@@ -166,14 +166,14 @@ namespace JuicerLogging {
             if (keep > 0) {
                 std::error_code ec;
                 {
-                    std::filesystem::path oldest = rotated_path(s.path, keep);
+                    const std::filesystem::path oldest = rotated_path(s.path, keep);
                     if (std::filesystem::exists(oldest, ec)) {
                         std::filesystem::remove(oldest, ec);
                     }
                 }
                 for (int i = keep - 1; i >= 1; --i) {
-                    std::filesystem::path src = rotated_path(s.path, i);
-                    std::filesystem::path dst = rotated_path(s.path, i + 1);
+                    const std::filesystem::path src = rotated_path(s.path, i);
+                    const std::filesystem::path dst = rotated_path(s.path, i + 1);
                     if (std::filesystem::exists(dst, ec)) {
                         std::filesystem::remove(dst, ec);
                     }
@@ -182,7 +182,7 @@ namespace JuicerLogging {
                     }
                 }
                 {
-                    std::filesystem::path dst = rotated_path(s.path, 1);
+                    const std::filesystem::path dst = rotated_path(s.path, 1);
                     if (std::filesystem::exists(dst, ec)) {
                         std::filesystem::remove(dst, ec);
                     }
@@ -225,7 +225,7 @@ namespace JuicerLogging {
             // One-line header on first enable to make logs self-identifying.
             const auto now = std::chrono::system_clock::now();
             const auto secs = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
-            std::string header = "INIT | diagnostics enabled level=" + std::to_string(diagnostics_level()) + " time_s=" + std::to_string(secs);
+            const std::string header = "INIT | diagnostics enabled level=" + std::to_string(diagnostics_level()) + " time_s=" + std::to_string(secs);
             s.stream << header << '\n';
             s.sizeBytes += static_cast<std::uint64_t>(header.size()) + 1ull;
             ++s.linesSinceFlush;
@@ -282,7 +282,7 @@ namespace JuicerLogging {
             }
         }
         Sink& s = sink();
-        std::lock_guard<std::mutex> lock(s.m);
+        const std::lock_guard<std::mutex> lock(s.m);
         ensure_sink_locked(s);
         write_unchecked_locked(s, tag, msg);
         if (flush && s.stream.is_open()) {

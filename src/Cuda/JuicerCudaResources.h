@@ -312,7 +312,7 @@ namespace JuicerCuda {
 
             bool operator==(const DeviceSpatialDirScratch&) const = default;
 
-            bool has_owned_filtered_plane() const noexcept {
+            [[nodiscard]] bool has_owned_filtered_plane() const noexcept {
                 return filteredCorrectionC || filteredCorrectionM || filteredCorrectionY;
             }
         };

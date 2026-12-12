@@ -508,7 +508,7 @@ namespace JuicerCuda {
         Resources& resources,
         std::initializer_list<float*> pointers,
         std::size_t bytes) {
-        std::lock_guard<std::mutex> lock(resources.deviceAllocationRecordsMutex);
+        const std::lock_guard<std::mutex> lock(resources.deviceAllocationRecordsMutex);
         return std::all_of(pointers.begin(), pointers.end(), [&](float* pointer) {
             const auto record = resources.deviceAllocationRecords.find(pointer);
             return record != resources.deviceAllocationRecords.end() && record->second.bytes() == bytes &&

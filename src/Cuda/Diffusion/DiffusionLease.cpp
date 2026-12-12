@@ -43,7 +43,7 @@ namespace JuicerCuda::Diffusion {
         DiffusionContextResources& resources,
         Failure& outError) {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
-        std::lock_guard<std::mutex> lock(resources.metadataMutex);
+        const std::lock_guard<std::mutex> lock(resources.metadataMutex);
         if (!resources.acceptingPreparations) {
             outError.diagnostic =
                 "ExactAdmissionFailure component=diffusion class=context_retiring requested_new_bytes=0";
@@ -61,7 +61,7 @@ namespace JuicerCuda::Diffusion {
     void release_host_lease(
         DiffusionContextResources& resources) noexcept {
         try {
-            std::lock_guard<std::mutex> lock(resources.metadataMutex);
+            const std::lock_guard<std::mutex> lock(resources.metadataMutex);
             resources.hostLeaseActive = false;
         } catch (...) {
             JuicerLogging::discard_current_exception();

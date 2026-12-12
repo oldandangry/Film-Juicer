@@ -22,8 +22,8 @@ TEST(RenderAssertions, RejectsNumericalAndChannelRegressions) {
 }
 
 TEST(RenderAssertions, RejectsNonFiniteActualAndExpected) {
-    unsigned index = 0;
-    for (float invalid : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()}) {
+    const unsigned index = 0;
+    for (const float invalid : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()}) {
         const std::array<float, 1> finite{0.3f};
         const std::array<float, 1> corrupt{invalid};
         EXPECT_THROW(RenderAssertions::compare_pixels("actual", corrupt, finite), std::runtime_error);

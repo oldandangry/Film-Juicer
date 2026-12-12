@@ -211,7 +211,7 @@ namespace JuicerProcess {
         }
         // Outer preparation guards may still need the native gate to finish.
         // Admission is closed and those guards are drained before taking it.
-        std::lock_guard<std::mutex> nativeCallLock(nativeCallMutex);
+        const std::lock_guard<std::mutex> nativeCallLock(nativeCallMutex);
         if (!retire_known_contexts(outError)) {
             return false;
         }
@@ -226,7 +226,7 @@ namespace JuicerProcess {
         for (;;) {
             CudaResourceOwner retiredOwner;
             {
-                std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
+                const std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
                 const auto member = std::find_if(_cudaContextResources.begin(), _cudaContextResources.end(), [instanceToken](const auto& item) {
                     return item.second.grainInstances.contains(instanceToken);
                 });
@@ -246,7 +246,7 @@ namespace JuicerProcess {
 
     Root::FramePreparationToken Root::begin_frame_preparation() noexcept {
         try {
-            std::lock_guard<std::mutex> lock(_framePreparationMutex);
+            const std::lock_guard<std::mutex> lock(_framePreparationMutex);
             if (!_acceptFramePreparation) {
                 return FramePreparationToken{};
             }
@@ -310,7 +310,7 @@ namespace JuicerProcess {
         const auto epoch = contextSnapshot.contextEpoch;
         std::shared_ptr<JuicerCuda::DeviceAllocationLedger> deviceLedger;
         {
-            std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
+            const std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
             const auto ledger =
                 _cudaDeviceLedgers.find(deviceContextKey.deviceId);
             if (ledger != _cudaDeviceLedgers.end()) {
@@ -377,7 +377,7 @@ namespace JuicerProcess {
         }
 
         {
-            std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
+            const std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
             for (auto it = _cudaContextResources.begin();
                  it != _cudaContextResources.end();) {
                 if (it->first.deviceContextKey == deviceContextKey && it->first.contextEpoch == epoch) {
@@ -433,7 +433,7 @@ namespace JuicerProcess {
         const ContextCudaResourceKey resourceKey{deviceContextKey, contextEpoch};
         CudaResourceOwner candidateOwner;
         {
-            std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
+            const std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
             CudaContextResourceEntry& entry = _cudaContextResources[resourceKey];
             CudaResourceOwner& resourceOwner = entry.frameOwner;
             if (!resourceOwner) {
@@ -490,7 +490,7 @@ namespace JuicerProcess {
         }
 
         {
-            std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
+            const std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
             const auto ledgerIt = _cudaDeviceLedgers.find(deviceContextKey.deviceId);
             if (ledgerIt != _cudaDeviceLedgers.end() && ledgerIt->second) {
                 outDeviceLedger = ledgerIt->second;
@@ -520,7 +520,7 @@ namespace JuicerProcess {
         }
 
         {
-            std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
+            const std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
             auto [ledgerIt, inserted] =
                 _cudaDeviceLedgers.try_emplace(deviceContextKey.deviceId, candidate);
             if (!inserted && !ledgerIt->second) {
@@ -610,7 +610,7 @@ namespace JuicerProcess {
         bool rootOwnerRetired = false;
 #endif
         {
-            std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
+            const std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
             CudaContextResourceEntry& entry = _cudaContextResources[contextKey];
             detail::GrainStaticMembershipChange change;
             const detail::GrainStaticMembershipResult result =
@@ -751,7 +751,7 @@ namespace JuicerProcess {
 #if JUICER_DIAGNOSTICS_COMPILED
             bool rolledBack = false;
 #endif
-            std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
+            const std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
             const auto entryIt = _cudaContextResources.find(contextKey);
             if (entryIt == _cudaContextResources.end() ||
                 !detail::rollback_grain_static_membership(
@@ -807,7 +807,7 @@ namespace JuicerProcess {
         std::vector<JuicerCuda::ResourceManager::DeviceContextKey> keys;
         JuicerCuda::ResourceManager::registry_snapshot_context_keys(keys);
         {
-            std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
+            const std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
             for (const auto& [resourceKey, entry] : _cudaContextResources) {
                 (void)entry;
                 if (std::find(
@@ -831,7 +831,7 @@ namespace JuicerProcess {
             JuicerCuda::set_failure(outError, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, diagnostic.data());
             return false;
         }
-        std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
+        const std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
         for (const auto& [deviceId, ledger] : _cudaDeviceLedgers) {
             if (!ledger) {
                 continue;
@@ -852,7 +852,7 @@ namespace JuicerProcess {
     bool Root::release_cuda_context_resource_owners() noexcept {
         try {
             CudaContextResourceMap contextResources;
-            std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
+            const std::lock_guard<std::mutex> lock(_cudaResourcesMutex);
             contextResources.swap(_cudaContextResources);
             _cudaDeviceLedgers.clear();
             return true;
@@ -864,7 +864,7 @@ namespace JuicerProcess {
 
     bool Root::stop_frame_preparation() noexcept {
         try {
-            std::lock_guard<std::mutex> lock(_framePreparationMutex);
+            const std::lock_guard<std::mutex> lock(_framePreparationMutex);
             _acceptFramePreparation = false;
             return true;
         } catch (...) {
@@ -874,7 +874,7 @@ namespace JuicerProcess {
 
     void Root::finish_frame_preparation() noexcept {
         try {
-            std::lock_guard<std::mutex> lock(_framePreparationMutex);
+            const std::lock_guard<std::mutex> lock(_framePreparationMutex);
             if (_activeFramePreparations > 0) {
                 --_activeFramePreparations;
             }

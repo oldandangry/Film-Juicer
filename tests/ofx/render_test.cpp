@@ -751,7 +751,7 @@ namespace {
         const double upper_outside = std::bit_cast<double>(UINT64_C(0x43e0000000000001));
         const double finite_max = std::bit_cast<double>(UINT64_C(0x7fefffffffffffff));
         const double finite_min = std::bit_cast<double>(UINT64_C(0xffefffffffffffff));
-        struct Case {
+        const struct Case {
             std::string_view id;
             bool safe_reference;
             RenderInput input;

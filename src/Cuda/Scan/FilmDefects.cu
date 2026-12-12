@@ -115,14 +115,14 @@ namespace {
     }
 
     __device__ void build_defect_stroke(DefectPrimitive& q, std::uint64_t h, const DefectStrokeGeometry& geometry) {
-        float dx[4] = {0.0f, (defect_lane(h, 12) - 0.5f) * geometry.driftFraction * geometry.lengthMm, (defect_lane(h, 13) - 0.5f) * geometry.driftFraction * geometry.lengthMm, (defect_lane(h, 14) - 0.5f) * geometry.driftFraction * geometry.lengthMm};
+        const float dx[4] = {0.0f, (defect_lane(h, 12) - 0.5f) * geometry.driftFraction * geometry.lengthMm, (defect_lane(h, 13) - 0.5f) * geometry.driftFraction * geometry.lengthMm, (defect_lane(h, 14) - 0.5f) * geometry.driftFraction * geometry.lengthMm};
         float total = 0.0f;
         float maximumWidth = 0.0f;
         for (int i = 1; i < 4; ++i) {
             total += hypotf(dx[i] - dx[i - 1],
                             geometry.lengthMm * (geometry.fractions[i] - geometry.fractions[i - 1]));
         }
-        for (float width : geometry.widths) {
+        for (const float width : geometry.widths) {
             maximumWidth = fmaxf(maximumWidth, width);
         }
         const float norm = geometry.lengthMm / total;
@@ -601,8 +601,8 @@ extern "C" cudaError_t juicer_cuda_apply_film_defects(
     cudaStream_t stream = cudaStreamOpaque
                               ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque)
                               : nullptr;
-    dim3 threads(32, 8);
-    dim3 blocks(
+    const dim3 threads(32, 8);
+    const dim3 blocks(
         (static_cast<unsigned int>(width) + threads.x - 1) / threads.x,
         (static_cast<unsigned int>(height) + threads.y - 1) / threads.y);
     apply_film_defects_kernel<<<blocks, threads, 0, stream>>>(
@@ -628,8 +628,8 @@ extern "C" cudaError_t juicer_cuda_build_gate_defect_transmittance_focused(
     cudaStream_t stream = cudaStreamOpaque
                               ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque)
                               : nullptr;
-    dim3 threads(32, 8);
-    dim3 blocks(
+    const dim3 threads(32, 8);
+    const dim3 blocks(
         (static_cast<unsigned int>(gateTransmittanceWidth) + threads.x - 1) / threads.x,
         (static_cast<unsigned int>(gateTransmittanceHeight) + threads.y - 1) / threads.y);
     gate_defect_transmittance_kernel<<<blocks, threads, 0, stream>>>(

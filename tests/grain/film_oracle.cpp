@@ -288,7 +288,7 @@ namespace GrainPrototype {
             }
             std::array<double, kLevels> means{};
             for (int level = 0; level < kLevels; ++level) {
-                for (double density : densities[level]) {
+                for (const double density : densities[level]) {
                     means[level] += density / samples;
                 }
                 levels[level].meanDensity = static_cast<float>(means[level]);

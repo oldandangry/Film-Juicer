@@ -230,7 +230,7 @@ static __device__ __forceinline__ void tri2quad_device(float tx, float ty, float
     const float denom = fmaxf(1.0f - tx, 1e-10f);
     float x = (1.0f - tx);
     x = x * x;
-    float y = ty / denom;
+    const float y = ty / denom;
     qx = fminf(1.0f, fmaxf(0.0f, x));
     qy = fminf(1.0f, fmaxf(0.0f, y));
 }
@@ -275,7 +275,7 @@ static __device__ __forceinline__ void film_tc_cubic_coordinate_device(
     int size,
     int& base,
     float& fraction) {
-    float coordinate =
+    const float coordinate =
         fminf(1.0f, fmaxf(0.0f, normalized)) * static_cast<float>(size - 1);
     if (coordinate >= static_cast<float>(size - 1)) {
         base = size - 2;
@@ -393,7 +393,7 @@ static __device__ __forceinline__ void film_tc_layer_exposures_device(
         return;
     }
 
-    float XYZ[3] = {
+    const float XYZ[3] = {
         device_sanitize_channel(workingXYZ[0]),
         device_sanitize_channel(workingXYZ[1]),
         device_sanitize_channel(workingXYZ[2])};

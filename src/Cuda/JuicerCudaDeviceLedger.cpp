@@ -184,7 +184,7 @@ namespace JuicerCuda {
         if (softTargetBytes == 0 || softTargetBytes > _deviceBudgetBytes) {
             return fail(outError, "invalid_device_cap");
         }
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         if (_capBytes == softTargetBytes) {
             return true;
         }
@@ -225,7 +225,7 @@ namespace JuicerCuda {
             return fail(outError.diagnostic, "ledger_not_shared_owned");
         }
 
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         if (_capBytes == 0 || _deviceBudgetBytes == 0) {
             return fail(outError.diagnostic, "device_cap_not_bound");
         }
@@ -270,7 +270,7 @@ namespace JuicerCuda {
         if (request.childBytes == 0) {
             return fail(outError, "zero_byte_split");
         }
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         auto parentIt = _records.find(request.parentRecordId);
         if (parentIt == _records.end() ||
             parentIt->second.state != DeviceReservationState::Reserved ||
@@ -314,7 +314,7 @@ namespace JuicerCuda {
         if (request.actualBytes == 0) {
             return fail(outError, "zero_byte_commit");
         }
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         auto it = _records.find(request.recordId);
         if (it == _records.end() ||
             it->second.state != DeviceReservationState::Reserved ||
@@ -336,7 +336,7 @@ namespace JuicerCuda {
         std::uint64_t recordId,
         std::uint64_t companionId,
         std::string& outError) {
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         const auto committed = [&](std::uint64_t id) -> Record* {
             const auto it = _records.find(id);
             return it != _records.end() && it->second.state == DeviceReservationState::Committed && !it->second.abandoned
@@ -364,7 +364,7 @@ namespace JuicerCuda {
         std::uint64_t recordId,
         bool physicalFreeSucceeded,
         std::string& outError) {
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         auto it = _records.find(recordId);
         if (it == _records.end() || it->second.abandoned ||
             (it->second.state != DeviceReservationState::Committed &&
@@ -389,7 +389,7 @@ namespace JuicerCuda {
 #if defined(JUICER_FAILURE_TEST_SEAMS)
             JuicerTest::failure_point(JuicerTest::FailurePoint::LedgerRollback);
 #endif
-            std::scoped_lock lock(_mutex);
+            const std::scoped_lock lock(_mutex);
             auto it = _records.find(recordId);
             if (it == _records.end()) {
                 return;
@@ -410,7 +410,7 @@ namespace JuicerCuda {
     std::uint64_t DeviceAllocationLedger::record_bytes(
         std::uint64_t recordId) const noexcept {
         try {
-            std::scoped_lock lock(_mutex);
+            const std::scoped_lock lock(_mutex);
             const auto it = _records.find(recordId);
             return it != _records.end() ? it->second.bytes : 0;
         } catch (...) {
@@ -421,7 +421,7 @@ namespace JuicerCuda {
     DeviceReservationState DeviceAllocationLedger::record_state(
         std::uint64_t recordId) const noexcept {
         try {
-            std::scoped_lock lock(_mutex);
+            const std::scoped_lock lock(_mutex);
             const auto it = _records.find(recordId);
             return it != _records.end() ? it->second.state
                                         : DeviceReservationState::Released;
@@ -431,7 +431,7 @@ namespace JuicerCuda {
     }
 
     DeviceLedgerSnapshot DeviceAllocationLedger::snapshot() const {
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         DeviceLedgerSnapshot result{};
         result.capBytes = _capBytes;
         result.reservedBytes = _reservedBytes;
@@ -445,7 +445,7 @@ namespace JuicerCuda {
     std::uint64_t DeviceAllocationLedger::record_count_for_context(
         const ResourceManager::DeviceContextKey& contextKey,
         std::uint64_t contextEpoch) const noexcept {
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         std::uint64_t count = 0;
         for (const auto& [recordId, record] : _records) {
             (void)recordId;
@@ -477,9 +477,9 @@ namespace JuicerCuda {
                 outError = "invalid_proven_context_loss_identity";
                 return false;
             }
-            std::scoped_lock lock(_mutex);
+            const std::scoped_lock lock(_mutex);
             for (auto it = _records.begin(); it != _records.end();) {
-                Record& record = it->second;
+                const Record& record = it->second;
                 if (!(record.contextKey == contextKey) ||
                     record.contextEpoch != contextEpoch) {
                     ++it;

@@ -20,10 +20,10 @@ namespace JuicerCuda {
         explicit ThreeChannelSamplesView(std::span<const std::array<float, 3>> rows);
         explicit ThreeChannelSamplesView(std::span<const float> scalars);
         explicit ThreeChannelSamplesView(std::span<const std::byte> scalarBytes);
-        std::span<const std::byte> object_bytes() const noexcept;
-        std::size_t sample_count() const noexcept;
-        std::size_t scalar_count() const noexcept;
-        std::array<float, 3> sample(std::size_t index) const;
+        [[nodiscard]] std::span<const std::byte> object_bytes() const noexcept;
+        [[nodiscard]] std::size_t sample_count() const noexcept;
+        [[nodiscard]] std::size_t scalar_count() const noexcept;
+        [[nodiscard]] std::array<float, 3> sample(std::size_t index) const;
 
     private:
         std::variant<std::span<const std::array<float, 3>>, std::span<const std::byte>> _samples;

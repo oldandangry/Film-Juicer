@@ -496,9 +496,10 @@ namespace JuicerCuda::Diffusion::Detail {
 
     JuicerCuda::Diffusion::LaunchResult check_kernel_launch(
         const char* stage) noexcept {
-        cudaError_t result = cudaPeekAtLastError();
 #if defined(JUICER_TEST_SEAMS)
-        result = JuicerTest::diffusion_kernel_status(stage, result);
+        const cudaError_t result = JuicerTest::diffusion_kernel_status(stage, cudaPeekAtLastError());
+#else
+        const cudaError_t result = cudaPeekAtLastError();
 #endif
         return result == cudaSuccess ? success() : cuda_failure(stage, result);
     }

@@ -173,7 +173,7 @@ namespace JuicerProcess {
         bool release_scan_error_stage_after_use(
             void* cudaStreamOpaque,
             JuicerCuda::Failure& outError);
-        JuicerCuda::ResourceManager::ScratchRequestDescriptor post_frame_scratch_request_descriptor() const noexcept;
+        [[nodiscard]] JuicerCuda::ResourceManager::ScratchRequestDescriptor post_frame_scratch_request_descriptor() const noexcept;
         bool ensure_scratch_workspace(
             const WorkspaceLayout& request,
             void* cudaStreamOpaque,

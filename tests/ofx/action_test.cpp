@@ -77,12 +77,12 @@ namespace {
                 ids.push_back(prefix + "null_field");
             }
             for (const char* acquisition : {"effect", "instance"}) {
-                for (int status : kStatuses) {
+                for (const int status : kStatuses) {
                     ids.push_back(prefix + acquisition + "/" + std::to_string(status));
                 }
             }
             for (const auto& getter : action.getters) {
-                for (int status : kStatuses) {
+                for (const int status : kStatuses) {
                     ids.push_back(getter_id(action, getter, status));
                 }
             }
@@ -297,7 +297,7 @@ namespace {
             }
             if (std::string_view(action.id) != "unknown") {
                 for (const char* op : {"effect_properties", "get_pointer/OfxPropInstanceData"}) {
-                    for (int status : kStatuses) {
+                    for (const int status : kStatuses) {
                         const auto* acquisition = std::string_view(op) == "effect_properties" ? "effect" : "instance";
                         current_id = prefix + acquisition + "/" + std::to_string(status);
                         fixture.host.fail_next(op, status);
@@ -317,7 +317,7 @@ namespace {
                             ++occurrence;
                         }
                     }
-                    for (int status : kStatuses) {
+                    for (const int status : kStatuses) {
                         current_id = getter_id(action, getter, status);
                         fixture.host.fail_on_nth(occurrence, std::string(getter.operation) + "/" + getter.property, status);
                         auto result = fixture.call(action);

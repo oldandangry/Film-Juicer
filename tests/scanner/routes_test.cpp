@@ -243,7 +243,7 @@ namespace JuicerTest {
             if (auto* const owner = failure->dirOwner) {
                 failure->reservedBytes = owner->deviceLedger->snapshot().reservedBytes;
                 failure->dirUnpublished = std::async(std::launch::async, [owner] {
-                                              std::unique_lock lock(owner->m, std::try_to_lock);
+                                              const std::unique_lock lock(owner->m, std::try_to_lock);
                                               return lock.owns_lock() && !owner->spatialDirScratch.rawCorrectionY &&
                                                      !owner->spatialDirScratch.rawCorrectionM;
                                           }).get();
@@ -1166,7 +1166,7 @@ namespace {
             }
         }
 
-        FjPreparedHostData prepared(std::uint32_t route, Schedule schedule, bool coupling = false) const {
+        [[nodiscard]] FjPreparedHostData prepared(std::uint32_t route, Schedule schedule, bool coupling = false) const {
             const bool paper = (route & 1U) != 0;
             const bool positive = (route & 2U) != 0;
             FjPreparedHostData value{};
@@ -1349,7 +1349,7 @@ namespace {
             }
         }
 
-        FjSubmission submission(const FjPreparedHostData& value, std::uint64_t id) const {
+        [[nodiscard]] FjSubmission submission(const FjPreparedHostData& value, std::uint64_t id) const {
             const auto gamutHash = (value.output_color.flags & FJ_COLOR_GAMUT_COMPRESSION) ? value.output_color.gamut_recipe_hash : 0U;
             const auto binding = Hash::hash_uint64_values({JuicerCuda::spectral_binding_digest(value), gamutHash});
             const auto hashes = JuicerCuda::ResourceManager::make_key_digests(value.recipe_hash, value.dir_couplers.hash, binding, meter.hash);
@@ -2570,7 +2570,7 @@ namespace {
             schedule.bounceCount = 3;
             schedule.bounceWeights = weights;
             ASSERT_NO_FATAL_FAILURE(run(pair));
-            for (float sample : pair) {
+            for (const float sample : pair) {
                 EXPECT_FLOAT_EQ(sample, 1.F);
             }
             for (std::size_t y = 0; y < height; ++y) {
@@ -3905,7 +3905,7 @@ namespace {
             attempt.trackedAllocation.acquired = [](void* owner) {
                 auto& resources = *static_cast<Resources*>(owner);
                 EXPECT_TRUE(std::async(std::launch::async, [&] {
-                                std::unique_lock lock(resources.m, std::try_to_lock);
+                                const std::unique_lock lock(resources.m, std::try_to_lock);
                                 return lock.owns_lock();
                             }).get())
                     << "growth allocation kept the resource mutex";
@@ -4799,7 +4799,7 @@ namespace {
                 auto& probe = *static_cast<ScanErrorAllocations*>(user);
                 probe.resources = &owner;
                 probe.slotCounts.push_back(std::async(std::launch::async, [&owner, &probe]() -> std::optional<std::size_t> {
-                                               std::unique_lock lock(owner.m, std::try_to_lock);
+                                               const std::unique_lock lock(owner.m, std::try_to_lock);
                                                if (!lock.owns_lock()) {
                                                    return std::nullopt;
                                                }
@@ -6010,7 +6010,7 @@ namespace {
         holds[1].stream = streams[1];
         // Release both before either StreamWork destructor can wait on a
         // stream with a dependency on the other one, even on assertion failure.
-        struct ReleaseHolds {
+        const struct ReleaseHolds {
             std::array<StreamWork, 2>& holds;
             ~ReleaseHolds() {
                 for (auto& hold : holds) {
@@ -7097,7 +7097,7 @@ namespace {
             EXPECT_EQ(cudaStreamSynchronize(cudaStreamPerThread), cudaSuccess);
             EXPECT_FALSE(work.finished.load());
             const ObserveAllocations observeOnWorker(retirement);
-            JuicerCuda::NativeCall call(owner);
+            const JuicerCuda::NativeCall call(owner);
             JuicerCuda::Failure failure;
             EXPECT_FALSE(JuicerProcess::TestSupport::RootLifetimeObserver::retire_context(call.root(), key, failure));
             return failure;

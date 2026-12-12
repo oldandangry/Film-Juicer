@@ -212,7 +212,7 @@ namespace ofx_test {
             std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> callback);
         void clear_calls();
         std::vector<InstanceCall>& calls() noexcept;
-        bool callback_error() const noexcept;
+        [[nodiscard]] bool callback_error() const noexcept;
         // Invoked once at the selected operation; status applies to that operation.
         void fail_next(std::string operation, OfxStatus status);
         void fail_on_nth(int occurrence, std::string operation, OfxStatus status);
@@ -226,7 +226,7 @@ namespace ofx_test {
         void set_parameter_presentation(OfxImageEffectHandle effect, std::string_view name, std::string_view property, std::vector<InstanceValue> values);
         void return_string_on_failure_next(std::string operation, OfxStatus status);
         void reuse_string_getter_storage(bool enabled) noexcept;
-        std::size_t string_getter_reuses() const noexcept;
+        [[nodiscard]] std::size_t string_getter_reuses() const noexcept;
         void reenter_next(std::string operation, std::function<void()> callback);
 
     private:

@@ -126,7 +126,7 @@ namespace JuicerCuda {
     struct DirBuildResult {
         DirCache cache;
         ResourceManager::DirFilteredStorage filteredStorage;
-        bool uses_source_cache() const noexcept {
+        [[nodiscard]] bool uses_source_cache() const noexcept {
             return cache == DirCache::SourceBg || cache == DirCache::SourceBgr;
         }
     };

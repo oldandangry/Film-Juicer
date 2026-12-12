@@ -38,7 +38,7 @@ namespace {
         DeviceFloats(const DeviceFloats&) = delete;
         DeviceFloats& operator=(const DeviceFloats&) = delete;
 
-        float* data() const noexcept {
+        [[nodiscard]] float* data() const noexcept {
             return _data;
         }
         void upload(std::span<const float> values) {
@@ -47,7 +47,7 @@ namespace {
             }
             require_cuda(cudaMemcpy(_data, values.data(), _count * sizeof(float), cudaMemcpyHostToDevice));
         }
-        std::vector<float> download() const {
+        [[nodiscard]] std::vector<float> download() const {
             std::vector<float> values(_count);
             require_cuda(cudaMemcpy(values.data(), _data, _count * sizeof(float), cudaMemcpyDeviceToHost));
             return values;
@@ -79,7 +79,7 @@ namespace {
         y.upload(testCase.density);
         query.upload(testCase.queries);
         const int count = static_cast<int>(testCase.axis.size());
-        JuicerCuda::DeviceCurveView curve{x.data(), y.data(), count, 0, count - 1};
+        const JuicerCuda::DeviceCurveView curve{x.data(), y.data(), count, 0, count - 1};
         sample_curve_kernel<<<1, 32>>>(curve, query.data(), out.data(), static_cast<int>(testCase.queries.size()));
         require_cuda(cudaGetLastError());
         const auto actual = out.download();
@@ -181,7 +181,7 @@ namespace {
             for (DeviceFloats* plane : {&red, &green, &blue}) {
                 plane->upload(std::array{0.0f, 1000.0f});
             }
-            JuicerCuda::CameraFilmLinearExposurePlanes planes{red.data(), green.data(), blue.data(), 2};
+            const JuicerCuda::CameraFilmLinearExposurePlanes planes{red.data(), green.data(), blue.data(), 2};
             JuicerCuda::FilmScanRunParams direct{};
             direct.width = 2;
             direct.height = 1;
