@@ -88,9 +88,8 @@ namespace {
             case SemanticRgbChannel::Green:
             case SemanticRgbChannel::Blue:
                 return true;
-            default:
-                return false;
         }
+        return false;
     }
 
     const std::array<double, Spektrafilm::DiffusionPsfComponents::kCount>&

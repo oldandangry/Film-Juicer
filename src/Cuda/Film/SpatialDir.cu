@@ -403,7 +403,10 @@ namespace {
         const float* p1,
         const float* p2,
         int channel) {
-        return channel == 0 ? p0 : (channel == 1 ? p1 : p2);
+        if (channel == 0) {
+            return p0;
+        }
+        return channel == 1 ? p1 : p2;
     }
 
     __device__ __forceinline__ float* spatial_dir_select_output_channel_device(
@@ -411,7 +414,10 @@ namespace {
         float* p1,
         float* p2,
         int channel) {
-        return channel == 0 ? p0 : (channel == 1 ? p1 : p2);
+        if (channel == 0) {
+            return p0;
+        }
+        return channel == 1 ? p1 : p2;
     }
 
     // A full 4 × 2 tile occupies eight contiguous floats and fits in one 32-byte
@@ -976,13 +982,13 @@ static cudaError_t build_spatial_dir_impl(
                 if (component.radius != 0 || component.kernel) {
                     return cudaErrorInvalidValue;
                 }
-                break;
+                continue;
             case JuicerCuda::SpatialDirFilterOperator::FirReflect:
                 if (!(component.sigma > 0.0f && component.sigma < 3.0f) ||
                     component.radius <= 0 || !component.kernel) {
                     return cudaErrorInvalidValue;
                 }
-                break;
+                continue;
             case JuicerCuda::SpatialDirFilterOperator::YvvReflect: {
                 // Raw fj_cuda_render callers can bypass Rust coefficient admission.
                 const double dc = component.iir.feedforward +
@@ -1007,12 +1013,12 @@ static cudaError_t build_spatial_dir_impl(
                     !validBoundary(component.verticalBoundary, params.height / (component.halfGrid ? 2 : 1))) {
                     return cudaErrorInvalidValue;
                 }
-                break;
+                continue;
             }
             case JuicerCuda::SpatialDirFilterOperator::None:
-            default:
-                return cudaErrorInvalidValue;
+                break;
         }
+        return cudaErrorInvalidValue;
     }
     if (activeCount == 0) {
         return cudaErrorInvalidValue;
@@ -1326,10 +1332,11 @@ static cudaError_t build_spatial_dir_impl(
         const auto& component = *components.front();
         if (component.halfGrid) {
 #if defined(JUICER_TEST_SEAMS)
-            JuicerTest::observe_yvv_layout(
-                haveAliasedForwardYvvScratch   ? JuicerTest::YvvLayout::ThreeTemp
-                : haveLowScratchPairYvvScratch ? JuicerTest::YvvLayout::TwoTempPair
-                                               : JuicerTest::YvvLayout::Sequential);
+            if (haveAliasedForwardYvvScratch) {
+                JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::ThreeTemp);
+            } else {
+                JuicerTest::observe_yvv_layout(haveLowScratchPairYvvScratch ? JuicerTest::YvvLayout::TwoTempPair : JuicerTest::YvvLayout::Sequential);
+            }
 #endif
             if (haveAliasedForwardYvvScratch) {
                 return accumulate_half_grid_tails(

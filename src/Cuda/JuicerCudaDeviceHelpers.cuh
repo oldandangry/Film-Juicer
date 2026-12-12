@@ -526,6 +526,9 @@ static __device__ __forceinline__ void reconstruct_film_raw_device(
             }
             return;
         }
+        default:
+            // pack_film_payloads rejects unknown methods before launch. Leave filmRaw untouched.
+            return;
     }
 }
 

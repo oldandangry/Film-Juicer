@@ -265,8 +265,14 @@ namespace {
         const float v0 = wang_tile_sample_device(grain, tileId, tx, ty);
         const float v1 = wang_tile_sample_device(grain, tileId, (tx + (w >> 1)) % w, (ty + (h >> 1)) % h);
 
-        const int warpX = (grain.stbnWidth > 0) ? ((grain.stbnWidth / 8) > 4 ? (grain.stbnWidth / 8) : 4) : 0;
-        const int warpY = (grain.stbnHeight > 0) ? ((grain.stbnHeight / 8) > 4 ? (grain.stbnHeight / 8) : 4) : 0;
+        int warpX = 0;
+        if (grain.stbnWidth > 0) {
+            warpX = grain.stbnWidth / 8 > 4 ? grain.stbnWidth / 8 : 4;
+        }
+        int warpY = 0;
+        if (grain.stbnHeight > 0) {
+            warpY = grain.stbnHeight / 8 > 4 ? grain.stbnHeight / 8 : 4;
+        }
         if (warpX == 0 || warpY == 0) {
             return;
         }
