@@ -101,7 +101,6 @@ namespace JuicerProcess::detail {
 
 namespace JuicerProcess {
 
-    using JuicerCuda::ResourceManager::WorkspaceLayout;
 
     namespace {
 

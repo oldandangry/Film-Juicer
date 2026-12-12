@@ -57,7 +57,7 @@ namespace JuicerProcess {
         return true;
     }
 
-    const char* scatter_halation_carrier_source_label(
+    static const char* scatter_halation_carrier_source_label(
         JuicerCuda::ScatterHalationCarrierSource source) noexcept {
         switch (source) {
             case JuicerCuda::ScatterHalationCarrierSource::DedicatedPreparedPlanes:

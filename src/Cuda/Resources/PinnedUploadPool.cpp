@@ -40,50 +40,52 @@
 
 namespace JuicerCuda {
 
-    struct PinnedUploadContextKeyHash {
-        std::size_t operator()(const PinnedUploadContextKey& key) const noexcept {
-            const std::size_t hDevice = std::hash<int>{}(key.deviceId);
-            const std::size_t hContext = std::hash<std::uintptr_t>{}(
-                reinterpret_cast<std::uintptr_t>(key.contextOpaque));
-            const auto context = hDevice ^ (hContext + 0x9e3779b9u + (hDevice << 6u) + (hDevice >> 2u));
-            return context ^ std::hash<std::uint64_t>{}(key.epoch);
-        }
-    };
+    namespace {
+        struct PinnedUploadContextKeyHash {
+            std::size_t operator()(const PinnedUploadContextKey& key) const noexcept {
+                const std::size_t hDevice = std::hash<int>{}(key.deviceId);
+                const std::size_t hContext = std::hash<std::uintptr_t>{}(
+                    reinterpret_cast<std::uintptr_t>(key.contextOpaque));
+                const auto context = hDevice ^ (hContext + 0x9e3779b9u + (hDevice << 6u) + (hDevice >> 2u));
+                return context ^ std::hash<std::uint64_t>{}(key.epoch);
+            }
+        };
 
-    constexpr std::size_t kPinnedUploadStagingMaxBytes =
-        128ull * 1024ull * 1024ull;
+        constexpr std::size_t kPinnedUploadStagingMaxBytes =
+            128ull * 1024ull * 1024ull;
 
-    enum class PinnedUploadBlockState : std::uint8_t {
-        Available = 0,
-        Reserved,
-        InFlight,
-        Quarantined,
-        Unpublished
-    };
+        enum class PinnedUploadBlockState : std::uint8_t {
+            Available = 0,
+            Reserved,
+            InFlight,
+            Quarantined,
+            Unpublished
+        };
 
-    struct PinnedUploadBlock {
-        std::uint64_t id = 0;
-        PinnedBuffer buffer;
-        std::size_t capacity = 0;
-        std::uint64_t lastTouchedMs = 0;
-        RetiredEvent completion;
-        PinnedUploadBlockState state = PinnedUploadBlockState::Available;
-    };
+        struct PinnedUploadBlock {
+            std::uint64_t id = 0;
+            PinnedBuffer buffer;
+            std::size_t capacity = 0;
+            std::uint64_t lastTouchedMs = 0;
+            RetiredEvent completion;
+            PinnedUploadBlockState state = PinnedUploadBlockState::Available;
+        };
 
-    struct PinnedUploadPool {
-        std::vector<PinnedUploadBlock> blocks;
-        std::uint64_t nextBlockId = 1;
-        std::size_t totalBytes = 0;
-    };
+        struct PinnedUploadPool {
+            std::vector<PinnedUploadBlock> blocks;
+            std::uint64_t nextBlockId = 1;
+            std::size_t totalBytes = 0;
+        };
 
-    struct PinnedUploadStagingPolicyState {
-        // Serializes reserve/trim/allocation operations. The state mutex below is
-        // never held across CUDA calls.
-        std::mutex reservationMutex;
-        std::mutex mutex;
-        std::unordered_map<PinnedUploadContextKey, PinnedUploadPool, PinnedUploadContextKeyHash> pools;
-        std::size_t totalBytesAllContexts = 0;
-    };
+        struct PinnedUploadStagingPolicyState {
+            // Serializes reserve/trim/allocation operations. The state mutex below is
+            // never held across CUDA calls.
+            std::mutex reservationMutex;
+            std::mutex mutex;
+            std::unordered_map<PinnedUploadContextKey, PinnedUploadPool, PinnedUploadContextKeyHash> pools;
+            std::size_t totalBytesAllContexts = 0;
+        };
+    } // namespace
 
     static PinnedUploadStagingPolicyState& pinned_upload_staging_policy_state() {
         static PinnedUploadStagingPolicyState state;
@@ -151,11 +153,13 @@ namespace JuicerCuda {
         return nullptr;
     }
 
-    struct PinnedUploadCompletionProbe {
-        PinnedUploadContextKey key{};
-        std::uint64_t blockId = 0;
-        void* doneEventOpaque = nullptr;
-    };
+    namespace {
+        struct PinnedUploadCompletionProbe {
+            PinnedUploadContextKey key{};
+            std::uint64_t blockId = 0;
+            void* doneEventOpaque = nullptr;
+        };
+    } // namespace
 
     static void refresh_pinned_block_completions(
         PinnedUploadStagingPolicyState& policyState,
@@ -256,10 +260,12 @@ namespace JuicerCuda {
         return pool.blocks.empty() && pool.totalBytes == 0;
     }
 
-    struct DetachedPinnedUploadBlock {
-        PinnedUploadContextKey key{};
-        PinnedUploadBlock block{};
-    };
+    namespace {
+        struct DetachedPinnedUploadBlock {
+            PinnedUploadContextKey key{};
+            PinnedUploadBlock block{};
+        };
+    } // namespace
 
     static std::vector<DetachedPinnedUploadBlock> collect_pressure_trim_blocks_locked(
         PinnedUploadStagingPolicyState& policyState,
@@ -625,11 +631,13 @@ namespace JuicerCuda {
         }
     }
 
-    enum class PinnedUploadCompletionResult : std::uint8_t {
-        InFlight = 0,
-        CompletedAfterExceptionalSync,
-        Quarantined
-    };
+    namespace {
+        enum class PinnedUploadCompletionResult : std::uint8_t {
+            InFlight = 0,
+            CompletedAfterExceptionalSync,
+            Quarantined
+        };
+    } // namespace
 
     static PinnedUploadCompletionResult complete_enqueued_pinned_upload(
         const PinnedUploadReservation& reservation,

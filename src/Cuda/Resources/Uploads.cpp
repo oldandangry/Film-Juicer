@@ -340,8 +340,7 @@ namespace JuicerCuda {
             outError.diagnostic = std::string(label) + ": curve has no samples or mismatched arrays";
             return false;
         }
-        if (sampleCount > static_cast<size_t>(std::numeric_limits<int>::max()) ||
-            sampleCount > std::numeric_limits<size_t>::max() / sizeof(float)) {
+        if (sampleCount > static_cast<size_t>(std::numeric_limits<int>::max())) {
             outError.diagnostic = std::string(label) + ": curve sample count invalid";
             return false;
         }

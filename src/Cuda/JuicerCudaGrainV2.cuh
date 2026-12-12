@@ -295,7 +295,8 @@ namespace JuicerCuda::GrainV2 {
             const float cy = (static_cast<float>(y) + 0.5F) * pitch;
             float sum = 0;
             for (int laying = 0; laying < kLayings; ++laying) {
-                const float shift = static_cast<float>(kPlacementBlock * laying / kLayings);
+                const int texelShift = kPlacementBlock * laying / kLayings;
+                const float shift = static_cast<float>(texelShift);
                 sum += sample_laying_quad(lowSums, highSums, table.levels + low, fraction, tables.footprint, cx + shift, cy + shift, seed, laying, Record);
             }
             const float other = 1 - fraction;

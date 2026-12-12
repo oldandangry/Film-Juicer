@@ -376,7 +376,7 @@ cudaError_t JuicerCuda::launch_capture_density_from_cached_log_bgr(
 }
 
 template <typename Params>
-cudaError_t launch_focused_capture_density(
+static cudaError_t launch_focused_capture_density(
     const Params* hParams,
     float* dDensityC,
     float* dDensityM,

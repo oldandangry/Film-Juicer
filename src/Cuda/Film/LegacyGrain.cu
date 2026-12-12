@@ -1,4 +1,5 @@
 #include "Cuda/Film/FilmLaunchers.h"
+#include "Cuda/Film/LegacyGrainKernels.cuh"
 #include <cuda_runtime.h>
 
 #include <cfloat>
@@ -852,7 +853,7 @@ __global__ void grain_prepare_frame_uniforms_kernel(
 }
 
 
-__global__ void grain_clear_kernel(float* out, int n) {
+static __global__ void grain_clear_kernel(float* out, int n) {
     if (n <= 0) {
         return;
     }
@@ -867,7 +868,7 @@ __global__ void grain_clear_kernel(float* out, int n) {
 }
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters) Focused CUDA kernels use fixed launch bindings.
-__global__ void grain_accumulate_kernel(
+static __global__ void grain_accumulate_kernel(
     float* dst,
     const float* src,
     int n,
@@ -887,7 +888,7 @@ __global__ void grain_accumulate_kernel(
     dst[idx] = device_isfinite(v) ? v : 0.0f;
 }
 
-__global__ void grain_accumulate_weighted_kernel(
+static __global__ void grain_accumulate_weighted_kernel(
     float* dst,
     const float* src,
     int n,
@@ -906,7 +907,7 @@ __global__ void grain_accumulate_weighted_kernel(
     dst[idx] = device_isfinite(v) ? v : 0.0f;
 }
 
-__global__ void grain_scale_kernel(float* inOut, int n, float scale) {
+static __global__ void grain_scale_kernel(float* inOut, int n, float scale) {
     if (n <= 0) {
         return;
     }
@@ -919,7 +920,7 @@ __global__ void grain_scale_kernel(float* inOut, int n, float scale) {
     inOut[idx] = device_isfinite(v) ? v : 0.0f;
 }
 
-__global__ void grain_reconstruct_kernel(
+static __global__ void grain_reconstruct_kernel(
     float* inOutMean,
     const float* delta,
     int n,
@@ -938,7 +939,7 @@ __global__ void grain_reconstruct_kernel(
     inOutMean[idx] = device_isfinite(v) ? v : 0.0f;
 }
 
-__global__ void grain_form_delta_kernel(
+static __global__ void grain_form_delta_kernel(
     float* inOut,
     const float* sub,
     int n,
@@ -956,7 +957,7 @@ __global__ void grain_form_delta_kernel(
     inOut[idx] = device_isfinite(v) ? v : 0.0f;
 }
 
-__global__ void grain_subtract_kernel(float* inOut, const float* sub, int n, float amplitude) {
+static __global__ void grain_subtract_kernel(float* inOut, const float* sub, int n, float amplitude) {
     if (n <= 0) {
         return;
     }
@@ -1384,21 +1385,23 @@ __global__ void __maxnreg__(79) grain_layer_triplet_kernel(
     outGrain[idx] = device_isfinite(layerSum) ? layerSum : 0.0f;
 }
 
-struct GrainBlurVerticalAccumulateInput {
-    const float* horizontalBlur = nullptr;
-    float* output = nullptr;
-    int width = 0;
-    int height = 0;
-    const float* kernel = nullptr;
-    int radius = 0;
-    float weight = 0.0f;
-    int initialize = 0;
-    const float* densityToSubtract = nullptr;
-    float densityBias = 0.0f;
-};
+namespace {
+    struct GrainBlurVerticalAccumulateInput {
+        const float* horizontalBlur = nullptr;
+        float* output = nullptr;
+        int width = 0;
+        int height = 0;
+        const float* kernel = nullptr;
+        int radius = 0;
+        float weight = 0.0f;
+        int initialize = 0;
+        const float* densityToSubtract = nullptr;
+        float densityBias = 0.0f;
+    };
+} // namespace
 
 template <bool Weighted>
-__device__ __forceinline__ void grain_blur_vertical_accumulate_device(
+static __device__ __forceinline__ void grain_blur_vertical_accumulate_device(
     GrainBlurVerticalAccumulateInput input,
     float* verticalShared) {
     const float* JUICER_RESTRICT in = input.horizontalBlur;
@@ -1490,7 +1493,7 @@ __device__ __forceinline__ void grain_blur_vertical_accumulate_device(
     }
 }
 
-__global__ void grain_blur_vertical_accumulate_kernel(
+static __global__ void grain_blur_vertical_accumulate_kernel(
     GrainBlurVerticalAccumulateInput input) {
     extern __shared__ float grainLayerVerticalShared[];
     grain_blur_vertical_accumulate_device<false>(
@@ -1498,7 +1501,7 @@ __global__ void grain_blur_vertical_accumulate_kernel(
         grainLayerVerticalShared);
 }
 
-__global__ void grain_blur_vertical_accumulate_weighted_kernel(
+static __global__ void grain_blur_vertical_accumulate_weighted_kernel(
     GrainBlurVerticalAccumulateInput input) {
     extern __shared__ float grainWeightedVerticalShared[];
     grain_blur_vertical_accumulate_device<true>(
@@ -1506,17 +1509,19 @@ __global__ void grain_blur_vertical_accumulate_weighted_kernel(
         grainWeightedVerticalShared);
 }
 
-struct GrainMixSharedInput {
-    float* outputDelta = nullptr;
-    const float* independentDelta = nullptr;
-    const float* sharedDelta = nullptr;
-    int count = 0;
-    float sharedWeight = 0.0f;
-    float independentWeight = 0.0f;
-    float amplitude = 0.0f;
-};
+namespace {
+    struct GrainMixSharedInput {
+        float* outputDelta = nullptr;
+        const float* independentDelta = nullptr;
+        const float* sharedDelta = nullptr;
+        int count = 0;
+        float sharedWeight = 0.0f;
+        float independentWeight = 0.0f;
+        float amplitude = 0.0f;
+    };
+} // namespace
 
-__global__ void grain_mix_shared_kernel(GrainMixSharedInput input) {
+static __global__ void grain_mix_shared_kernel(GrainMixSharedInput input) {
     if (input.count <= 0) {
         return;
     }
@@ -1537,19 +1542,21 @@ __global__ void grain_mix_shared_kernel(GrainMixSharedInput input) {
     input.outputDelta[index] = device_isfinite(value) ? value : 0.0f;
 }
 
-struct GrainDebugAverageInput {
-    float* outputR = nullptr;
-    float* outputG = nullptr;
-    float* outputB = nullptr;
-    const float* input0 = nullptr;
-    const float* input1 = nullptr;
-    const float* input2 = nullptr;
-    int count = 0;
-    float offset = 0.0f;
-    float scale = 0.0f;
-};
+namespace {
+    struct GrainDebugAverageInput {
+        float* outputR = nullptr;
+        float* outputG = nullptr;
+        float* outputB = nullptr;
+        const float* input0 = nullptr;
+        const float* input1 = nullptr;
+        const float* input2 = nullptr;
+        int count = 0;
+        float offset = 0.0f;
+        float scale = 0.0f;
+    };
+} // namespace
 
-__global__ void grain_debug_encode_avg3_kernel(GrainDebugAverageInput input) {
+static __global__ void grain_debug_encode_avg3_kernel(GrainDebugAverageInput input) {
     if (input.count <= 0) {
         return;
     }

@@ -893,7 +893,7 @@ namespace {
 } // namespace
 
 template <typename Params>
-cudaError_t build_spatial_dir_impl(
+static cudaError_t build_spatial_dir_impl(
     const Params& params,
     JuicerCuda::SpatialDirBuildRequest request) {
     float* rawCorrectionY = request.planes.rawCorrectionY;
@@ -1514,7 +1514,7 @@ cudaError_t build_spatial_dir_impl(
 }
 
 template <typename Params>
-cudaError_t build_spatial_dir_cached_log_raw_impl(
+static cudaError_t build_spatial_dir_cached_log_raw_impl(
     const Params& params,
     JuicerCuda::CameraFilmLinearExposurePlanes cameraFilmLinear,
     float* logRawB,

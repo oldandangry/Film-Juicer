@@ -375,7 +375,7 @@ namespace JuicerProcess {
         return sample_axis_supported(Axis::X) && sample_axis_supported(Axis::Y);
     }
 
-    bool validate_legacy_grain_descriptor(
+    static bool validate_legacy_grain_descriptor(
         const Root::PreparationIdentity& identity,
         const std::optional<Spektrafilm::LegacyGrainFrameDescriptor>& descriptor,
         std::string& outError) {
@@ -408,7 +408,7 @@ namespace JuicerProcess {
         return true;
     }
 
-    bool validate_film_juicer_effects_descriptor(
+    static bool validate_film_juicer_effects_descriptor(
         const Root::PreparationIdentity& identity,
         const std::optional<Spektrafilm::FilmJuicerEffectsFrameDescriptor>& descriptor,
         std::string& outError) {
