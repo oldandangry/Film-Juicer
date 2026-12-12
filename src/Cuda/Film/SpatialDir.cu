@@ -896,6 +896,53 @@ namespace {
         return cudaGetLastError();
     }
 
+    bool valid_spatial_dir_filter(const JuicerCuda::SpatialDirFilterSpec& component, int width, int height) {
+        if (!std::isfinite(component.sigma) || component.sigma < 0.0f) {
+            return false;
+        }
+        // The raw decoder admits half-grid eligibility. The resamplers need
+        // even axes and at least one sample on each reduced axis.
+        if (component.halfGrid &&
+            (component.filterOperator != JuicerCuda::SpatialDirFilterOperator::YvvReflect ||
+             width < 2 || width % 2 != 0 ||
+             height < 2 || height % 2 != 0)) {
+            return false;
+        }
+        switch (component.filterOperator) {
+            case JuicerCuda::SpatialDirFilterOperator::Identity:
+                return component.radius == 0 && !component.kernel;
+            case JuicerCuda::SpatialDirFilterOperator::FirReflect:
+                return component.sigma > 0.0f && component.sigma < 3.0f &&
+                       component.radius > 0 && component.kernel;
+            case JuicerCuda::SpatialDirFilterOperator::YvvReflect: {
+                // Raw fj_cuda_render callers can bypass Rust coefficient admission.
+                const double dc = component.iir.feedforward +
+                                  component.iir.feedback[0] +
+                                  component.iir.feedback[1] +
+                                  component.iir.feedback[2];
+                const auto validBoundary = [](const JuicerCuda::SpatialDirBoundarySpec& boundary,
+                                              int length) {
+                    return boundary.initialWeights &&
+                           boundary.initialWeightLength > 0 &&
+                           boundary.initialWeightLength <= length &&
+                           boundary.terminalSize == (length < 3 ? length : 3);
+                };
+                return component.sigma >= 3.0f && !component.kernel &&
+                       std::isfinite(component.iir.feedforward) &&
+                       component.iir.feedforward > 0.0 &&
+                       std::isfinite(component.iir.feedback[0]) &&
+                       std::isfinite(component.iir.feedback[1]) &&
+                       std::isfinite(component.iir.feedback[2]) &&
+                       std::isfinite(dc) && std::abs(dc - 1.0) <= 1.0e-12 &&
+                       validBoundary(component.horizontalBoundary, width / (component.halfGrid ? 2 : 1)) &&
+                       validBoundary(component.verticalBoundary, height / (component.halfGrid ? 2 : 1));
+            }
+            case JuicerCuda::SpatialDirFilterOperator::None:
+                break;
+        }
+        return false;
+    }
+
 } // namespace
 
 template <typename Params>
@@ -966,59 +1013,9 @@ static cudaError_t build_spatial_dir_impl(
             continue;
         }
         componentSpecs[activeCount++] = spec;
-        if (!std::isfinite(component.sigma) || component.sigma < 0.0f) {
+        if (!valid_spatial_dir_filter(component, params.width, params.height)) {
             return cudaErrorInvalidValue;
         }
-        // The raw decoder admits half-grid eligibility. The resamplers need
-        // even axes and at least one sample on each reduced axis.
-        if (component.halfGrid &&
-            (component.filterOperator != JuicerCuda::SpatialDirFilterOperator::YvvReflect ||
-             params.width < 2 || params.width % 2 != 0 ||
-             params.height < 2 || params.height % 2 != 0)) {
-            return cudaErrorInvalidValue;
-        }
-        switch (component.filterOperator) {
-            case JuicerCuda::SpatialDirFilterOperator::Identity:
-                if (component.radius != 0 || component.kernel) {
-                    return cudaErrorInvalidValue;
-                }
-                continue;
-            case JuicerCuda::SpatialDirFilterOperator::FirReflect:
-                if (!(component.sigma > 0.0f && component.sigma < 3.0f) ||
-                    component.radius <= 0 || !component.kernel) {
-                    return cudaErrorInvalidValue;
-                }
-                continue;
-            case JuicerCuda::SpatialDirFilterOperator::YvvReflect: {
-                // Raw fj_cuda_render callers can bypass Rust coefficient admission.
-                const double dc = component.iir.feedforward +
-                                  component.iir.feedback[0] +
-                                  component.iir.feedback[1] +
-                                  component.iir.feedback[2];
-                const auto validBoundary = [](const JuicerCuda::SpatialDirBoundarySpec& boundary,
-                                              int length) {
-                    return boundary.initialWeights &&
-                           boundary.initialWeightLength > 0 &&
-                           boundary.initialWeightLength <= length &&
-                           boundary.terminalSize == (length < 3 ? length : 3);
-                };
-                if (!(component.sigma >= 3.0f) || component.kernel ||
-                    !std::isfinite(component.iir.feedforward) ||
-                    !(component.iir.feedforward > 0.0) ||
-                    !std::isfinite(component.iir.feedback[0]) ||
-                    !std::isfinite(component.iir.feedback[1]) ||
-                    !std::isfinite(component.iir.feedback[2]) ||
-                    !std::isfinite(dc) || std::abs(dc - 1.0) > 1.0e-12 ||
-                    !validBoundary(component.horizontalBoundary, params.width / (component.halfGrid ? 2 : 1)) ||
-                    !validBoundary(component.verticalBoundary, params.height / (component.halfGrid ? 2 : 1))) {
-                    return cudaErrorInvalidValue;
-                }
-                continue;
-            }
-            case JuicerCuda::SpatialDirFilterOperator::None:
-                break;
-        }
-        return cudaErrorInvalidValue;
     }
     if (activeCount == 0) {
         return cudaErrorInvalidValue;
