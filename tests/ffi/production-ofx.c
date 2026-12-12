@@ -19,22 +19,26 @@ _Static_assert(offsetof(OfxPlugin, setHost) == 32 && offsetof(OfxPlugin, mainEnt
 
 #if defined(_WIN32)
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 2)
+    if (argc != 2) {
         return 1;
+    }
     HMODULE module = LoadLibraryW(argv[1]);
-    if (!module)
+    if (!module) {
         return 2;
+    }
     PluginCount count;
     PluginAt plugin_at;
     FARPROC count_symbol = GetProcAddress(module, "OfxGetNumberOfPlugins");
     FARPROC plugin_symbol = GetProcAddress(module, "OfxGetPlugin");
 #else
 int main(int argc, char** argv) {
-    if (argc != 2)
+    if (argc != 2) {
         return 1;
+    }
     void* module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-    if (!module)
+    if (!module) {
         return 2;
+    }
     PluginCount count;
     PluginAt plugin_at;
     void* count_symbol = dlsym(module, "OfxGetNumberOfPlugins");
@@ -52,15 +56,18 @@ int main(int argc, char** argv) {
             strcmp(plugin->pluginApi, kOfxImageEffectPluginApi) != 0 ||
             plugin->apiVersion != kOfxImageEffectPluginApiVersion ||
             strcmp(plugin->pluginIdentifier, "com.juicer.Juicer") != 0 ||
-            plugin->pluginVersionMajor != 1 || plugin->pluginVersionMinor != 0)
+            plugin->pluginVersionMajor != 1 || plugin->pluginVersionMinor != 0) {
             result = 4;
+        }
     }
 #if defined(_WIN32)
-    if (!FreeLibrary(module))
+    if (!FreeLibrary(module)) {
         return 5;
+    }
 #else
-    if (dlclose(module) != 0)
+    if (dlclose(module) != 0) {
         return 5;
+    }
 #endif
     return result;
 }

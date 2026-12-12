@@ -76,9 +76,11 @@ namespace GrainPrototype {
             const auto columns = texel_coverage(x);
             const auto rows = texel_coverage(y);
             double sum = 0.0;
-            for (int row = 0; row < kTileSide; ++row)
-                for (int column = 0; column < kTileSide; ++column)
+            for (int row = 0; row < kTileSide; ++row) {
+                for (int column = 0; column < kTileSide; ++column) {
                     sum += texel_delta(table, column, row) * columns[column] * rows[row];
+                }
+            }
             return sum;
         }
 
@@ -199,8 +201,9 @@ namespace GrainPrototype {
                 for (int bx = centralX - 1; bx <= centralX + 1; ++bx) {
                     const double x = centerX - static_cast<float>(bx * kPlacementBlock);
                     const double weight = share(x) * share(y);
-                    if (weight == 0)
+                    if (weight == 0) {
                         continue;
+                    }
                     const auto hash = placement(bx, by, probe, field);
                     const auto orientation = hash / 65536U % 8U;
                     const bool swap = orientation >= 4U;
@@ -256,8 +259,9 @@ namespace GrainPrototype {
         constexpr int samples = side * side;
         const double width = pitch;
         std::array<std::vector<double>, kLevels> densities;
-        for (auto& level : densities)
+        for (auto& level : densities) {
             level.resize(samples);
+        }
         for (int record = 0; record < kRecords; ++record) {
             auto& levels = bank.tables.records[record].levels;
             const FilmProbe probe{.seed = 0x5a3f1e1dU, .record = record};
@@ -284,8 +288,9 @@ namespace GrainPrototype {
             }
             std::array<double, kLevels> means{};
             for (int level = 0; level < kLevels; ++level) {
-                for (double density : densities[level])
+                for (double density : densities[level]) {
                     means[level] += density / samples;
+                }
                 levels[level].meanDensity = static_cast<float>(means[level]);
             }
             for (int level = 0; level + 1 < kLevels; ++level) {

@@ -179,6 +179,7 @@ migration baseline and its
     fails the check once it is no longer needed.
   - Functions take at most three `bool` parameters, except `extern "C"` functions.
     Test names have no `test_` prefix.
+- `scripts/check.py format`: native `if`, `else` and loop bodies always have braces.
 - `scripts/check.py tidy`: native types, aliases and typedefs use `PascalCase`,
   functions and methods `snake_case`, and global constants `kPascalCase`.
   The `IgnoredRegexp` entries in `.clang-tidy` list the accepted colour,

@@ -202,14 +202,18 @@ namespace {
         }
         const int w = grain.wangWidth;
         const int h = grain.wangHeight;
-        if (x < 0)
+        if (x < 0) {
             x = 0;
-        if (y < 0)
+        }
+        if (y < 0) {
             y = 0;
-        if (x >= w)
+        }
+        if (x >= w) {
             x = w - 1;
-        if (y >= h)
+        }
+        if (y >= h) {
             y = h - 1;
+        }
         const std::size_t idx = (static_cast<std::size_t>(tileId) * static_cast<std::size_t>(h) + static_cast<std::size_t>(y)) *
                                     static_cast<std::size_t>(w) +
                                 static_cast<std::size_t>(x);
@@ -251,10 +255,12 @@ namespace {
         const int h = grain.wangHeight;
         int tx = static_cast<int>(floorf(cellFx * static_cast<float>(w)));
         int ty = static_cast<int>(floorf(cellFy * static_cast<float>(h)));
-        if (tx >= w)
+        if (tx >= w) {
             tx = w - 1;
-        if (ty >= h)
+        }
+        if (ty >= h) {
             ty = h - 1;
+        }
         const float v0 = wang_tile_sample_device(grain, tileId, tx, ty);
         const float v1 = wang_tile_sample_device(grain, tileId, (tx + (w >> 1)) % w, (ty + (h >> 1)) % h);
 
@@ -512,8 +518,9 @@ namespace {
             sample = 0.0f;
         }
         int sampleInt = static_cast<int>(floorf(sample + 0.5f));
-        if (sampleInt < 0)
+        if (sampleInt < 0) {
             sampleInt = 0;
+        }
         return sampleInt;
     }
 

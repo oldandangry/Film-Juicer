@@ -100,8 +100,9 @@ namespace ofx_test {
         const auto found = statuses.find(key);
         const OfxStatus result = found == statuses.end() ? kOfxStatOK : found->second;
         const auto later = status_after.find(key);
-        if (later != status_after.end())
+        if (later != status_after.end()) {
             statuses[later->second.first] = later->second.second;
+        }
         return result;
     }
     const void* ContextHost::fetch(OfxPropertySetHandle raw, const char* name, int version) noexcept {
@@ -112,24 +113,31 @@ namespace ofx_test {
             self.callback_error = true;
             return nullptr;
         }
-        if ((std::strcmp(name, kOfxProgressSuite) == 0 && (version == 1 || version == 2)) || (std::strcmp(name, kOfxTimeLineSuite) == 0 && version == 1) || (std::strcmp(name, kOfxOpenGLRenderSuite) == 0 && version == 1))
+        if ((std::strcmp(name, kOfxProgressSuite) == 0 && (version == 1 || version == 2)) || (std::strcmp(name, kOfxTimeLineSuite) == 0 && version == 1) || (std::strcmp(name, kOfxOpenGLRenderSuite) == 0 && version == 1)) {
             return nullptr;
+        }
         if (version != 1) {
             self.callback_error = true;
             return nullptr;
         }
-        if (std::strcmp(name, kOfxImageEffectSuite) == 0)
+        if (std::strcmp(name, kOfxImageEffectSuite) == 0) {
             return &self.effect_;
-        if (std::strcmp(name, kOfxPropertySuite) == 0)
+        }
+        if (std::strcmp(name, kOfxPropertySuite) == 0) {
             return &self.property_;
-        if (std::strcmp(name, kOfxParameterSuite) == 0)
+        }
+        if (std::strcmp(name, kOfxParameterSuite) == 0) {
             return &self.parameter_;
-        if (std::strcmp(name, kOfxMemorySuite) == 0)
+        }
+        if (std::strcmp(name, kOfxMemorySuite) == 0) {
             return &self.memory_;
-        if (std::strcmp(name, kOfxMultiThreadSuite) == 0)
+        }
+        if (std::strcmp(name, kOfxMultiThreadSuite) == 0) {
             return &self.thread_;
-        if (std::strcmp(name, kOfxMessageSuite) == 0)
+        }
+        if (std::strcmp(name, kOfxMessageSuite) == 0) {
             return &self.message_;
+        }
         self.callback_error = true;
         return nullptr;
     }
@@ -177,9 +185,9 @@ namespace ofx_test {
         definition.name = name;
         definition.type = type;
         definition.properties[kOfxPropType] = {std::string(std::strcmp(type, kOfxTypeClip) == 0 ? kOfxTypeClip : kOfxTypeParameter)};
-        if (std::strcmp(type, kOfxTypeClip) == 0)
+        if (std::strcmp(type, kOfxTypeClip) == 0) {
             definition.properties[kOfxImageClipPropOptional] = {1};
-        else {
+        } else {
             definition.properties[kOfxParamPropEnabled] = {1};
             definition.properties[kOfxParamPropSecret] = {0};
             definition.properties[kOfxParamPropAnimates] = {1};
@@ -208,14 +216,17 @@ namespace ofx_test {
     }
     OfxStatus ContextHost::set(Token& token, const char* property, int index, Value value, const char* operation) {
         auto status = record({operation, property, {}, index, token.target, value});
-        if (status != kOfxStatOK && status != kOfxStatReplyYes && status != kOfxStatReplyNo && status != kOfxStatReplyDefault)
+        if (status != kOfxStatOK && status != kOfxStatReplyYes && status != kOfxStatReplyNo && status != kOfxStatReplyDefault) {
             return status;
-        if (index < 0 || (token.target < 7 && token.target != 2))
+        }
+        if (index < 0 || (token.target < 7 && token.target != 2)) {
             return kOfxStatErrBadHandle;
+        }
         auto& properties = token.target == 2 ? effect_values : definitions.at(static_cast<std::size_t>(token.target - 7)).properties;
         auto& values = properties[property];
-        if (values.size() <= static_cast<std::size_t>(index))
+        if (values.size() <= static_cast<std::size_t>(index)) {
             values.resize(static_cast<std::size_t>(index) + 1);
+        }
         values[static_cast<std::size_t>(index)] = std::move(value);
         return status;
     }
@@ -280,10 +291,12 @@ namespace ofx_test {
         try {
             constexpr std::string_view allowed[]{kOfxImageEffectHostPropIsBackground, kOfxImageEffectInstancePropSequentialRender, kOfxImageEffectPropRenderQualityDraft, kOfxImageEffectPropSetableFielding, kOfxImageEffectPropSetableFrameRate, kOfxImageEffectPropSupportsMultiResolution, kOfxImageEffectPropSupportsMultipleClipDepths, kOfxImageEffectPropSupportsMultipleClipPARs, kOfxImageEffectPropSupportsOverlays, kOfxImageEffectPropSupportsTiles, kOfxImageEffectPropTemporalClipAccess, kOfxParamHostPropMaxPages, kOfxParamHostPropMaxParameters, kOfxParamHostPropPageRowColumnCount, kOfxParamHostPropSupportsBooleanAnimation, kOfxParamHostPropSupportsChoiceAnimation, kOfxParamHostPropSupportsCustomAnimation, kOfxParamHostPropSupportsCustomInteract, kOfxParamHostPropSupportsParametricAnimation, kOfxParamHostPropSupportsStrChoiceAnimation, kOfxParamHostPropSupportsStringAnimation, kOfxPropAPIVersion, kOfxPropVersion};
             int max_index = 0;
-            if (std::strcmp(name, kOfxPropAPIVersion) == 0 || std::strcmp(name, kOfxParamHostPropPageRowColumnCount) == 0)
+            if (std::strcmp(name, kOfxPropAPIVersion) == 0 || std::strcmp(name, kOfxParamHostPropPageRowColumnCount) == 0) {
                 max_index = 1;
-            if (std::strcmp(name, kOfxPropVersion) == 0)
+            }
+            if (std::strcmp(name, kOfxPropVersion) == 0) {
                 max_index = 2;
+            }
             if (t.target != 0 || index < 0 || index > max_index || std::find(std::begin(allowed), std::end(allowed), name) == std::end(allowed)) {
                 s.callback_error = true;
                 return kOfxStatFailed;

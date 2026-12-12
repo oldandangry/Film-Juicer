@@ -201,10 +201,12 @@ namespace {
     }
 
     __device__ __forceinline__ int clamp_index_device(int idx, int maxIndex) {
-        if (idx < 0)
+        if (idx < 0) {
             return 0;
-        if (idx > maxIndex)
+        }
+        if (idx > maxIndex) {
             return maxIndex;
+        }
         return idx;
     }
 

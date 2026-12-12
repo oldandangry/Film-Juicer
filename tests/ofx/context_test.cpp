@@ -151,8 +151,9 @@ namespace {
         {"OutputGamutCompression", kOfxParamTypeBoolean},
     }};
     void require(bool value, const std::string& message) {
-        if (!value)
+        if (!value) {
             throw std::runtime_error(message);
+        }
     }
     OfxStatus call(OfxPlugin* plugin, const char* action, const void* handle = nullptr, OfxPropertySetHandle input = nullptr) {
         return plugin->mainEntry(action, handle, input, nullptr);
@@ -164,15 +165,18 @@ namespace {
         return status == kOfxStatOK || status == kOfxStatReplyYes || status == kOfxStatReplyNo || status == kOfxStatReplyDefault;
     }
     int property_result(int status) {
-        if (status == kOfxStatErrUnknown || status == kOfxStatErrUnsupported)
+        if (status == kOfxStatErrUnknown || status == kOfxStatErrUnsupported) {
             return kOfxStatErrMissingHostFeature;
-        if (status == kOfxStatErrValue)
+        }
+        if (status == kOfxStatErrValue) {
             return kOfxStatFailed;
+        }
         return status;
     }
     bool same(const ContextHost& a, const ContextHost& b) {
-        if (ofx_test::reference::context(a)[3] != ofx_test::reference::context(b)[3])
+        if (ofx_test::reference::context(a)[3] != ofx_test::reference::context(b)[3]) {
             return false;
+        }
         auto actual = b.calls;
 #ifdef NDEBUG
         // OFXS omits this read when assertions are disabled.
@@ -187,9 +191,10 @@ namespace {
         require(host.definitions[0].name == "Source" && host.definitions[1].name == "Output" &&
                     host.definitions[0].type == kOfxTypeClip && host.definitions[1].type == kOfxTypeClip,
                 "clip order");
-        for (std::size_t i = 0; i < kExpected.size(); ++i)
+        for (std::size_t i = 0; i < kExpected.size(); ++i) {
             require(host.definitions[i + 2].name == kExpected[i].first && host.definitions[i + 2].type == kExpected[i].second,
                     "declaration census at " + std::to_string(i));
+        }
     }
     void check_choice_pairs(const ContextHost& host) {
         for (std::size_t i = 0; i < host.calls.size(); ++i) {
@@ -206,9 +211,11 @@ namespace {
     }
     std::vector<std::string> matrix_rows(std::string_view prefix, const std::vector<std::string>& names) {
         std::vector<std::string> rows;
-        for (const auto& name : names)
-            for (int status = 0; status < 15; ++status)
+        for (const auto& name : names) {
+            for (int status = 0; status < 15; ++status) {
                 rows.push_back(std::string(prefix) + "/" + name + "/" + std::to_string(status));
+            }
+        }
         return rows;
     }
     std::size_t call_end(const std::vector<ofx_test::ContextCall>& expected, std::string_view key, std::size_t start = 0) {
@@ -382,16 +389,21 @@ namespace {
                 (call.target >= grain_token && call.target < grain_after_token) ||
                 (call.operation == "param_define" &&
                  (std::any_of(advanced.begin(), advanced.end(), defines) ||
-                  std::any_of(grain_v2.begin(), grain_v2.end(), defines))))
+                  std::any_of(grain_v2.begin(), grain_v2.end(), defines)))) {
                 continue;
-            if (call.target == active_token && call.property == kOfxParamPropHint)
+            }
+            if (call.target == active_token && call.property == kOfxParamPropHint) {
                 call.value = std::string(previous_hint);
-            if (call.target == grain_active_token && call.property == kOfxParamPropHint)
+            }
+            if (call.target == grain_active_token && call.property == kOfxParamPropHint) {
                 call.value = std::string(previous_grain_hint);
-            if (call.target >= grain_after_token)
+            }
+            if (call.target >= grain_after_token) {
                 call.target -= static_cast<int>(grain_v2.size());
-            if (call.target >= after_token)
+            }
+            if (call.target >= after_token) {
                 call.target -= static_cast<int>(advanced.size());
+            }
             legacy.calls.push_back(std::move(call));
         }
     }
@@ -476,9 +488,11 @@ namespace {
                     return call.target == token || (call.operation == "param_define" && call.property == control);
                 }) == 10,
                 "archived scanner grid call count");
-        for (auto& call : archive.calls)
-            if (call.target > token)
+        for (auto& call : archive.calls) {
+            if (call.target > token) {
                 --call.target;
+            }
+        }
     }
     void expect_retained_control_hints(ContextHost& reference) {
         constexpr auto hint = "This setting is saved with the project and currently has no effect on the rendered image.";
@@ -559,9 +573,10 @@ namespace {
     void acquisitions_case(OfxPlugin* plugin, const ContextHost& baseline) {
         const std::vector<std::string> names{"effect_first", "param_set", "param_props", "get_string/OfxImageEffectPropContext"};
         auto ids = matrix_rows("status", names);
-        for (const auto* id : {"null_first", "null_params_filter", "null_params_nonfilter", "null_param_props", "null_context", "failed_null_context", "failed_null_first"})
+        for (const auto* id : {"null_first", "null_params_filter", "null_params_nonfilter", "null_param_props", "null_context", "failed_null_context", "failed_null_first"}) {
             ids.emplace_back(id);
-        for (const auto& name : names)
+        }
+        for (const auto& name : names) {
             for (int status = 0; status < 15; ++status) {
                 ContextHost host;
                 host.statuses[name] = status;
@@ -572,6 +587,7 @@ namespace {
                 const auto count = accepted(status) ? baseline.calls.size() : call_end(baseline.calls, name);
                 require(matches_trace(host, baseline.calls, count), "exact acquisition trace " + name);
             }
+        }
         {
             ContextHost h;
             h.null_outputs["effect_first"] = true;
@@ -628,12 +644,15 @@ namespace {
     void definitions_case(OfxPlugin* plugin, const ContextHost& baseline) {
         const std::vector<std::string> kinds{"InputGroup", "Exposure", "CameraMeteringMethod", "CameraAutoExposure", "FilmProfileKey", "CouplersLangmuirDonorKRgb", "CouplersGammaInterlayerRToGb", "HalationBounceCount", "GrainResetAdvanced"};
         auto ids = matrix_rows("param", {"InputGroup"});
-        for (const auto& name : kinds)
+        for (const auto& name : kinds) {
             ids.push_back("kind/" + name);
-        for (int status = 0; status < 15; ++status)
+        }
+        for (int status = 0; status < 15; ++status) {
             ids.push_back("clip/" + std::to_string(status));
-        for (const auto* id : {"null_param", "null_clip", "failed_null_param", "failed_null_clip"})
+        }
+        for (const auto* id : {"null_param", "null_clip", "failed_null_param", "failed_null_clip"}) {
             ids.emplace_back(id);
+        }
         for (int status = 0; status < 15; ++status) {
             ContextHost h;
             h.statuses["param_define/InputGroup"] = status;
@@ -686,9 +705,10 @@ namespace {
             ids.push_back("hint/" + std::to_string(status));
             ids.push_back("open/" + std::to_string(status));
         }
-        for (const auto* id : {"hint_then_required", "open_then_required", "append_nonzero", "negative_dimension", "negative_choice", "negative_enum", "unpaired_dimensions", "exact_double"})
+        for (const auto* id : {"hint_then_required", "open_then_required", "append_nonzero", "negative_dimension", "negative_choice", "negative_enum", "unpaired_dimensions", "exact_double"}) {
             ids.emplace_back(id);
-        for (const auto& operation : operations)
+        }
+        for (const auto& operation : operations) {
             for (int status = 0; status < 15; ++status) {
                 ContextHost h;
                 h.statuses[operation] = status;
@@ -696,12 +716,14 @@ namespace {
                 const auto count = accepted(status) ? baseline.calls.size() : call_end(baseline.calls, operation);
                 require(matches_trace(h, baseline.calls, count), "exact required property trace " + operation);
             }
-        for (int status = 0; status < 15; ++status)
+        }
+        for (int status = 0; status < 15; ++status) {
             for (const auto& [id, key] : {std::pair{"hint", "string/OfxParamPropHint"}, std::pair{"open", "int/OfxParamPropGroupOpen"}}) {
                 ContextHost h;
                 h.statuses[key] = status;
                 require(describe(plugin, h) == kOfxStatOK && !h.callback_error && h.calls == baseline.calls, "suppressed property status");
             }
+        }
         for (const auto& [id, key] : {std::pair{"hint_then_required", "string/OfxParamPropHint"}, std::pair{"open_then_required", "int/OfxParamPropGroupOpen"}}) {
             ContextHost h;
             h.statuses[key] = kOfxStatErrMemory;
@@ -716,9 +738,11 @@ namespace {
             h.dimensions[kOfxParamPropChoiceOption] = 2;
             h.dimensions[kOfxParamPropChoiceEnum] = 2;
             auto expected = baseline.calls;
-            for (auto& c : expected)
-                if (c.operation == "string" && (c.property == kOfxParamPropChoiceOption || c.property == kOfxParamPropChoiceEnum))
+            for (auto& c : expected) {
+                if (c.operation == "string" && (c.property == kOfxParamPropChoiceOption || c.property == kOfxParamPropChoiceEnum)) {
                     c.index = 2;
+                }
+            }
             require(describe(plugin, h) == kOfxStatOK, "nonzero append");
             require(matches_trace(h, expected, expected.size()), "complete nonzero append trace");
             require(std::any_of(h.calls.begin(), h.calls.end(), [](const auto& c) {
@@ -751,9 +775,11 @@ namespace {
             h.dimensions[kOfxParamPropChoiceEnum] = 0;
             auto expected = baseline.calls;
             const auto count = call_end(expected, "dimension/OfxParamPropChoiceEnum");
-            for (std::size_t i = 0; i < count; ++i)
-                if (expected[i].operation == "string" && expected[i].property == kOfxParamPropChoiceOption)
+            for (std::size_t i = 0; i < count; ++i) {
+                if (expected[i].operation == "string" && expected[i].property == kOfxParamPropChoiceOption) {
                     expected[i].index = 1;
+                }
+            }
             require(describe(plugin, h) == kOfxStatFailed, "mismatched dimensions");
             require(matches_trace(h, expected, count), "mismatched dimensions trace");
         }

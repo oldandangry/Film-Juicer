@@ -449,8 +449,9 @@ namespace JuicerCuda {
 
     GrainModel grain_model(const ScheduleInput& input) {
         // The raw boundary has already rejected simultaneous descriptors.
-        if (input.preparation.grainV2)
+        if (input.preparation.grainV2) {
             return GrainModel::GrainV2;
+        }
         return input.descriptors.grain ? GrainModel::Legacy : GrainModel::Disabled;
     }
 
@@ -1053,8 +1054,9 @@ namespace JuicerCuda {
         int height,
         void* stream,
         const ExecutionErrors& errors) {
-        if (model == GrainModel::Disabled)
+        if (model == GrainModel::Disabled) {
             return;
+        }
 
         JuicerCuda::GrainV2::FilmPlanes planes{density.c, density.m, density.y};
         const bool direct = route == CaptureRoute::Direct;

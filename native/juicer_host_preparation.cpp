@@ -27,27 +27,32 @@ namespace JuicerCuda {
             set_failure(rejected, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "Gaussian kernel projection invalid");
             return false;
         };
-        if (!preparation.user || !preparation.gaussian)
+        if (!preparation.user || !preparation.gaussian) {
             return invalid();
+        }
         FjGaussianKernelFailure failure{};
         std::array<char, 256> text{};
         FjErrorBuffer error{text.data(), text.size(), 0};
         const auto status = preparation.gaussian(preparation.user, &input, &view, &failure, &error);
-        if (!diagnostic_valid(error, text))
+        if (!diagnostic_valid(error, text)) {
             return invalid();
+        }
         constexpr std::array<std::uint32_t, 6> categories{FJ_STATUS_SUCCESS, FJ_STATUS_UNSUPPORTED_INPUT, FJ_STATUS_PREPARATION_FAILURE, FJ_STATUS_PREPARATION_FAILURE, FJ_STATUS_ALLOCATION_FAILURE, FJ_STATUS_INTERNAL_FAILURE};
         if (status.api != FJ_API_NONE || status.native_code != 0 ||
-            failure.reason >= categories.size() || status.category != categories[failure.reason])
+            failure.reason >= categories.size() || status.category != categories[failure.reason]) {
             return invalid();
+        }
         if (status.category != FJ_STATUS_SUCCESS) {
-            if (view.radius || std::bit_cast<std::uint32_t>(view.sigma_px) || view.weights.data || view.weights.count)
+            if (view.radius || std::bit_cast<std::uint32_t>(view.sigma_px) || view.weights.data || view.weights.count) {
                 return invalid();
+            }
             set_failure(rejected, status, std::string_view(text.data(), error.length));
             return false;
         }
         const auto count = input.radius >= 1 && input.radius <= 2048 ? static_cast<std::size_t>(input.radius) * 2u + 1u : 0u;
-        if (error.length || view.radius != input.radius || std::bit_cast<std::uint32_t>(view.sigma_px) != std::bit_cast<std::uint32_t>(input.sigma_px) || !span_valid(view.weights, count))
+        if (error.length || view.radius != input.radius || std::bit_cast<std::uint32_t>(view.sigma_px) != std::bit_cast<std::uint32_t>(input.sigma_px) || !span_valid(view.weights, count)) {
             return invalid();
+        }
         rejected = {};
         return true;
     }

@@ -316,8 +316,9 @@ namespace JuicerProcess {
         const bool calibrated = input.sample_step[0] == 0.0 && input.sample_step[1] == 0.0;
         if (std::ranges::any_of(input.calibrated_border, [calibrated](std::uint8_t cells) {
                 return cells > (calibrated ? 1 : 0);
-            }))
+            })) {
             return false;
+        }
         const auto& [left, top, right, bottom] = input.calibrated_border;
         if (!std::isfinite(input.pitch) || input.pitch < kMinRenderedFootprint || input.pitch > kMaxFootprint ||
             !std::isfinite(input.temporal_fraction) || input.temporal_fraction < 0.F || input.temporal_fraction >= 1.F ||
@@ -328,11 +329,13 @@ namespace JuicerProcess {
             !axis_supported(height - top - bottom)) {
             return false;
         }
-        if (calibrated)
+        if (calibrated) {
             return input.sample_pitch == input.pitch;
+        }
         if (!std::isfinite(input.sample_pitch) || input.sample_pitch < kMinProxySampleFootprint ||
-            input.sample_pitch > kMaxFootprint)
+            input.sample_pitch > kMaxFootprint) {
             return false;
+        }
 
         enum class Axis : std::uint8_t {
             X,
@@ -346,14 +349,16 @@ namespace JuicerProcess {
             const double start = input.sample_origin[index];
             if (!std::isfinite(extent) || extent <= 0.0 ||
                 !std::isfinite(step) || step <= 0.0 || !std::isfinite(start) ||
-                (std::ceil(extent) - 0.5) * input.sample_pitch >= kPlacementCenterLimit)
+                (std::ceil(extent) - 0.5) * input.sample_pitch >= kPlacementCenterLimit) {
                 return false;
+            }
 
             const auto raw_edge = [step, start](double pixel) {
                 return std::fma(pixel, step, start);
             };
-            if (!std::isfinite(raw_edge(0.0)) || !std::isfinite(raw_edge(size)))
+            if (!std::isfinite(raw_edge(0.0)) || !std::isfinite(raw_edge(size))) {
                 return false;
+            }
             const auto edge = [&raw_edge, extent](double pixel) {
                 return std::clamp(raw_edge(pixel), 0.0, extent);
             };

@@ -26,26 +26,33 @@ namespace JuicerLogging {
     namespace {
 
         int clamp_level(int level) {
-            if (level < 0)
+            if (level < 0) {
                 return 0;
-            if (level > 3)
+            }
+            if (level > 3) {
                 return 3;
+            }
             return level;
         }
         int parse_env_int(const char* name, int fallback) {
-            if (!name)
+            if (!name) {
                 return fallback;
+            }
             const char* v = std::getenv(name);
-            if (!v || !*v)
+            if (!v || !*v) {
                 return fallback;
+            }
             char* end = nullptr;
             long parsed = std::strtol(v, &end, 10);
-            if (end == v)
+            if (end == v) {
                 return fallback;
-            if (parsed < static_cast<long>(std::numeric_limits<int>::min()))
+            }
+            if (parsed < static_cast<long>(std::numeric_limits<int>::min())) {
                 return fallback;
-            if (parsed > static_cast<long>(std::numeric_limits<int>::max()))
+            }
+            if (parsed > static_cast<long>(std::numeric_limits<int>::max())) {
                 return fallback;
+            }
             return static_cast<int>(parsed);
         }
         std::atomic<int>& diagnostics_level_storage() {

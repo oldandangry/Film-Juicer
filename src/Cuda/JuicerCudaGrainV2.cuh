@@ -40,8 +40,9 @@ namespace JuicerCuda::GrainV2 {
                 box.bottom = kPlacementBlock - box.top;
                 box.top = top;
             }
-            if ((turn & 4U) != 0U)
+            if ((turn & 4U) != 0U) {
                 box = {box.top, box.bottom, box.left, box.right};
+            }
             const float offsetX = static_cast<float>(hash & 255U) + kPlacementMargin;
             const float offsetY = static_cast<float>((hash >> 8U) & 255U) + kPlacementMargin;
             return {box.left + offsetX, box.right + offsetX, box.top + offsetY, box.bottom + offsetY};
@@ -68,8 +69,9 @@ namespace JuicerCuda::GrainV2 {
                 grainLuminance += weights[record] * grainLight[record];
             }
             const double sharedScale = (1.0 - fraction) * grainLuminance / inputLuminance;
-            for (int record = 0; record < kRecords; ++record)
+            for (int record = 0; record < kRecords; ++record) {
                 grained[record] = static_cast<float>(grainPivot - log10(fraction * grainLight[record] + sharedScale * inputLight[record]));
+            }
         }
 
         __device__ void reduce_chroma(const float (&input)[kRecords], float (&grained)[kRecords], float fraction) {
@@ -97,8 +99,9 @@ namespace JuicerCuda::GrainV2 {
                 grainLuminance += weights[record] * grainLight[record];
             }
             const float sharedScale = (1.F - fraction) * grainLuminance / inputLuminance;
-            for (int record = 0; record < kRecords; ++record)
+            for (int record = 0; record < kRecords; ++record) {
                 grained[record] = grainPivot - log10f(fraction * grainLight[record] + sharedScale * inputLight[record]);
+            }
         }
 
         struct FilmQuadLevel {
@@ -133,12 +136,15 @@ namespace JuicerCuda::GrainV2 {
             const float tx = wrapX ? x - kTileSide : x;
             const float ty = wrapY ? y - kTileSide : y;
             float total = sum_inside_quad(sums, tx, ty);
-            if (wrapX)
+            if (wrapX) {
                 total += sum_inside_quad(sums, static_cast<float>(kTileSide), ty);
-            if (wrapY)
+            }
+            if (wrapY) {
                 total += sum_inside_quad(sums, tx, static_cast<float>(kTileSide));
-            if (wrapX && wrapY)
+            }
+            if (wrapX && wrapY) {
                 total += sums[kQuadsPerLevel - 1].bottomRight;
+            }
             return total;
         }
 
@@ -219,8 +225,9 @@ namespace JuicerCuda::GrainV2 {
                 for (int bx = firstX; bx <= lastX; ++bx) {
                     const float left = static_cast<float>(bx * kPlacementBlock);
                     const float weight = seam_weight(cx, left) * weightY;
-                    if (weight == 0)
+                    if (weight == 0) {
                         continue;
+                    }
                     const auto hash = placement_hash(bx, by, seed, laying, record);
                     if (periodic) {
                         // Rotate the center first, then form the physical
@@ -323,15 +330,17 @@ namespace JuicerCuda::GrainV2 {
             grained[0] = grain_quad<0>(sums, tables, pitch, frame.seed, frame.nextSeed, frame.temporalFraction, frame.amounts[0], x, y, input[0], changed);
             grained[1] = grain_quad<1>(sums, tables, pitch, frame.seed, frame.nextSeed, frame.temporalFraction, frame.amounts[1], x, y, input[1], changed);
             grained[2] = grain_quad<2>(sums, tables, pitch, frame.seed, frame.nextSeed, frame.temporalFraction, frame.amounts[2], x, y, input[2], changed);
-            if (changed && frame.chromaFraction < 1.F)
+            if (changed && frame.chromaFraction < 1.F) {
                 reduce_chroma(input, grained, frame.chromaFraction);
+            }
         }
 
         __global__ void apply_quad(const FilmQuad* sums, FilmTables tables, FilmFrame frame, FilmPlanes planes) {
             const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
             const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
-            if (x >= frame.width || y >= frame.height)
+            if (x >= frame.width || y >= frame.height) {
                 return;
+            }
             const auto index = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.stride) + static_cast<std::size_t>(x);
             const float input[kRecords]{planes.cyan[index], planes.magenta[index], planes.yellow[index]};
             float grained[kRecords];
@@ -377,33 +386,38 @@ namespace JuicerCuda::GrainV2 {
         __device__ void add_proxy_cell(const FilmQuad* sums, const FilmTables& tables, const FilmFrame& frame, int column, int row, const float (&input)[kRecords], double area, ApertureSum& integral) {
             float grained[kRecords];
             grain_at(sums, tables, frame, tables.footprint, column, row, input, grained);
-            for (int record = 0; record < kRecords; ++record)
+            for (int record = 0; record < kRecords; ++record) {
                 integral.light[record] += area * exp10(static_cast<double>(input[record]) - grained[record]);
+            }
             integral.area += area;
         }
 
         __device__ void merge_proxy_sum(ApertureSum& total, const ApertureSum& partial) {
-            for (int record = 0; record < kRecords; ++record)
+            for (int record = 0; record < kRecords; ++record) {
                 total.light[record] += partial.light[record];
+            }
             total.area += partial.area;
         }
 
         __device__ void write_proxy_density(FilmPlanes planes, std::size_t index, const ApertureSum& total) {
-            if (total.area == 0.0)
+            if (total.area == 0.0) {
                 return;
+            }
             float* records[kRecords]{planes.cyan, planes.magenta, planes.yellow};
             for (int record = 0; record < kRecords; ++record) {
                 // With zero grain the same overlap sums preserve the input word.
-                if (total.light[record] != total.area)
+                if (total.light[record] != total.area) {
                     records[record][index] = static_cast<float>(records[record][index] - log10(total.light[record] / total.area));
+                }
             }
         }
 
         __global__ void apply_proxy(const FilmQuad* sums, FilmTables tables, FilmFrame frame, FilmPlanes planes) {
             const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
             const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
-            if (x >= frame.width || y >= frame.height)
+            if (x >= frame.width || y >= frame.height) {
                 return;
+            }
             const auto index = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.stride) + static_cast<std::size_t>(x);
             const float input[kRecords]{planes.cyan[index], planes.magenta[index], planes.yellow[index]};
             const auto horizontal = aperture(frame.proxy, ApertureAxis::X, x + frame.originX);
@@ -411,8 +425,9 @@ namespace JuicerCuda::GrainV2 {
             ApertureSum total{};
             for (int row = vertical.first_cell(); row < vertical.end_cell(); ++row) {
                 const double height = vertical.overlap(row);
-                for (int column = horizontal.first_cell(); column < horizontal.end_cell(); ++column)
+                for (int column = horizontal.first_cell(); column < horizontal.end_cell(); ++column) {
                     add_proxy_cell(sums, tables, frame, column, row, input, horizontal.overlap(column) * height, total);
+                }
             }
             write_proxy_density(planes, index, total);
         }
@@ -451,19 +466,22 @@ namespace JuicerCuda::GrainV2 {
             partial[threadIdx.x] = integral;
             for (unsigned int stride = kProxyThreads / 2; stride != 0; stride /= 2) {
                 __syncthreads();
-                if (threadIdx.x < stride)
+                if (threadIdx.x < stride) {
                     merge_proxy_sum(partial[threadIdx.x], partial[threadIdx.x + stride]);
+                }
             }
-            if (threadIdx.x == 0)
+            if (threadIdx.x == 0) {
                 frame.proxyWorkspace->partial[blockIdx.y][blockIdx.x] = partial[0];
+            }
         }
 
         __global__ void combine_proxy_batch(FilmFrame frame, FilmPlanes planes, ProxyBatch batch) {
             const auto slot = threadIdx.x;
             auto& workspace = *frame.proxyWorkspace;
             ApertureSum total = batch.firstSample == 0 ? ApertureSum{} : workspace.total[slot];
-            for (unsigned int block = 0; block < batch.blocksPerPixel; ++block)
+            for (unsigned int block = 0; block < batch.blocksPerPixel; ++block) {
                 merge_proxy_sum(total, workspace.partial[slot][block]);
+            }
             if (batch.lastPass) {
                 const auto pixel = batch.firstPixel + slot;
                 const auto width = static_cast<std::size_t>(frame.width);

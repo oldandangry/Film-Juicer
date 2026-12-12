@@ -246,12 +246,15 @@ static __device__ __forceinline__ float film_tc_lut_at(
 }
 
 static __device__ __forceinline__ int reflect_index_device(int idx, int size) {
-    if (size <= 1)
+    if (size <= 1) {
         return 0;
-    if (idx < 0)
+    }
+    if (idx < 0) {
         return -idx;
-    if (idx >= size)
+    }
+    if (idx >= size) {
         return 2 * (size - 1) - idx;
+    }
     return idx;
 }
 
@@ -471,12 +474,15 @@ static __device__ void mallett_layer_exposures_device(
         const float sb = ldg_f(sensB + i);
         const float sg = ldg_f(sensG + i);
         const float sr = ldg_f(sensR + i);
-        if (isfinite(sb))
+        if (isfinite(sb)) {
             Eb += spd * sb;
-        if (isfinite(sg))
+        }
+        if (isfinite(sg)) {
             Eg += spd * sg;
-        if (isfinite(sr))
+        }
+        if (isfinite(sr)) {
             Er += spd * sr;
+        }
     }
 
     E_out[0] = device_isfinite(Eb) ? fmaxf(0.0f, Eb) : 0.0f;
@@ -734,12 +740,15 @@ static __device__ __forceinline__ bool print_spectral_integrate_device(
 
         const float e = density_to_light_sample_agx_device(densitySpectral, ldg_f(expose.printIllumFiltered + i));
 
-        if (activeC)
+        if (activeC) {
             accumC += e * sC;
-        if (activeM)
+        }
+        if (activeM) {
             accumM += e * sM;
-        if (activeY)
+        }
+        if (activeY) {
             accumY += e * sY;
+        }
     }
 
     rawPrint[0] = accumC;

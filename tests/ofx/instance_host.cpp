@@ -141,16 +141,18 @@ namespace ofx_test {
             if (operation == reentry_operation || qualified == reentry_operation || targeted == reentry_operation) {
                 reentry_operation.clear();
                 auto callback = std::move(reentry);
-                if (callback)
+                if (callback) {
                     callback();
+                }
             }
             current_store_failure = store_failure;
             trace[trace_index].status = result;
             return result;
         }
         bool take_null(const std::string& operation) {
-            if (null_operation != operation || --null_remaining != 0)
+            if (null_operation != operation || --null_remaining != 0) {
                 return false;
+            }
             null_operation.clear();
             return true;
         }
@@ -189,30 +191,40 @@ namespace ofx_test {
             throw std::runtime_error("unknown parameter kind");
         }
         static InstanceParamKind kind(const char* name) {
-            for (auto entry : kInstanceParameters)
-                if (entry.name == name)
+            for (auto entry : kInstanceParameters) {
+                if (entry.name == name) {
                     return entry.kind;
+                }
+            }
             throw std::runtime_error("unexpected instance parameter");
         }
         static const void* fetch(OfxPropertySetHandle raw, const char* name, int version) noexcept {
             auto& self = owner(raw);
             try {
-                if (self.record({"fetch", "host", name, version, {}, {}}) != kOfxStatOK)
+                if (self.record({"fetch", "host", name, version, {}, {}}) != kOfxStatOK) {
                     return nullptr;
-                if (version != 1)
+                }
+                if (version != 1) {
                     return nullptr;
-                if (!std::strcmp(name, kOfxPropertySuite))
+                }
+                if (!std::strcmp(name, kOfxPropertySuite)) {
                     return &self.property;
-                if (!std::strcmp(name, kOfxImageEffectSuite))
+                }
+                if (!std::strcmp(name, kOfxImageEffectSuite)) {
                     return &self.effect_suite;
-                if (!std::strcmp(name, kOfxParameterSuite))
+                }
+                if (!std::strcmp(name, kOfxParameterSuite)) {
                     return &self.param_suite;
-                if (!std::strcmp(name, kOfxMessageSuite))
+                }
+                if (!std::strcmp(name, kOfxMessageSuite)) {
                     return &self.message;
-                if (!std::strcmp(name, kOfxMemorySuite))
+                }
+                if (!std::strcmp(name, kOfxMemorySuite)) {
                     return &self.memory;
-                if (!std::strcmp(name, kOfxMultiThreadSuite))
+                }
+                if (!std::strcmp(name, kOfxMultiThreadSuite)) {
                     return &self.threads;
+                }
                 return nullptr;
             } catch (...) {
                 self.error = true;
@@ -220,32 +232,40 @@ namespace ofx_test {
             }
         }
         static OfxStatus set(Bag& b, const char* key, int index, InstanceValue value, const char* op) {
-            if (!key || index < 0)
+            if (!key || index < 0) {
                 return kOfxStatErrBadIndex;
+            }
             auto status = b.owner->record({op, b.name, key, index, {value}, {}}, b.scope);
-            if (!accepted(status) && !b.owner->current_store_failure)
+            if (!accepted(status) && !b.owner->current_store_failure) {
                 return status;
+            }
             auto& values = b.properties[key];
-            if (values.size() <= static_cast<std::size_t>(index))
+            if (values.size() <= static_cast<std::size_t>(index)) {
                 values.resize(static_cast<std::size_t>(index) + 1, value);
+            }
             values[static_cast<std::size_t>(index)] = std::move(value);
             return status;
         }
         template <class T>
         static OfxStatus get(Bag& b, const char* key, int index, T* out, const char* op) {
-            if (!key || !out || index < 0)
+            if (!key || !out || index < 0) {
                 return kOfxStatErrBadIndex;
+            }
             auto status = b.owner->record({op, b.name, key, index, {}, {}}, b.scope);
-            if (!accepted(status))
+            if (!accepted(status)) {
                 return status;
+            }
             auto found = b.properties.find(key);
-            if (found == b.properties.end())
+            if (found == b.properties.end()) {
                 return kOfxStatErrUnknown;
-            if (static_cast<std::size_t>(index) >= found->second.size())
+            }
+            if (static_cast<std::size_t>(index) >= found->second.size()) {
                 return kOfxStatErrBadIndex;
+            }
             auto* value = std::get_if<T>(&found->second[static_cast<std::size_t>(index)]);
-            if (!value)
+            if (!value) {
                 return kOfxStatErrValue;
+            }
             *out = *value;
             return status;
         }
@@ -277,28 +297,34 @@ namespace ofx_test {
         PROP_GET(get_pointer, void*)
 #undef PROP_GET
         static OfxStatus get_string(OfxPropertySetHandle h, const char* n, int i, char** out) noexcept {
-            if (!h)
+            if (!h) {
                 return kOfxStatErrBadHandle;
+            }
             auto& b = bag(h);
             return guarded(*b.owner, [&] {
                 auto status = b.owner->record({"get_string", b.name, n, i, {}, {}}, b.scope);
                 const bool return_value = b.owner->return_failed_string && std::strcmp(n, kOfxParamPropHint) == 0;
-                if (return_value)
+                if (return_value) {
                     b.owner->return_failed_string = false;
-                if (!accepted(status) && !return_value)
+                }
+                if (!accepted(status) && !return_value) {
                     return status;
+                }
                 if (b.owner->take_null(std::string("get_string/") + n)) {
                     *out = nullptr;
                     return status;
                 }
                 auto it = b.properties.find(n);
-                if (it == b.properties.end())
+                if (it == b.properties.end()) {
                     return kOfxStatErrUnknown;
-                if (i < 0 || static_cast<std::size_t>(i) >= it->second.size())
+                }
+                if (i < 0 || static_cast<std::size_t>(i) >= it->second.size()) {
                     return kOfxStatErrBadIndex;
+                }
                 auto* value = std::get_if<std::string>(&it->second[static_cast<std::size_t>(i)]);
-                if (!value)
+                if (!value) {
                     return kOfxStatErrValue;
+                }
                 *out = value->data();
                 return status;
             });
@@ -307,8 +333,9 @@ namespace ofx_test {
         static OfxStatus array_get(OfxPropertySetHandle h, const char* n, int count, T* values, F get_one) noexcept {
             for (int i = 0; i < count; ++i) {
                 auto status = get_one(h, n, i, &values[i]);
-                if (!accepted(status))
+                if (!accepted(status)) {
                     return status;
+                }
             }
             return kOfxStatOK;
         }
@@ -316,8 +343,9 @@ namespace ofx_test {
         static OfxStatus array_set(OfxPropertySetHandle h, const char* n, int count, const T* values, F set_one) noexcept {
             for (int i = 0; i < count; ++i) {
                 auto status = set_one(h, n, i, values[i]);
-                if (!accepted(status))
+                if (!accepted(status)) {
                     return status;
+                }
             }
             return kOfxStatOK;
         }
@@ -332,24 +360,28 @@ namespace ofx_test {
         ARRAY_PROP(double, double)
 #undef ARRAY_PROP
         static OfxStatus reset(OfxPropertySetHandle h, const char* n) noexcept {
-            if (!h)
+            if (!h) {
                 return kOfxStatErrBadHandle;
+            }
             auto& b = bag(h);
             return guarded(*b.owner, [&] {
                 auto status = b.owner->record({"reset", b.name, n, 0, {}, {}}, b.scope);
-                if (accepted(status))
+                if (accepted(status)) {
                     b.properties.erase(n);
+                }
                 return status;
             });
         }
         static OfxStatus dimension(OfxPropertySetHandle h, const char* n, int* out) noexcept {
-            if (!h)
+            if (!h) {
                 return kOfxStatErrBadHandle;
+            }
             auto& b = bag(h);
             return guarded(*b.owner, [&] {
                 auto status = b.owner->record({"dimension", b.name, n, 0, {}, {}}, b.scope);
-                if (!accepted(status))
+                if (!accepted(status)) {
                     return status;
+                }
                 auto it = b.properties.find(n);
                 if (it == b.properties.end()) {
                     if (std::strcmp(n, kOfxParamPropChoiceOption) == 0 || std::strcmp(n, kOfxParamPropChoiceEnum) == 0) {
@@ -363,8 +395,9 @@ namespace ofx_test {
             });
         }
         static OfxStatus effect_props(OfxImageEffectHandle h, OfxPropertySetHandle* out) noexcept {
-            if (!h)
+            if (!h) {
                 return kOfxStatErrBadHandle;
+            }
             auto& e = effect(h);
             return guarded(*e.bag.owner, [&] {
                 auto status = e.bag.owner->record({"effect_properties", e.bag.name, {}, 0, {}, {}});
@@ -374,8 +407,9 @@ namespace ofx_test {
             });
         }
         static OfxStatus effect_params(OfxImageEffectHandle h, OfxParamSetHandle* out) noexcept {
-            if (!h)
+            if (!h) {
                 return kOfxStatErrBadHandle;
+            }
             auto& e = effect(h);
             return guarded(*e.bag.owner, [&] {
                 auto status = e.bag.owner->record({"param_set", e.bag.name, {}, 0, {}, {}});
@@ -385,21 +419,26 @@ namespace ofx_test {
             });
         }
         Effect& effect_for_set(Bag& set) {
-            if (&descriptor.param_set == &set)
+            if (&descriptor.param_set == &set) {
                 return descriptor;
-            for (auto& e : effects)
-                if (&e->param_set == &set)
+            }
+            for (auto& e : effects) {
+                if (&e->param_set == &set) {
                     return *e;
+                }
+            }
             throw std::runtime_error("unknown parameter set");
         }
         static OfxStatus clip_define(OfxImageEffectHandle h, const char* n, OfxPropertySetHandle* out) noexcept {
-            if (!h)
+            if (!h) {
                 return kOfxStatErrBadHandle;
+            }
             auto& e = effect(h);
             return guarded(*e.bag.owner, [&] {
                 auto status = e.bag.owner->record({"clip_define", e.bag.name, n, 0, {}, {}});
-                if (!accepted(status))
+                if (!accepted(status)) {
                     return status;
+                }
                 auto c = std::make_unique<Clip>(e.bag.owner, n);
                 c->bag.properties[kOfxPropType] = {std::string(kOfxTypeClip)};
                 c->bag.properties[kOfxImageClipPropOptional] = {1};
@@ -411,13 +450,15 @@ namespace ofx_test {
             });
         }
         static OfxStatus param_define(OfxParamSetHandle h, const char* t, const char* n, OfxPropertySetHandle* out) noexcept {
-            if (!h)
+            if (!h) {
                 return kOfxStatErrBadHandle;
+            }
             auto& b = bag(h);
             return guarded(*b.owner, [&] {
                 auto status = b.owner->record({"param_define", b.name, n, 0, {std::string(t)}, {}});
-                if (!accepted(status))
+                if (!accepted(status)) {
                     return status;
+                }
                 auto& e = b.owner->effect_for_set(b);
                 auto p = std::make_unique<Param>(b.owner, n, InstanceParamKind::Double);
                 p->bag.properties[kOfxPropType] = {std::string(kOfxTypeParameter)};
@@ -436,81 +477,96 @@ namespace ofx_test {
             });
         }
         static OfxStatus param_set_props(OfxParamSetHandle h, OfxPropertySetHandle* out) noexcept {
-            if (!h || !out)
+            if (!h || !out) {
                 return kOfxStatErrBadHandle;
+            }
             auto& b = bag(h);
             return guarded(*b.owner, [&] {
                 auto status = b.owner->record({"param_set_properties", b.name, {}, 0, {}, {}}, b.scope);
-                if (!accepted(status))
+                if (!accepted(status)) {
                     return status;
+                }
                 *out = b.owner->take_null("param_set_properties") ? nullptr : reinterpret_cast<OfxPropertySetHandle>(h);
                 return status;
             });
         }
         static OfxStatus clip_handle(OfxImageEffectHandle h, const char* n, OfxImageClipHandle* out, OfxPropertySetHandle* props) noexcept {
-            if (!h)
+            if (!h) {
                 return kOfxStatErrBadHandle;
+            }
             auto& e = effect(h);
             return guarded(*e.bag.owner, [&] {
                 auto status = e.bag.owner->record({"clip_handle", e.bag.name, n, 0, {}, {}});
-                if (!accepted(status))
+                if (!accepted(status)) {
                     return status;
+                }
                 auto it = e.clips.find(n);
-                if (it == e.clips.end())
+                if (it == e.clips.end()) {
                     return kOfxStatErrUnknown;
+                }
                 const bool null = e.bag.owner->take_null("clip_handle/" + std::string(n));
                 *out = null ? nullptr : reinterpret_cast<OfxImageClipHandle>(it->second.get());
-                if (props)
+                if (props) {
                     *props = null ? nullptr : reinterpret_cast<OfxPropertySetHandle>(&it->second->bag);
+                }
                 return status;
             });
         }
         static OfxStatus param_handle(OfxParamSetHandle h, const char* n, OfxParamHandle* out, OfxPropertySetHandle* props) noexcept {
-            if (!h)
+            if (!h) {
                 return kOfxStatErrBadHandle;
+            }
             auto& b = bag(h);
             return guarded(*b.owner, [&] {
                 auto status = b.owner->record({"param_handle", b.name, n, 0, {}, {}});
-                if (!accepted(status))
+                if (!accepted(status)) {
                     return status;
+                }
                 auto& e = b.owner->effect_for_set(b);
                 auto it = e.params.find(n);
-                if (it == e.params.end())
+                if (it == e.params.end()) {
                     return kOfxStatErrUnknown;
+                }
                 const bool null = b.owner->take_null("param_handle/" + std::string(n));
                 *out = null ? nullptr : reinterpret_cast<OfxParamHandle>(it->second.get());
-                if (props)
+                if (props) {
                     *props = null ? nullptr : reinterpret_cast<OfxPropertySetHandle>(&it->second->bag);
+                }
                 return status;
             });
         }
         static OfxStatus param_props(OfxParamHandle h, OfxPropertySetHandle* out) noexcept {
-            if (!h || !out)
+            if (!h || !out) {
                 return kOfxStatErrBadHandle;
+            }
             auto& p = param(h);
             return guarded(*p.bag.owner, [&] {
                 auto status = p.bag.owner->record({"param_properties", p.bag.name, {}, 0, {}, {}}, p.bag.scope);
-                if (!accepted(status))
+                if (!accepted(status)) {
                     return status;
+                }
                 const bool null = p.bag.owner->take_null("param_properties/" + p.bag.name);
                 *out = null ? nullptr : reinterpret_cast<OfxPropertySetHandle>(&p.presentation);
                 return status;
             });
         }
         static OfxStatus clip_props(OfxImageClipHandle h, OfxPropertySetHandle* out) noexcept {
-            if (!h || !out)
+            if (!h || !out) {
                 return kOfxStatErrBadHandle;
+            }
             *out = reinterpret_cast<OfxPropertySetHandle>(&clip(h).bag);
             return kOfxStatOK;
         }
         static OfxStatus clip_get_image(OfxImageClipHandle raw, OfxTime time, const OfxRectD* region, OfxPropertySetHandle* out) noexcept {
-            if (!raw || !out)
+            if (!raw || !out) {
                 return kOfxStatErrBadHandle;
+            }
             auto& c = clip(raw);
             return guarded(*c.bag.owner, [&] {
                 std::vector<InstanceValue> values{time};
-                if (region)
+                if (region) {
                     values.insert(values.end(), {region->x1, region->y1, region->x2, region->y2});
+                }
                 const auto injected = c.bag.owner->record({"clip_get_image", c.bag.name, {}, 0, values, c.bag.scope});
                 if (!accepted(injected)) {
                     *out = nullptr;
@@ -535,8 +591,9 @@ namespace ofx_test {
             });
         }
         static OfxStatus clip_release_image(OfxPropertySetHandle raw) noexcept {
-            if (!raw)
+            if (!raw) {
                 return kOfxStatErrBadHandle;
+            }
             auto& b = bag(raw);
             return guarded(*b.owner, [&] {
                 const auto separator = b.name.find(".image.");
@@ -547,8 +604,9 @@ namespace ofx_test {
                 if (separator != std::string::npos) {
                     const auto clip_name = b.name.substr(0, separator);
                     for (auto& e : b.owner->effects) {
-                        if (e->bag.name != b.scope)
+                        if (e->bag.name != b.scope) {
                             continue;
+                        }
                         auto found = e->clips.find(clip_name);
                         if (found != e->clips.end()) {
                             ++found->second->releases;
@@ -564,21 +622,24 @@ namespace ofx_test {
             });
         }
         static OfxStatus clip_region(OfxImageClipHandle raw, OfxTime time, OfxRectD* out) noexcept {
-            if (!raw || !out)
+            if (!raw || !out) {
                 return kOfxStatErrBadHandle;
+            }
             auto& c = clip(raw);
             return guarded(*c.bag.owner, [&] {
                 auto status = c.bag.owner->record({"clip_get_region", c.bag.name, {}, 0, {time}, c.bag.scope});
-                if (!accepted(status))
+                if (!accepted(status)) {
                     return status;
+                }
                 *out = c.region;
                 c.bag.owner->trace.back().values.insert(c.bag.owner->trace.back().values.end(), {out->x1, out->y1, out->x2, out->y2});
                 return status;
             });
         }
         static int abort(OfxImageEffectHandle raw) noexcept {
-            if (!raw)
+            if (!raw) {
                 return 1;
+            }
             auto& e = effect(raw);
             try {
                 const int value = e.bag.owner->abort_callback ? e.bag.owner->abort_callback()
@@ -592,23 +653,27 @@ namespace ofx_test {
         }
         static OfxStatus read_value(Param& p, va_list args, const char* operation) {
             auto status = p.bag.owner->record({operation, p.bag.name, {}, 0, p.values, {}}, p.bag.scope);
-            if (!accepted(status))
+            if (!accepted(status)) {
                 return status;
+            }
             switch (p.kind) {
                 case InstanceParamKind::Double:
                 case InstanceParamKind::Double2D:
                 case InstanceParamKind::Double3D:
-                    for (auto& v : p.values)
+                    for (auto& v : p.values) {
                         *va_arg(args, double*) = std::get<double>(v);
+                    }
                     break;
                 case InstanceParamKind::StringChoice: {
                     auto& value = std::get<std::string>(p.values.at(0));
                     auto& owner = *p.bag.owner;
                     if (owner.reuse_string_storage) {
-                        if (value.size() >= owner.string_storage.size())
+                        if (value.size() >= owner.string_storage.size()) {
                             return kOfxStatErrValue;
-                        if (owner.string_storage_used)
+                        }
+                        if (owner.string_storage_used) {
                             ++owner.string_reuses;
+                        }
                         owner.string_storage.fill('\0');
                         std::memcpy(owner.string_storage.data(), value.data(), value.size());
                         owner.string_storage_used = true;
@@ -657,13 +722,15 @@ namespace ofx_test {
                     return kOfxStatErrUnsupported;
             }
             auto status = p.bag.owner->record({operation, p.bag.name, {}, 0, values, {}}, p.bag.scope);
-            if (accepted(status) || p.bag.owner->current_store_failure)
+            if (accepted(status) || p.bag.owner->current_store_failure) {
                 p.values = std::move(values);
+            }
             return status;
         }
         static OfxStatus param_get(OfxParamHandle h, ...) noexcept {
-            if (!h)
+            if (!h) {
                 return kOfxStatErrBadHandle;
+            }
             auto& p = param(h);
             va_list args;
             va_start(args, h);
@@ -674,8 +741,9 @@ namespace ofx_test {
             return status;
         }
         static OfxStatus param_get_time(OfxParamHandle h, OfxTime time, ...) noexcept {
-            if (!h)
+            if (!h) {
                 return kOfxStatErrBadHandle;
+            }
             auto& p = param(h);
             va_list args;
             va_start(args, time);
@@ -686,8 +754,9 @@ namespace ofx_test {
             return status;
         }
         static OfxStatus param_set(OfxParamHandle h, ...) noexcept {
-            if (!h)
+            if (!h) {
                 return kOfxStatErrBadHandle;
+            }
             auto& p = param(h);
             va_list args;
             va_start(args, h);
@@ -698,8 +767,9 @@ namespace ofx_test {
             return status;
         }
         static OfxStatus param_set_time(OfxParamHandle h, OfxTime time, ...) noexcept {
-            if (!h)
+            if (!h) {
                 return kOfxStatErrBadHandle;
+            }
             auto& p = param(h);
             va_list args;
             va_start(args, time);
@@ -711,8 +781,9 @@ namespace ofx_test {
         }
         // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): OFX mandates this variadic callback signature.
         static OfxStatus host_message(void* raw, const char* message_type, const char* message_id, const char* message_format, ...) noexcept {
-            if (!raw || !message_format)
+            if (!raw || !message_format) {
                 return kOfxStatErrBadHandle;
+            }
             auto& e = effect(raw);
             va_list args;
             va_start(args, message_format);
@@ -721,13 +792,15 @@ namespace ofx_test {
                 va_copy(copy, args);
                 const int size = std::vsnprintf(nullptr, 0, message_format, copy);
                 va_end(copy);
-                if (size < 0)
+                if (size < 0) {
                     return kOfxStatFailed;
+                }
                 std::vector<char> text(static_cast<std::size_t>(size) + 1);
                 std::vsnprintf(text.data(), text.size(), message_format, args);
                 const auto result = e.bag.owner->record({"message", e.bag.name, message_type ? message_type : "", 0, {std::string(message_id ? message_id : ""), std::string(text.data())}, {}});
-                if (!accepted(result) || !e.bag.owner->message_callback)
+                if (!accepted(result) || !e.bag.owner->message_callback) {
                     return result;
+                }
                 return e.bag.owner->message_callback(message_type ? message_type : "", message_id ? message_id : "", text.data());
             });
             va_end(args);
@@ -781,12 +854,15 @@ namespace ofx_test {
             h[kOfxImageEffectPropCudaRenderSupported] = {std::string("true")};
             h[kOfxImageEffectPropCudaStreamSupported] = {std::string("true")};
             h[kOfxImageEffectHostPropNativeOrigin] = {std::string(kOfxHostNativeOriginBottomLeft)};
-            for (const char* n : {kOfxImageEffectPropOpenCLRenderSupported, kOfxImageEffectPropMetalRenderSupported, kOfxImageEffectPropOpenGLRenderSupported})
+            for (const char* n : {kOfxImageEffectPropOpenCLRenderSupported, kOfxImageEffectPropMetalRenderSupported, kOfxImageEffectPropOpenGLRenderSupported}) {
                 h[n] = {std::string("false")};
-            for (const char* n : {kOfxImageEffectHostPropIsBackground, kOfxImageEffectPropSupportsOverlays, kOfxImageEffectPropSupportsTiles, kOfxImageEffectPropTemporalClipAccess, kOfxImageEffectPropSupportsMultipleClipDepths, kOfxImageEffectPropSupportsMultipleClipPARs, kOfxImageEffectPropSetableFrameRate, kOfxImageEffectPropSetableFielding, kOfxParamHostPropSupportsCustomInteract, kOfxParamHostPropSupportsCustomAnimation, kOfxParamHostPropMaxPages})
+            }
+            for (const char* n : {kOfxImageEffectHostPropIsBackground, kOfxImageEffectPropSupportsOverlays, kOfxImageEffectPropSupportsTiles, kOfxImageEffectPropTemporalClipAccess, kOfxImageEffectPropSupportsMultipleClipDepths, kOfxImageEffectPropSupportsMultipleClipPARs, kOfxImageEffectPropSetableFrameRate, kOfxImageEffectPropSetableFielding, kOfxParamHostPropSupportsCustomInteract, kOfxParamHostPropSupportsCustomAnimation, kOfxParamHostPropMaxPages}) {
                 h[n] = {0};
-            for (const char* n : {kOfxImageEffectPropSupportsMultiResolution, kOfxParamHostPropSupportsStringAnimation, kOfxParamHostPropSupportsChoiceAnimation, kOfxParamHostPropSupportsStrChoiceAnimation, kOfxParamHostPropSupportsBooleanAnimation})
+            }
+            for (const char* n : {kOfxImageEffectPropSupportsMultiResolution, kOfxParamHostPropSupportsStringAnimation, kOfxParamHostPropSupportsChoiceAnimation, kOfxParamHostPropSupportsStrChoiceAnimation, kOfxParamHostPropSupportsBooleanAnimation}) {
                 h[n] = {1};
+            }
             h[kOfxParamHostPropSupportsParametricAnimation] = {0};
             h[kOfxImageEffectPropRenderQualityDraft] = {0};
             h[kOfxImageEffectInstancePropSequentialRender] = {0};
@@ -814,9 +890,11 @@ namespace ofx_test {
                      InstanceParamDefinition{"FilmGrainTexelPitchUm", InstanceParamKind::Double},
                      InstanceParamDefinition{"FilmGrainChromaFraction", InstanceParamKind::Double},
                      InstanceParamDefinition{"ScannerLutResolution", InstanceParamKind::Integer},
-                 })
-                if (descriptor.params.contains(std::string(entry.name)))
+                 }) {
+                if (descriptor.params.contains(std::string(entry.name))) {
                     parameters.push_back(entry);
+                }
+            }
             for (auto entry : parameters) {
                 auto p = std::make_unique<Param>(this, std::string(entry.name), entry.kind);
                 p->bag.scope = effect_name;
@@ -827,8 +905,9 @@ namespace ofx_test {
                 if (found != descriptor.params.end()) {
                     p->bag.properties = found->second->bag.properties;
                     auto d = found->second->bag.properties.find(kOfxParamPropDefault);
-                    if (d != found->second->bag.properties.end())
+                    if (d != found->second->bag.properties.end()) {
                         p->values = d->second;
+                    }
                 }
                 p->presentation.properties = p->bag.properties;
                 p->presentation.scope = effect_name;
@@ -859,16 +938,20 @@ namespace ofx_test {
                 auto c = std::make_unique<Clip>(this, std::string(name));
                 c->bag.scope = effect_name;
                 auto found = descriptor.clips.find(std::string(name));
-                if (found != descriptor.clips.end())
+                if (found != descriptor.clips.end()) {
                     c->bag.properties = found->second->bag.properties;
+                }
                 c->bag.properties[kOfxPropType] = {std::string(kOfxTypeClip)};
                 c->bag.properties[kOfxPropName] = {std::string(name)};
-                if (!c->bag.properties.contains(kOfxImageEffectPropPixelDepth))
+                if (!c->bag.properties.contains(kOfxImageEffectPropPixelDepth)) {
                     c->bag.properties[kOfxImageEffectPropPixelDepth] = {std::string(kOfxBitDepthFloat)};
-                if (!c->bag.properties.contains(kOfxImageEffectPropSupportedComponents))
+                }
+                if (!c->bag.properties.contains(kOfxImageEffectPropSupportedComponents)) {
                     c->bag.properties[kOfxImageEffectPropSupportedComponents] = {std::string(kOfxImageComponentRGBA)};
-                if (!c->bag.properties.contains(kOfxImageEffectPropFrameRate))
+                }
+                if (!c->bag.properties.contains(kOfxImageEffectPropFrameRate)) {
                     c->bag.properties[kOfxImageEffectPropFrameRate] = {24.0};
+                }
                 e->clips.emplace(std::string(name), std::move(c));
             }
             auto* ptr = e.get();
@@ -910,8 +993,9 @@ namespace ofx_test {
         return reinterpret_cast<OfxPropertySetHandle>(result);
     }
     void InstanceHost::set_property(OfxPropertySetHandle handle, std::string_view key, std::vector<InstanceValue> values) {
-        if (!handle)
+        if (!handle) {
             throw std::invalid_argument("property handle is null");
+        }
         auto& properties = Impl::bag(handle).properties;
         if (values.empty()) {
             properties.erase(std::string(key));
@@ -920,8 +1004,9 @@ namespace ofx_test {
         }
     }
     std::vector<InstanceValue> InstanceHost::property(OfxPropertySetHandle handle, std::string_view key) const {
-        if (!handle)
+        if (!handle) {
             throw std::invalid_argument("property handle is null");
+        }
         const auto& properties = Impl::bag(handle).properties;
         auto found = properties.find(std::string(key));
         return found == properties.end() ? std::vector<InstanceValue>{} : found->second;

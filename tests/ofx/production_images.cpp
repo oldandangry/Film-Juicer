@@ -9,8 +9,9 @@
 namespace ofx_test {
     namespace {
         void require(bool condition, const std::string& message) {
-            if (!condition)
+            if (!condition) {
                 throw std::runtime_error(message);
+            }
         }
     } // namespace
     std::vector<float> initial_source(const Case& test) {

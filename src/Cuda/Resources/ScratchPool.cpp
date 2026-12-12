@@ -124,26 +124,30 @@ namespace JuicerCuda {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         const size_t planeBytes = s.capacityElements * sizeof(float);
         if (s.rgbR) {
-            if (!retire_ptr_locked(resources, s.rgbR, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
+            if (!retire_ptr_locked(resources, s.rgbR, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true)) {
                 return false;
+            }
             s.rgbR = nullptr;
         }
         if (s.rgbG) {
-            if (!retire_ptr_locked(resources, s.rgbG, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
+            if (!retire_ptr_locked(resources, s.rgbG, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true)) {
                 return false;
+            }
             s.rgbG = nullptr;
         }
         if (s.rgbB) {
-            if (!retire_ptr_locked(resources, s.rgbB, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
+            if (!retire_ptr_locked(resources, s.rgbB, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true)) {
                 return false;
+            }
             s.rgbB = nullptr;
         }
         if (!retire_optics_blur_locked(resources, s, cudaStreamOpaque, label, outError)) {
             return false;
         }
         if (s.aux) {
-            if (!retire_ptr_locked(resources, s.aux, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
+            if (!retire_ptr_locked(resources, s.aux, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true)) {
                 return false;
+            }
             s.aux = nullptr;
         }
         if (s.grainFrameUniforms) {
@@ -161,13 +165,15 @@ namespace JuicerCuda {
             s.grainFrameUniforms = nullptr;
         }
         if (s.grainTmp) {
-            if (!retire_ptr_locked(resources, s.grainTmp, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
+            if (!retire_ptr_locked(resources, s.grainTmp, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true)) {
                 return false;
+            }
             s.grainTmp = nullptr;
         }
         if (s.grainTmpShared) {
-            if (!retire_ptr_locked(resources, s.grainTmpShared, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
+            if (!retire_ptr_locked(resources, s.grainTmpShared, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true)) {
                 return false;
+            }
             s.grainTmpShared = nullptr;
         }
 

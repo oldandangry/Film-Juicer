@@ -26,8 +26,9 @@ __global__ void grain_apply_simple_kernel(JuicerCuda::GrainPayload, int, int, co
 
 namespace {
     void require(bool condition, const char* message) {
-        if (!condition)
+        if (!condition) {
             throw std::runtime_error(message);
+        }
     }
 
     void require_cuda(cudaError_t status) {
@@ -133,12 +134,16 @@ namespace {
         const std::array times{0.0f, 0.375f};
         std::vector<std::string> ids;
         ids.reserve(154);
-        for (const auto shape : shapes)
-            for (const auto extent : extents)
-                for (const auto minimum : minima)
-                    for (const auto time : times)
+        for (const auto shape : shapes) {
+            for (const auto extent : extents) {
+                for (const auto minimum : minima) {
+                    for (const auto time : times) {
                         ids.push_back(numerical_case_id(
                             shape, extent[0], extent[1], minimum, time));
+                    }
+                }
+            }
+        }
         for (const auto shape : {Shape::Triplet, Shape::SeparateLayers}) {
             ids.push_back(numerical_case_id(shape, 33, 9, 0.08f, 0.0f, "max"));
             ids.push_back(numerical_case_id(shape, 33, 9, 0.08f, 0.0f, "nan"));

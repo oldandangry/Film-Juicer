@@ -489,8 +489,9 @@ namespace {
         GrainPrototype::FilmProbe probe{};
         while (input >> probe.pitch >> footprint >> probe.x >> probe.y >> probe.seed >> probe.record >> probe.net >> expected) {
             ASSERT_TRUE(footprint == 1.F || footprint == 9.375F || footprint == 32.F);
-            if (bank.tables.footprint != footprint)
+            if (bank.tables.footprint != footprint) {
                 bank.tables = GrainPrototype::read_film_tables(bankDirectory, footprint, referenceDirectory);
+            }
             ASSERT_GE(probe.record, 0);
             ASSERT_LT(probe.record, Film::kRecords);
             ++counts[footprint == 1.F ? 0U : footprint == 9.375F ? 1U

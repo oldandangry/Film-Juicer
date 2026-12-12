@@ -301,8 +301,9 @@ namespace JuicerCuda {
             slot->loading = false;
             if (!bank) {
                 auto found = resources.grainV2Banks.find(input.bank_hash);
-                if (found != resources.grainV2Banks.end() && found->second == slot)
+                if (found != resources.grainV2Banks.end() && found->second == slot) {
                     resources.grainV2Banks.erase(found);
+                }
             }
             slot->ready.notify_all();
         };
