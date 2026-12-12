@@ -302,9 +302,12 @@ namespace {
                         current_id = prefix + acquisition + "/" + std::to_string(status);
                         fixture.host.fail_next(op, status);
                         auto result = fixture.call(action);
-                        const auto expected_status = std::string_view(op) == "effect_properties"
-                                                         ? (accepted(status) ? kOfxStatReplyDefault : status)
-                                                         : property_status(status);
+                        const auto expected_status = [&] {
+                            if (std::string_view(op) == "effect_properties") {
+                                return accepted(status) ? kOfxStatReplyDefault : status;
+                            }
+                            return property_status(status);
+                        }();
                         require(result.status == expected_status, "instance acquisition status");
                         check(std::move(result));
                     }

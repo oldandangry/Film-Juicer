@@ -659,8 +659,12 @@ namespace {
                         return entry.name == scenario.target;
                     });
                     require(kind != ofx_test::kInstanceParameters.data() + ofx_test::kInstanceParameters.size(), "typed census lookup");
-                    const auto arity = kind->kind == ofx_test::InstanceParamKind::Double2D ? 2u : kind->kind == ofx_test::InstanceParamKind::Double3D ? 3u
-                                                                                                                                                      : 1u;
+                    unsigned arity = 1u;
+                    if (kind->kind == ofx_test::InstanceParamKind::Double2D) {
+                        arity = 2u;
+                    } else if (kind->kind == ofx_test::InstanceParamKind::Double3D) {
+                        arity = 3u;
+                    }
                     require(found->values.size() == arity, "typed callback arity");
                     if (kind->kind == ofx_test::InstanceParamKind::StringChoice) {
                         require(std::holds_alternative<std::string>(found->values.front()), "typed string bytes");

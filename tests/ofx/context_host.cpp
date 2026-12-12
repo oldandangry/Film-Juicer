@@ -340,8 +340,15 @@ namespace ofx_test {
             }
             auto status = s.record({"dimension", name, {}, 0, t.target, 0});
             const auto override = s.dimensions.find(name);
-            *out = override != s.dimensions.end() ? override->second : (t.target == 2 ? static_cast<int>(s.effect_values[name].size()) : t.target >= 7 ? static_cast<int>(s.definitions.at(static_cast<std::size_t>(t.target - 7)).properties[name].size())
-                                                                                                                                                       : 0);
+            if (override != s.dimensions.end()) {
+                *out = override->second;
+            } else if (t.target == 2) {
+                *out = static_cast<int>(s.effect_values[name].size());
+            } else if (t.target >= 7) {
+                *out = static_cast<int>(s.definitions.at(static_cast<std::size_t>(t.target - 7)).properties[name].size());
+            } else {
+                *out = 0;
+            }
             return status;
         } catch (...) {
             s.callback_error = true;

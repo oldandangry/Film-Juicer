@@ -268,8 +268,12 @@ namespace {
         for (std::size_t i = 0; i < advanced.size(); ++i) {
             const auto& d = first[static_cast<std::ptrdiff_t>(i)];
             require(d.name == advanced[i].first && d.type == advanced[i].second, "advanced halation declaration order");
-            const char* const parent = i == 0 ? "HalationGroup" : i > 10 ? "HalationHighlightGroup"
-                                                                         : "HalationAdvancedGroup";
+            const char* parent = "HalationAdvancedGroup";
+            if (i == 0) {
+                parent = "HalationGroup";
+            } else if (i > 10) {
+                parent = "HalationHighlightGroup";
+            }
             require(d.properties.at(kOfxParamPropParent) == std::vector<Value>{std::string(parent)},
                     "advanced halation parent");
             if (d.type != kOfxParamTypeGroup) {
@@ -581,9 +585,11 @@ namespace {
                 ContextHost host;
                 host.statuses[name] = status;
                 const auto result = describe(plugin, host);
-                require(result == (accepted(status) ? kOfxStatOK : name.starts_with("get_string/") ? property_result(status)
-                                                                                                   : status),
-                        "acquisition status " + name);
+                int expected = kOfxStatOK;
+                if (!accepted(status)) {
+                    expected = name.starts_with("get_string/") ? property_result(status) : status;
+                }
+                require(result == expected, "acquisition status " + name);
                 const auto count = accepted(status) ? baseline.calls.size() : call_end(baseline.calls, name);
                 require(matches_trace(host, baseline.calls, count), "exact acquisition trace " + name);
             }
