@@ -632,6 +632,49 @@ namespace {
             source, source, tail ? tail[tailIndex] : 0.0f, tailWeight, scatterAmount);
     }
 
+    __global__ void bounce_downsample_kernel(
+        const float* source, std::size_t stride, float* reduced, int width, int height) {
+        const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        if (x >= width || y >= height) {
+            return;
+        }
+        const float* top = source + 2 * (static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x));
+        const float* bottom = top + stride;
+        reduced[static_cast<std::size_t>(y) * width + x] =
+            ((top[0] + top[1]) + (bottom[0] + bottom[1])) * 0.25f;
+    }
+
+    __device__ float bounce_sample(
+        const float* plane, int width, int height, int x, int y) {
+        // The 2x2 means lie between full-grid centres. Clamp both neighbours
+        // independently to continue the replicated YVV boundary.
+        const int col = x / 2;
+        const int row = y / 2;
+        const int nearX = (x & 1) ? min(col + 1, width - 1) : max(col - 1, 0);
+        const int nearY = (y & 1) ? min(row + 1, height - 1) : max(row - 1, 0);
+        const float* a = plane + static_cast<std::size_t>(row) * width;
+        const float* b = plane + static_cast<std::size_t>(nearY) * width;
+        const float first = __fmaf_rn(0.75f, a[col], 0.25f * a[nearX]);
+        const float second = __fmaf_rn(0.75f, b[col], 0.25f * b[nearX]);
+        return __fmaf_rn(0.75f, first, 0.25f * second);
+    }
+
+    __global__ void bounce_reconstruct_kernel(
+        const float* first, const float* second, float* accumulation, int width, int height, float firstWeight, float secondWeight) {
+        const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        if (x >= width || y >= height) {
+            return;
+        }
+        const auto i = static_cast<std::size_t>(y) * width + x;
+        float sum = __fmaf_rn(firstWeight, bounce_sample(first, width / 2, height / 2, x, y), accumulation[i]);
+        if (second) {
+            sum = __fmaf_rn(secondWeight, bounce_sample(second, width / 2, height / 2, x, y), sum);
+        }
+        accumulation[i] = sum;
+    }
+
     __global__ void back_reflection_finalize_kernel(
         float* sourceAndDestination,
         std::size_t sourceStride,
@@ -1035,6 +1078,41 @@ namespace JuicerCuda {
             for (std::size_t gaussianIndex = 0;
                  gaussianIndex < descriptor.bounceCount;
                  ++gaussianIndex) {
+                if (schedule.bounce[gaussianIndex].halfGrid) {
+                    const bool paired = gaussianIndex == 1 && descriptor.bounceCount >= 3 && schedule.bounce[2].halfGrid;
+                    const int width = view.fullFrameWidth / 2;
+                    const int height = view.fullFrameHeight / 2;
+                    // Four disjoint quarters of the old full-frame temporary.
+                    // Each vertical sweep finishes before the next reuses sweep.
+                    const auto area = static_cast<std::size_t>(width) * height;
+                    float* const reduced = view.filterTemp;
+                    float* const sweep = reduced + area;
+                    float* const first = sweep + area;
+                    float* const second = paired ? first + area : nullptr;
+                    const dim3 block(kBlockWidth, kBlockHeight);
+                    bounce_downsample_kernel<<<image_grid(width, height), block, 0, stream>>>(
+                        plane, carrier.rowStrideFloats, reduced, width, height);
+                    status = cudaGetLastError();
+                    if (status != cudaSuccess) {
+                        return failure(status, ScatterHalationLaunchStage::BackReflectionDownsample, channel, static_cast<int>(gaussianIndex));
+                    }
+                    const auto last = gaussianIndex + static_cast<std::size_t>(paired);
+                    for (auto index = gaussianIndex; index <= last; ++index) {
+                        status = launch_weighted_gaussian(
+                            reduced, static_cast<std::size_t>(width), sweep, index == gaussianIndex ? first : second, width, height, schedule.bounce[index], 1.0f, AccumulationMode::Initialize, stream);
+                        if (status != cudaSuccess) {
+                            return failure(status, ScatterHalationLaunchStage::BackReflectionBounce, channel, static_cast<int>(index));
+                        }
+                    }
+                    bounce_reconstruct_kernel<<<image_grid(view.fullFrameWidth, view.fullFrameHeight), block, 0, stream>>>(
+                        first, second, view.weightedAccumulation, view.fullFrameWidth, view.fullFrameHeight, descriptor.bounceWeights[gaussianIndex], descriptor.bounceWeights[last]);
+                    status = cudaGetLastError();
+                    if (status != cudaSuccess) {
+                        return failure(status, ScatterHalationLaunchStage::BackReflectionReconstruct, channel, static_cast<int>(gaussianIndex));
+                    }
+                    gaussianIndex = last;
+                    continue;
+                }
                 status = launch_weighted_gaussian(
                     plane,
                     carrier.rowStrideFloats,

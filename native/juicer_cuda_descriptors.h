@@ -11,6 +11,8 @@
 
 namespace JuicerCuda {
 
+    struct FrameRect;
+
     // Invocation-local fixed values. Large host tables remain separate borrowed spans.
     struct PreparedDescriptors {
         Spektrafilm::ScanRoute route = Spektrafilm::kDefaultScanRoute;
@@ -32,6 +34,7 @@ namespace JuicerCuda {
         const FjPreparedHostData& source,
         PreparedDescriptors& out,
         std::string& diagnostic,
-        float pixelSizeUm);
+        float pixelSizeUm,
+        const FrameRect& renderWindow);
 
 } // namespace JuicerCuda

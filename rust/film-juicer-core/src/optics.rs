@@ -1039,10 +1039,10 @@ mod tests {
             assert_eq!(actual.hash, expected.hash);
             // Include the captured clip geometry and separate FIR/YVV regimes.
             for pixel_size_um in [35000.0_f32 / 6048.0, 100.0, 0.5] {
-                let frame = HalationFrame::new((&actual).into(), pixel_size_um)
+                let frame = HalationFrame::new((&actual).into(), pixel_size_um, [8, 8])
                     .unwrap()
                     .unwrap();
-                let expected_frame = HalationFrame::new((&expected).into(), pixel_size_um)
+                let expected_frame = HalationFrame::new((&expected).into(), pixel_size_um, [8, 8])
                     .unwrap()
                     .unwrap();
                 assert_eq!(frame.recipe_hash(), expected_frame.recipe_hash());
