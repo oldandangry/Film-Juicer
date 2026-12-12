@@ -24,8 +24,9 @@ namespace {
     using ofx_test::messages;
 
     void require(bool condition, const char* detail) {
-        if (!condition)
+        if (!condition) {
             throw std::runtime_error(detail);
+        }
     }
 
     OfxStatus action(OfxPlugin* plugin, const char* name, const void* handle = nullptr) {
@@ -185,8 +186,9 @@ void ofx_test::lifecycle_diagnostics(OfxPlugin* plugin) {
 #if JUICER_DIAGNOSTICS_COMPILED
 namespace JuicerLogging::TestSupport {
     void before_path_initialization() {
-        if (publication)
+        if (publication) {
             publication->readerReady.wait();
+        }
     }
 
     void level_published(bool pathReady) {
@@ -203,15 +205,16 @@ void ofx_test::debug_log_publication() {
     LogPublication witness;
     publication = &witness;
     {
-        std::jthread initializer([] {
+        const std::jthread initializer([] {
             JuicerLogging::write("MODULE", "publication initializer", true);
         });
-        std::jthread reader([&] {
+        const std::jthread reader([&] {
             witness.readerReady.count_down();
             witness.levelPublished.wait();
             // Skip the log access in an early-publication control.
-            if (witness.pathReady)
+            if (witness.pathReady) {
                 JuicerLogging::write("MODULE", "publication reader", true);
+            }
             witness.readerDone.count_down();
         });
     }

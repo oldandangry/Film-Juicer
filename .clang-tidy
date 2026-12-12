@@ -1,5 +1,6 @@
 Checks: >
   -*,
+  clang-diagnostic-*,
   clang-analyzer-core.*,
   clang-analyzer-cplusplus.*,
   clang-analyzer-deadcode.*,
@@ -31,9 +32,11 @@ Checks: >
   clang-analyzer-optin.performance.Padding,
   cppcoreguidelines-pro-type-member-init,
   cppcoreguidelines-slicing,
+  misc-const-correctness,
   misc-new-delete-overloads,
   misc-throw-by-value-catch-by-reference,
   misc-uniqueptr-reset-release,
+  modernize-use-nodiscard,
   performance-enum-size,
   performance-for-range-copy,
   performance-inefficient-algorithm,
@@ -55,6 +58,8 @@ Checks: >
   readability-redundant-preprocessor
 
 CheckOptions:
+  # Clang 22 misjudges pointers that are written through or passed on as void*.
+  misc-const-correctness.WarnPointersAsPointers: false
   readability-identifier-naming.ClassCase: CamelCase
   readability-identifier-naming.StructCase: CamelCase
   readability-identifier-naming.UnionCase: CamelCase

@@ -231,7 +231,7 @@ namespace {
     }
 
     TEST_F(InspectHost, EachImageIsValidatedIndependently) {
-        for (bool source : {true, false}) {
+        for (const bool source : {true, false}) {
             for (int fault = 0; fault < 14; ++fault) {
                 SCOPED_TRACE(std::to_string(source) + ":" + std::to_string(fault));
                 auto frame = frame_at();
@@ -310,7 +310,7 @@ namespace {
             EXPECT_EQ(cudaFree(destination), cudaSuccess);
             InspectHost::TearDown();
         }
-        FjFrame frame() const {
+        [[nodiscard]] FjFrame frame() const {
             auto result = frame_at();
             result.source.address = reinterpret_cast<std::uintptr_t>(source);
             result.destination.address = reinterpret_cast<std::uintptr_t>(destination);
@@ -461,7 +461,7 @@ namespace {
     }
 
     TEST_F(InspectGpu, AllocationCoverageIncludesFullSourceAndDestinationBounds) {
-        for (bool sourceImage : {true, false}) {
+        for (const bool sourceImage : {true, false}) {
             auto input = frame();
             auto& image = sourceImage ? input.source : input.destination;
             image.address += 4096 - 128;

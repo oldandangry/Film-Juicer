@@ -67,35 +67,46 @@ namespace {
                 continue;
             }
             ids.push_back(prefix + "missing_effect");
-            if (action.input)
+            if (action.input) {
                 ids.push_back(prefix + "missing_input");
-            if (action.output)
+            }
+            if (action.output) {
                 ids.push_back(prefix + "missing_output");
-            if (prefix == "identity/")
+            }
+            if (prefix == "identity/") {
                 ids.push_back(prefix + "null_field");
-            for (const char* acquisition : {"effect", "instance"})
-                for (int status : kStatuses)
+            }
+            for (const char* acquisition : {"effect", "instance"}) {
+                for (const int status : kStatuses) {
                     ids.push_back(prefix + acquisition + "/" + std::to_string(status));
-            for (const auto& getter : action.getters)
-                for (int status : kStatuses)
+                }
+            }
+            for (const auto& getter : action.getters) {
+                for (const int status : kStatuses) {
                     ids.push_back(getter_id(action, getter, status));
+                }
+            }
         }
         return ids;
     }
     void require(bool condition, const char* message) {
-        if (!condition)
+        if (!condition) {
             throw std::runtime_error(message);
+        }
     }
     bool accepted(int status) {
         return status == kOfxStatOK || status == kOfxStatReplyYes || status == kOfxStatReplyNo || status == kOfxStatReplyDefault;
     }
     OfxStatus property_status(int status) {
-        if (accepted(status))
+        if (accepted(status)) {
             return kOfxStatReplyDefault;
-        if (status == kOfxStatErrUnknown || status == kOfxStatErrUnsupported)
+        }
+        if (status == kOfxStatErrUnknown || status == kOfxStatErrUnsupported) {
             return kOfxStatErrMissingHostFeature;
-        if (status == kOfxStatErrValue)
+        }
+        if (status == kOfxStatErrValue) {
             return kOfxStatFailed;
+        }
         return status;
     }
     struct Observation {
@@ -105,16 +116,19 @@ namespace {
         bool operator==(const Observation&) const = default;
     };
     bool trace_matches(const std::vector<InstanceCall>& calls, const Action& action, std::size_t count) {
-        if (std::string_view(action.id) == "unknown")
+        if (std::string_view(action.id) == "unknown") {
             return calls.empty();
+        }
         if (calls.size() != count + 2 || calls[0].operation != "effect_properties" ||
-            calls[1].operation != "get_pointer" || calls[1].property != kOfxPropInstanceData)
+            calls[1].operation != "get_pointer" || calls[1].property != kOfxPropInstanceData) {
             return false;
+        }
         for (std::size_t i = 0; i < count; ++i) {
             const auto& actual = calls[i + 2];
             const auto& expected = action.getters[i];
-            if (actual.operation != expected.operation || actual.property != expected.property || actual.index != expected.index)
+            if (actual.operation != expected.operation || actual.property != expected.property || actual.index != expected.index) {
                 return false;
+            }
         }
         return true;
     }
@@ -167,35 +181,41 @@ namespace {
         auto result = Json::array();
         for (std::size_t i = 0; i < observations.size(); ++i) {
             auto values = Json::array();
-            for (const auto& observation : observations[i])
+            for (const auto& observation : observations[i]) {
                 values.push_back(Json::array({observation.id, encode(observation.value)}));
+            }
             result.push_back(Json::array({kActions.at(i).id, std::move(values)}));
         }
         return result;
     }
     Observations decode(const Json& record) {
-        if (!record.is_array() || record.size() != kActions.size())
+        if (!record.is_array() || record.size() != kActions.size()) {
             throw std::runtime_error("action reference membership");
+        }
         Observations result;
         std::size_t count = 0;
         for (std::size_t i = 0; i < record.size(); ++i) {
             const auto& entry = record[i];
-            if (!entry.is_array() || entry.size() != 2 || entry[0] != kActions[i].id || !entry[1].is_array())
+            if (!entry.is_array() || entry.size() != 2 || entry[0] != kActions[i].id || !entry[1].is_array()) {
                 throw std::runtime_error("action reference order");
+            }
             std::vector<NamedObservation> observations;
             for (const auto& named : entry[1]) {
-                if (!named.is_array() || named.size() != 2)
+                if (!named.is_array() || named.size() != 2) {
                     throw std::runtime_error("action reference row");
+                }
                 const auto& item = named[1];
-                if (!item.is_array() || item.size() != 3)
+                if (!item.is_array() || item.size() != 3) {
                     throw std::runtime_error("action reference observation");
+                }
                 observations.push_back({named[0].get<std::string>(), {item[0].get<int>(), ofx_test::reference::instance_calls(item[1]), ofx_test::reference::instance_values(item[2])}});
             }
             count += observations.size();
             result.push_back(std::move(observations));
         }
-        if (count != 1034 || encode(result) != record)
+        if (count != 1034 || encode(result) != record) {
             throw std::runtime_error("action reference count or encoding");
+        }
         return result;
     }
     Observations exercise(Fixture& fixture, const Observations* expected) {
@@ -277,7 +297,7 @@ namespace {
             }
             if (std::string_view(action.id) != "unknown") {
                 for (const char* op : {"effect_properties", "get_pointer/OfxPropInstanceData"}) {
-                    for (int status : kStatuses) {
+                    for (const int status : kStatuses) {
                         const auto* acquisition = std::string_view(op) == "effect_properties" ? "effect" : "instance";
                         current_id = prefix + acquisition + "/" + std::to_string(status);
                         fixture.host.fail_next(op, status);
@@ -292,10 +312,12 @@ namespace {
                 for (std::size_t i = 0; i < action.getters.size(); ++i) {
                     const auto& getter = action.getters[i];
                     int occurrence = 1;
-                    for (std::size_t j = 0; j < i; ++j)
-                        if (std::string_view(action.getters[j].operation) == getter.operation && std::string_view(action.getters[j].property) == getter.property)
+                    for (std::size_t j = 0; j < i; ++j) {
+                        if (std::string_view(action.getters[j].operation) == getter.operation && std::string_view(action.getters[j].property) == getter.property) {
                             ++occurrence;
-                    for (int status : kStatuses) {
+                        }
+                    }
+                    for (const int status : kStatuses) {
                         current_id = getter_id(action, getter, status);
                         fixture.host.fail_on_nth(occurrence, std::string(getter.operation) + "/" + getter.property, status);
                         auto result = fixture.call(action);

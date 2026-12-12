@@ -240,12 +240,14 @@ namespace {
         return source;
     }
     void require(bool condition, std::string_view message) {
-        if (!condition)
+        if (!condition) {
             throw std::runtime_error(std::string(message));
+        }
     }
     void require_cuda(cudaError_t result, std::string_view operation) {
-        if (result != cudaSuccess)
+        if (result != cudaSuccess) {
             throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(result));
+        }
     }
     class Module final {
     public:
@@ -260,8 +262,9 @@ namespace {
         Module(const Module&) = delete;
         Module& operator=(const Module&) = delete;
         ~Module() {
-            if (handle_)
+            if (handle_) {
                 close_unchecked();
+            }
         }
         template <class T>
         T find_symbol(const char* name) const {
@@ -278,7 +281,7 @@ namespace {
             require(address != nullptr, std::string("missing module export: ") + name);
             return address;
         }
-        bool loaded_from(const std::filesystem::path& path) const {
+        [[nodiscard]] bool loaded_from(const std::filesystem::path& path) const {
 #ifdef _WIN32
             std::array<wchar_t, 32768> filename{};
             const auto length = GetModuleFileNameW(handle_, filename.data(), static_cast<DWORD>(filename.size()));
@@ -296,8 +299,9 @@ namespace {
 #else
             const bool closed = dlclose(handle_) == 0;
 #endif
-            if (closed)
+            if (closed) {
                 handle_ = nullptr;
+            }
             require(closed, "production module unload failed");
         }
 
@@ -348,8 +352,9 @@ namespace {
         bool restored = false;
         ContextRestore(const CudaDriver& cudaDriver, CUcontext value) noexcept : driver(cudaDriver), original(value) {}
         ~ContextRestore() {
-            if (!restored)
+            if (!restored) {
                 (void)driver.set_current(original);
+            }
         }
         void restore() {
             driver.check(driver.set_current(original), "restore original CUDA context");
@@ -361,14 +366,18 @@ namespace {
     };
     struct DeviceBuffers final : ofx_test::ImageBuffers {
         ~DeviceBuffers() {
-            if (stream)
+            if (stream) {
                 (void)cudaStreamSynchronize(stream);
-            if (destination)
+            }
+            if (destination) {
                 (void)cudaFree(destination);
-            if (source)
+            }
+            if (source) {
                 (void)cudaFree(source);
-            if (stream)
+            }
+            if (stream) {
                 (void)cudaStreamDestroy(stream);
+            }
         }
         void release_images() {
             require_cuda(cudaFree(destination), "free destination buffer");
@@ -386,11 +395,14 @@ namespace {
     public:
         Lifecycle(OfxPlugin* plugin, InstanceHost& host) : plugin_(plugin), host_(host) {}
         ~Lifecycle() {
-            for (auto* effect : effects_)
-                if (effect)
+            for (auto* effect : effects_) {
+                if (effect) {
                     (void)call(kOfxActionDestroyInstance, effect);
-            if (loaded_)
+                }
+            }
+            if (loaded_) {
                 (void)call(kOfxActionUnload);
+            }
         }
         OfxStatus call(const char* action, const void* effect = nullptr, OfxPropertySetHandle in = nullptr) const {
             return plugin_->mainEntry(action, effect, in, nullptr);
@@ -405,8 +417,9 @@ namespace {
             try {
                 effects_.push_back(effect);
             } catch (...) {
-                if (call(kOfxActionDestroyInstance, effect) != kOfxStatOK)
+                if (call(kOfxActionDestroyInstance, effect) != kOfxStatOK) {
                     std::fputs("secondary failure: unpublished production effect destruction failed\n", stderr);
+                }
                 throw;
             }
         }
@@ -531,13 +544,13 @@ namespace {
 
         void open() {
             {
-                std::lock_guard lock(mutex_);
+                const std::lock_guard lock(mutex_);
                 open_ = true;
             }
             wake_.notify_one();
         }
 
-        bool timed_out() const {
+        [[nodiscard]] bool timed_out() const {
             return timedOut_.load();
         }
 
@@ -584,7 +597,7 @@ namespace {
             gate->open();
         }
         Json messages = Json::array();
-        for (const auto& call : host.calls())
+        for (const auto& call : host.calls()) {
             if (call.operation == "message") {
                 Json values = Json::array();
                 for (const auto& value : call.values) {
@@ -594,6 +607,7 @@ namespace {
                 }
                 messages.push_back(Json::array({call.target, call.property, std::move(values), call.status}));
             }
+        }
         const auto sourceReleases = host.image_release_count(effect, "Source") - sourceBefore;
         const auto outputReleases = host.image_release_count(effect, "Output") - outputBefore;
         require(status == kOfxStatOK && messages.empty() && !host.callback_error(),
@@ -618,12 +632,14 @@ namespace {
         require(!expected || fixtureMatch == true, "rendered " + std::string(test.id) + (holdStream ? " with its stream gated" : "") + " differs from accepted fixture");
         std::vector<std::uint32_t> outputWords;
         outputWords.reserve(activeOutput.size());
-        for (float value : activeOutput)
+        for (const float value : activeOutput) {
             outputWords.push_back(std::bit_cast<std::uint32_t>(value));
-        if (pass == "cold")
+        }
+        if (pass == "cold") {
             coldWords = outputWords;
-        else
+        } else {
             require(coldWords == outputWords, "warm output differs from cold output");
+        }
         Json row{{"case_id", std::string(test.id) + "/" + std::string(pass)}, {"route", test.routeName}, {"pass", std::string(pass)}, {"ofx_status", status}, {"messages", std::move(messages)}, {"input_shape", Json::array({test.height, test.width, test.components})}, {"output_shape", Json::array({test.height, test.width, test.components})}, {"accepted_fixture_match", fixtureMatch}, {"finite_output", finite}, {"alpha_preserved", alpha}, {"padding_preserved", padding}, {"source_preserved", true}, {"stream_completed", true}, {"readback_complete", true}, {"context_preserved", before == after}, {"context_restored", false}, {"source_image_releases", sourceReleases}, {"output_image_releases", outputReleases}, {"samples_compared", activeOutput.size()}};
         if (!summary) {
             row["input_f32_words"] = words_json(activeInput);
@@ -674,7 +690,7 @@ namespace {
             }
         }
 
-        const std::filesystem::path& directory() const {
+        [[nodiscard]] const std::filesystem::path& directory() const {
             return directory_;
         }
 
@@ -1325,7 +1341,7 @@ namespace {
             if (missing) {
                 require(std::filesystem::remove(bank), "remove bank from fixture copy");
             } else {
-                std::ofstream invalid(bank, std::ios::binary | std::ios::trunc);
+                const std::ofstream invalid(bank, std::ios::binary | std::ios::trunc);
                 require(static_cast<bool>(invalid), "truncate bank in fixture copy");
             }
             const auto modulePath = bundle / input.module.lexically_relative(product);
@@ -1405,9 +1421,9 @@ namespace {
         driver.check(driver.init(0), "initialize CUDA driver");
         CUcontext original = nullptr;
         driver.check(driver.get_current(&original), "read original CUDA context");
-        ContextRestore restore(driver, original);
+        const ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select CUDA device");
-        Module module(path);
+        const Module module(path);
         InstanceHost host;
         Lifecycle lifecycle(check_discovery(module, path, "com.juicer.Juicer"), host);
         require(lifecycle.load() == kOfxStatOK, "load staged Portra diffusion effect");
@@ -1578,10 +1594,12 @@ namespace {
             for (std::size_t i = 0; i < calls.size(); ++i) {
                 const auto& call = calls[i];
                 if (call.operation == "clip_get_image") {
-                    if (call.target == "Source")
+                    if (call.target == "Source") {
                         sourceImage = i;
-                    if (call.target == "Output")
+                    }
+                    if (call.target == "Output") {
                         outputImage = i;
+                    }
                 }
                 if (call.operation == "param_get") {
                     firstCapture = std::min(firstCapture, i);
@@ -1832,8 +1850,9 @@ namespace {
         const bool positiveWitness = provia || ektachrome || kodachrome || velvia;
         const auto cases = positiveWitness ? std::span<const GrainCase>(kPositiveGrainCases) : std::span<const GrainCase>(kGrainV2Cases);
         for (const auto& [test, scenario] : cases) {
-            if (!runs_grain_scenario(witness, scenario) || (!thumbnailRoute.empty() && thumbnailRoute != test.routeName))
+            if (!runs_grain_scenario(witness, scenario) || (!thumbnailRoute.empty() && thumbnailRoute != test.routeName)) {
                 continue;
+            }
             const bool hd = scenario == GrainScenario::Hd;
             const bool smallFormatHighGain = scenario == GrainScenario::SmallFormatHighGain;
             const bool unitFootprintHighGain = scenario == GrainScenario::UnitFootprintHighGain;
@@ -1853,8 +1872,9 @@ namespace {
             const bool thumbnails = scenario == GrainScenario::Thumbnails;
             const bool clippedQuarter = scenario == GrainScenario::ClippedQuarter;
             const bool timeEndpoint = scenario == GrainScenario::TimeEndpoint;
-            if (proxySequence || smallerFormats || thumbnails || eightMmProxy || clippedQuarter || timeEndpoint || smallFormatHighGain || unitFootprintHighGain)
+            if (proxySequence || smallerFormats || thumbnails || eightMmProxy || clippedQuarter || timeEndpoint || smallFormatHighGain || unitFootprintHighGain) {
                 host.set_value(effect, "GlareActive", {0});
+            }
             host.set_value(effect, "CameraFilmFormatPreset", {2});
             host.set_value(effect, "CameraFilmFormatMm", {36.0});
             require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "preview create");
@@ -2212,8 +2232,9 @@ namespace {
                     change("CameraFilmFormatMm", {formatMm});
                     change("FilmGrainTexelPitchUm", {sizeUm});
                     change("FilmGrainAmountEv", {highGainEv});
-                    if (eightMmProxy)
+                    if (eightMmProxy) {
                         set_grain_geometry(host, effect, kEightMmProxy);
+                    }
                     const auto off = render(time);
                     change("GrainActive", {1});
                     if (kodachrome || velvia) {
@@ -2343,8 +2364,9 @@ namespace {
                     const auto negative = render(time);
                     require(negative != selectedFrame && render(time) == negative,
                             "negative stock did not select a distinct repeatable frame");
-                    if (!velvia)
+                    if (!velvia) {
                         check_velvia_timeline_and_thumbnail(time);
+                    }
                     change_stock(key);
                     require(render(time) == selectedFrame, "positive stock did not recover after stock switching");
                     set_grain_geometry(host, effect, {{0, 0, 3840, 2160}, {0, 0, 1920, 1080}, {0.5, 0.5}});
@@ -2554,8 +2576,9 @@ namespace {
                 Json rows = Json::array();
                 std::set<std::tuple<int, int, double>> highGain;
                 for (const auto& [width, height, mm, amount, colour] : requests) {
-                    if (renderTest.width != width || renderTest.height != height)
+                    if (renderTest.width != width || renderTest.height != height) {
                         full(width, height);
+                    }
                     change("GrainActive", {0});
                     change("CameraFilmFormatMm", {mm});
                     change("FilmGrainAmountEv", {amount});
@@ -2606,8 +2629,9 @@ namespace {
                             change_stock("kodak_portra_400");
                             row["ektar_high_gain_fractional_and_zero_colour"] = true;
                         }
-                        if (mm != 36.0 && width != 1920 && amount == 3.0 && colour == 1.0)
+                        if (mm != 36.0 && width != 1920 && amount == 3.0 && colour == 1.0) {
                             require(highGain.emplace(width, height, mm).second, "repeated high-gain Full combination");
+                        }
                     } catch (const std::exception& error) {
                         row["failure"] = error.what();
                     }
@@ -2669,8 +2693,9 @@ namespace {
                             "Grain v2 admission failure did not release both images exactly once");
                     int messages = 0;
                     for (const auto& call : host.calls()) {
-                        if (call.operation != "message")
+                        if (call.operation != "message") {
                             continue;
+                        }
                         ++messages;
                         require(call.property == kOfxMessageError && call.values.size() == 2 &&
                                     std::get<std::string>(call.values[0]) == expected.id &&
@@ -2698,8 +2723,9 @@ namespace {
                 continue;
             }
             if (eightMmProxy || clippedQuarter) {
-                if (portraTrial)
+                if (portraTrial) {
                     change_stock(portraTrialKey);
+                }
                 source = flat_grain_source(test);
                 change("CouplersActive", {0});
                 change("GrainModel", {std::string("film_v1")});
@@ -2833,8 +2859,9 @@ namespace {
                                 "rejected thumbnail witness render did not release both images exactly once");
                         int messages = 0;
                         for (const auto& call : host.calls()) {
-                            if (call.operation != "message")
+                            if (call.operation != "message") {
                                 continue;
+                            }
                             ++messages;
                             require(call.property == kOfxMessageError && call.values.size() == 2 &&
                                         std::get<std::string>(call.values[0]) == id &&
@@ -2848,8 +2875,9 @@ namespace {
                         auto resized = [&] {
                             resize(width, height);
                             host.set_property(host.action_args(), kOfxImageEffectPropRenderScale, scale);
-                            for (const auto* clip : {"Source", "Output"})
+                            for (const auto* clip : {"Source", "Output"}) {
                                 host.set_clip_region(effect, clip, OfxRectD{0.0, 0.0, 4832.0, 2016.0});
+                            }
                         };
                         resized();
                         source_flag({});
@@ -2862,13 +2890,15 @@ namespace {
                         change("FilmScratchAmount", {10.0});
                         // Use Legacy at the physical image scale as the processed reference.
                         change("GrainModel", {std::string("current")});
-                        for (const auto* clip : {"Source", "Output"})
+                        for (const auto* clip : {"Source", "Output"}) {
                             host.set_image_property(effect, clip, kOfxImageEffectPropRenderScale, scale);
+                        }
                         const auto artifacts = render(time);
                         require(artifacts != clean, "dust and scratches did not change the processed reference");
                         change("GrainModel", {std::string("film_v1")});
-                        for (const auto* clip : {"Source", "Output"})
+                        for (const auto* clip : {"Source", "Output"}) {
                             host.set_image_property(effect, clip, kOfxImageEffectPropRenderScale, {1.0, 1.0});
+                        }
                         require(render(time) == artifacts, "unit image scales changed grain-off artifact geometry");
                         change("GrainActive", {1});
                         const auto grained = render(time);
@@ -2982,8 +3012,9 @@ namespace {
                     }
                     for (const auto& [rasterWidth, mappedWidth] : std::array{std::pair{100, 101}, std::pair{101, 100}}) {
                         resize(rasterWidth, 50);
-                        for (const auto* clip : {"Source", "Output"})
+                        for (const auto* clip : {"Source", "Output"}) {
                             host.set_clip_region(effect, clip, OfxRectD{0.0, 0.0, 4832.0, 2016.0});
+                        }
                         host.set_property(host.action_args(), kOfxImageEffectPropRenderScale, {mappedWidth / 4832.0, 50.0 / 2016.0});
                         reject(kOfxStatFailed, "FilmJuicerFilmGrainGeometry", "Grain v2 requires complete square-pixel source and output images");
                         mismatches.push_back(Json::array({rasterWidth, mappedWidth, kOfxStatFailed}));
@@ -2992,15 +3023,17 @@ namespace {
                     change("GrainActive", {0});
                     const auto off = render(time);
                     change("GrainModel", {std::string("current")});
-                    for (const auto* clip : {"Source", "Output"})
+                    for (const auto* clip : {"Source", "Output"}) {
                         host.set_image_property(effect, clip, kOfxImageEffectPropRenderScale, {1.0, 1.0});
+                    }
                     const auto legacyThumbnail = thumbnail_reference(time);
                     geometry(8);
                     change("GrainActive", {1});
                     const auto legacy = render(time);
                     require(legacy != off, "Legacy grain did not change grain-off effects pixels");
-                    for (const auto* clip : {"Source", "Output"})
+                    for (const auto* clip : {"Source", "Output"}) {
                         host.set_image_property(effect, clip, kOfxImageEffectPropRenderScale, {1.0, 1.0});
+                    }
                     const auto legacyUnit = render(time);
                     require(legacyUnit != legacy, "Legacy did not use its source image scale");
                     source_flag({1});
@@ -3019,10 +3052,11 @@ namespace {
                 if (smallerFormats || largerFormats) {
                     Json rows = Json::array();
                     auto select_format = [&](int preset, double mm) {
-                        if (preset == 0)
+                        if (preset == 0) {
                             change("CameraFilmFormatMm", {mm});
-                        else
+                        } else {
                             change("CameraFilmFormatPreset", {preset});
+                        }
                         require(host.value(effect, "CameraFilmFormatPreset") == std::vector<InstanceValue>{preset} &&
                                     host.value(effect, "CameraFilmFormatMm") == std::vector<InstanceValue>{mm},
                                 "effective film format differs from the host edit");
@@ -3048,8 +3082,9 @@ namespace {
                         }
                         for (const auto& [preset, mm] : std::array{std::pair{2, 36.0}, std::pair{5, 120.0}}) {
                             select_format(preset, mm);
-                            for (double size : {0.5, 1.0, 4.0})
+                            for (const double size : {0.5, 1.0, 4.0}) {
                                 (void)film_frame(mm, size);
+                            }
                         }
                         const auto thumbnail = render(158.0);
                         host.set_image_property(effect, "Output", kOfxImageEffectPropRenderScale, {scaleX, scaleY});
@@ -3107,9 +3142,11 @@ namespace {
                     require(film_frame(36.0, 1.0) == reference, "36 mm output changed after paused format edits");
                     for (const auto& [preset, mm] : std::array{std::pair{2, 36.0}, std::pair{0, 35.0}, std::pair{8, 24.89}, std::pair{6, 11.66}}) {
                         select_format(preset, mm);
-                        for (const double size : {0.5, 1.0, 4.0})
-                            if (size != 1.0 || (preset != 2 && preset != 6))
+                        for (const double size : {0.5, 1.0, 4.0}) {
+                            if (size != 1.0 || (preset != 2 && preset != 6)) {
                                 (void)film_frame(mm, size);
+                            }
+                        }
                     }
                     select_format(0, 8.0);
                     const auto smaller = film_frame(8.0, 4.0);
@@ -3134,7 +3171,7 @@ namespace {
                     device.release_images();
                     continue;
                 }
-                for (int divisor : {1, 2, 4, 8}) {
+                for (const int divisor : {1, 2, 4, 8}) {
                     geometry(divisor);
                     change("GrainActive", {0});
                     const auto off = render(37.0);
@@ -3346,8 +3383,9 @@ namespace {
         module.close();
         restore.restore();
         std::set<std::string> compared;
-        for (const auto& row : routes)
+        for (const auto& row : routes) {
             require(compared.insert(row.at("case_id").get<std::string>()).second, "duplicate Grain v2 witness case");
+        }
         if (positiveWitness) {
             for (const auto& [route, scenario] : completedPositiveCases) {
                 require(std::ranges::find(kRequiredPositiveRoutes, route) != kRequiredPositiveRoutes.end() &&
@@ -3531,14 +3569,17 @@ int main(int argc, char** argv) {
         restore.restore();
         require(restore.restored && effectsCreated == effectsDestroyed, "production render lifecycle did not complete");
         require(rows.size() == kCaseIds.size(), "incomplete production prepared-render comparisons");
-        for (std::size_t index = 0; index < kCaseIds.size(); ++index)
+        for (std::size_t index = 0; index < kCaseIds.size(); ++index) {
             require(rows.at(index).at("case_id").get_ref<const std::string&>() == kCaseIds[index], "unexpected production prepared-render case");
-        for (auto& row : rows)
+        }
+        for (auto& row : rows) {
             row["context_restored"] = restore.restored;
-        Json report{{"rows", std::move(rows)}, {"lifecycle", {{"module_load_status", load}, {"effects_created", effectsCreated}, {"effects_destroyed", effectsDestroyed}, {"destroy_statuses", std::move(destroyStatuses)}, {"module_unload_status", unload}, {"context_restored", restore.restored}}}};
+        }
+        const Json report{{"rows", std::move(rows)}, {"lifecycle", {{"module_load_status", load}, {"effects_created", effectsCreated}, {"effects_destroyed", effectsDestroyed}, {"destroy_statuses", std::move(destroyStatuses)}, {"module_unload_status", unload}, {"context_restored", restore.restored}}}};
         const auto output = report.dump();
-        if (std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fputc('\n', stdout) == EOF || std::fflush(stdout) != 0)
+        if (std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fputc('\n', stdout) == EOF || std::fflush(stdout) != 0) {
             return 1;
+        }
         return 0;
     } catch (const std::exception& error) {
         (void)std::fputs(error.what(), stderr);

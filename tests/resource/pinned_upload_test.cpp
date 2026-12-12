@@ -54,7 +54,7 @@ namespace {
         void release() noexcept {
             try {
                 {
-                    std::lock_guard lock(_mutex);
+                    const std::lock_guard lock(_mutex);
                     _released = true;
                 }
                 _condition.notify_all();
@@ -62,7 +62,7 @@ namespace {
                 _timedOut.store(true);
             }
         }
-        bool timed_out() const {
+        [[nodiscard]] bool timed_out() const {
             return _timedOut.load();
         }
 
@@ -236,7 +236,7 @@ namespace {
             input.descriptors.profileTablesHash = hash;
         }
 
-        std::array<float, 2> cyan_samples() const {
+        [[nodiscard]] std::array<float, 2> cyan_samples() const {
             return {density[0][0], density[1][0]};
         }
     };

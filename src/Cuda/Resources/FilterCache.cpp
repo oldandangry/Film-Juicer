@@ -99,7 +99,7 @@ namespace JuicerCuda {
         for (;;) {
             decltype(Resources::gaussianAllocations)::node_type retired;
             {
-                std::lock_guard lock(resources.m);
+                const std::lock_guard lock(resources.m);
                 if (!validate_resource_owner_locked(resources, outError)) {
                     return false;
                 }
@@ -118,7 +118,7 @@ namespace JuicerCuda {
                 retired = resources.gaussianAllocations.extract(ready);
             }
             if (!free_owned_device(resources, retired.key(), outError)) {
-                std::lock_guard lock(resources.m);
+                const std::lock_guard lock(resources.m);
                 resources.gaussianAllocations.insert(std::move(retired));
                 return false;
             }
@@ -138,7 +138,7 @@ namespace JuicerCuda {
         const auto key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(radius)) << 32u) |
                          std::bit_cast<std::uint32_t>(sigma);
         {
-            std::lock_guard lock(resources.m);
+            const std::lock_guard lock(resources.m);
             if (!validate_resource_owner_locked(resources, outError)) {
                 return false;
             }
@@ -168,7 +168,7 @@ namespace JuicerCuda {
             // The ledger record stays with the epoch until stream zero is
             // drained or its context is proven lost.
             {
-                std::lock_guard lock(resources.m);
+                const std::lock_guard lock(resources.m);
                 resources.gaussianUploadUnfenced = true;
             }
             set_failure(outError, runtime_failure_status(completionStatus), copyStatus == cudaSuccess ? "Gaussian stream-zero upload completion failed" : "Gaussian pageable upload failed");
@@ -195,7 +195,7 @@ namespace JuicerCuda {
         bool keepCandidate = false;
         bool success = false;
         {
-            std::lock_guard lock(resources.m);
+            const std::lock_guard lock(resources.m);
             if (validate_resource_owner_locked(resources, outError)) {
                 const auto winner = resources.gaussianKernelCache.find(key);
                 if (winner != resources.gaussianKernelCache.end()) {
@@ -274,7 +274,7 @@ namespace JuicerCuda {
         const auto input = JuicerDirBoundary::project_input(component, {width, height});
         const auto derivation = JuicerDirBoundary::derivation(input);
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             if (!validate_resource_owner_locked(resources, outError) ||
                 !reap_retire_queue_checked_locked(resources, outError)) {
                 return false;
@@ -304,7 +304,7 @@ namespace JuicerCuda {
         bool keepCandidate = false;
         bool success = false;
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             if (validate_resource_owner_locked(resources, outError) &&
                 reap_retire_queue_checked_locked(resources, outError)) {
                 if (boundary.weights && boundary.derivation == derivation) {
@@ -352,7 +352,7 @@ namespace JuicerCuda {
         void* cudaStreamOpaque,
         Failure& outError) {
         outError = {};
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError) ||
             !reap_retire_queue_checked_locked(resources, outError)) {
             return false;
@@ -377,7 +377,7 @@ namespace JuicerCuda {
         Resources::DeviceGaussianKernel& kernel,
         Failure& outError) {
         outError = {};
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         if (!kernel.weights) {
             return true;
         }

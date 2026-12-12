@@ -562,8 +562,10 @@ namespace JuicerCuda {
             }
 
             Failure firstAllocationError = std::move(outError);
+            // NOLINTBEGIN(misc-const-correctness): reclaim() fills both; the check cannot see through the template.
             std::size_t reclaimedBytes = 0;
             Failure reclaimError;
+            // NOLINTEND(misc-const-correctness)
             if (!reclaim(
                     resources,
                     reclaimedBytes,

@@ -388,8 +388,8 @@ extern "C" cudaError_t juicer_cuda_negative_direct_pipeline(
 
     cudaStream_t stream = cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
 
-    dim3 threads(32, 8);
-    dim3 blocks(
+    const dim3 threads(32, 8);
+    const dim3 blocks(
         (params.width + threads.x - 1) / threads.x,
         (params.height + threads.y - 1) / threads.y);
     return launch_scan_pipeline(params, spectra, carrier, blocks, threads, stream);
@@ -424,8 +424,8 @@ cudaError_t launch_focused_scan_linear_rgb(
     }
     cudaStream_t stream =
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
-    dim3 threads(32, 8);
-    dim3 blocks(
+    const dim3 threads(32, 8);
+    const dim3 blocks(
         static_cast<unsigned int>((params.width + threads.x - 1) / threads.x),
         static_cast<unsigned int>((params.height + threads.y - 1) / threads.y));
 
@@ -474,8 +474,8 @@ cudaError_t launch_focused_scan_linear_density_rgb(
 
     cudaStream_t stream =
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
-    dim3 threads(32, 8);
-    dim3 blocks(
+    const dim3 threads(32, 8);
+    const dim3 blocks(
         (focusedParams.width + threads.x - 1) / threads.x,
         (focusedParams.height + threads.y - 1) / threads.y);
 
@@ -637,8 +637,8 @@ extern "C" cudaError_t juicer_cuda_print_focused_pipeline(
         return cudaErrorInvalidValue;
     }
     cudaStream_t stream = cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
-    dim3 threads(32, 8);
-    dim3 blocks(
+    const dim3 threads(32, 8);
+    const dim3 blocks(
         (params.width + threads.x - 1) / threads.x,
         (params.height + threads.y - 1) / threads.y);
     return launch_scan_pipeline(params, spectra, carrier, blocks, threads, stream);

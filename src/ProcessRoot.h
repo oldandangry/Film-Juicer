@@ -82,7 +82,7 @@ namespace JuicerProcess {
             FramePreparationToken(FramePreparationToken&& other) noexcept;
             FramePreparationToken& operator=(FramePreparationToken&& other) noexcept;
 
-            bool active() const noexcept;
+            [[nodiscard]] bool active() const noexcept;
 
         private:
             friend class Root;
@@ -157,13 +157,13 @@ namespace JuicerProcess {
             public:
                 WorkspaceLeaseMarker() noexcept = default;
 
-                bool active() const noexcept;
+                [[nodiscard]] bool active() const noexcept;
 
             private:
                 friend class PreparedCudaFrame;
 
                 explicit WorkspaceLeaseMarker(const WorkspaceDerivation& request, std::uint64_t leaseGeneration) noexcept;
-                const JuicerCuda::ResourceManager::WorkspaceLayout& layout() const noexcept;
+                [[nodiscard]] const JuicerCuda::ResourceManager::WorkspaceLayout& layout() const noexcept;
 
                 WorkspaceDerivation _request;
                 std::uint64_t _leaseGeneration = 0;
@@ -295,30 +295,30 @@ namespace JuicerProcess {
             PreparedCudaFrame(PreparedCudaFrame&& other) noexcept;
             PreparedCudaFrame& operator=(PreparedCudaFrame&& other) noexcept;
 
-            bool active() const noexcept;
+            [[nodiscard]] bool active() const noexcept;
             // Requires successful preparation; identity remains available through finish.
-            const JuicerCuda::ResourceManager::SubmissionSnapshot& admitted_snapshot() const noexcept;
-            std::uint64_t admitted_context_epoch() const noexcept;
-            WorkspaceLeaseMarker workspace_lease() const noexcept;
-            CaptureFilmDensityWorkspaceView capture_film_density_workspace(
+            [[nodiscard]] const JuicerCuda::ResourceManager::SubmissionSnapshot& admitted_snapshot() const noexcept;
+            [[nodiscard]] std::uint64_t admitted_context_epoch() const noexcept;
+            [[nodiscard]] WorkspaceLeaseMarker workspace_lease() const noexcept;
+            [[nodiscard]] CaptureFilmDensityWorkspaceView capture_film_density_workspace(
                 const WorkspaceLeaseMarker& workspace) const noexcept;
-            FocusedRgbWorkspaceView focused_rgb_workspace(
+            [[nodiscard]] FocusedRgbWorkspaceView focused_rgb_workspace(
                 const WorkspaceLeaseMarker& workspace) const noexcept;
-            JuicerCuda::PreparedLegacyGrainView legacy_grain_resources() const noexcept;
-            const JuicerCuda::GrainV2::FilmQuad* grain_v2_bank() const noexcept;
-            JuicerCuda::GrainV2::ProxyWorkspace* grain_v2_proxy_workspace() const noexcept;
-            const Spektrafilm::FilmJuicerEffectsFrameDescriptor*
+            [[nodiscard]] JuicerCuda::PreparedLegacyGrainView legacy_grain_resources() const noexcept;
+            [[nodiscard]] const JuicerCuda::GrainV2::FilmQuad* grain_v2_bank() const noexcept;
+            [[nodiscard]] JuicerCuda::GrainV2::ProxyWorkspace* grain_v2_proxy_workspace() const noexcept;
+            [[nodiscard]] const Spektrafilm::FilmJuicerEffectsFrameDescriptor*
             film_juicer_effects_descriptor() const noexcept;
-            LegacyGrainWorkspaceView legacy_grain_workspace(
+            [[nodiscard]] LegacyGrainWorkspaceView legacy_grain_workspace(
                 const WorkspaceLeaseMarker& workspace) const noexcept;
-            AutoExposureBufferView auto_exposure_buffers() const noexcept;
-            FocusedPreparedView focused_resources() const noexcept;
-            PrintPreparedView print_resources() const noexcept;
-            JuicerCuda::Diffusion::DiffusionPreparedView
+            [[nodiscard]] AutoExposureBufferView auto_exposure_buffers() const noexcept;
+            [[nodiscard]] FocusedPreparedView focused_resources() const noexcept;
+            [[nodiscard]] PrintPreparedView print_resources() const noexcept;
+            [[nodiscard]] JuicerCuda::Diffusion::DiffusionPreparedView
             diffusion_resources() const noexcept;
-            JuicerCuda::ScatterHalationPreparedView
+            [[nodiscard]] JuicerCuda::ScatterHalationPreparedView
             scatter_halation_resources() const noexcept;
-            JuicerCuda::CameraFilmLinearExposurePlanes camera_film_linear_carrier() const noexcept;
+            [[nodiscard]] JuicerCuda::CameraFilmLinearExposurePlanes camera_film_linear_carrier() const noexcept;
             bool enqueue_highlight_boost(
                 JuicerCuda::CameraFilmLinearExposurePlanes carrier,
                 void* cudaStreamOpaque,
@@ -328,12 +328,12 @@ namespace JuicerProcess {
             bool release_diffusion_resources_after_use(
                 void* cudaStreamOpaque,
                 JuicerCuda::Failure& outError);
-            SpatialDirScratchView spatial_dir_scratch(const WorkspaceLeaseMarker& workspace) const noexcept;
-            SpatialDirPreparedView spatial_dir_resources(
+            [[nodiscard]] SpatialDirScratchView spatial_dir_scratch(const WorkspaceLeaseMarker& workspace) const noexcept;
+            [[nodiscard]] SpatialDirPreparedView spatial_dir_resources(
                 const WorkspaceLeaseMarker& workspace,
                 std::uint64_t descriptorHash) const noexcept;
-            ScannerWorkspaceView scanner_workspace(const WorkspaceLeaseMarker& workspace) const noexcept;
-            ScannerPostEffectsPreparedView scanner_post_effects_resources(
+            [[nodiscard]] ScannerWorkspaceView scanner_workspace(const WorkspaceLeaseMarker& workspace) const noexcept;
+            [[nodiscard]] ScannerPostEffectsPreparedView scanner_post_effects_resources(
                 const WorkspaceLeaseMarker& workspace,
                 std::uint64_t descriptorHash) const noexcept;
             struct AutoExposureWeightsExtent {
@@ -392,8 +392,8 @@ namespace JuicerProcess {
                 void* cudaStreamOpaque,
                 const char* stageTag,
                 JuicerCuda::Failure& outError);
-            const char* failure_stage_tag() const noexcept;
-            const char* failure_prefix() const noexcept;
+            [[nodiscard]] const char* failure_stage_tag() const noexcept;
+            [[nodiscard]] const char* failure_prefix() const noexcept;
 
         private:
             friend class Root;
@@ -402,11 +402,11 @@ namespace JuicerProcess {
 
             explicit PreparedCudaFrame(std::unique_ptr<State> state) noexcept;
 
-            const JuicerCuda::ResourceManager::WorkspaceLayout& active_workspace_layout(
+            [[nodiscard]] const JuicerCuda::ResourceManager::WorkspaceLayout& active_workspace_layout(
                 const WorkspaceLeaseMarker& workspace) const noexcept;
-            std::array<float*, 3> filtered_dir_planes(
+            [[nodiscard]] std::array<float*, 3> filtered_dir_planes(
                 const JuicerCuda::ResourceManager::WorkspaceLayout& layout) const noexcept;
-            bool workspace_marker_matches_current_frame(const WorkspaceLeaseMarker& workspace) const noexcept;
+            [[nodiscard]] bool workspace_marker_matches_current_frame(const WorkspaceLeaseMarker& workspace) const noexcept;
             bool validate_workspace_lease_marker(
                 const WorkspaceLeaseMarker& workspace,
                 std::string& outError) const;

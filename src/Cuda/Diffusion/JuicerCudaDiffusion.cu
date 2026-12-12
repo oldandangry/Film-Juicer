@@ -335,7 +335,7 @@ namespace JuicerCuda::Diffusion::Detail {
         }
         blockValues[threadIdx.x] = storedAsDouble;
         __syncthreads();
-        for (int stride = kThreadsPerBlock / 2; stride > 0; stride /= 2) {
+        for (unsigned int stride = kThreadsPerBlock / 2; stride > 0; stride /= 2) {
             if (threadIdx.x < stride) {
                 blockValues[threadIdx.x] += blockValues[threadIdx.x + stride];
             }
@@ -357,7 +357,7 @@ namespace JuicerCuda::Diffusion::Detail {
         }
         blockValues[threadIdx.x] = local;
         __syncthreads();
-        for (int stride = kThreadsPerBlock / 2; stride > 0; stride /= 2) {
+        for (unsigned int stride = kThreadsPerBlock / 2; stride > 0; stride /= 2) {
             if (threadIdx.x < stride) {
                 blockValues[threadIdx.x] += blockValues[threadIdx.x + stride];
             }
@@ -496,9 +496,10 @@ namespace JuicerCuda::Diffusion::Detail {
 
     JuicerCuda::Diffusion::LaunchResult check_kernel_launch(
         const char* stage) noexcept {
-        cudaError_t result = cudaPeekAtLastError();
 #if defined(JUICER_TEST_SEAMS)
-        result = JuicerTest::diffusion_kernel_status(stage, result);
+        const cudaError_t result = JuicerTest::diffusion_kernel_status(stage, cudaPeekAtLastError());
+#else
+        const cudaError_t result = cudaPeekAtLastError();
 #endif
         return result == cudaSuccess ? success() : cuda_failure(stage, result);
     }

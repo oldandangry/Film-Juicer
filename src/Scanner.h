@@ -69,7 +69,7 @@ namespace Scanner {
         std::uint32_t schemaVersion = 2;
         std::uint64_t hash = 0;
 
-        bool active() const noexcept {
+        [[nodiscard]] bool active() const noexcept {
             return hash != 0;
         }
     };

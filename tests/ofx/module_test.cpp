@@ -28,8 +28,9 @@ namespace {
     constexpr std::array kOptionalIndices{4, 5};
 
     void require(bool condition, const std::string& detail) {
-        if (!condition)
+        if (!condition) {
             throw std::runtime_error(detail);
+        }
     }
     OfxStatus action(OfxPlugin* plugin, const char* name, const void* handle = nullptr) {
         return plugin->mainEntry(name, handle, nullptr, nullptr);
@@ -43,10 +44,12 @@ namespace {
         return status == 0 || status == 12 || status == 13 || status == 14;
     }
     int property_result(int status) {
-        if (status == kOfxStatErrUnknown || status == kOfxStatErrUnsupported)
+        if (status == kOfxStatErrUnknown || status == kOfxStatErrUnsupported) {
             return kOfxStatErrMissingHostFeature;
-        if (status == kOfxStatErrValue)
+        }
+        if (status == kOfxStatErrValue) {
             return kOfxStatFailed;
+        }
         return status;
     }
     std::vector<Call> expected(const char* label, int context = 0, int depth = 0) {
@@ -69,16 +72,19 @@ namespace {
     std::vector<std::string> describe_ids() {
         std::vector<std::string> ids;
         const auto add = [&](std::string_view category, const auto& names) {
-            for (const auto* name : names)
-                for (int status = 0; status < 15; ++status)
+            for (const auto* name : names) {
+                for (int status = 0; status < 15; ++status) {
                     ids.push_back(std::string(category) + "/" + name + "/status_" + std::to_string(status));
+                }
+            }
         };
         add("acquire", kAcquisition);
         add("required", kRequired);
         add("optional", kOptional);
         ids.push_back("manifest");
-        for (const auto* id : {"null_effect", "null_first", "null_param", "null_param_props", "failed_null/effect_first", "failed_null/param_set", "failed_null/param_props", "both_optional_fail", "short_then_value", "long_then_unknown", "append_dimensions"})
+        for (const auto* id : {"null_effect", "null_first", "null_param", "null_param_props", "failed_null/effect_first", "failed_null/param_set", "failed_null/param_props", "both_optional_fail", "short_then_value", "long_then_unknown", "append_dimensions"}) {
             ids.emplace_back(id);
+        }
         return ids;
     }
     struct DescriptorExpectation {
@@ -91,7 +97,7 @@ namespace {
         require(ids.size() == 282, "Describe membership size");
         const auto baseline = expected(descriptor.label);
         const auto run_matrix = [&](std::string_view group, const auto& names, const auto& indices, bool is_optional, bool is_acquisition) {
-            for (std::size_t n = 0; n < names.size(); ++n)
+            for (std::size_t n = 0; n < names.size(); ++n) {
                 for (int status = 0; status < 15; ++status) {
                     const std::string id = std::string(group) + "/" + names[n] + "/status_" + std::to_string(status);
                     host.reset_trace();
@@ -104,10 +110,12 @@ namespace {
                     const int expected_result = stop ? (is_acquisition ? status : property_result(status)) : kOfxStatOK;
                     require(result == expected_result, id + ": status");
                     auto calls = baseline;
-                    if (stop)
+                    if (stop) {
                         calls.erase(calls.begin() + static_cast<std::ptrdiff_t>(index + 1), calls.end());
+                    }
                     check_calls(host, calls, id);
                 }
+            }
         };
         run_matrix("acquire", kAcquisition, std::array{0, 1, 2}, false, true);
         run_matrix("required", kRequired, kRequiredIndices, false, false);
@@ -120,10 +128,12 @@ namespace {
             check_calls(host, baseline, "manifest");
             nlohmann::json actual = {{"OfxPropType", nlohmann::json::array({"OfxTypeImageEffect"})}};
             for (const auto& call : host.calls) {
-                if (call.operation == "string")
+                if (call.operation == "string") {
                     actual[call.property] = nlohmann::json::array({call.text});
-                if (call.operation == "int")
+                }
+                if (call.operation == "int") {
                     actual[call.property] = nlohmann::json::array({call.integer});
+                }
             }
             std::ifstream in(descriptor.manifest_path);
             require(bool(in), "manifest open");

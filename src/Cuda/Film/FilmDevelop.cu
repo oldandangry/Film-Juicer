@@ -81,8 +81,8 @@ namespace {
                                   ? reinterpret_cast<cudaStream_t>(
                                         cudaStreamOpaque)
                                   : nullptr;
-        dim3 threads(32, 8);
-        dim3 blocks(
+        const dim3 threads(32, 8);
+        const dim3 blocks(
             static_cast<unsigned int>(
                 (params->width + static_cast<int>(threads.x) - 1) /
                 static_cast<int>(threads.x)),
@@ -240,8 +240,8 @@ namespace {
                                   ? reinterpret_cast<cudaStream_t>(
                                         cudaStreamOpaque)
                                   : nullptr;
-        dim3 threads(32, 8);
-        dim3 blocks(
+        const dim3 threads(32, 8);
+        const dim3 blocks(
             static_cast<unsigned int>(
                 (params->width + static_cast<int>(threads.x) - 1) /
                 static_cast<int>(threads.x)),
@@ -399,8 +399,8 @@ cudaError_t launch_focused_capture_density(
 
     cudaStream_t stream =
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
-    dim3 threads(32, 8);
-    dim3 blocks(
+    const dim3 threads(32, 8);
+    const dim3 blocks(
         (focusedParams.width + threads.x - 1) / threads.x,
         (focusedParams.height + threads.y - 1) / threads.y);
 

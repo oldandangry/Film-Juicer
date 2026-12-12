@@ -19,17 +19,20 @@ namespace {
     using ofx_test::InstanceCall;
     using ofx_test::InstanceHost;
     void require(bool condition, std::string_view message) {
-        if (!condition)
+        if (!condition) {
             throw std::runtime_error(std::string(message));
+        }
     }
     OfxStatus call(OfxPlugin* plugin, const char* action, const void* handle = nullptr, OfxPropertySetHandle input = nullptr) {
         return plugin->mainEntry(action, handle, input, nullptr);
     }
     std::vector<std::string> handles(const std::vector<InstanceCall>& calls, std::string_view operation) {
         std::vector<std::string> result;
-        for (const auto& entry : calls)
-            if (entry.operation == operation)
+        for (const auto& entry : calls) {
+            if (entry.operation == operation) {
                 result.push_back(entry.property);
+            }
+        }
         return result;
     }
     using ofx_test::reference::advanced_halation_parameter;
@@ -70,12 +73,14 @@ namespace {
     }
     std::vector<InstanceCall> historical_instance_calls(std::vector<InstanceCall> calls, bool create = false) {
         std::erase_if(calls, [&](const InstanceCall& c) {
-            if (c.operation == "param_handle")
+            if (c.operation == "param_handle") {
                 return advanced_halation_parameter(c.property);
+            }
             if (c.operation == "param_properties" || c.operation == "param_get" ||
-                (c.operation == "get_string" && c.property == kOfxParamPropType))
+                (c.operation == "get_string" && c.property == kOfxParamPropType)) {
                 return advanced_halation_parameter(c.target) ||
                        (c.operation == "param_get" && c.target == (create ? "HalationActive" : "GrainModel"));
+            }
             constexpr std::string_view presentation = ".presentation";
             return c.operation == "set_int" && c.property == kOfxParamPropEnabled && c.target.ends_with(presentation) &&
                    advanced_halation_parameter(std::string_view(c.target).substr(0, c.target.size() - presentation.size()));
@@ -91,14 +96,17 @@ namespace {
     }
     void project_legacy_grain_calls(std::vector<InstanceCall>& calls) {
         std::erase_if(calls, [](const InstanceCall& c) {
-            if (c.operation == "param_handle")
+            if (c.operation == "param_handle") {
                 return grain_v2_parameter(c.property);
+            }
             if (c.operation == "param_get" || c.operation == "param_properties" ||
-                (c.operation == "get_string" && c.property == kOfxParamPropType))
+                (c.operation == "get_string" && c.property == kOfxParamPropType)) {
                 return grain_v2_parameter(c.target);
+            }
             constexpr std::string_view presentation = ".presentation";
-            if (c.operation != "set_int" || c.property != kOfxParamPropSecret || !c.target.ends_with(presentation))
+            if (c.operation != "set_int" || c.property != kOfxParamPropSecret || !c.target.ends_with(presentation)) {
                 return false;
+            }
             const auto name = std::string_view(c.target).substr(0, c.target.size() - presentation.size());
             return grain_v2_parameter(name) ||
                    std::find(kLegacyVisibility.begin(), kLegacyVisibility.end(), name) != kLegacyVisibility.end();
@@ -108,22 +116,27 @@ namespace {
         auto params = handles(calls, "param_handle");
         if (!legacy) {
             const auto first = std::find(params.begin(), params.end(), kFilmParameters.front());
-            if (params.end() - first <= static_cast<std::ptrdiff_t>(kFilmParameters.size()))
+            if (params.end() - first <= static_cast<std::ptrdiff_t>(kFilmParameters.size())) {
                 return false;
+            }
             const auto next = first + static_cast<std::ptrdiff_t>(kFilmParameters.size());
-            if (*next != "GrainSublayersActive" || !std::equal(kFilmParameters.begin(), kFilmParameters.end(), first))
+            if (*next != "GrainSublayersActive" || !std::equal(kFilmParameters.begin(), kFilmParameters.end(), first)) {
                 return false;
+            }
             params.erase(first, next);
         }
         const auto clips = handles(calls, "clip_handle");
-        if (clips.size() != ofx_test::kInstanceClips.size())
+        if (clips.size() != ofx_test::kInstanceClips.size()) {
             return false;
+        }
         std::size_t i = 0;
         for (const auto& p : ofx_test::kInstanceParameters) {
-            if (legacy && advanced_halation_parameter(p.name))
+            if (legacy && advanced_halation_parameter(p.name)) {
                 continue;
-            if (i == params.size() || params[i++] != p.name)
+            }
+            if (i == params.size() || params[i++] != p.name) {
                 return false;
+            }
         }
         return i == params.size() && std::equal(clips.begin(), clips.end(), ofx_test::kInstanceClips.begin());
     }
@@ -167,9 +180,11 @@ namespace {
         // The archive predates the advanced Halation and Film Grain admissions.
         // The harness's saved parameter table supplies the Halation group order.
         std::vector<std::string_view> halation;
-        for (const auto& parameter : ofx_test::kInstanceParameters)
-            if (advanced_halation_parameter(parameter.name))
+        for (const auto& parameter : ofx_test::kInstanceParameters) {
+            if (advanced_halation_parameter(parameter.name)) {
                 halation.push_back(parameter.name);
+            }
+        }
         require(halation.size() == 12, "baseline halation admission count");
         insert_constructor_parameters(calls, "GrainActive", halation);
         insert_constructor_parameters(calls, "GrainSublayersActive", kFilmParameters);
@@ -185,18 +200,21 @@ namespace {
         const auto set_ui = [&](std::string_view name, const char* property, int value) {
             initialization.push_back({"set_int", std::string(name) + ".presentation", property, 0, {value}, scope});
         };
-        for (const auto* name : {"HalationScatterCoreSigmaUm", "HalationScatterTailScaleUm", "HalationScatterTailWeight", "HalationReflectionSource", "HalationBounceCount", "HalationBounceDecay", "HalationRenormalize"})
+        for (const auto* name : {"HalationScatterCoreSigmaUm", "HalationScatterTailScaleUm", "HalationScatterTailWeight", "HalationReflectionSource", "HalationBounceCount", "HalationBounceDecay", "HalationRenormalize"}) {
             set_ui(name, kOfxParamPropEnabled, 1);
+        }
         set_ui("HalationStrengthRgb", kOfxParamPropEnabled, 0);
         set_ui("HalationFirstBounceSigmaUm", kOfxParamPropEnabled, 0);
         initialization.push_back({"param_get", "HalationHighlightBoostEv", {}, 0, {0.0}, scope});
         set_ui("HalationHighlightProtectionEv", kOfxParamPropEnabled, 0);
         set_ui("HalationHighlightBoostRange", kOfxParamPropEnabled, 0);
         initialization.push_back({"param_get", "GrainModel", {}, 0, {std::string("current")}, scope});
-        for (const auto name : std::span(kFilmParameters).subspan(1))
+        for (const auto name : std::span(kFilmParameters).subspan(1)) {
             set_ui(name, kOfxParamPropSecret, 1);
-        for (const auto name : kLegacyVisibility)
+        }
+        for (const auto name : kLegacyVisibility) {
             set_ui(name, kOfxParamPropSecret, 0);
+        }
         calls.insert(std::prev(calls.end()), initialization.begin(), initialization.end());
         return calls;
     }
@@ -204,12 +222,14 @@ namespace {
     std::vector<InstanceCall> normalize_effect_calls(std::vector<InstanceCall> calls, std::string_view scope, const std::string& archived_scope) {
         const auto param_set = std::string(scope) + ".params";
         for (auto& call : calls) {
-            if (call.scope == scope)
+            if (call.scope == scope) {
                 call.scope = archived_scope;
-            if (call.target == scope)
+            }
+            if (call.target == scope) {
                 call.target = archived_scope;
-            else if (call.target == param_set)
+            } else if (call.target == param_set) {
                 call.target = archived_scope + ".params";
+            }
         }
         return calls;
     }
@@ -255,33 +275,40 @@ namespace {
         const auto is_read = [](const InstanceCall& call) {
             return call.operation == "get_pointer" && call.property == kOfxPropInstanceData;
         };
-        if (std::any_of(actual.begin(), actual.end(), is_write) || std::count_if(expected.begin(), expected.end(), is_write) != 2)
+        if (std::any_of(actual.begin(), actual.end(), is_write) || std::count_if(expected.begin(), expected.end(), is_write) != 2) {
             return false;
+        }
         auto publish = std::find_if(expected.begin(), expected.end(), is_write);
-        if (publish->values.size() != 1 || !std::holds_alternative<void*>(publish->values[0]) || !std::get<void*>(publish->values[0]))
+        if (publish->values.size() != 1 || !std::holds_alternative<void*>(publish->values[0]) || !std::get<void*>(publish->values[0])) {
             return false;
+        }
         auto clear = std::find_if(std::next(publish), expected.end(), is_write);
-        if (clear == expected.end() || clear->values.size() != 1 || !std::holds_alternative<void*>(clear->values[0]) || std::get<void*>(clear->values[0]))
+        if (clear == expected.end() || clear->values.size() != 1 || !std::holds_alternative<void*>(clear->values[0]) || std::get<void*>(clear->values[0])) {
             return false;
+        }
         if (std::any_of(expected.begin(), publish, [](const auto& call) {
                 return call.operation == "param_handle";
             }) ||
             std::any_of(std::next(clear), expected.end(), [](const auto& call) {
                 return call.operation == "param_handle";
-            }))
+            })) {
             return false;
+        }
         expected.erase(clear);
         expected.erase(publish);
-        if (ofx_test::reference::calls(actual) == ofx_test::reference::calls(expected))
+        if (ofx_test::reference::calls(actual) == ofx_test::reference::calls(expected)) {
             return true;
+        }
         if (actual.size() != expected.size() + 1 || std::count_if(actual.begin(), actual.end(), is_read) != 1 ||
-            std::any_of(expected.begin(), expected.end(), is_read))
+            std::any_of(expected.begin(), expected.end(), is_read)) {
             return false;
+        }
         auto read = std::find_if(actual.begin(), actual.end(), is_read);
         if (std::any_of(actual.begin(), read, [](const auto& call) {
                 return call.operation == "param_handle";
-            }))
+            })) {
             return false;
+        }
         actual.erase(read);
         return ofx_test::reference::calls(actual) == ofx_test::reference::calls(expected);
     }
@@ -328,7 +355,7 @@ namespace {
             results.push_back(std::move(value));
         };
         const std::array names{"Exposure", "GrainParticleScale", "PrintShadowCompensationTransition"};
-        for (std::size_t index = 0; index < names.size(); ++index)
+        for (std::size_t index = 0; index < names.size(); ++index) {
             ([&] {
                 const char* name = names[index];
                 for (int status = kOfxStatOK; status <= kOfxStatReplyDefault; ++status) {
@@ -339,16 +366,18 @@ namespace {
                     auto seen = handles(host.calls(), "param_handle");
                     auto calls = host.calls();
                     require(!seen.empty() && std::find(seen.begin(), seen.end(), name) != seen.end(), "fault boundary reached");
-                    if (actual == kOfxStatOK)
+                    if (actual == kOfxStatOK) {
                         require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "fault success cleanup");
-                    else
+                    } else {
                         require(host.instance_data(effect) == nullptr, "fault rollback");
+                    }
                     append({name, status, actual, std::move(seen), std::move(calls)}, host.effect_scope(effect));
                 }
             })();
+        }
         const std::array acquisition_ids{"source", "output", "parameter_properties", "parameter_type"};
         const std::array acquisition_faults{"clip_handle/Source", "clip_handle/Output", "param_properties/Exposure", "get_string/OfxParamPropType"};
-        for (std::size_t index = 0; index < acquisition_ids.size(); ++index)
+        for (std::size_t index = 0; index < acquisition_ids.size(); ++index) {
             ([&] {
                 const char* operation = acquisition_faults[index];
                 for (int status = kOfxStatOK; status <= kOfxStatReplyDefault; ++status) {
@@ -364,16 +393,18 @@ namespace {
                                        (c.property == std::string_view(operation).substr(slash + 1) || c.target == std::string_view(operation).substr(slash + 1)) && c.status == status;
                             }),
                             "acquisition fault boundary reached");
-                    if (actual == kOfxStatOK)
+                    if (actual == kOfxStatOK) {
                         require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "acquisition fault cleanup");
-                    else
+                    } else {
                         require(host.instance_data(effect) == nullptr, "acquisition fault rollback");
+                    }
                     append({operation, status, actual, std::move(seen), std::move(calls)}, host.effect_scope(effect));
                 }
             })();
+        }
         const std::array typed_names{"Exposure", "CameraAutoExposure", "CameraFilmFormatPreset", "FilmProfileKey", "HalationBounceCount", "ScannerUnsharpMask", "CouplersLangmuirDonorKRgb", "GrainResetAdvanced"};
         ([&] {
-            for (std::size_t index = 0; index < typed_names.size(); ++index)
+            for (std::size_t index = 0; index < typed_names.size(); ++index) {
                 ([&] {
                     const char* name = typed_names[index];
                     auto* effect = host.create_effect();
@@ -385,8 +416,9 @@ namespace {
                     require(actual != kOfxStatOK && host.instance_data(effect) == nullptr, "type mismatch rollback");
                     append({name, -1, actual, std::move(seen), std::move(calls)}, host.effect_scope(effect));
                 })();
+            }
         })();
-        if (include_null)
+        if (include_null) {
             ([&] {
                 for (const auto* operation : {"param_handle/Exposure", "param_handle/PrintShadowCompensationTransition", "clip_handle/Source", "clip_handle/Output", "param_properties/Exposure"}) {
                     auto* effect = host.create_effect();
@@ -403,6 +435,7 @@ namespace {
                     results.push_back({operation, -2, actual, std::move(seen), std::move(calls)});
                 }
             })();
+        }
         return results;
     }
     struct EditScenario {
@@ -455,8 +488,9 @@ namespace {
     ActionObservation run_action(OfxPlugin* plugin, InstanceHost& host, OfxImageEffectHandle effect, const ActionScenario& scenario) {
         auto* args = scenario.null_args ? nullptr : host.change_args({scenario.reason, scenario.type, scenario.name}, scenario.time);
         host.clear_calls();
-        if (scenario.fail_reason)
+        if (scenario.fail_reason) {
             host.fail_next("get_string/OfxPropChangeReason", kOfxStatErrMemory);
+        }
         const auto status = call(plugin, kOfxActionInstanceChanged, effect, args);
         return {status, host.calls()};
     }
@@ -510,8 +544,9 @@ namespace {
             }
             for (int status = kOfxStatOK; status <= kOfxStatReplyDefault; ++status) {
                 ([&] {
-                    if (std::string_view(scenario.changed) == "CameraFilmFormatPreset")
+                    if (std::string_view(scenario.changed) == "CameraFilmFormatPreset") {
                         host.set_value(effect, scenario.changed, {1});
+                    }
                     host.clear_calls();
                     host.fail_next(scenario.operation, status);
                     const auto result = change(plugin, host, effect, kOfxChangeUserEdited, scenario.changed);
@@ -549,19 +584,23 @@ namespace {
     }
     bool same_effect_trace(const ControlFault& actual, const ControlFault& expected) {
         const auto legacy = historical_instance_calls(actual.calls);
-        if (std::string_view(actual.operation) != expected.operation || actual.injected != expected.injected || actual.status != expected.status || legacy.size() != expected.calls.size())
+        if (std::string_view(actual.operation) != expected.operation || actual.injected != expected.injected || actual.status != expected.status || legacy.size() != expected.calls.size()) {
             return false;
+        }
         for (std::size_t i = 0; i < legacy.size(); ++i) {
             auto a = legacy[i];
             const auto& e = expected.calls[i];
-            if (a.scope == actual.scope)
+            if (a.scope == actual.scope) {
                 a.scope = expected.scope;
-            if (a.target == actual.scope)
+            }
+            if (a.target == actual.scope) {
                 a.target = expected.scope;
-            else if (a.target == actual.scope + ".params")
+            } else if (a.target == actual.scope + ".params") {
                 a.target = expected.scope + ".params";
-            if (ofx_test::reference::calls(std::vector<InstanceCall>{a}) != ofx_test::reference::calls(std::vector<InstanceCall>{e}))
+            }
+            if (ofx_test::reference::calls(std::vector<InstanceCall>{a}) != ofx_test::reference::calls(std::vector<InstanceCall>{e})) {
                 return false;
+            }
         }
         return true;
     }
@@ -595,18 +634,20 @@ namespace {
         host.set_value(effect, "CameraAutoExposure", {1});
         const auto original_active = host.value(effect, "HalationActive");
         const auto original_bounces = host.value(effect, kIntegerControl);
-        for (const auto& scenario : kTypedScenarios)
+        for (const auto& scenario : kTypedScenarios) {
             ([&] {
                 const bool halation_integer = std::string_view(scenario.target) == kIntegerControl;
                 if (halation_integer) {
                     host.set_value(effect, "HalationActive", {1});
                     host.set_value(effect, scenario.target, {4});
                 }
-                if (std::string_view(scenario.changed) == "CameraFilmFormatPreset")
+                if (std::string_view(scenario.changed) == "CameraFilmFormatPreset") {
                     host.set_value(effect, scenario.changed, {1});
+                }
                 host.clear_calls();
-                if (scenario.fail)
+                if (scenario.fail) {
                     host.fail_next("param_get/Exposure", kOfxStatErrMemory);
+                }
                 const auto result = change(plugin, host, effect, kOfxChangeUserEdited, scenario.changed);
                 ControlFault observation{scenario.id, scenario.fail ? kOfxStatErrMemory : kOfxStatOK, result, host.effect_scope(effect), host.calls()};
                 auto found = std::find_if(observation.calls.begin(), observation.calls.end(), [&](const auto& c) {
@@ -621,18 +662,20 @@ namespace {
                     const auto arity = kind->kind == ofx_test::InstanceParamKind::Double2D ? 2u : kind->kind == ofx_test::InstanceParamKind::Double3D ? 3u
                                                                                                                                                       : 1u;
                     require(found->values.size() == arity, "typed callback arity");
-                    if (kind->kind == ofx_test::InstanceParamKind::StringChoice)
+                    if (kind->kind == ofx_test::InstanceParamKind::StringChoice) {
                         require(std::holds_alternative<std::string>(found->values.front()), "typed string bytes");
-                    else if (kind->kind == ofx_test::InstanceParamKind::Boolean || kind->kind == ofx_test::InstanceParamKind::Choice || kind->kind == ofx_test::InstanceParamKind::Integer)
+                    } else if (kind->kind == ofx_test::InstanceParamKind::Boolean || kind->kind == ofx_test::InstanceParamKind::Choice || kind->kind == ofx_test::InstanceParamKind::Integer) {
                         require(std::holds_alternative<int>(found->values.front()), "typed integer value");
-                    else
+                    } else {
                         require(std::all_of(found->values.begin(), found->values.end(), [](const auto& value) {
                                     return std::holds_alternative<double>(value);
                                 }),
                                 "typed floating values");
+                    }
                 }
-                if (std::string_view(scenario.id) == "set_string_copy")
+                if (std::string_view(scenario.id) == "set_string_copy") {
                     require(host.value(effect, scenario.target) == found->values, "candidate string setter retained copied bytes");
+                }
                 if (expected) {
                     const auto& archived = expected->at(observations.size());
                     if (halation_integer) {
@@ -649,6 +692,7 @@ namespace {
                 }
                 observations.push_back(std::move(observation));
             })();
+        }
         require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "typed consumer destroy");
         return observations;
     }
@@ -671,7 +715,7 @@ namespace {
     };
     std::vector<ContextObservation> context_cases(OfxPlugin* plugin, InstanceHost& host, const std::vector<ContextObservation>* expected = nullptr) {
         std::vector<ContextObservation> observations;
-        for (const auto& scenario : kContextScenarios)
+        for (const auto& scenario : kContextScenarios) {
             ([&] {
                 auto* effect = host.create_effect();
                 host.set_effect_context(effect, scenario.context);
@@ -686,13 +730,15 @@ namespace {
                     require(actual.status == ref.status && complete_create_matches(actual.calls, actual.scope, trace),
                             "context full continuation");
                 }
-                if (unknown)
+                if (unknown) {
                     require(host.instance_data(effect) == nullptr && actual.calls.size() == 2 && actual.calls.back().operation == "get_string" && actual.calls.back().property == kOfxImageEffectPropContext, "unknown context stop");
-                else
+                } else {
                     require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "context destroy");
+                }
                 observations.push_back(std::move(actual));
             })();
-        if (expected)
+        }
+        if (expected) {
             ([&] {
                 auto* effect = host.create_effect();
                 host.null_next("get_string/OfxImageEffectPropContext");
@@ -700,6 +746,7 @@ namespace {
                 require(call(plugin, kOfxActionCreateInstance, effect) == kOfxStatErrBadHandle && host.instance_data(effect) == nullptr, "null context status");
                 require(host.calls().size() == 2 && host.calls().back().operation == "get_string" && host.calls().back().property == kOfxImageEffectPropContext, "null context stop");
             })();
+        }
         return observations;
     }
     struct AcquisitionScenario {
@@ -723,10 +770,12 @@ namespace {
         const std::string_view operation = scenario.operation;
         const auto slash = operation.find('/');
         const auto target = slash == std::string_view::npos ? std::string_view{} : operation.substr(slash + 1);
-        for (std::size_t i = 0; i < calls.size(); ++i)
+        for (std::size_t i = 0; i < calls.size(); ++i) {
             if (calls[i].operation == operation.substr(0, slash) &&
-                (target.empty() || calls[i].property == target || calls[i].target == target))
+                (target.empty() || calls[i].property == target || calls[i].target == target)) {
                 return i;
+            }
+        }
         throw std::runtime_error("missing acquisition in native constructor");
     }
     void acquisition_diagnostic(const AcquisitionScenario& scenario, int injected, OfxStatus result, const std::vector<InstanceCall>& actual, const std::vector<InstanceCall>& expected) {
@@ -734,16 +783,19 @@ namespace {
         const auto actual_trace = calls(actual);
         const auto expected_trace = calls(expected);
         std::size_t i = 0;
-        while (i < actual.size() && i < expected.size() && actual_trace[i] == expected_trace[i])
+        while (i < actual.size() && i < expected.size() && actual_trace[i] == expected_trace[i]) {
             ++i;
+        }
         std::fprintf(stderr, "acquisition %s operation=%s injected=%d result=%d first_difference=%zu actual_count=%zu expected_count=%zu\n", scenario.id, scenario.operation, injected, result, i, actual.size(), expected.size());
         const auto print = [](const char* side, const InstanceCall& c) {
             std::fprintf(stderr, "%s operation=%s target=%s property=%s index=%d status=%d scope=%s values=%zu\n", side, c.operation.c_str(), c.target.c_str(), c.property.c_str(), c.index, c.status, c.scope.c_str(), c.values.size());
         };
-        if (i < actual.size())
+        if (i < actual.size()) {
             print("actual", actual[i]);
-        if (i < expected.size())
+        }
+        if (i < expected.size()) {
             print("expected", expected[i]);
+        }
     }
     void acquisition_cases(OfxPlugin* plugin, InstanceHost& host, const std::vector<InstanceCall>& native) {
         const auto expected = expected_constructor(native);
@@ -761,11 +813,13 @@ namespace {
                     full[acquisition_index(full, scenario)].status = status;
                     const auto& actual = host.calls();
                     const bool equal = result == kOfxStatOK && complete_create_matches(actual, scope, full);
-                    if (!equal)
+                    if (!equal) {
                         acquisition_diagnostic(scenario, status, result, normalize_effect_calls(actual, scope, archived_scope), full);
+                    }
                     require(equal, "accepted acquisition full continuation");
-                    if (scenario.operation == std::string_view("effect_properties") && status == kOfxStatOK)
+                    if (scenario.operation == std::string_view("effect_properties") && status == kOfxStatOK) {
                         check_constructor_rejections(actual, scope, full);
+                    }
                     require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "accepted acquisition destroy");
                 } else {
                     auto stopped = expected;
@@ -775,21 +829,24 @@ namespace {
                     const auto actual = normalize_effect_calls(host.calls(), scope, archived_scope);
                     auto expected_status = status;
                     if (scenario.property) {
-                        if (status == kOfxStatErrUnknown || status == kOfxStatErrUnsupported)
+                        if (status == kOfxStatErrUnknown || status == kOfxStatErrUnsupported) {
                             expected_status = kOfxStatErrMissingHostFeature;
-                        else if (status == kOfxStatErrValue)
+                        } else if (status == kOfxStatErrValue) {
                             expected_status = kOfxStatFailed;
+                        }
                     }
                     const bool equal = result == expected_status && host.instance_data(effect) == nullptr && actual == stopped;
-                    if (!equal)
+                    if (!equal) {
                         acquisition_diagnostic(scenario, status, result, actual, stopped);
+                    }
                     require(equal, "failed acquisition exact prefix");
                 }
             }
         }
         for (const auto& scenario : kAcquisitionScenarios) {
-            if (!scenario.null_rejected)
+            if (!scenario.null_rejected) {
                 continue; // Empty instance data is the ordinary constructor input.
+            }
             auto* effect = host.create_effect();
             const auto scope = host.effect_scope(effect);
             host.clear_calls();
@@ -799,8 +856,9 @@ namespace {
             auto stopped = expected;
             stopped.resize(acquisition_index(stopped, scenario) + 1);
             const bool equal = status == kOfxStatErrBadHandle && host.instance_data(effect) == nullptr && actual == stopped;
-            if (!equal)
+            if (!equal) {
                 acquisition_diagnostic(scenario, -1, status, actual, stopped);
+            }
             require(equal, "null acquisition exact prefix");
         }
         std::puts("PASS 10 retained acquisition sites with all 15 statuses and 9 null-output prefixes");
@@ -822,8 +880,9 @@ namespace {
     template <class T, class F>
     Json encode_list(const std::vector<T>& items, F f) {
         auto out = Json::array();
-        for (const auto& item : items)
+        for (const auto& item : items) {
             out.push_back(f(item));
+        }
         return out;
     }
     Json encode(const Reference& r) {
@@ -851,14 +910,18 @@ namespace {
     }
     Reference decode(const Json& record) {
         using namespace ofx_test::reference;
-        if (!record.is_array() || record.size() != 21)
+        if (!record.is_array() || record.size() != 21) {
             throw std::runtime_error("instance reference shape");
-        for (std::size_t i = 0; i < 7; ++i)
-            if (!record[i].is_array())
+        }
+        for (std::size_t i = 0; i < 7; ++i) {
+            if (!record[i].is_array()) {
                 throw std::runtime_error("instance reference collection");
+            }
+        }
         auto shape = [](const Json& x, std::size_t n) {
-            if (!x.is_array() || x.size() != n)
+            if (!x.is_array() || x.size() != n) {
                 throw std::runtime_error("instance reference row");
+            }
         };
         Reference r;
         for (const auto& x : record[0]) {
@@ -903,8 +966,9 @@ namespace {
         r.end_status = record[18].get<int>();
         r.edit_status = record[19].get<int>();
         r.reentry_status = record[20].get<int>();
-        if (r.faults.size() != 113 || r.controls.size() != kControlScenarios.size() * 15 || r.contexts.size() != kContextScenarios.size() || r.actions.size() != kActionScenarios.size() || r.nested_changes.size() != 2 || encode(r) != record)
+        if (r.faults.size() != 113 || r.controls.size() != kControlScenarios.size() * 15 || r.contexts.size() != kContextScenarios.size() || r.actions.size() != kActionScenarios.size() || r.nested_changes.size() != 2 || encode(r) != record) {
             throw std::runtime_error("instance reference membership");
+        }
         const auto retire_grid_calls = [](auto& calls) {
             return std::erase_if(calls, [](const auto& call) {
                 return (call.operation == "param_handle" && call.property == kArchivedScannerGrid) ||
@@ -924,11 +988,12 @@ namespace {
             retire_grid_calls(*calls);
             project_archived_control_reads(*calls);
         }
-        for (auto* group : {&r.controls, &r.typed})
+        for (auto* group : {&r.controls, &r.typed}) {
             for (auto& observation : *group) {
                 retire_grid_calls(observation.calls);
                 project_archived_control_reads(observation.calls);
             }
+        }
         for (auto& context : r.contexts) {
             retire_grid_calls(context.calls);
             project_archived_creation_reads(context.calls);
@@ -937,11 +1002,12 @@ namespace {
             retire_grid_calls(edit.calls);
             project_archived_control_reads(edit.calls);
         }
-        for (auto* group : {&r.actions, &r.nested_changes})
+        for (auto* group : {&r.actions, &r.nested_changes}) {
             for (auto& observation : *group) {
                 retire_grid_calls(observation.calls);
                 project_archived_control_reads(observation.calls);
             }
+        }
         return r;
     }
     void reference_record_case(const Reference& r) {
@@ -967,9 +1033,11 @@ namespace {
         }
         {
             std::vector<std::string> properties;
-            for (const auto& c : r.change)
-                if (c.target == "change")
+            for (const auto& c : r.change) {
+                if (c.target == "change") {
                     properties.push_back(c.property);
+                }
+            }
             require(properties == std::vector<std::string>{kOfxPropChangeReason, kOfxPropTime, kOfxImageEffectPropRenderScale, kOfxImageEffectPropRenderScale, kOfxPropType, kOfxPropName}, "reference action property order");
         }
         {
@@ -1002,13 +1070,16 @@ namespace {
             std::pair{"PrintShadowCompensationTransition", InstanceValue{0.75}},
         };
         auto* effect = host.create_effect();
-        for (const auto& [name, value] : saved)
+        for (const auto& [name, value] : saved) {
             host.set_value(effect, name, {value});
+        }
         const auto getters = [&] {
             std::vector<InstanceCall> reads;
-            for (const auto& entry : host.calls())
-                if (entry.operation == "param_get")
+            for (const auto& entry : host.calls()) {
+                if (entry.operation == "param_get") {
                     reads.push_back(entry);
+                }
+            }
             return reads;
         };
         require(call(plugin, kOfxActionCreateInstance, effect) == kOfxStatOK, "create saved-control instance");
@@ -1057,8 +1128,9 @@ namespace {
         std::vector<std::pair<std::string, int>> widgets;
         for (const auto& entry : host.calls()) {
             if (entry.operation == "set_int" && entry.property == kOfxParamPropEnabled &&
-                std::ranges::find(expected_widgets, entry.target, &std::pair<std::string, int>::first) != expected_widgets.end())
+                std::ranges::find(expected_widgets, entry.target, &std::pair<std::string, int>::first) != expected_widgets.end()) {
                 widgets.emplace_back(entry.target, std::get<int>(entry.values.at(0)));
+            }
         }
         require(widgets == expected_widgets, "unknown reconstruction enables compression and disables Hanatos widgets");
         std::puts("PASS unknown reconstruction keeps the spectral widget settings");
@@ -1079,8 +1151,9 @@ namespace {
             std::vector<Getter> reads;
             for (const auto& entry : host.calls()) {
                 if (entry.operation == "param_get" &&
-                    (entry.target == "FilmGammaFactor" || entry.target == "PrintGammaFactor"))
+                    (entry.target == "FilmGammaFactor" || entry.target == "PrintGammaFactor")) {
                     reads.emplace_back(entry.target, entry.status);
+                }
             }
             return reads;
         };
@@ -1121,8 +1194,9 @@ namespace {
                 "both invalid gamma controls fail Print render admission");
         std::vector<std::vector<ofx_test::InstanceValue>> messages;
         for (const auto& entry : host.calls()) {
-            if (entry.operation == "message" && entry.property == kOfxMessageError)
+            if (entry.operation == "message" && entry.property == kOfxMessageError) {
                 messages.push_back(entry.values);
+            }
         }
         const std::vector<ofx_test::InstanceValue> film_diagnostic{
             std::string("FilmJuicerRenderAdmission"),
@@ -1135,7 +1209,7 @@ namespace {
     }
 
     void final_instance_check_rollback(OfxPlugin* plugin, InstanceHost& host, const Reference& reference) {
-        for (bool detach_fails : {false, true}) {
+        for (const bool detach_fails : {false, true}) {
             require(call(plugin, kOfxActionLoad) == kOfxStatOK, "rollback load");
             auto* effect = host.create_effect();
             const auto scope = host.effect_scope(effect);
@@ -1313,27 +1387,30 @@ namespace {
         for (std::size_t i = 0; i < edit_scenarios().size(); ++i) {
             const auto& scenario = edit_scenarios()[i];
             const auto& expected = reference.edits[i];
-            if (!scenario.authored.empty())
+            if (!scenario.authored.empty()) {
                 host.set_value(effect, scenario.name, scenario.authored);
+            }
             host.clear_calls();
             require(change(plugin, host, effect, kOfxChangeUserEdited, scenario.name) == expected.status, "edit status");
             require(ofx_test::reference::calls(historical_instance_calls(host.calls())) == ofx_test::reference::calls(expected.calls) && ofx_test::reference::values(host.value(effect, scenario.observed)) == ofx_test::reference::values(expected.value), "edit continuation");
-            if (std::ranges::find(kGrainMasters, scenario.name) != kGrainMasters.end())
+            if (std::ranges::find(kGrainMasters, scenario.name) != kGrainMasters.end()) {
                 require(std::ranges::count_if(host.calls(), [&](const auto& c) {
                             return c.operation == "param_get" && c.target == scenario.name;
                         }) == 1,
                         "master edit reads its current value");
+            }
         }
         require(reference.actions.size() == kActionScenarios.size(), "action membership");
         for (std::size_t i = 0; i < kActionScenarios.size(); ++i) {
             const auto& scenario = kActionScenarios[i];
             const auto actual = run_action(plugin, host, effect, scenario);
             require(same_action(actual, reference.actions[i]), "action continuation");
-            if (std::string_view(scenario.id) == "name")
+            if (std::string_view(scenario.id) == "name") {
                 require(std::ranges::any_of(actual.calls, [](const auto& c) {
                             return c.operation == "set_int" && c.target == "PrintGammaFactor.presentation" && c.property == kOfxParamPropEnabled;
                         }),
                         "unknown saved name refreshes route UI");
+            }
         }
         require(reference.nested_changes.size() == 2, "nested change membership");
         for (std::size_t i = 0; i < reference.nested_changes.size(); ++i) {
@@ -1443,8 +1520,9 @@ namespace {
         }
         auto* effect = host.create_effect();
         {
-            for (const auto& [name, type] : parameters)
+            for (const auto& [name, type] : parameters) {
                 host.set_parameter_type(effect, name, type);
+            }
             host.set_parameter_presentation(effect, "GrainChroma", kOfxParamPropHint, {std::string("returned hint")});
             host.return_string_on_failure_next("get_string/OfxParamPropHint", kOfxStatFailed);
             host.clear_calls();

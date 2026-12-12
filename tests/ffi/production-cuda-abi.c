@@ -46,23 +46,28 @@ int main(void) {
     FjCuda* owner = NULL;
     FjErrorBuffer error = {NULL, 0, 99};
     FjStatus result = fj_cuda_create(&owner, &error);
-    if (result.category != FJ_STATUS_SUCCESS || !owner || error.length != 0)
+    if (result.category != FJ_STATUS_SUCCESS || !owner || error.length != 0) {
         return 1;
+    }
     result = fj_cuda_shutdown(owner, &error);
-    if (result.category != FJ_STATUS_SUCCESS || error.length != 0)
+    if (result.category != FJ_STATUS_SUCCESS || error.length != 0) {
         return 2;
+    }
     result = fj_cuda_destroy(owner, &error);
     owner = NULL;
-    if (result.category != FJ_STATUS_SUCCESS || error.length != 0)
+    if (result.category != FJ_STATUS_SUCCESS || error.length != 0) {
         return 3;
+    }
     const FjCudaRetirement invalid = {0};
-    if (fj_cuda_retire_context(NULL, &invalid, &error).category != FJ_STATUS_UNSUPPORTED_INPUT)
+    if (fj_cuda_retire_context(NULL, &invalid, &error).category != FJ_STATUS_UNSUPPORTED_INPUT) {
         return 4;
+    }
     FjAutoExposure metering = {0};
     const FjRect bounds = {-2, -3, 6, 5};
     result = fj_cuda_metering(&bounds, FJ_METER_AVERAGE, &metering, &error);
     if (result.category != FJ_STATUS_SUCCESS || metering.hash == 0 ||
-        metering.preview_width != 8 || metering.preview_height != 8)
+        metering.preview_width != 8 || metering.preview_height != 8) {
         return 5;
+    }
     return 0;
 }

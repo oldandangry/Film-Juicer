@@ -19,8 +19,9 @@ namespace JuicerCuda::GrainV2 {
             dst.minimumGross = src.minimum_gross;
             dst.maximumGross = src.maximum_gross;
             dst.offset = src.offset;
-            for (int level = 0; level < kLevels; ++level)
+            for (int level = 0; level < kLevels; ++level) {
                 dst.levels[level] = {src.mean_light[level], src.mean_density[level], src.correlation[level]};
+            }
         }
         frame.pitch = input.pitch;
         frame.originX = 0;

@@ -19,8 +19,9 @@ void JuicerTest::terminal_precheck(FjCuda* owner) noexcept {
 
 std::optional<FjStatus> JuicerTest::terminal_precheck_failure(FjErrorBuffer* error) noexcept {
     const auto failure = std::exchange(precheckFailure, std::nullopt);
-    if (!failure)
+    if (!failure) {
         return std::nullopt;
+    }
     return JuicerCuda::write_status(failure->status, failure->diagnostic, error);
 }
 

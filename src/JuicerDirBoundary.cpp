@@ -54,8 +54,9 @@ namespace JuicerDirBoundary {
             const auto extent = static_cast<std::size_t>(size);
             for (std::size_t index = 0; index < 9; ++index) {
                 if (index < extent * extent) {
-                    if (!std::isfinite(matrix[index]))
+                    if (!std::isfinite(matrix[index])) {
                         return false;
+                    }
                 } else if (std::bit_cast<std::uint64_t>(matrix[index]) != 0) {
                     return false;
                 }
@@ -67,14 +68,17 @@ namespace JuicerDirBoundary {
             if (view.identity != key || view.width != input.width || view.height != input.height || input.width <= 0 || input.height <= 0 ||
                 view.horizontal_length < std::min(3, input.width) || view.horizontal_length > input.width || view.horizontal_length > std::numeric_limits<int>::max() / 3 ||
                 view.vertical_length < std::min(3, input.height) || view.vertical_length > input.height || view.vertical_length > std::numeric_limits<int>::max() / 3 ||
-                view.horizontal_terminal_size != std::min(3, input.width) || view.vertical_terminal_size != std::min(3, input.height))
+                view.horizontal_terminal_size != std::min(3, input.width) || view.vertical_terminal_size != std::min(3, input.height)) {
                 return false;
+            }
             const auto horizontal = static_cast<std::size_t>(view.horizontal_length), vertical = static_cast<std::size_t>(view.vertical_length);
-            if (horizontal > std::numeric_limits<std::size_t>::max() - vertical || horizontal + vertical > std::numeric_limits<std::size_t>::max() / 3)
+            if (horizontal > std::numeric_limits<std::size_t>::max() - vertical || horizontal + vertical > std::numeric_limits<std::size_t>::max() / 3) {
                 return false;
+            }
             const auto count = 3 * (horizontal + vertical);
-            if (view.count != count || count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(double))
+            if (view.count != count || count > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(double)) {
                 return false;
+            }
             const auto address = reinterpret_cast<std::uintptr_t>(view.weights);
             return address && address % alignof(double) == 0 && address <= std::numeric_limits<std::uintptr_t>::max() - count * sizeof(double) &&
                    terminal(view.horizontal_terminal, view.horizontal_terminal_size) && terminal(view.vertical_terminal, view.vertical_terminal_size);

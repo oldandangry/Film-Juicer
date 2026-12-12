@@ -39,7 +39,7 @@ namespace JuicerCuda {
         NativeCall(const NativeCall&) = delete;
         NativeCall& operator=(const NativeCall&) = delete;
 
-        JuicerProcess::Root& root() const noexcept;
+        [[nodiscard]] JuicerProcess::Root& root() const noexcept;
 
         FjStatus inspect(const FjFrame* frame, FjCudaContext* outContext, FjErrorBuffer* error);
 

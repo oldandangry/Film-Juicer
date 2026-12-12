@@ -87,6 +87,24 @@ class CompileDatabaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r"files absent .*native/ofx_exports\.cpp"):
                 check_tidy(args)
 
+    def test_finding_on_either_cuda_side_fails(self):
+        self.write_database()
+        check_tidy = CHECK["check_tidy"]
+        args = SimpleNamespace(build_dir=self.build, clang_tidy="clang-tidy", files=[], jobs=1)
+        for host_fails in (False, True):
+
+            def analyze(command, host_fails=host_fails, **_):
+                return SimpleNamespace(returncode=int(("--cuda-host-only" in command) == host_fails))
+
+            globals_ = {
+                "pinned": lambda tool, *_: tool,
+                "run": lambda *_, **__: str(self.source),
+                "subprocess": SimpleNamespace(run=analyze),
+            }
+            with self.subTest(host_fails=host_fails), patch.dict(check_tidy.__globals__, globals_):
+                with self.assertRaisesRegex(ValueError, "failed for 1 of 2 compile invocations"):
+                    check_tidy(args)
+
 
 class WindowsExportTests(unittest.TestCase):
     direct = "1    0 00011000 OfxGetNumberOfPlugins = OfxGetNumberOfPlugins"

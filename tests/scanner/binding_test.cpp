@@ -71,10 +71,11 @@ namespace {
             ASSERT_EQ(row.at("schema_word"), 1U);
             const auto actual = fixture_binding_digest(row);
             EXPECT_EQ(actual, row.at("digest_u64").get<std::uint64_t>());
-            if (row.at("id") == "direct-absent-base" || row.at("id") == "canonical-equivalent")
+            if (row.at("id") == "direct-absent-base" || row.at("id") == "canonical-equivalent") {
                 EXPECT_EQ(actual, original);
-            else
+            } else {
                 EXPECT_NE(actual, original);
+            }
         }
     }
 } // namespace

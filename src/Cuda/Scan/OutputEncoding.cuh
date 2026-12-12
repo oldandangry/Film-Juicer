@@ -4,10 +4,12 @@
 
 namespace JuicerCuda {
     __device__ __forceinline__ double clamp01d_device(double v) {
-        if (v <= 0.0)
+        if (v <= 0.0) {
             return 0.0;
-        if (v >= 1.0)
+        }
+        if (v >= 1.0) {
             return 1.0;
+        }
         return v;
     }
     __device__ __forceinline__ float encode_sRGB_device(float v) {

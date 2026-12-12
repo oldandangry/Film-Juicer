@@ -68,8 +68,7 @@ FetchContent_MakeAvailable(googletest)
 
 add_library(juicer_host_gtest_main OBJECT ffi/host_gtest_main.cpp)
 target_compile_features(juicer_host_gtest_main PRIVATE cxx_std_20)
-target_include_directories(juicer_host_gtest_main PRIVATE "${JUICER_TEST_ROOT}/third_party")
-target_link_libraries(juicer_host_gtest_main PRIVATE GTest::gtest)
+target_link_libraries(juicer_host_gtest_main PRIVATE juicer_settings GTest::gtest)
 
 
 foreach(flags IN ITEMS CMAKE_CUDA_FLAGS CMAKE_CUDA_FLAGS_DEBUG CMAKE_CUDA_FLAGS_RELEASE)
@@ -91,8 +90,7 @@ set_tests_properties(${juicer_hash_tests} PROPERTIES LABELS "host" TIMEOUT 300)
 
 add_executable(JuicerRenderAssertionTests ofx/render_assertions_test.cpp ofx/render_assertions.cpp)
 target_compile_features(JuicerRenderAssertionTests PRIVATE cxx_std_20)
-target_include_directories(JuicerRenderAssertionTests PRIVATE "${JUICER_TEST_ROOT}/third_party")
-target_link_libraries(JuicerRenderAssertionTests PRIVATE GTest::gtest juicer_host_gtest_main)
+target_link_libraries(JuicerRenderAssertionTests PRIVATE juicer_settings GTest::gtest juicer_host_gtest_main)
 juicer_add_host_test(Ofx.Host.RenderAssertions JuicerRenderAssertionTests --gtest_fail_if_no_test_selected)
 
 set(juicer_failure_sources

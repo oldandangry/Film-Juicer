@@ -59,8 +59,9 @@ namespace {
                 if (text) {
                     constexpr std::size_t capacity = 1024;
                     std::size_t length = 0;
-                    while (length < capacity && text[length] != '\0')
+                    while (length < capacity && text[length] != '\0') {
                         ++length;
+                    }
                     record.terminated = length < capacity;
                     record.text.assign(text, length);
                 }
@@ -139,16 +140,21 @@ namespace ofx_test {
                 auto callback = std::move(self.reentry);
                 callback();
             }
-            if (version != 1 || self.missing_suite == name)
+            if (version != 1 || self.missing_suite == name) {
                 return nullptr;
-            if (std::strcmp(name, kOfxPropertySuite) == 0)
+            }
+            if (std::strcmp(name, kOfxPropertySuite) == 0) {
                 return &self.property;
-            if (std::strcmp(name, kOfxImageEffectSuite) == 0)
+            }
+            if (std::strcmp(name, kOfxImageEffectSuite) == 0) {
                 return &self.effect;
-            if (std::strcmp(name, kOfxParameterSuite) == 0)
+            }
+            if (std::strcmp(name, kOfxParameterSuite) == 0) {
                 return &self.parameter;
-            if (std::strcmp(name, kOfxMessageSuite) == 0)
+            }
+            if (std::strcmp(name, kOfxMessageSuite) == 0) {
                 return &self.message;
+            }
             self.callback_error = true;
         } catch (...) {
             self.callback_error = true;
@@ -194,8 +200,9 @@ namespace ofx_test {
         auto& token = *reinterpret_cast<Token*>(raw);
         try {
             constexpr std::array allowed{kOfxPropLabel, kOfxPropShortLabel, kOfxPropLongLabel, kOfxImageEffectPluginPropGrouping, kOfxImageEffectPropSupportedContexts, kOfxImageEffectPropSupportedPixelDepths, kOfxImageEffectPluginRenderThreadSafety, kOfxImageEffectPropCudaRenderSupported, kOfxImageEffectPropCudaStreamSupported};
-            if (std::find(allowed.begin(), allowed.end(), std::string_view(property_name)) == allowed.end())
+            if (std::find(allowed.begin(), allowed.end(), std::string_view(property_name)) == allowed.end()) {
                 throw std::runtime_error("unexpected string property");
+            }
             return token.owner->record({"string", property_name, index, value, 0, token.target});
         } catch (...) {
             token.owner->callback_error = true;
@@ -206,8 +213,9 @@ namespace ofx_test {
         auto& token = *reinterpret_cast<Token*>(raw);
         try {
             constexpr std::array allowed{kOfxImageEffectPluginPropSingleInstance, kOfxImageEffectPluginPropHostFrameThreading, kOfxImageEffectPropSupportsMultiResolution, kOfxImageEffectPropSupportsTiles};
-            if (std::find(allowed.begin(), allowed.end(), std::string_view(property_name)) == allowed.end())
+            if (std::find(allowed.begin(), allowed.end(), std::string_view(property_name)) == allowed.end()) {
                 throw std::runtime_error("unexpected integer property");
+            }
             return token.owner->record({"int", property_name, index, {}, value, token.target});
         } catch (...) {
             token.owner->callback_error = true;
@@ -234,8 +242,9 @@ namespace ofx_test {
         auto& token = *reinterpret_cast<Token*>(raw);
         try {
             const std::string_view name(property_name);
-            if (name != kOfxImageEffectPropSupportedContexts && name != kOfxImageEffectPropSupportedPixelDepths)
+            if (name != kOfxImageEffectPropSupportedContexts && name != kOfxImageEffectPropSupportedPixelDepths) {
                 throw std::runtime_error("unexpected dimension property");
+            }
             *out = name == kOfxImageEffectPropSupportedContexts ? token.owner->context_dimension : token.owner->depth_dimension;
             return token.owner->record({"dimension", property_name, 0, {}, 0, token.target});
         } catch (...) {

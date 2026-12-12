@@ -124,26 +124,30 @@ namespace JuicerCuda {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         const size_t planeBytes = s.capacityElements * sizeof(float);
         if (s.rgbR) {
-            if (!retire_ptr_locked(resources, s.rgbR, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
+            if (!retire_ptr_locked(resources, s.rgbR, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true)) {
                 return false;
+            }
             s.rgbR = nullptr;
         }
         if (s.rgbG) {
-            if (!retire_ptr_locked(resources, s.rgbG, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
+            if (!retire_ptr_locked(resources, s.rgbG, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true)) {
                 return false;
+            }
             s.rgbG = nullptr;
         }
         if (s.rgbB) {
-            if (!retire_ptr_locked(resources, s.rgbB, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
+            if (!retire_ptr_locked(resources, s.rgbB, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true)) {
                 return false;
+            }
             s.rgbB = nullptr;
         }
         if (!retire_optics_blur_locked(resources, s, cudaStreamOpaque, label, outError)) {
             return false;
         }
         if (s.aux) {
-            if (!retire_ptr_locked(resources, s.aux, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
+            if (!retire_ptr_locked(resources, s.aux, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true)) {
                 return false;
+            }
             s.aux = nullptr;
         }
         if (s.grainFrameUniforms) {
@@ -161,13 +165,15 @@ namespace JuicerCuda {
             s.grainFrameUniforms = nullptr;
         }
         if (s.grainTmp) {
-            if (!retire_ptr_locked(resources, s.grainTmp, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
+            if (!retire_ptr_locked(resources, s.grainTmp, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true)) {
                 return false;
+            }
             s.grainTmp = nullptr;
         }
         if (s.grainTmpShared) {
-            if (!retire_ptr_locked(resources, s.grainTmpShared, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true))
+            if (!retire_ptr_locked(resources, s.grainTmpShared, planeBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError, true)) {
                 return false;
+            }
             s.grainTmpShared = nullptr;
         }
 
@@ -428,7 +434,7 @@ namespace JuicerCuda {
             return false;
         }
 
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
@@ -465,7 +471,7 @@ namespace JuicerCuda {
             return false;
         }
 
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         if (resources.retainedScratchLeaseGeneration == 0) {
             return true;
         }
@@ -596,7 +602,7 @@ namespace JuicerCuda {
 
         bool retireOptics = false;
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             retireOptics = resources.retainedScratchLeaseGeneration == 0 &&
                            optics_transition_retires_scratch(resources.scannerScratch, scratchRequest, requiredElements);
         }
@@ -610,7 +616,7 @@ namespace JuicerCuda {
 
         bool syncBeforeReap = false;
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             if (!validate_resource_owner_locked(resources, outError)) {
                 return false;
             }
@@ -716,7 +722,7 @@ namespace JuicerCuda {
         outError = {};
 
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             if (resources.retainedScratchLeaseGeneration != 0) {
                 return true;
             }
@@ -729,7 +735,7 @@ namespace JuicerCuda {
 
         bool syncBeforeReap = false;
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             if (!validate_resource_owner_locked(resources, outError)) {
                 return false;
             }
@@ -895,7 +901,7 @@ namespace JuicerCuda {
             request.needGateTransmittance ? static_cast<std::size_t>(request.gateWidth) * request.gateHeight : 0};
         std::array<bool, 2> replace{};
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             if (!validate_resource_owner_locked(resources, outError)) {
                 return std::nullopt;
             }
@@ -982,7 +988,7 @@ namespace JuicerCuda {
         }
         std::size_t retiringBytes = 0;
         {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             if (resources.retainedScratchLeaseGeneration != expectedLease || resources.contextEpoch != epoch ||
                 !(resources.ownerContextKey == context) || _defectTransmittance != previousView ||
                 resources.contextInvalidatedByProvenLoss || resources.frameUseFenceQuarantined) {
@@ -990,7 +996,7 @@ namespace JuicerCuda {
                 return std::nullopt;
             }
             // State precedes allocation bookkeeping; no CUDA call occurs under either lock.
-            std::lock_guard<std::mutex> recordsLock(resources.deviceAllocationRecordsMutex);
+            const std::lock_guard<std::mutex> recordsLock(resources.deviceAllocationRecordsMutex);
             std::size_t retiringCount = 0;
             std::array<TrackedDeviceAllocations::iterator, 2> retiring;
             for (int i = 0; i < 2; ++i) {

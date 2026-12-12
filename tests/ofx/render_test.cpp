@@ -37,11 +37,13 @@ namespace {
         return Json::array({result.status, ofx_test::reference::calls(result.calls), result.source_releases, result.output_releases});
     }
     Result decode(const Json& item) {
-        if (!item.is_array() || item.size() != 4)
+        if (!item.is_array() || item.size() != 4) {
             throw std::runtime_error("render reference shape");
+        }
         Result result{item[0].get<int>(), ofx_test::reference::instance_calls(item[1]), item[2].get<std::size_t>(), item[3].get<std::size_t>()};
-        if (encode(result) != item)
+        if (encode(result) != item) {
             throw std::runtime_error("render reference encoding");
+        }
         return result;
     }
     void expect_grain_v2_capture() {
@@ -51,14 +53,16 @@ namespace {
             const auto next = std::find_if(expected.calls.begin(), expected.calls.end(), [](const auto& call) {
                 return call.operation == "param_get" && call.target == "FilmDustAmount";
             });
-            if (next == expected.calls.end())
+            if (next == expected.calls.end()) {
                 continue;
+            }
             expected.calls.insert(next, {"param_get", "GrainModel", {}, 0, {std::string("current")}, next->scope});
             row[1] = encode(expected);
             ++captures;
         }
-        if (captures != 12)
+        if (captures != 12) {
             throw std::runtime_error("Grain v2 render capture membership");
+        }
     }
     struct Fault {
         std::string_view operation;
@@ -99,8 +103,9 @@ namespace {
         OfxStatus status;
     };
     void require(bool condition, std::string_view message) {
-        if (!condition)
+        if (!condition) {
             throw std::runtime_error(std::string(message));
+        }
     }
     void expect_cuda_requirement_messages() {
         constexpr std::array ids{
@@ -135,10 +140,11 @@ namespace {
         host.set_property(args, kOfxImageEffectPropInteractiveRenderStatus, {0});
         host.set_property(args, kOfxImageEffectPropRenderQualityDraft, {0});
         host.set_property(args, kOfxImageEffectPropFieldToRender, {std::string(kOfxImageFieldNone)});
-        if (stream_present)
+        if (stream_present) {
             host.set_property(args, kOfxImageEffectPropCudaStream, {static_cast<void*>(nullptr)});
-        else
+        } else {
             host.set_property(args, kOfxImageEffectPropCudaStream, {});
+        }
     }
     void set_image(InstanceHost& host, OfxImageEffectHandle effect, std::string_view clip, const ImageSpec& image) {
         host.set_clip_property(effect, clip, kOfxImageEffectPropPixelDepth, {std::string(image.depth)});
@@ -158,11 +164,13 @@ namespace {
     }
     Result run(OfxPlugin* plugin, InstanceHost& host, const RenderInput& input, std::string_view reference_id = {}) {
         if (!reference_id.empty()) {
-            if (reference_cursor >= reference_rows.size())
+            if (reference_cursor >= reference_rows.size()) {
                 throw std::runtime_error("missing render reference row");
+            }
             const auto& row = reference_rows[reference_cursor++];
-            if (!row.is_array() || row.size() != 2 || row[0] != reference_group + "/" + std::string(reference_id))
+            if (!row.is_array() || row.size() != 2 || row[0] != reference_group + "/" + std::string(reference_id)) {
                 throw std::runtime_error("render reference row order");
+            }
             const auto expected = decode(row[1]);
             return expected;
         }
@@ -190,12 +198,15 @@ namespace {
         host.set_image_get_status(effect, "Output", input.output_status);
         host.set_image_release_status(effect, "Output", input.output_release_status);
         set_render_args(host, input.time, input.cuda, input.window, input.stream_present);
-        if (!input.missing_action_property.empty())
+        if (!input.missing_action_property.empty()) {
             host.set_property(host.action_args(), std::string(input.missing_action_property), {});
-        if (!input.fault.operation.empty())
+        }
+        if (!input.fault.operation.empty()) {
             host.fail_on_nth(input.fault.occurrence, std::string(input.fault.operation), input.fault.status);
-        if (!input.null_getter.property.empty())
+        }
+        if (!input.null_getter.property.empty()) {
             host.null_on_nth("get_string/" + std::string(input.null_getter.property), input.null_getter.occurrence);
+        }
         host.clear_calls();
         Result result;
         result.status = action(plugin, kOfxImageEffectActionRender, effect, host.action_args(), host.output_args());
@@ -276,10 +287,12 @@ namespace {
             std::string_view last_halation_read;
             std::vector<std::string_view> diagnostics;
             for (const auto& call : result.calls) {
-                if (call.operation == "param_get" && call.target.starts_with("Halation"))
+                if (call.operation == "param_get" && call.target.starts_with("Halation")) {
                     last_halation_read = call.target;
-                if (call.operation == "message" && std::get<std::string>(call.values.at(0)) == "FilmJuicerRenderAdmission")
+                }
+                if (call.operation == "message" && std::get<std::string>(call.values.at(0)) == "FilmJuicerRenderAdmission") {
                     diagnostics.push_back(std::get<std::string>(call.values.at(1)));
+                }
             }
             require(last_halation_read == test.last_halation_read, test.name);
             if (test.diagnostic.empty()) {
@@ -399,16 +412,20 @@ namespace {
     }
     void require_getters(const Result& result, ExpectedProfileReads expected, std::string_view id) {
         std::vector<const InstanceCall*> reads;
-        for (const auto& call : result.calls)
-            if (call.operation == "param_get" && (call.target == "FilmProfileKey" || call.target == "PrintProfileKey"))
+        for (const auto& call : result.calls) {
+            if (call.operation == "param_get" && (call.target == "FilmProfileKey" || call.target == "PrintProfileKey")) {
                 reads.push_back(&call);
+            }
+        }
         require(reads.size() == expected.count, std::string(id) + ": ordered profile getter count");
         require(reads.front()->target == "FilmProfileKey", std::string(id) + ": Film getter first");
-        if (expected.count == 2)
+        if (expected.count == 2) {
             require(reads[1]->target == "PrintProfileKey", std::string(id) + ": Print getter second");
+        }
         require(reads.front()->values == std::vector<InstanceValue>{std::string(expected.film)}, std::string(id) + ": Film raw getter value");
-        if (expected.count == 2)
+        if (expected.count == 2) {
             require(reads[1]->values == std::vector<InstanceValue>{std::string(expected.print)}, std::string(id) + ": Print raw getter value");
+        }
         require(result.status == expected.status, std::string(id) + ": independent status");
         require(result.source_releases == 0 && result.output_releases == 0, std::string(id) + ": non-CUDA fetched an image");
     }
@@ -428,8 +445,9 @@ namespace {
             {"args/missing_time", "", kOfxPropTime, kOfxStatOK, kOfxStatErrMissingHostFeature},
             {"args/missing_field", "", kOfxImageEffectPropFieldToRender, kOfxStatOK, kOfxStatErrMissingHostFeature},
             {"args/stream_dimension_status", "dimension/OfxImageEffectPropCudaStream", "", kOfxStatErrMemory, kOfxStatErrFatal}};
-        for (const auto& test : arg_cases)
+        for (const auto& test : arg_cases) {
             ids.emplace_back(test.id);
+        }
         for (int status = kOfxStatOK; status <= kOfxStatReplyDefault; ++status) {
             ids.push_back("film_status/status_" + std::to_string(status));
             ids.push_back("print_status/status_" + std::to_string(status));
@@ -469,8 +487,9 @@ namespace {
                 return call.operation == "param_get" && (call.target == "FilmProfileKey" || call.target == "PrintProfileKey");
             });
             require(reads == static_cast<std::ptrdiff_t>(test.expected_reads), test.id + ": first-failure getter prefix");
-            for (const auto& call : actual.calls)
+            for (const auto& call : actual.calls) {
                 require(call.operation != "clip_get_image" && call.operation != "clip_release_image", std::string(test.id) + ": cutoff preceded image I/O");
+            }
         }
         for (const auto& test : arg_cases) {
             InstanceHost reference_host, candidate_host;
@@ -492,11 +511,12 @@ namespace {
                 require(profile_reads == 0,
                         std::string(test.id) + ": required argument failure precedes profile getters");
             }
-            if (std::string_view(test.id) != "args/stream_dimension_status")
+            if (std::string_view(test.id) != "args/stream_dimension_status") {
                 require(std::none_of(actual.calls.begin(), actual.calls.end(), [](const auto& call) {
                             return call.operation == "param_get";
                         }),
                         std::string(test.id) + ": required argument failure precedes profile getters");
+            }
         }
     }
     void cuda_requirement_episodes(OfxPlugin* plugin) {
@@ -519,8 +539,9 @@ namespace {
         (void)host.set_message_callback([&](std::string_view type, std::string_view id, std::string_view text) {
             require(type == kOfxMessageError && id == kCudaRequirementId && text == kCudaRequirementText,
                     "exact CUDA requirement message");
-            if (++messages == 1)
+            if (++messages == 1) {
                 require(render(first) == kOfxStatErrFatal, "reentrant non-CUDA render returns Fatal");
+            }
             return kOfxStatFailed;
         });
         const auto non_cuda_render = [&](const void* effect, unsigned expected_messages) {
@@ -550,8 +571,9 @@ namespace {
         set_render_args(host, 13.0);
         non_cuda_render(first, 3);
         non_cuda_render(fresh, 3);
-        for (const auto* effect : {first, fresh})
+        for (const auto* effect : {first, fresh}) {
             require(action(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "CUDA requirement destroy instance");
+        }
         require(action(plugin, kOfxActionUnload) == kOfxStatOK && !host.callback_error(), "CUDA requirement unload");
     }
     void images(OfxPlugin* reference_plugin, OfxPlugin* candidate_plugin) {
@@ -643,8 +665,9 @@ namespace {
                 require(std::equal(expected.calls.begin(), expected.calls.end(), actual.calls.begin()), "candidate metadata failure preserves the C++ getter prefix");
                 require(actual.calls.back().operation == "clip_release_image" && actual.calls.back().target == "Source.image.0", "candidate releases the image the C++ constructor leaked");
                 require(expected.source_releases == 0 && expected.output_releases == 0, "C++ metadata-failure leak remains the reference observation");
-                if (premultiplication_null)
+                if (premultiplication_null) {
                     require(actual.status == kOfxStatFailed, "null Source premultiplication fails at the property mapping");
+                }
             } else if (premultiplication_null && test.null_occurrence == 2) {
                 require(expected.status == actual.status && expected.calls.size() + 1 == actual.calls.size(), "candidate Output metadata cleanup keeps the C++ error prefix");
                 require(actual.status == kOfxStatFailed, "null Output premultiplication fails at the property mapping");
@@ -661,10 +684,11 @@ namespace {
                 same(expected, actual, test.id);
             }
             if (test.null_property == kOfxImageEffectPropComponents || test.null_property == kOfxImageEffectPropPixelDepth) {
-                if (test.null_occurrence == 1)
+                if (test.null_occurrence == 1) {
                     require(actual.status == kOfxStatErrFatal, "null Source format string reaches format rejection");
-                else
+                } else {
                     require(actual.status == kOfxStatOK, "null Output format string is accepted for an empty render window");
+                }
             }
             const auto source_fetch = std::find_if(actual.calls.begin(), actual.calls.end(), [](const auto& call) {
                 return call.operation == "clip_get_image" && call.target == "Source";
@@ -678,18 +702,24 @@ namespace {
             } else {
                 require(output_fetch != actual.calls.end() && source_fetch < output_fetch, std::string(test.id) + ": Source then Output fetch");
             }
-            if (!test.source && test.output)
+            if (!test.source && test.output) {
                 require(actual.output_releases == 1, "missing Source still fetched and released Output");
-            if (!test.output && test.source)
+            }
+            if (!test.output && test.source) {
                 require(actual.source_releases == 1, "missing Output released Source");
-            if (metadata_failure)
+            }
+            if (metadata_failure) {
                 require(actual.source_releases == 1 && actual.output_releases == 0, "Source metadata failure released its image before Output fetch");
-            if (std::string_view(test.id) == "source_status")
+            }
+            if (std::string_view(test.id) == "source_status") {
                 require(actual.status == kOfxStatErrMemory && actual.source_releases == 0 && actual.output_releases == 0, "Source acquisition error stops before Output fetch");
-            if (std::string_view(test.id) == "output_status")
+            }
+            if (std::string_view(test.id) == "output_status") {
                 require(actual.status == kOfxStatErrUnsupported && actual.source_releases == 1, "Output acquisition error releases acquired Source");
-            if (std::string_view(test.id) == "release_status")
+            }
+            if (std::string_view(test.id) == "release_status") {
                 require(actual.status == kOfxStatOK && actual.source_releases == 1 && actual.output_releases == 1, "release status does not replace empty-render success");
+            }
         }
     }
     void formats(OfxPlugin* reference_plugin, OfxPlugin* candidate_plugin) {
@@ -721,7 +751,7 @@ namespace {
         const double upper_outside = std::bit_cast<double>(UINT64_C(0x43e0000000000001));
         const double finite_max = std::bit_cast<double>(UINT64_C(0x7fefffffffffffff));
         const double finite_min = std::bit_cast<double>(UINT64_C(0xffefffffffffffff));
-        struct Case {
+        const struct Case {
             std::string_view id;
             bool safe_reference;
             RenderInput input;

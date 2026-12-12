@@ -147,7 +147,7 @@ namespace {
             dyes[0] = dyes[4] = dyes[8] = 1.F;
         }
 
-        FjPreparedHostData prepare(const Aperture& row, const FjFilmGrain& grain, FjAutoExposure meter, CapturePolarity polarity) const {
+        [[nodiscard]] FjPreparedHostData prepare(const Aperture& row, const FjFilmGrain& grain, FjAutoExposure meter, CapturePolarity polarity) const {
             FjPreparedHostData value{};
             const bool positive = polarity == CapturePolarity::Positive;
             value.route = positive
@@ -332,7 +332,7 @@ namespace {
                     return row.print ? (0.75 - scannerDensity) * 8. : scannerDensity;
                 };
                 for (int y = 0; y < height; ++y) {
-                    for (int x : {0, 1, 3, 127, 255, width - 1}) {
+                    for (const int x : {0, 1, 3, 127, 255, width - 1}) {
                         const auto index = 1 + static_cast<std::size_t>(y) * pitch + 4 * static_cast<std::size_t>(x) + channel;
                         const double cleanDensity = positive ? film_density(clean[index]) : net[channel];
                         const double actual = film_density(host[index]) - cleanDensity;
@@ -489,8 +489,9 @@ namespace {
         GrainPrototype::FilmProbe probe{};
         while (input >> probe.pitch >> footprint >> probe.x >> probe.y >> probe.seed >> probe.record >> probe.net >> expected) {
             ASSERT_TRUE(footprint == 1.F || footprint == 9.375F || footprint == 32.F);
-            if (bank.tables.footprint != footprint)
+            if (bank.tables.footprint != footprint) {
                 bank.tables = GrainPrototype::read_film_tables(bankDirectory, footprint, referenceDirectory);
+            }
             ASSERT_GE(probe.record, 0);
             ASSERT_LT(probe.record, Film::kRecords);
             ++counts[footprint == 1.F ? 0U : footprint == 9.375F ? 1U

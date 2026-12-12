@@ -730,8 +730,8 @@ bool juicer_cuda_auto_exposure_meter_to_device(
             return launch_failed(failure, "cudaMemsetAsync(maxYBits) failed", err);
         }
 
-        dim3 block(16, 16);
-        dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
+        const dim3 block(16, 16);
+        const dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
         meter_max_Y_kernel<<<grid, block, 0, stream>>>(kernelInput, scratch.maxYBits);
         err = cudaGetLastError();
         if (err != cudaSuccess) {
@@ -771,8 +771,8 @@ bool juicer_cuda_auto_exposure_meter_to_device(
         return false;
     }
 
-    dim3 block(16, 16);
-    dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
+    const dim3 block(16, 16);
+    const dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
     const std::size_t blocksCount = static_cast<std::size_t>(grid.x) * static_cast<std::size_t>(grid.y);
     if (blocksCount > static_cast<std::size_t>(scratch.partialCapacity)) {
         JuicerCuda::set_failure(failure, failure.status, "center-weighted metering partial buffer capacity too small");

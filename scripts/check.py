@@ -526,20 +526,32 @@ def check_tidy(args):
                 if not library.is_file():
                     raise ValueError(f"GCC runtime for Clang CUDA analysis is unavailable: {library}")
                 arguments.insert(0, f"--gcc-install-dir={library.parent}")
-            flags = ["-D_NV_RSQRT_SPECIFIER=", "-I", str(overlay), *arguments]
-            commands.append(
-                (
-                    [
-                        tidy,
-                        "--warnings-as-errors=*",
-                        f"--config-file={ROOT / '.clang-tidy'}",
-                        ROOT / entry.path,
-                        "--",
-                        *flags,
-                    ],
-                    entry.directory,
+            # The build gives NVCC no warning flags, so the analysis checks CUDA sources for them.
+            # The two exceptions are notices about the analysis setup, not the source.
+            warnings = [
+                "-Wall",
+                "-Wextra",
+                "-Wno-unknown-cuda-version",
+                "-Wno-delayed-template-parsing-in-cxx20",
+            ]
+            flags = ["-D_NV_RSQRT_SPECIFIER=", "-I", str(overlay), *arguments, *warnings]
+            # NVCC compiles each source for the GPU and the host, and __CUDA_ARCH__ is only defined for the GPU.
+            # Clang analyzes the GPU side unless told otherwise.
+            for side in ([], ["--cuda-host-only"]):
+                commands.append(
+                    (
+                        [
+                            tidy,
+                            "--warnings-as-errors=*",
+                            f"--config-file={ROOT / '.clang-tidy'}",
+                            ROOT / entry.path,
+                            "--",
+                            *flags,
+                            *side,
+                        ],
+                        entry.directory,
+                    )
                 )
-            )
         print(f"Analyzing {len(commands)} compile invocations", flush=True)
         with ThreadPoolExecutor(max_workers=args.jobs) as workers:
 

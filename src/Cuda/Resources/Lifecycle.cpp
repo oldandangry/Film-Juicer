@@ -145,7 +145,7 @@ namespace JuicerCuda {
             return resources;
         }
 
-        std::size_t size() const noexcept {
+        [[nodiscard]] std::size_t size() const noexcept {
             std::size_t count = 0;
             for (auto* entry = head; entry; entry = entry->deferredDestroyNext) {
                 ++count;
@@ -620,7 +620,7 @@ namespace JuicerCuda {
         }
         void* const allocated = node.key();
         {
-            std::lock_guard<std::mutex> lock(resources.deviceAllocationRecordsMutex);
+            const std::lock_guard<std::mutex> lock(resources.deviceAllocationRecordsMutex);
             auto insertion = resources.deviceAllocationRecords.insert(std::move(node));
             node = std::move(insertion.node);
         }
@@ -645,7 +645,7 @@ namespace JuicerCuda {
         try {
             TrackedDeviceAllocations::node_type record;
             {
-                std::lock_guard<std::mutex> lock(resources.deviceAllocationRecordsMutex);
+                const std::lock_guard<std::mutex> lock(resources.deviceAllocationRecordsMutex);
                 record = resources.deviceAllocationRecords.extract(ptr);
             }
             if (record.empty()) {
@@ -653,7 +653,7 @@ namespace JuicerCuda {
                 return false;
             }
             if (!record.mapped().free_after_completion(outError, ResourceOperations::free_device)) {
-                std::lock_guard<std::mutex> lock(resources.deviceAllocationRecordsMutex);
+                const std::lock_guard<std::mutex> lock(resources.deviceAllocationRecordsMutex);
                 // The key remains the lookup identity even if only the ledger
                 // record is left after a successful physical free.
                 resources.deviceAllocationRecords.insert(std::move(record));
@@ -860,7 +860,7 @@ namespace JuicerCuda {
     }
 
     bool allocate_frame_status_staging(Resources& resources, std::size_t bytes, void*& host, cudaEvent_t& event, Failure& outError) {
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
@@ -904,7 +904,7 @@ namespace JuicerCuda {
     }
 
     bool retire_frame_status_staging(Resources& resources, void* host, bool completionRecorded, bool requiresContextDrain, Failure& outError) {
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         const auto entry = std::find_if(resources.retireQueue.begin(), resources.retireQueue.end(), [host](const auto& e) {
             return e.stagingActive && e.pinnedBuffer.get() == host;
         });
@@ -1109,10 +1109,14 @@ namespace JuicerCuda {
         if (!acquire_retire_event_locked(resources, entry.completion, outError)) {
             return discardFence();
         }
-        RetireFenceRecord fenceRecord{entry.completion.get(), cudaStreamOpaque, label};
+        const RetireFenceRecord fenceRecord{
+            .event = entry.completion.get(),
+            .cudaStreamOpaque = cudaStreamOpaque,
+            .label = label,
 #if defined(JUICER_TEST_SEAMS)
-        fenceRecord.frameAllocation = externalAllocation;
+            .frameAllocation = externalAllocation,
 #endif
+        };
         if (!record_retire_fence_locked(resources, fenceRecord, outError)) {
             return discardFence();
         }
@@ -1131,7 +1135,7 @@ namespace JuicerCuda {
                 std::destroy_at(&entry.deviceBuffer);
                 std::construct_at(&entry.deviceBuffer, std::move(*externalAllocation));
             } else {
-                std::lock_guard<std::mutex> lock(resources.deviceAllocationRecordsMutex);
+                const std::lock_guard<std::mutex> lock(resources.deviceAllocationRecordsMutex);
                 const auto allocation = resources.deviceAllocationRecords.find(ptr);
                 if (allocation == resources.deviceAllocationRecords.end() ||
                     allocation->second.bytes() != bytes) {
@@ -1203,7 +1207,7 @@ namespace JuicerCuda {
                    resources.contextEpoch != epoch || plane != pointer || resources.frameUseFenceQuarantined) {
             set_failure(outError, outError.status, "leased scratch retirement identity changed");
         } else {
-            std::lock_guard<std::mutex> recordsLock(resources.deviceAllocationRecordsMutex);
+            const std::lock_guard<std::mutex> recordsLock(resources.deviceAllocationRecordsMutex);
             auto allocation = resources.deviceAllocationRecords.find(plane);
             if (allocation == resources.deviceAllocationRecords.end() ||
                 allocation->second.get() != plane || allocation->second.bytes() != bytes) {
@@ -1377,7 +1381,7 @@ namespace JuicerCuda {
         for (;;) {
             void* orphanedPtr = nullptr;
             {
-                std::lock_guard<std::mutex> allocationLock(
+                const std::lock_guard<std::mutex> allocationLock(
                     resources.deviceAllocationRecordsMutex);
                 if (resources.deviceAllocationRecords.empty()) {
                     break;
@@ -1392,7 +1396,7 @@ namespace JuicerCuda {
         }
 
         drain_detached_frame_allocations(resources, outError);
-        std::lock_guard<std::mutex> allocationLock(
+        const std::lock_guard<std::mutex> allocationLock(
             resources.deviceAllocationRecordsMutex);
         if (outError.status.category == FJ_STATUS_SUCCESS &&
             resources.deviceAllocationRecords.empty() &&
@@ -1428,14 +1432,14 @@ namespace JuicerCuda {
             return false;
         }
         {
-            std::lock_guard<std::mutex> lock(m);
+            const std::lock_guard<std::mutex> lock(m);
             _defectTransmittance.filmDust = {};
         }
         if (!free_owned_device(*this, _defectTransmittance.gate.pixels, outError)) {
             return false;
         }
         {
-            std::lock_guard<std::mutex> lock(m);
+            const std::lock_guard<std::mutex> lock(m);
             _defectTransmittance.gate = {};
             _defectTransmittance.gateWidth = 0;
             _defectTransmittance.gateHeight = 0;
@@ -1462,7 +1466,7 @@ namespace JuicerCuda {
 
     bool drain_for_context_retire(Resources& resources, Failure& outError) noexcept try {
         outError = {};
-        std::lock_guard<std::mutex> servingLock(resources.servingUpdateMutex);
+        const std::lock_guard<std::mutex> servingLock(resources.servingUpdateMutex);
         if (resources.contextInvalidatedByProvenLoss) {
             return drain_invalidated_host_allocations(resources, outError);
         }
@@ -1476,7 +1480,7 @@ namespace JuicerCuda {
         }
         bool frameUseFenceQuarantined = false;
         {
-            std::lock_guard<std::mutex> resourceLock(resources.m);
+            const std::lock_guard<std::mutex> resourceLock(resources.m);
             frameUseFenceQuarantined = resources.frameUseFenceQuarantined;
         }
         if (frameUseFenceQuarantined) {
@@ -1485,13 +1489,13 @@ namespace JuicerCuda {
                 set_failure(outError, runtime_failure_status(syncError), "quarantined frame-use context synchronization failed");
                 return false;
             }
-            std::lock_guard<std::mutex> resourceLock(resources.m);
+            const std::lock_guard<std::mutex> resourceLock(resources.m);
             resources.frameUseFenceQuarantined = false;
         }
         if (!resources.drain_defect_transmittance(outError)) {
             return false;
         }
-        std::lock_guard<std::mutex> resourceLock(resources.m);
+        const std::lock_guard<std::mutex> resourceLock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
@@ -1517,9 +1521,9 @@ namespace JuicerCuda {
     void invalidate_resources_after_proven_context_loss(
         Resources& resources) noexcept {
         try {
-            std::lock_guard<std::mutex> servingLock(resources.servingUpdateMutex);
-            std::lock_guard<std::mutex> resourceLock(resources.m);
-            std::lock_guard<std::mutex> allocationLock(
+            const std::lock_guard<std::mutex> servingLock(resources.servingUpdateMutex);
+            const std::lock_guard<std::mutex> resourceLock(resources.m);
+            const std::lock_guard<std::mutex> allocationLock(
                 resources.deviceAllocationRecordsMutex);
             resources.contextInvalidatedByProvenLoss = true;
             Diffusion::invalidate_diffusion_resources_after_proven_context_loss(
@@ -1580,7 +1584,7 @@ namespace JuicerCuda {
     }
 
     static bool drain_invalidated_host_allocations(Resources& resources, Failure& outError) noexcept try {
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         outError = {{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
         for (std::size_t index = 0; index < resources.retireQueue.size();) {
             auto& entry = resources.retireQueue[index];
@@ -1710,7 +1714,7 @@ namespace JuicerCuda {
 
             bool switchAttempted = false;
             bool switchSucceeded = false;
-            int restoreDeviceId = currentDeviceId;
+            const int restoreDeviceId = currentDeviceId;
             bool restoreDevice = false;
 
             if (!ownerMatch && ownerDeviceId >= 0 &&
@@ -1859,7 +1863,7 @@ namespace JuicerCuda {
         if (!reap_gaussian_allocations(resources, reclaimedBytes, outError)) {
             retain_first_failure(failure, std::move(outError));
         }
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             retain_first_failure(failure, std::move(outError));
             outError = std::move(failure);
@@ -1883,7 +1887,7 @@ namespace JuicerCuda {
         FrameUseEventResult result;
         Failure recording;
         try {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             if (!validate_resource_owner_locked(resources, recording)) {
                 retain_first_failure(outError, std::move(recording));
                 return result;
@@ -1929,7 +1933,7 @@ namespace JuicerCuda {
 
     void quarantine_unfenced_frame_use(Resources& resources) noexcept {
         try {
-            std::lock_guard<std::mutex> lock(resources.m);
+            const std::lock_guard<std::mutex> lock(resources.m);
             resources.frameUseFenceQuarantined = true;
         } catch (...) {
             JuicerLogging::discard_current_exception();
@@ -2077,7 +2081,7 @@ namespace JuicerCuda {
 
     bool release_scan_error_buffer(Resources& resources, int* host, Failure& outError) {
         outError = {};
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         return release_scan_error_buffer_locked(resources, host, false, outError);
     }
 
@@ -2094,7 +2098,7 @@ namespace JuicerCuda {
             return false;
         }
 
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
@@ -2121,7 +2125,7 @@ namespace JuicerCuda {
         outResult = ScanErrorReadbackResult{};
         outError = {};
 
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
@@ -2178,7 +2182,7 @@ namespace JuicerCuda {
             return true;
         }
 
-        std::lock_guard<std::mutex> lock(resources.m);
+        const std::lock_guard<std::mutex> lock(resources.m);
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
@@ -2212,7 +2216,7 @@ namespace JuicerCuda {
                 outError.diagnostic = "invalid failed frame allocation record";
                 return false;
             }
-            std::lock_guard<std::mutex> lock(
+            const std::lock_guard<std::mutex> lock(
                 resources.deviceAllocationRecordsMutex);
             auto& destination = completionCertain
                                     ? resources.deviceAllocationRecords

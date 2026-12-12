@@ -230,7 +230,7 @@ static __device__ __forceinline__ void tri2quad_device(float tx, float ty, float
     const float denom = fmaxf(1.0f - tx, 1e-10f);
     float x = (1.0f - tx);
     x = x * x;
-    float y = ty / denom;
+    const float y = ty / denom;
     qx = fminf(1.0f, fmaxf(0.0f, x));
     qy = fminf(1.0f, fmaxf(0.0f, y));
 }
@@ -246,12 +246,15 @@ static __device__ __forceinline__ float film_tc_lut_at(
 }
 
 static __device__ __forceinline__ int reflect_index_device(int idx, int size) {
-    if (size <= 1)
+    if (size <= 1) {
         return 0;
-    if (idx < 0)
+    }
+    if (idx < 0) {
         return -idx;
-    if (idx >= size)
+    }
+    if (idx >= size) {
         return 2 * (size - 1) - idx;
+    }
     return idx;
 }
 
@@ -272,7 +275,7 @@ static __device__ __forceinline__ void film_tc_cubic_coordinate_device(
     int size,
     int& base,
     float& fraction) {
-    float coordinate =
+    const float coordinate =
         fminf(1.0f, fmaxf(0.0f, normalized)) * static_cast<float>(size - 1);
     if (coordinate >= static_cast<float>(size - 1)) {
         base = size - 2;
@@ -390,7 +393,7 @@ static __device__ __forceinline__ void film_tc_layer_exposures_device(
         return;
     }
 
-    float XYZ[3] = {
+    const float XYZ[3] = {
         device_sanitize_channel(workingXYZ[0]),
         device_sanitize_channel(workingXYZ[1]),
         device_sanitize_channel(workingXYZ[2])};
@@ -471,12 +474,15 @@ static __device__ void mallett_layer_exposures_device(
         const float sb = ldg_f(sensB + i);
         const float sg = ldg_f(sensG + i);
         const float sr = ldg_f(sensR + i);
-        if (isfinite(sb))
+        if (isfinite(sb)) {
             Eb += spd * sb;
-        if (isfinite(sg))
+        }
+        if (isfinite(sg)) {
             Eg += spd * sg;
-        if (isfinite(sr))
+        }
+        if (isfinite(sr)) {
             Er += spd * sr;
+        }
     }
 
     E_out[0] = device_isfinite(Eb) ? fmaxf(0.0f, Eb) : 0.0f;
@@ -734,12 +740,15 @@ static __device__ __forceinline__ bool print_spectral_integrate_device(
 
         const float e = density_to_light_sample_agx_device(densitySpectral, ldg_f(expose.printIllumFiltered + i));
 
-        if (activeC)
+        if (activeC) {
             accumC += e * sC;
-        if (activeM)
+        }
+        if (activeM) {
             accumM += e * sM;
-        if (activeY)
+        }
+        if (activeY) {
             accumY += e * sY;
+        }
     }
 
     rawPrint[0] = accumC;

@@ -98,7 +98,7 @@ namespace {
                 "reserve and diagnostic allocation failures were not contained");
         std::puts("PASS D4 reserve: two allocation failures, false, no charge");
 
-        for (bool committed : {false, true}) {
+        for (const bool committed : {false, true}) {
             {
                 DeviceByteReservation abandoned;
                 require(ledger->reserve({key, 1, 64}, abandoned, failure), "reserve rollback witness");
@@ -325,7 +325,7 @@ namespace {
         auto ledger = JuicerCuda::DeviceAllocationLedger::create({0, 65536}, diagnostic);
         require(ledger && ledger->bind_or_validate_cap(65536, diagnostic), "bind ledger cap");
         require(cuCtxSetCurrent(contexts[0]) == CUDA_SUCCESS, "make owner current");
-        std::array<JuicerCuda::Resources*, 2> resources{allocate(key, ledger), allocate(key, ledger)};
+        const std::array<JuicerCuda::Resources*, 2> resources{allocate(key, ledger), allocate(key, ledger)};
         require(cuCtxSetCurrent(contexts[1]) == CUDA_SUCCESS, "make unrelated owner current");
         auto* const other = allocate(unrelated, ledger);
         require(cuCtxSetCurrent(contexts[2]) == CUDA_SUCCESS, "make foreign context current");

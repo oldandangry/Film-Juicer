@@ -178,7 +178,7 @@ namespace JuicerCuda {
         void registry_snapshot_context_keys(std::vector<DeviceContextKey>& outKeys) {
             outKeys.clear();
             RegistryState& state = registry_state();
-            std::lock_guard<std::mutex> lock(state.mutex);
+            const std::lock_guard<std::mutex> lock(state.mutex);
             outKeys.reserve(state.byDeviceContext.size());
             for (const auto& entry : state.byDeviceContext) {
                 outKeys.push_back(entry.first);
@@ -192,7 +192,7 @@ namespace JuicerCuda {
                 bool accepted = false;
                 RegistryState& state = registry_state();
                 {
-                    std::lock_guard<std::mutex> lock(state.mutex);
+                    const std::lock_guard<std::mutex> lock(state.mutex);
                     const auto it = state.byDeviceContext.find(key);
                     if (it == state.byDeviceContext.end()) {
                         trace = snapshot_registry_trace(
@@ -263,7 +263,7 @@ namespace JuicerCuda {
                 bool accepted = false;
                 RegistryState& state = registry_state();
                 {
-                    std::lock_guard<std::mutex> lock(state.mutex);
+                    const std::lock_guard<std::mutex> lock(state.mutex);
                     const auto it = state.byDeviceContext.find(key);
                     if (it == state.byDeviceContext.end()) {
                         accepted = true;
