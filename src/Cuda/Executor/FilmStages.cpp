@@ -344,9 +344,9 @@ namespace JuicerCuda {
             case Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect:
                 return JuicerCuda::SpatialDirFilterOperator::YvvReflect;
             case Spektrafilm::DirReferenceOperator::None:
-            default:
-                return JuicerCuda::SpatialDirFilterOperator::None;
+                break;
         }
+        return JuicerCuda::SpatialDirFilterOperator::None;
     }
 
     static void bind_spatial_dir_iir(
@@ -825,9 +825,9 @@ namespace JuicerCuda {
                               const ExecutionErrors& errors) {
         grain.grainV2Bank = preparedFrame.grain_v2_bank();
         const bool direct = route == CaptureRoute::Direct;
-        const char* stage = direct ? (route == CaptureRoute::Print ? "print_grain_v2_binding" : "direct_grain_v2_binding") : "print_grain_v2_binding";
+        const char* stage = direct ? "direct_grain_v2_binding" : "print_grain_v2_binding";
         if (!grain.grainV2Bank) {
-            errors.fail_grain_stage({stage, direct ? (route == CaptureRoute::Print ? "print Grain v2 binding failed: missing frame bank" : "direct Grain v2 binding failed: missing frame bank") : "print Grain v2 binding failed: missing frame bank"}, cudaErrorInvalidValue);
+            errors.fail_grain_stage({stage, direct ? "direct Grain v2 binding failed: missing frame bank" : "print Grain v2 binding failed: missing frame bank"}, cudaErrorInvalidValue);
         }
         JuicerCuda::GrainV2::bind_grain_v2(
             input, capturePolarity, {window.x1, window.y1, window.x2 - window.x1, window.y2 - window.y1}, input.sample_step[0] > 0.0 ? preparedFrame.grain_v2_proxy_workspace() : nullptr, grain.grainV2Tables, grain.grainV2Frame);
@@ -1040,11 +1040,10 @@ namespace JuicerCuda {
 #endif
         bind_spatial_dir_final_develop_to_payload(run.filmDevelop, finalScratch);
 
-        return {dirUsesSourceBuildCachedLogRaw
-                    ? (dirAdmittedRoles.cachedLogRawPlanes == 2 ? DirCache::SourceBg : DirCache::SourceBgr)
-                : dirRequiresCachedLogRaw ? DirCache::StagedBgr
-                                          : DirCache::Absent,
-                scratch.filteredStorage};
+        if (dirUsesSourceBuildCachedLogRaw) {
+            return {dirAdmittedRoles.cachedLogRawPlanes == 2 ? DirCache::SourceBg : DirCache::SourceBgr, scratch.filteredStorage};
+        }
+        return {dirRequiresCachedLogRaw ? DirCache::StagedBgr : DirCache::Absent, scratch.filteredStorage};
     }
 
     static void apply_developed_grain(
@@ -1067,8 +1066,8 @@ namespace JuicerCuda {
                 grain.grainV2Bank, grain.grainV2Tables, grain.grainV2Frame, planes, static_cast<cudaStream_t>(stream));
             if (result.status != cudaSuccess) {
                 const JuicerCuda::GrainFailureSite launch{
-                    direct ? (route == CaptureRoute::Print ? "print_grain_v2_launch" : "direct_grain_v2_launch") : "print_grain_v2_launch",
-                    direct ? (route == CaptureRoute::Print ? "print Grain v2 launch failed" : "direct Grain v2 launch failed") : "print Grain v2 launch failed"};
+                    direct ? "direct_grain_v2_launch" : "print_grain_v2_launch",
+                    direct ? "direct Grain v2 launch failed" : "print Grain v2 launch failed"};
                 errors.fail_grain_stage(result.failure ? *result.failure : launch, result.status);
             }
             return;
@@ -1094,8 +1093,8 @@ namespace JuicerCuda {
             stream);
         if (status != cudaSuccess) {
             errors.fail_grain_stage(
-                {direct ? (route == CaptureRoute::Print ? "print_legacy_grain_launch" : "direct_legacy_grain_launch") : "print_legacy_grain_launch",
-                 direct ? (route == CaptureRoute::Print ? "print Legacy grain launch failed" : "direct Legacy grain launch failed") : "print Legacy grain launch failed"},
+                {direct ? "direct_legacy_grain_launch" : "print_legacy_grain_launch",
+                 direct ? "direct Legacy grain launch failed" : "print Legacy grain launch failed"},
                 status);
         }
     }

@@ -175,9 +175,11 @@ namespace JuicerCuda {
         };
         const auto samples = [&word](std::span<const float> values) {
             for (const float value : values) {
-                const auto bits = std::isnan(value) ? std::uint32_t{0x7fc00000} : value == 0.0F ? std::uint32_t{0}
-                                                                                                : std::bit_cast<std::uint32_t>(value);
-                word(bits);
+                if (std::isnan(value)) {
+                    word(std::uint32_t{0x7fc00000});
+                } else {
+                    word(value == 0.0F ? std::uint32_t{0} : std::bit_cast<std::uint32_t>(value));
+                }
             }
         };
         word(std::uint32_t{1});

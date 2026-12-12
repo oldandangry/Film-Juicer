@@ -14,24 +14,26 @@ namespace JuicerCuda {
         if (code == cudaSuccess) {
             return {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         }
-        const auto category = code == cudaErrorMemoryAllocation
-                                  ? FJ_STATUS_ALLOCATION_FAILURE
-                              : code == cudaErrorContextIsDestroyed || code == cudaErrorDeviceUninitialized || code == cudaErrorCudartUnloading
-                                  ? FJ_STATUS_CONTEXT_LOSS
-                                  : FJ_STATUS_CUDA_FAILURE;
-        return {category, FJ_API_CUDA_RUNTIME, code};
+        if (code == cudaErrorMemoryAllocation) {
+            return {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_CUDA_RUNTIME, code};
+        }
+        if (code == cudaErrorContextIsDestroyed || code == cudaErrorDeviceUninitialized || code == cudaErrorCudartUnloading) {
+            return {FJ_STATUS_CONTEXT_LOSS, FJ_API_CUDA_RUNTIME, code};
+        }
+        return {FJ_STATUS_CUDA_FAILURE, FJ_API_CUDA_RUNTIME, code};
     }
 
     FjStatus driver_failure_status(std::int32_t code) noexcept {
         if (code == CUDA_SUCCESS) {
             return {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         }
-        const auto category = code == CUDA_ERROR_OUT_OF_MEMORY
-                                  ? FJ_STATUS_ALLOCATION_FAILURE
-                              : code == CUDA_ERROR_CONTEXT_IS_DESTROYED || code == CUDA_ERROR_INVALID_CONTEXT || code == CUDA_ERROR_DEINITIALIZED
-                                  ? FJ_STATUS_CONTEXT_LOSS
-                                  : FJ_STATUS_CUDA_FAILURE;
-        return {category, FJ_API_CUDA_DRIVER, code};
+        if (code == CUDA_ERROR_OUT_OF_MEMORY) {
+            return {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_CUDA_DRIVER, code};
+        }
+        if (code == CUDA_ERROR_CONTEXT_IS_DESTROYED || code == CUDA_ERROR_INVALID_CONTEXT || code == CUDA_ERROR_DEINITIALIZED) {
+            return {FJ_STATUS_CONTEXT_LOSS, FJ_API_CUDA_DRIVER, code};
+        }
+        return {FJ_STATUS_CUDA_FAILURE, FJ_API_CUDA_DRIVER, code};
     }
 
     FjStatus cufft_failure_status(std::int32_t code) noexcept {
