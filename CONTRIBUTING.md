@@ -168,9 +168,17 @@ migration baseline and its
 
 ### Rules the checks enforce
 
-- `scripts/check.py rust`: library code outside tests does not use `unwrap()`,
-  `unwrap_err()` or the print macros. Functions take at most three `bool`
-  parameters, except `extern "C"` functions. Test names have no `test_` prefix.
+- `scripts/check.py rust`:
+  - Library code outside tests does not use `unwrap()`, `unwrap_err()`, `panic!`,
+    `unreachable!` or the print macros. A function that returns `Result` does not
+    call `expect()` on another `Result`.
+  - A `match` on a project enum names the remaining variants instead of using `_`.
+  - Discarding an error uses `let _ =` with a stated reason, not `.ok()`. The check
+    cannot see `drop(...)`, so do not use it for this.
+  - An exception uses `#[expect(..., reason = "...")]`, never `#[allow]`. It then
+    fails the check once it is no longer needed.
+  - Functions take at most three `bool` parameters, except `extern "C"` functions.
+    Test names have no `test_` prefix.
 - `scripts/check.py tidy`: native types, aliases and typedefs use `PascalCase`,
   functions and methods `snake_case`, and global constants `kPascalCase`.
   The `IgnoredRegexp` entries in `.clang-tidy` list the accepted colour,

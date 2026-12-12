@@ -5,7 +5,7 @@
 use std::ffi::CStr;
 use film_juicer_core::profile::{Catalog, Role};
 
-use super::host::{Callback, Parameters, Properties, Status};
+use super::host::{Callback, OptionalProperty, Parameters, Properties, Status};
 use super::param_id::{Kind, ParamId};
 use super::{ofx_str, sys};
 
@@ -83,12 +83,8 @@ fn define(
         for &property in descriptor.properties {
             match property {
                 Parent(name) => p.set_string(ofx_str(sys::kOfxParamPropParent), 0, name)?,
-                Hint(hint) => {
-                    let _ = p.set_string(ofx_str(sys::kOfxParamPropHint), 0, hint);
-                }
-                Closed => {
-                    let _ = p.set_int(ofx_str(sys::kOfxParamPropGroupOpen), 0, 0);
-                }
+                Hint(hint) => p.set_optional(OptionalProperty::Hint(hint)),
+                Closed => p.set_optional(OptionalProperty::ClosedGroup),
                 Int(key, value) => p.set_int(key, 0, value)?,
                 Double(key, values) => {
                     for (index, &value) in values.iter().enumerate() {

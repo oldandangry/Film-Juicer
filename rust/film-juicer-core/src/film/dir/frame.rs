@@ -28,7 +28,7 @@ impl Operator {
     fn sample_spacing(self) -> i32 {
         match self {
             Self::HalfGridYvvReflect => 2,
-            _ => 1,
+            Self::None | Self::Identity | Self::FirReflect | Self::YvvReflect => 1,
         }
     }
 }
@@ -44,6 +44,10 @@ pub struct Component {
 }
 
 impl Component {
+    pub const BOUNDARY_ACCURACY: f64 = 1.0e-11;
+    pub const BOUNDARY_TOLERANCE: f64 = 5.0e-7;
+    pub const BOUNDARY_VERSION: u32 = 1;
+
     const EMPTY: Self = Self {
         sigma_px: 0.0,
         weight: 0.0,
@@ -69,15 +73,6 @@ impl Component {
     }
     pub fn coefficients(&self) -> &[f64; 9] {
         &self.coefficients
-    }
-    pub fn boundary_accuracy(&self) -> f64 {
-        1.0e-11
-    }
-    pub fn boundary_tolerance(&self) -> f64 {
-        5.0e-7
-    }
-    pub fn boundary_version(&self) -> u32 {
-        1
     }
 
     fn build_iir(&mut self) -> Result<(), Field> {
@@ -469,15 +464,15 @@ mod tests {
                 assert_eq!(actual.to_bits(), expected.as_u64().unwrap());
             }
             assert_eq!(
-                c.boundary_accuracy().to_bits(),
+                Component::BOUNDARY_ACCURACY.to_bits(),
                 row["accuracy"].as_u64().unwrap()
             );
             assert_eq!(
-                c.boundary_tolerance().to_bits(),
+                Component::BOUNDARY_TOLERANCE.to_bits(),
                 row["tolerance"].as_u64().unwrap()
             );
             assert_eq!(
-                u64::from(c.boundary_version()),
+                u64::from(Component::BOUNDARY_VERSION),
                 row["version"].as_u64().unwrap()
             );
         }
@@ -511,7 +506,7 @@ mod tests {
         {
             assert_eq!(a.weight(), b.weight());
             if i > 0 {
-                assert_eq!(b.operator(), Operator::HalfGridYvvReflect);
+                assert_eq!(b.operator(), HalfGridYvvReflect);
                 assert_eq!(grid, [9, 4]);
                 assert_eq!(b.sigma_px(), a.sigma_px() * 0.5);
                 assert_eq!(b.radius(), 0);

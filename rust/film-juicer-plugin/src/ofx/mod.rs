@@ -12,7 +12,7 @@ mod params;
 mod param_id;
 mod controls;
 mod instance;
-#[allow(
+#[expect(
     unsafe_code,
     reason = "the OFX edge admits binary-lived host tables and creates callback-scoped capabilities"
 )]
@@ -50,9 +50,8 @@ fn state() -> std::sync::MutexGuard<'static, Module> {
 
 fn invalidated(previous: Module) -> Module {
     match previous {
-        Module::Unbound => Module::Invalid(None),
+        Module::Unbound | Module::Invalid(None) => Module::Invalid(None),
         Module::Bound(binding) | Module::Invalid(Some(binding)) => Module::Invalid(Some(binding)),
-        Module::Invalid(None) => Module::Invalid(None),
         Module::Loading(binding) | Module::InvalidLoading(binding) => {
             Module::InvalidLoading(binding)
         }
@@ -86,7 +85,12 @@ fn load() -> Result<(), Status> {
         let binding = match &*state {
             Module::Bound(binding) | Module::Invalid(Some(binding)) => *binding,
             Module::Unbound | Module::Invalid(None) => return Err(Status::BAD_HANDLE),
-            _ => return Err(Status::FAILED),
+            Module::Loading(_)
+            | Module::InvalidLoading(_)
+            | Module::Loaded(_)
+            | Module::InvalidLoaded(_)
+            | Module::Closing(_)
+            | Module::InvalidClosing(_) => return Err(Status::FAILED),
         };
         *state = Module::Loading(binding);
         binding
@@ -157,37 +161,40 @@ fn admit_action(terminal: bool) -> Result<Admission, Status> {
             Ok(Admission::new(loaded.suites, Arc::clone(&loaded.runtime)))
         }
         Module::Unbound | Module::Invalid(None) => Err(Status::BAD_HANDLE),
-        _ => Err(Status::FAILED),
+        Module::Bound(_)
+        | Module::Invalid(Some(_))
+        | Module::Loading(_)
+        | Module::InvalidLoading(_)
+        | Module::InvalidLoaded(_)
+        | Module::Closing(_)
+        | Module::InvalidClosing(_) => Err(Status::FAILED),
     }
 }
 
 fn unload() -> Result<(), Status> {
     let loaded = {
         let mut state = state();
-        match &*state {
-            Module::Loaded(loaded) | Module::InvalidLoaded(loaded)
-                if Arc::strong_count(&loaded.runtime) != 1 =>
-            {
-                return Err(Status::FATAL);
-            }
-            Module::Loading(_)
-            | Module::InvalidLoading(_)
-            | Module::Closing(_)
-            | Module::InvalidClosing(_) => {
-                return Err(Status::FATAL);
-            }
-            _ => {}
-        }
         let previous = std::mem::replace(&mut *state, Module::Unbound);
         let (loaded, invalid) = match previous {
-            Module::Loaded(loaded) => (loaded, false),
-            Module::InvalidLoaded(loaded) => (loaded, true),
+            Module::Loaded(loaded) if Arc::strong_count(&loaded.runtime) == 1 => (loaded, false),
+            Module::InvalidLoaded(loaded) if Arc::strong_count(&loaded.runtime) == 1 => {
+                (loaded, true)
+            }
             Module::Bound(binding) | Module::Invalid(Some(binding)) => {
                 *state = Module::Bound(binding);
                 return Ok(());
             }
             Module::Unbound | Module::Invalid(None) => return Ok(()),
-            _ => unreachable!("transitional unload rejected before taking ownership"),
+            Module::Loading(_)
+            | Module::InvalidLoading(_)
+            | Module::Closing(_)
+            | Module::InvalidClosing(_)
+            | Module::Loaded(_)
+            | Module::InvalidLoaded(_) => {
+                // A transition or admitted callback still owns this exact state.
+                *state = previous;
+                return Err(Status::FATAL);
+            }
         };
         *state = if invalid {
             Module::InvalidClosing(loaded.binding)
@@ -239,12 +246,18 @@ fn unload() -> Result<(), Status> {
     result
 }
 
-#[allow(
-    unsafe_code,
-    dead_code,
+#[expect(
     nonstandard_style,
+    clippy::allow_attributes,
     clippy::allow_attributes_without_reason,
-    reason = "bindgen preserves foreign declarations and emits layout assertions with generated lint attributes; complete suites precede host-adapter consumers"
+    reason = "bindgen preserves foreign declarations and emits layout assertions with generated lint attributes"
+)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the bindings cover more of the OFX headers than the plug-in uses"
+    )
 )]
 pub(super) mod sys;
 
@@ -254,6 +267,10 @@ mod abi_tests;
 const fn ofx_str(bytes: &[u8]) -> &std::ffi::CStr {
     match std::ffi::CStr::from_bytes_with_nul(bytes) {
         Ok(value) => value,
+        #[expect(
+            clippy::panic,
+            reason = "All callers pass bindgen OFX string constants with one trailing NUL and no interior NUL."
+        )]
         Err(_) => panic!("generated OFX constant must be a C string"),
     }
 }

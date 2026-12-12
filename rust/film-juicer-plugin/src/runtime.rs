@@ -58,6 +58,10 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "Runtime::close returns failures to unload for logging. Drop only completes any remaining teardown."
+        )]
         let _ = self.finish();
     }
 }

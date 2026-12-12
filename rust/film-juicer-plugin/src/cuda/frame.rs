@@ -39,8 +39,8 @@ pub(super) fn grain_v2(
             maximum_gross: source.maximum_gross,
             offset: source.offset,
             mean_light: source.mean_light,
-            mean_density: table.mean_density[index],
-            correlation: table.correlation[index],
+            mean_density: table.mean_density()[index],
+            correlation: table.correlation()[index],
         }
     });
     let sums = recipe.bank().sums();
@@ -61,7 +61,7 @@ pub(super) fn grain_v2(
         temporal_fraction: fraction,
         gain: recipe.gain(),
         chroma_fraction: recipe.chroma_fraction(),
-        sample_pitch: table.footprint,
+        sample_pitch: table.footprint(),
         calibrated_border,
         sample_extent: aperture_grid.map_or([0.0; 2], |grid| grid.extent),
         sample_step: aperture_grid.map_or([0.0; 2], |grid| grid.step),

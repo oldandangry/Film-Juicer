@@ -143,30 +143,46 @@ fn sample_reference(
     Ok(samples)
 }
 
-fn gaussian_kernel(sigma: f32) -> Result<Vec<f32>, Error> {
+enum KernelError {
+    Invalid,
+    Size,
+    Allocation,
+}
+
+impl From<KernelError> for Error {
+    fn from(error: KernelError) -> Self {
+        match error {
+            KernelError::Invalid => Self::InvalidKernel,
+            KernelError::Size => Self::ImpossibleKernelSize,
+            KernelError::Allocation => Self::AllocationFailure,
+        }
+    }
+}
+
+fn gaussian_kernel(sigma: f32) -> Result<Vec<f32>, KernelError> {
     let rounded = 4.0_f32 * sigma + 0.5_f32;
     if !rounded.is_finite() || rounded < 1.0 {
-        return Err(Error::InvalidKernel);
+        return Err(KernelError::Invalid);
     }
     if f64::from(rounded) >= i64::MAX as f64 {
-        return Err(Error::ImpossibleKernelSize);
+        return Err(KernelError::Size);
     }
     let radius = rounded as i64;
-    let radius_usize = usize::try_from(radius).map_err(|_| Error::ImpossibleKernelSize)?;
+    let radius_usize = usize::try_from(radius).map_err(|_| KernelError::Size)?;
     let count = radius_usize
         .checked_mul(2)
         .and_then(|n| n.checked_add(1))
-        .ok_or(Error::ImpossibleKernelSize)?;
+        .ok_or(KernelError::Size)?;
     let bytes = count
         .checked_mul(size_of::<f32>())
-        .ok_or(Error::ImpossibleKernelSize)?;
+        .ok_or(KernelError::Size)?;
     if bytes > isize::MAX as usize {
-        return Err(Error::ImpossibleKernelSize);
+        return Err(KernelError::Size);
     }
     let mut kernel = Vec::new();
     kernel
         .try_reserve_exact(count)
-        .map_err(|_| Error::AllocationFailure)?;
+        .map_err(|_| KernelError::Allocation)?;
     let sigma_squared = sigma * sigma;
     let mut sum = 0.0_f32;
     for index in 0..count {
@@ -178,7 +194,7 @@ fn gaussian_kernel(sigma: f32) -> Result<Vec<f32>, Error> {
         sum += weight;
     }
     if !sum.is_finite() || sum <= 0.0 {
-        return Err(Error::InvalidKernel);
+        return Err(KernelError::Invalid);
     }
     for weight in &mut kernel {
         *weight /= sum;
@@ -254,13 +270,13 @@ mod tests {
     #[test]
     fn size_impossibility_and_real_reservation_failure_are_distinct() {
         assert_eq!(
-            gaussian_kernel(f32::from_bits(0x5e00_0000)),
+            gaussian_kernel(f32::from_bits(0x5e00_0000)).map_err(Error::from),
             Err(Error::ImpossibleKernelSize)
         );
         // A representable ~4 EiB layout exceeds supported userspace address
         // spaces. This actually calls try_reserve_exact; it is not fault metadata.
         assert_eq!(
-            gaussian_kernel(f32::from_bits(0x5c00_0000)),
+            gaussian_kernel(f32::from_bits(0x5c00_0000)).map_err(Error::from),
             Err(Error::AllocationFailure)
         );
     }
@@ -472,10 +488,9 @@ fn blur_spectra(source: &[f32; SPECTRA_SAMPLE_COUNT], sigma: f32) -> Result<Vec<
         return Err(TcError::InvalidBlur);
     }
     let kernel = gaussian_kernel(sigma).map_err(|error| match error {
-        Error::InvalidKernel => TcError::InvalidKernel,
-        Error::ImpossibleKernelSize => TcError::ImpossibleKernelSize,
-        Error::AllocationFailure => TcError::AllocationFailure,
-        _ => unreachable!("kernel returns only arithmetic, size or reservation failures"),
+        KernelError::Invalid => TcError::InvalidKernel,
+        KernelError::Size => TcError::ImpossibleKernelSize,
+        KernelError::Allocation => TcError::AllocationFailure,
     })?;
     let radius = (kernel.len() / 2) as i128;
     let mut output = tc_scratch(SPECTRA_SAMPLE_COUNT)?;
@@ -575,7 +590,7 @@ pub fn build_tc_lut(input: Input<'_>) -> Result<FilmTcLut, TcError> {
             spectral_blur: sigma,
             ..
         } if sigma > 0.0 => Some(blur_spectra(input.spectra, sigma)?),
-        _ => None,
+        Method::Hanatos { .. } | Method::Arctic => None,
     };
     let selected = blurred.as_deref().unwrap_or(input.spectra);
     let mut denominator = [1.0; 3];
@@ -604,7 +619,7 @@ pub fn build_tc_lut(input: Input<'_>) -> Result<FilmTcLut, TcError> {
             projected_white(input.projection_white_xyz)
                 .map_err(|_| TcError::InvalidSurfaceWhite)?,
         )),
-        _ => None,
+        Method::Hanatos { .. } | Method::Arctic => None,
     };
     for c in 0..192 {
         let tc_c = c as f32 / 191.0;
@@ -633,18 +648,16 @@ pub fn build_tc_lut(input: Input<'_>) -> Result<FilmTcLut, TcError> {
             }
         }
     }
+    let mut lut = FilmTcLut {
+        samples: integrated,
+    };
     if input.input_compression_active {
-        integrated = remap_tc_lut(
-            integrated
-                .as_slice()
-                .try_into()
-                .expect("complete pre-remap table"),
+        lut.samples = remap_tc_lut(
+            lut.samples(),
             input.input_hull.ok_or(TcError::MissingInputHull)?,
         )?;
     }
-    Ok(FilmTcLut {
-        samples: integrated,
-    })
+    Ok(lut)
 }
 
 pub fn sample_tc_lut(
@@ -668,8 +681,8 @@ pub fn sample_tc_lut(
     Ok(out)
 }
 
-impl std::fmt::Display for TcError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for TcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.diagnostic())
     }
 }

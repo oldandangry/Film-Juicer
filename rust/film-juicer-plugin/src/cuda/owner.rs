@@ -103,6 +103,10 @@ impl Owner {
 
 impl Drop for Owner {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "Owner::close reports destruction failures. Drop has no caller and the handle is consumed before destruction."
+        )]
         let _ = self.destroy();
     }
 }

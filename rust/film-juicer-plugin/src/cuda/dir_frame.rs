@@ -69,9 +69,9 @@ fn component(v: &Component) -> FjDirGaussian {
         normalization_denominator: c[4],
         feedforward_numerator: c[5],
         feedback_numerators: [c[6], c[7], c[8]],
-        boundary_truncation_accuracy: v.boundary_accuracy(),
-        boundary_certification_tolerance: v.boundary_tolerance(),
-        boundary_derivation_version: v.boundary_version(),
+        boundary_truncation_accuracy: Component::BOUNDARY_ACCURACY,
+        boundary_certification_tolerance: Component::BOUNDARY_TOLERANCE,
+        boundary_derivation_version: Component::BOUNDARY_VERSION,
         boundary_identity: 0,
     }
 }

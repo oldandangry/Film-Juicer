@@ -413,7 +413,7 @@ fn gamma_computed_failures_return_no_partial_curves_and_leave_baseline_usable() 
     assert!(profile.sample_density_curves(1.).is_ok());
 
     let profile = directory.profile(&document(
-        &uniform_model(-100., f32::MAX as f64, 1.),
+        &uniform_model(-100., f64::from(f32::MAX), 1.),
         &[-400., -200.],
     ));
     assert_eq!(
@@ -481,7 +481,7 @@ fn curve_identity_preserves_raw_axis_bits_count_and_sample_dependencies() {
         changed_model.sample_density_curves(1.).unwrap().hash(),
         base_curves.hash()
     );
-    let mut excluded = base_document.clone();
+    let mut excluded = base_document;
     excluded["info"]["name"] = json!("Another display label");
     excluded["data"]["channel_density"][0][0] = json!(2.);
     let excluded = directory.profile(&excluded);

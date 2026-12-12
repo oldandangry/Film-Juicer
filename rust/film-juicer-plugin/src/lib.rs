@@ -3,14 +3,21 @@
 #![deny(unsafe_code)]
 #![cfg_attr(
     not(test),
-    deny(clippy::unwrap_used, clippy::print_stdout, clippy::print_stderr)
+    deny(
+        clippy::panic,
+        clippy::print_stderr,
+        clippy::print_stdout,
+        clippy::unreachable,
+        clippy::unwrap_in_result,
+        clippy::unwrap_used
+    )
 )]
 
 mod asset_noise;
 mod cuda;
 mod instance;
 mod ofx;
-#[allow(
+#[expect(
     unsafe_code,
     reason = "the OS edge resolves the loaded module and reads the native clock"
 )]

@@ -152,7 +152,14 @@ impl CorrectionError {
             | Self::PrintMidgray(trace)
             | Self::Invalid(trace)
             | Self::Identity(trace) => Some(trace),
-            _ => None,
+            Self::DirectInputs
+            | Self::DirectReference
+            | Self::DirectScan
+            | Self::DirectLookup
+            | Self::PrintInputs
+            | Self::PrintReferenceLookup
+            | Self::PrintScan
+            | Self::PrintLookup => None,
         }
     }
 }
@@ -220,6 +227,8 @@ pub struct Correction {
 }
 
 impl Correction {
+    pub const SCHEMA_VERSION: u32 = 1;
+
     pub fn direct(params: Params, input: Option<DirectInput<'_>>) -> Result<Self, CorrectionError> {
         if !params.direct_inputs_required()? {
             return Ok(Self::inactive(params.route));
@@ -393,7 +402,7 @@ impl Correction {
         for (i, value) in values.iter().enumerate() {
             bytes[3 + 4 * i..7 + 4 * i].copy_from_slice(&value.to_bits().to_le_bytes());
         }
-        bytes[31..].copy_from_slice(&1_u32.to_le_bytes());
+        bytes[31..].copy_from_slice(&Self::SCHEMA_VERSION.to_le_bytes());
         trace.hash = hash::bytes(&bytes);
         if trace.hash == 0 {
             trace.outcome = TraceOutcome::ZeroHash;
@@ -451,9 +460,6 @@ impl Correction {
     }
     pub fn exposure_scale(&self) -> f32 {
         self.value(7, 1.0)
-    }
-    pub fn schema_version(&self) -> u32 {
-        1
     }
     pub fn hash(&self) -> u64 {
         self.trace().map_or(0, |trace| trace.hash)
@@ -826,7 +832,7 @@ mod tests {
 
     fn compare(result: Correction, expected: &Value, id: &str) {
         let observed = serde_json::json!({"route":result.route(), "active":result.active(),
-            "black":result.black_correction(), "white":result.white_correction(), "schema":result.schema_version(), "hash":result.hash(),
+            "black":result.black_correction(), "white":result.white_correction(), "schema":Correction::SCHEMA_VERSION, "hash":result.hash(),
             "words":[result.target_black_linear().to_bits(),result.target_white_linear().to_bits(),
                 result.reference_black_y().to_bits(),result.reference_white_y().to_bits(),result.xyz_slope().to_bits(),
                 result.xyz_offset().to_bits(),result.exposure_scale().to_bits()]});

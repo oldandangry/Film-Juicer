@@ -56,10 +56,7 @@ fn tc_input<'a>(
     hull: Option<&'a InputHull>,
 ) -> reconstruction::Input<'a> {
     reconstruction::Input {
-        spectra: source
-            .samples()
-            .try_into()
-            .expect("Assets establishes reconstruction shape"),
+        spectra: source.samples(),
         sensitivity_rgb: input.sensitivity().values_rgb(),
         reference_illuminant: tables.illuminant(),
         projection_white_xyz: *input.color().projection_white_xyz(),
@@ -336,13 +333,11 @@ pub(super) fn prepare_exposure(
         &acquired.illuminants,
         film.info().reference_illuminant(),
         film.info().reference_illuminant_kind(),
-    )?
+    )
     .ok_or(ControlError::FilmReferenceIlluminant)?;
-    let film_white = match spectral::integrate_white(acquired.observer.borrow(), &film_illuminant) {
-        Ok(white) => white,
-        Err(_) => {
-            return Err(ControlError::FilmReferenceIlluminant.into());
-        }
+    let Ok(film_white) = spectral::integrate_white(acquired.observer.borrow(), &film_illuminant)
+    else {
+        return Err(ControlError::FilmReferenceIlluminant.into());
     };
     let exposure_tables = build_tables(
         film.tables(),

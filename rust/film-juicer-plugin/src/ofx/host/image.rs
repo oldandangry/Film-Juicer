@@ -315,6 +315,10 @@ impl Callback<'_> {
         // This is best-effort completion/admission delivery, after native unlock.
         // Fallible terminated storage avoids letting a diagnostic replace failure.
         if let Ok(bytes) = super::instance_access::terminated(text.as_bytes()) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a message the host rejects or panics on must not change the action's result"
+            )]
             // SAFETY: All strings live through this synchronous variadic call.
             // A fixed %s treats arbitrary diagnostic percent signs as text.
             let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
@@ -328,8 +332,11 @@ impl Callback<'_> {
             }));
         }
     }
-    pub(crate) fn clip_token(&self, handles: &InstanceHandles) -> u64 {
-        handles.clips[0] as usize as u64
+}
+
+impl InstanceHandles {
+    fn clip_token(&self) -> u64 {
+        self.clips[0] as usize as u64
     }
 }
 
@@ -434,7 +441,7 @@ impl Callback<'_> {
             time_frames: time,
             frame_rate,
             session_seed: identity.session_seed,
-            clip_token: self.clip_token(&owner.handles),
+            clip_token: owner.handles.clip_token(),
             effects_geometry: effects,
         };
         let access = AbortAccess {

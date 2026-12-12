@@ -20,7 +20,7 @@ fn trace(sink: unsafe extern "C" fn(sys::FjStringView), bytes: &[u8]) {
         sink(sys::FjStringView {
             data: bytes.as_ptr().cast(),
             count: bytes.len(),
-        })
+        });
     };
 }
 

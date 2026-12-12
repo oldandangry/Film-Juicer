@@ -72,7 +72,6 @@ fn identity(bytes: &[u8]) -> u64 {
 fn bundled_stbn() {
     let noise =
         load_stbn(repository().join("Resources/Noise/stbn_scalar_512x512x256_u8.bin")).unwrap();
-    assert_eq!(noise.dimensions(), [512, 512, 256]);
     assert_eq!(noise.bytes().len(), 67_108_864);
     assert_eq!(identity(noise.bytes()), 16781862639737418621);
     for (index, value) in [(0, 158), (1, 220), (33_554_432, 32), (67_108_863, 55)] {
@@ -87,8 +86,6 @@ fn bundled_wang() {
         repository().join("Resources/Noise/Wang/tiles.json"),
     )
     .unwrap();
-    assert_eq!(noise.dimensions(), [256, 256, 16]);
-    assert_eq!(noise.colors(), 2);
     assert_eq!(noise.tiles().len(), 1_048_576);
     assert_eq!(identity(noise.tiles()), 10252691589253770981);
     assert_eq!(
@@ -160,7 +157,7 @@ fn wang_incomplete_assets_and_wrong_size() {
     let incomplete = [
         (absent.clone(), metadata.clone(), absent.clone()),
         (tiles_path(), absent.clone(), absent.clone()),
-        (absent.clone(), absent.clone(), absent.clone()),
+        (absent.clone(), absent.clone(), absent),
     ];
     let ids = ["missing-tiles", "missing-metadata", "both-missing"];
     let cases_ids: Vec<_> = IntoIterator::into_iter(ids)

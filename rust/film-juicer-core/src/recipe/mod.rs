@@ -23,7 +23,6 @@ mod scanner_stage;
 use crate::capture::HalationControls;
 #[cfg(test)]
 use print_stage::print_glare_hash;
-use scanner_stage::OUTPUT_KNEE;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControlError {
@@ -281,10 +280,9 @@ impl StdError for PrepareError {
             Self::Input(error) => Some(error),
             Self::Optics(error) => Some(error),
             Self::HighlightBoost(error) => Some(error),
-            Self::Minimum(error) => Some(error),
+            Self::Minimum(error) | Self::Bounds(error) => Some(error),
             Self::Grain(error) => Some(error),
             Self::Effects(error) => Some(error),
-            Self::Bounds(error) => Some(error),
             Self::ReferenceWhite(error) => Some(error),
             Self::Tc(error) => Some(error),
             Self::Reference(error) => Some(error),
@@ -300,7 +298,7 @@ impl StdError for PrepareError {
             Self::ScannerPostEffects(error) => Some(error),
             Self::ContentsAllocation(error) => Some(error),
             Self::Dir { error, .. } => Some(error),
-            _ => None,
+            Self::GrainV2Geometry | Self::GrainV2Footprint { .. } => None,
         }
     }
 }
@@ -392,7 +390,7 @@ struct Contents {
     scanner_hash: u64,
 }
 
-#[allow(
+#[expect(
     clippy::large_enum_variant,
     reason = "The complete state has one fallibly reserved backing; inline route storage avoids another substantial allocation and preserves one completion owner."
 )]
@@ -676,6 +674,9 @@ impl ScannerOutput {
     }
 }
 impl OutputGamut {
+    /// Threshold, limit and power shared by lightness and chroma compression.
+    pub const KNEE: [f32; 3] = [0.95, 1.0, 1.6];
+
     pub fn enabled(&self) -> bool {
         self.enabled
     }
@@ -687,12 +688,6 @@ impl OutputGamut {
     }
     pub fn hash(&self) -> u64 {
         self.hash
-    }
-    pub fn lightness_knee(&self) -> &[f32; 3] {
-        &OUTPUT_KNEE
-    }
-    pub fn chroma_knee(&self) -> &[f32; 3] {
-        &OUTPUT_KNEE
     }
 }
 impl FilmReconstruction {

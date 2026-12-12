@@ -1,7 +1,6 @@
 //! Flat native CUDA calls over borrowed frame and callback inputs.
 
 use std::marker::PhantomData;
-use std::mem::{align_of, size_of};
 use std::rc::Rc;
 
 use crate::cuda::geometry::FrameGeometry;
@@ -62,7 +61,7 @@ impl Failure {
 fn valid<T>(pointer: *const T) -> bool {
     !pointer.is_null()
         && (pointer as usize).is_multiple_of(align_of::<T>())
-        && size_of::<T>() <= isize::MAX as usize
+        && isize::try_from(size_of::<T>()).is_ok()
         && (pointer as usize).checked_add(size_of::<T>()).is_some()
 }
 

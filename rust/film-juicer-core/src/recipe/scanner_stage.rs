@@ -13,8 +13,6 @@ use crate::profile::{Polarity, PrintProfile};
 use crate::route::ScanRoute;
 use crate::{color, gamut, hash, print, scanner, spectral};
 
-pub(super) const OUTPUT_KNEE: [f32; 3] = [0.95, 1.0, 1.6];
-
 pub(super) fn output_policy(
     params: &Params,
 ) -> Result<(gamut::OutputTransform, u64), PrepareError> {
@@ -34,8 +32,8 @@ pub(super) fn output_policy(
         &mut hash,
         &[u8::from(params.output_gamut_compression_enabled != 0)],
     );
-    update_floats(&mut hash, &OUTPUT_KNEE);
-    update_floats(&mut hash, &OUTPUT_KNEE);
+    update_floats(&mut hash, &OutputGamut::KNEE);
+    update_floats(&mut hash, &OutputGamut::KNEE);
     hash::update_bytes(&mut hash, &params.output_color_space.to_le_bytes());
     hash::update_bytes(&mut hash, &transform.contract_hash().to_le_bytes());
     Ok((transform, hash))
@@ -236,15 +234,13 @@ pub(super) fn prepare(
             film.asset_token(),
         ),
     };
-    let scanner_illuminant = profile_illuminant(&acquired.illuminants, viewing, viewing_kind)?
+    let scanner_illuminant = profile_illuminant(&acquired.illuminants, viewing, viewing_kind)
         .ok_or(ControlError::ScannerPayload(params.scan_route))?;
-    let scanner_white =
-        match spectral::integrate_white(acquired.observer.borrow(), &scanner_illuminant) {
-            Ok(white) => white,
-            Err(_) => {
-                return Err(ControlError::ScannerPayload(params.scan_route).into());
-            }
-        };
+    let Ok(scanner_white) =
+        spectral::integrate_white(acquired.observer.borrow(), &scanner_illuminant)
+    else {
+        return Err(ControlError::ScannerPayload(params.scan_route).into());
+    };
     let scanner_tables = build_tables(
         scanner_profile,
         &scanner_illuminant,
@@ -360,7 +356,7 @@ pub(super) fn direct(
 pub(super) fn finish(
     stage: ScannerStage,
     route: ScanRoute,
-    polarity: crate::profile::Polarity,
+    polarity: Polarity,
     viewing: &str,
     reference: &reference::Reference,
 ) -> (ScannerOutput, u64) {

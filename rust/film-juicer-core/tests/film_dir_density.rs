@@ -13,7 +13,7 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn original_exposure_case_id(case: &serde_json::Value) -> String {
+fn original_exposure_case_id(case: &Value) -> String {
     format!(
         "{}/kind-{}/mode-{}/polarity-{}",
         case["case"].as_str().unwrap(),
@@ -220,7 +220,7 @@ fn original_exposure_spans_and_bypasses() {
                 4 => assert!(matches!(error, dir::Error::Matrix)),
                 _ if name == "singleton" => assert!(matches!(error, dir::Error::DensityMaximum)),
                 5 if name == "finite-wide" => {
-                    assert!(matches!(error, dir::Error::DonorK { channel: 0 }))
+                    assert!(matches!(error, dir::Error::DonorK { channel: 0 }));
                 }
                 _ => assert!(matches!(error, dir::Error::LogExposure { sample: 1 })),
             }

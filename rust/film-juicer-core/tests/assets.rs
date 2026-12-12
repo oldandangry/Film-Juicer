@@ -518,9 +518,6 @@ fn calibration_load_errors_remain_snapshots_until_release() {
 fn complete_noise_owner_preserves_independent_bundled_bytes() {
     let assets = Assets::new(repository().join("Resources"));
     let bundle = assets.noise().unwrap();
-    assert_eq!(bundle.stbn().dimensions(), [512, 512, 256]);
-    assert_eq!(bundle.wang().dimensions(), [256, 256, 16]);
-    assert_eq!(bundle.wang().colors(), 2);
     assert_eq!(
         byte_fingerprint(bundle.stbn().bytes().iter().copied()),
         16781862639737418621
@@ -614,7 +611,7 @@ fn ordinary_noise_errors_are_cached_until_release() {
         match case {
             "missing_stbn" | "missing_wang" => assert_eq!(error.kind(), NoiseErrorKind::Missing),
             "malformed_stbn" | "malformed_wang" => {
-                assert!(matches!(error.kind(), NoiseErrorKind::Length { .. }))
+                assert!(matches!(error.kind(), NoiseErrorKind::Length { .. }));
             }
             _ => assert_eq!(error.kind(), NoiseErrorKind::Json),
         }
@@ -958,9 +955,9 @@ fn catalog_success_is_fixed_across_release_and_directory_changes() {
 fn catalog_error_is_shared_and_survives_repair_and_release() {
     let directory = Directory::new();
     let assets = Assets::new(directory.0.clone());
-    let first = match assets.catalog().unwrap_err() {
-        AssetError::Catalog(error) => error,
-        error => panic!("{error}"),
+    let error = assets.catalog().unwrap_err();
+    let AssetError::Catalog(first) = error else {
+        panic!("{error}");
     };
     assert!(matches!(first.as_ref(), CatalogError::Directory { .. }));
     directory.defaults();
@@ -1220,10 +1217,10 @@ fn npy(directory: &Directory, name: &str, header: &str, pattern: &[u8], repeat: 
 }
 
 fn reconstruction_error(error: AssetError) -> Arc<film_juicer_core::data_io::ReadError> {
-    match error {
-        AssetError::Reconstruction(source) => source,
-        other => panic!("expected reconstruction failure, got {other:?}"),
-    }
+    let AssetError::Reconstruction(source) = error else {
+        panic!("expected reconstruction failure, got {error:?}");
+    };
+    source
 }
 
 #[test]

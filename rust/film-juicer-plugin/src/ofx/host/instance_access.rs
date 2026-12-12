@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use super::{Callback, Properties, Status, sys};
+use super::{Callback, OptionalProperty, Properties, Status, sys};
 use super::super::instance::Owner;
 
 use super::super::ofx_str;
@@ -128,7 +128,8 @@ impl Callback<'_> {
         }));
         match result {
             Ok(Ok(())) => {
-                let _ = Box::into_raw(owner);
+                // The host holds this address until Destroy recovers the box.
+                let _published = Box::into_raw(owner);
                 Ok(())
             }
             result => {
@@ -151,7 +152,9 @@ impl Callback<'_> {
                     drop(owner);
                     Err(original)
                 } else {
-                    let _ = Box::into_raw(owner);
+                    // Detachment failed. Leak if Destroy never arrives, since
+                    // the host may still dereference the published address.
+                    let _retained = Box::into_raw(owner);
                     Err(Status::FATAL)
                 }
             }
@@ -578,11 +581,8 @@ impl ParameterAccess<'_> {
     pub(crate) fn set_hint(&self, id: ParamId, bytes: &[u8]) -> Result<(), Status> {
         let bytes = terminated(bytes)?;
         let text = CStr::from_bytes_with_nul(&bytes).map_err(|_| Status::FAILED)?;
-        // OFXS ignores the optional host status, after constructing the string.
-        // Local fallible storage remains an allocation failure for its action.
-        let _ = self
-            .properties(id)
-            .set_string(ofx_str(sys::kOfxParamPropHint), 0, text);
+        self.properties(id)
+            .set_optional(OptionalProperty::Hint(text));
         Ok(())
     }
     fn set_text(&self, id: ParamId, property: &CStr, bytes: &[u8]) -> Result<(), Status> {

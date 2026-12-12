@@ -345,8 +345,8 @@ fn invert(mut matrix: Matrix, size: usize) -> Option<Matrix> {
 
 fn addressable<T>(count: usize) -> bool {
     count
-        .checked_mul(std::mem::size_of::<T>())
-        .is_some_and(|bytes| bytes <= isize::MAX as usize)
+        .checked_mul(size_of::<T>())
+        .is_some_and(|bytes| isize::try_from(bytes).is_ok())
 }
 
 fn reserve<T: Clone>(count: usize, initial: T) -> Result<Vec<T>, Reason> {
@@ -362,7 +362,7 @@ fn retained_count(length: usize) -> Option<usize> {
     // Root evaluates 3*length in int; CUDA indexes history*length+sample in int.
     length
         .checked_mul(3)
-        .filter(|&count| count <= i32::MAX as usize && addressable::<f64>(count))
+        .filter(|&count| i32::try_from(count).is_ok() && addressable::<f64>(count))
 }
 
 fn axis(input: &Input, length: i32, direction: u32) -> Result<(Axis, Vec<f64>), Error> {
@@ -512,8 +512,8 @@ mod tests {
     #[test]
     fn boundary_storage_reports_reservation_failure() {
         assert_eq!(
-            super::reserve(usize::MAX, 0.0_f64).unwrap_err(),
-            super::Reason::Allocation
+            reserve(usize::MAX, 0.0_f64).unwrap_err(),
+            Reason::Allocation
         );
     }
     use super::*;

@@ -41,6 +41,8 @@ pub struct Color {
     hash: u64,
 }
 impl Color {
+    pub const INPUT_IS_OUTPUT_SPACE: bool = true;
+
     pub fn new(input: ColorInput) -> Result<Self, ColorError> {
         if input.illuminant_hash == 0 {
             return Err(ColorError::Illuminant);
@@ -94,9 +96,6 @@ impl Color {
     pub fn apply_cctf(&self) -> bool {
         self.apply_cctf
     }
-    pub fn input_is_output_space(&self) -> bool {
-        true
-    }
     pub fn cctf(&self) -> color::Cctf {
         self.cctf
     }
@@ -136,7 +135,7 @@ impl Color {
         hash::update_resource_f32s(&mut digest, &self.cat02);
         hash::update_resource_f32s(&mut digest, &self.xyz_to_rgb);
         let flags = u32::from(self.apply_cctf)
-            | (u32::from(self.input_is_output_space()) << 1)
+            | (u32::from(Self::INPUT_IS_OUTPUT_SPACE) << 1)
             | (u32::from(gamut_enabled) << 2);
         hash::update_bytes(&mut digest, &u32::from(self.output_space).to_le_bytes());
         hash::update_bytes(&mut digest, &flags.to_le_bytes());
@@ -365,7 +364,7 @@ mod tests {
                 json!([
                     value.output_space(),
                     value.apply_cctf(),
-                    value.input_is_output_space()
+                    Color::INPUT_IS_OUTPUT_SPACE
                 ]),
                 expected["params"]
             );

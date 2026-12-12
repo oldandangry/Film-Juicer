@@ -219,7 +219,7 @@ impl std::error::Error for PrintDensityError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Density { source, .. } => Some(source),
-            _ => None,
+            Self::InvalidGamma | Self::Size | Self::Capacity | Self::ZeroHash => None,
         }
     }
 }
@@ -253,7 +253,7 @@ fn print_gamma_model(
 fn check_print_density_size(count: usize) -> Result<(), PrintDensityError> {
     count
         .checked_mul(size_of::<[f32; 3]>())
-        .filter(|&bytes| bytes <= isize::MAX as usize)
+        .filter(|&bytes| isize::try_from(bytes).is_ok())
         .ok_or(PrintDensityError::Size)?;
     Ok(())
 }
@@ -346,7 +346,12 @@ impl std::error::Error for ProfileCompletionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.kind {
             ProfileCompletionErrorKind::Density { source, .. } => Some(source),
-            _ => None,
+            ProfileCompletionErrorKind::SelectedRole
+            | ProfileCompletionErrorKind::EmptyAxis
+            | ProfileCompletionErrorKind::NanAxis { .. }
+            | ProfileCompletionErrorKind::DescendingAxis { .. }
+            | ProfileCompletionErrorKind::Size
+            | ProfileCompletionErrorKind::Capacity => None,
         }
     }
 }
@@ -407,7 +412,7 @@ fn check_table_size(count: usize) -> Result<(), ProfileCompletionErrorKind> {
     count
         .checked_mul(13)
         .and_then(|scalars| scalars.checked_mul(size_of::<f32>()))
-        .filter(|&bytes| bytes <= isize::MAX as usize)
+        .filter(|&bytes| isize::try_from(bytes).is_ok())
         .ok_or(ProfileCompletionErrorKind::Size)?;
     Ok(())
 }
@@ -1210,9 +1215,9 @@ mod tests {
                     &profile.info.reference_illuminant,
                     &profile.info.viewing_illuminant,
                 ];
-                let inline = std::mem::size_of::<CompletedProfile>()
+                let inline = size_of::<CompletedProfile>()
                     + if role == Role::Film {
-                        std::mem::size_of::<FilmProcessingDefaults>()
+                        size_of::<FilmProcessingDefaults>()
                     } else {
                         0
                     };
@@ -1230,7 +1235,7 @@ mod tests {
                     println!(
                         "Rust gamma {}: inline={} logical={} capacity={}",
                         entry.key(),
-                        std::mem::size_of::<PrintDensityCurves>(),
+                        size_of::<PrintDensityCurves>(),
                         curves.totals.len() * 12,
                         curves.totals.capacity() * 12
                     );

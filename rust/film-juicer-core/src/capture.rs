@@ -266,7 +266,7 @@ fn capture_identity(
     ] {
         h.add((v * 10000.0) as u64);
     }
-    h.add(glare_active as u64);
+    h.add(u64::from(glare_active));
     for v in [glare_percent, glare_roughness, glare_blur_sigma_px] {
         h.retained(v);
     }
@@ -288,7 +288,7 @@ fn capture_identity(
     if matches!(method, Some(Method::Hanatos2025 | Method::Arctic2026Beta04)) {
         h.int(input_compression_enabled);
     }
-    h.add(camera_filter_override as u64);
+    h.add(u64::from(camera_filter_override));
     if camera_filter_override {
         for v in camera_filter_uv.into_iter().chain(camera_filter_ir) {
             h.retained(v);
@@ -329,10 +329,10 @@ fn capture_identity(
     }
     mix_legacy_grain(&mut h, legacy_grain(grain, grain_v2));
     if [
-        film_dust_amount as f64,
-        film_scratch_amount as f64,
-        gate_dust_amount as f64,
-        gate_scratch_amount as f64,
+        f64::from(film_dust_amount),
+        f64::from(film_scratch_amount),
+        f64::from(gate_dust_amount),
+        f64::from(gate_scratch_amount),
         gate_weave_amount,
     ]
     .into_iter()
@@ -345,7 +345,7 @@ fn capture_identity(
             gate_dust_amount,
             gate_scratch_amount,
         ] {
-            h.canonical_retained(v as f64);
+            h.canonical_retained(f64::from(v));
         }
         if gate_weave_amount.is_finite() {
             h.add(gate_weave_amount.to_bits());
@@ -382,7 +382,7 @@ fn mix_dir_couplers(h: &mut Mixer, couplers: dir::Params) {
         langmuir_donor_k_rgb,
         langmuir_receiver_k_rgb,
     } = couplers;
-    h.add(active as u64);
+    h.add(u64::from(active));
     for v in [
         amount,
         inhibition_same_layer,
@@ -393,7 +393,7 @@ fn mix_dir_couplers(h: &mut Mixer, couplers: dir::Params) {
     ] {
         h.float(v);
     }
-    h.add(gamma_use_stock as u64);
+    h.add(u64::from(gamma_use_stock));
     for v in gamma_same_layer_rgb
         .into_iter()
         .chain(gamma_interlayer_r_to_gb)
@@ -416,7 +416,7 @@ fn mix_halation(h: &mut Mixer, controls: HalationControls) {
         shape,
         reflection,
     } = controls;
-    h.add(active as u64);
+    h.add(u64::from(active));
     if !active {
         return;
     }
@@ -450,7 +450,7 @@ fn mix_halation(h: &mut Mixer, controls: HalationControls) {
         }
         h.int(bounce_count);
         h.double(bounce_decay);
-        h.add(renormalize as u64);
+        h.add(u64::from(renormalize));
     }
     match reflection {
         HalationReflectionSource::Profile => {
@@ -495,7 +495,7 @@ fn mix_legacy_grain(h: &mut Mixer, grain: grain::Params) {
     } = grain;
     if active {
         h.add(1);
-        h.add(sublayers_active as u64);
+        h.add(u64::from(sublayers_active));
         for v in [particle_area_um2]
             .into_iter()
             .chain(particle_scale_cmy)
@@ -505,7 +505,7 @@ fn mix_legacy_grain(h: &mut Mixer, grain: grain::Params) {
             .chain([correlation_sigma_px, dye_cloud_blur_um])
             .chain(micro_structure)
         {
-            h.retained(v as f64);
+            h.retained(f64::from(v));
         }
         h.int(sublayer_count);
         for v in [
@@ -518,7 +518,7 @@ fn mix_legacy_grain(h: &mut Mixer, grain: grain::Params) {
             clump_temporal_mix,
             clump_morph_period_sec,
         ] {
-            h.retained(v as f64);
+            h.retained(f64::from(v));
         }
         h.int(debug_view);
     }
@@ -607,7 +607,7 @@ pub fn defaults() -> Params {
         camera_filter_ir: [1.0, 675.0, 15.0],
         camera_diffusion: diffusion,
         enlarger_diffusion: diffusion,
-        dir_couplers: crate::film::dir::capture_defaults(true, true),
+        dir_couplers: dir::capture_defaults(true, true),
         film_profile_key: String::new(),
         print_profile_key: String::new(),
         spectral_upsampling_mode: 0,
@@ -628,7 +628,7 @@ pub fn defaults() -> Params {
         output_color_space: 0,
         output_cctf_encoding: 1,
         output_gamut_compression_enabled: 1,
-        grain: crate::film::grain::Params {
+        grain: grain::Params {
             active: false,
             sublayers_active: true,
             particle_area_um2: 0.2,
@@ -651,7 +651,7 @@ pub fn defaults() -> Params {
             clump_morph_period_sec: 8.0,
             debug_view: 0,
         },
-        grain_v2: crate::film::grain::grain_v2::Selection::Legacy,
+        grain_v2: grain::grain_v2::Selection::Legacy,
         film_dust_amount: 0.0,
         film_scratch_amount: 0.0,
         gate_dust_amount: 0.0,

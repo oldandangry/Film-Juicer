@@ -12,9 +12,6 @@ use std::path::{Path, PathBuf};
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer};
 
-const STBN_DIMENSIONS: [usize; 3] = [512, 512, 256];
-const WANG_DIMENSIONS: [usize; 3] = [256, 256, 16];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
     Missing,
@@ -64,9 +61,7 @@ pub struct Stbn {
 }
 
 impl Stbn {
-    pub fn dimensions(&self) -> [usize; 3] {
-        STBN_DIMENSIONS
-    }
+    pub const DIMENSIONS: [usize; 3] = [512, 512, 256];
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
@@ -80,9 +75,8 @@ pub struct Wang {
 }
 
 impl Wang {
-    pub fn dimensions(&self) -> [usize; 3] {
-        WANG_DIMENSIONS
-    }
+    pub const DIMENSIONS: [usize; 3] = [256, 256, 16];
+    pub const COLORS: usize = 2;
 
     pub fn tiles(&self) -> &[u8] {
         &self.tiles
@@ -91,10 +85,6 @@ impl Wang {
     /// Flat LUT indexed in left, right, top, bottom order, with bottom fastest.
     pub fn lut(&self) -> &[u8] {
         &self.lut
-    }
-
-    pub fn colors(&self) -> usize {
-        2
     }
 }
 
@@ -166,7 +156,7 @@ fn read_stbn(
     length: u64,
     reserve: impl FnOnce(&mut Vec<u8>, usize) -> Result<(), TryReserveError>,
 ) -> Result<Stbn, ErrorKind> {
-    let bytes = read_bytes(reader, length, &STBN_DIMENSIONS, reserve)?;
+    let bytes = read_bytes(reader, length, &Stbn::DIMENSIONS, reserve)?;
     Ok(Stbn {
         bytes,
         #[cfg(test)]
@@ -180,7 +170,7 @@ fn read_wang(
     lut: [u8; 16],
     reserve: impl FnOnce(&mut Vec<u8>, usize) -> Result<(), TryReserveError>,
 ) -> Result<Wang, ErrorKind> {
-    let tiles = read_bytes(reader, length, &WANG_DIMENSIONS, reserve)?;
+    let tiles = read_bytes(reader, length, &Wang::DIMENSIONS, reserve)?;
     Ok(Wang { tiles, lut })
 }
 
@@ -301,9 +291,9 @@ fn read_metadata(mut reader: impl Read) -> Result<Metadata, ErrorKind> {
 }
 
 fn build_lut(metadata: Metadata) -> Result<[u8; 16], ErrorKind> {
-    if metadata.resolution != WANG_DIMENSIONS[0]
-        || metadata.tiles != WANG_DIMENSIONS[2]
-        || metadata.colors != 2
+    if metadata.resolution != Wang::DIMENSIONS[0]
+        || metadata.tiles != Wang::DIMENSIONS[2]
+        || metadata.colors != Wang::COLORS
     {
         return Err(ErrorKind::Dimensions);
     }
@@ -419,7 +409,7 @@ mod tests {
 
     #[test]
     fn rejects_wrong_lengths_before_reservation() {
-        let dimensions = [("stbn", STBN_DIMENSIONS), ("wang", WANG_DIMENSIONS)];
+        let dimensions = [("stbn", Stbn::DIMENSIONS), ("wang", Wang::DIMENSIONS)];
         let ids = dimensions
             .iter()
             .flat_map(|(name, _)| {
@@ -613,7 +603,7 @@ mod tests {
 
     #[test]
     fn metadata_short_reads_and_errors() {
-        let bytes = std::fs::read(
+        let bytes = fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources/Noise/Wang/tiles.json"),
         )
         .unwrap();

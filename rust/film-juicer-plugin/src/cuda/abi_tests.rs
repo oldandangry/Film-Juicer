@@ -1,6 +1,6 @@
 //! Generated Rust layout compared with the frozen C11 CUDA inventory.
 
-use core::mem::{align_of, offset_of, size_of};
+use core::mem::offset_of;
 
 use super::sys::*;
 

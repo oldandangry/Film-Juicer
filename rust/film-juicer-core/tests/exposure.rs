@@ -12,8 +12,7 @@ fn repository() -> PathBuf {
 fn fixture() -> Value {
     serde_json::from_slice(
         &std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/exposure/numerical.json"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exposure/numerical.json"),
         )
         .unwrap(),
     )
@@ -34,7 +33,7 @@ fn fixed<const N: usize>(value: &Value) -> [f32; N] {
 
 #[test]
 fn sensitivity_matches_frozen_leaves_and_actual_producer_inputs() {
-    let rows = fixture()["sensitivity"].as_array().unwrap().to_vec();
+    let rows = fixture()["sensitivity"].as_array().unwrap().clone();
     let ids: Vec<String> = rows
         .iter()
         .enumerate()
@@ -157,7 +156,7 @@ fn reference_matches_native_sampling_reflection_and_failure_priority() {
         repository().join("Resources/luts/spectral_upsampling/irradiance_xy_tc.npy"),
     )
     .unwrap();
-    let rows = fixture()["reference"].as_array().unwrap().to_vec();
+    let rows = fixture()["reference"].as_array().unwrap().clone();
     let ids: Vec<String> = rows
         .iter()
         .enumerate()
@@ -233,8 +232,7 @@ fn reference_matches_native_sampling_reflection_and_failure_priority() {
 mod capture;
 
 fn mallett_fixture() -> Value {
-    let directory =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exposure");
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exposure");
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(directory.join("mallett-manifest.json")).unwrap())
             .unwrap();
@@ -258,7 +256,7 @@ fn exact_words(actual: &[f32], expected: &Value) {
 #[test]
 fn focused_mallett_uses_independent_color_composition_and_bgr_expectations() {
     use film_juicer_core::color;
-    let rows = mallett_fixture()["focused"].as_array().unwrap().to_vec();
+    let rows = mallett_fixture()["focused"].as_array().unwrap().clone();
     let ids: Vec<String> = rows
         .iter()
         .enumerate()
@@ -434,7 +432,7 @@ fn tc_green_threshold_zero_sign_and_reciprocal_match_independent_expectations() 
     let rows = mallett_fixture()["normalizations"]
         .as_array()
         .unwrap()
-        .to_vec();
+        .clone();
     let ids: Vec<String> = (0..rows.len())
         .map(|i| format!("normalization/{i}"))
         .collect();

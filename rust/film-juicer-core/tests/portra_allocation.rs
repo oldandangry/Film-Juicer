@@ -17,7 +17,7 @@ use film_juicer_core::recipe::{self, RenderFrame, PrepareError};
 use film_juicer_core::route::ScanRoute;
 use triomphe::Arc;
 
-#[allow(
+#[expect(
     unsafe_code,
     reason = "test-only injection at the real allocator boundary"
 )]
@@ -134,7 +134,7 @@ fn portra_allocation_failure_preserves_cache_and_retry() {
 
     let state = prepare().unwrap();
     let table = state.grain_v2().unwrap().table();
-    assert_eq!(table.footprint.to_bits(), 0.5_f32.to_bits());
+    assert_eq!(table.footprint().to_bits(), 0.5_f32.to_bits());
     assert!(std::ptr::eq(
         table,
         &*assets.grain_v2_table(&bank, 0.5).unwrap()

@@ -94,7 +94,9 @@ fn resources(module: Option<&Path>) -> PathBuf {
                         normalized.push(component);
                     }
                 }
-                _ => normalized.push(component),
+                Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                    normalized.push(component);
+                }
             }
         }
         normalized
@@ -160,6 +162,10 @@ pub(crate) fn resource_directory() -> PathBuf {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "The shared clock interface must represent a failed Windows performance counter query."
+)]
 pub(crate) fn clock_nanoseconds() -> Option<u64> {
     // libstdc++ high_resolution_clock aliases system_clock on the qualified
     // Linux target. Preserve its nanosecond epoch count and unsigned cast.

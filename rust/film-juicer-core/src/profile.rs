@@ -176,8 +176,8 @@ pub struct CatalogEntryError {
     pub kind: CatalogEntryErrorKind,
 }
 
-impl std::fmt::Display for CatalogEntryError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for CatalogEntryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "catalog entry {}: ", self.path.display())?;
         match &self.kind {
             CatalogEntryErrorKind::Read(source) => write!(f, "{source}"),
@@ -238,7 +238,9 @@ impl std::error::Error for CatalogError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Directory { source, .. } => Some(source),
-            _ => None,
+            Self::DuplicateKey { .. } | Self::EmptyRole { .. } | Self::MissingDefault { .. } => {
+                None
+            }
         }
     }
 }
@@ -857,7 +859,7 @@ fn read_model(data: &Value) -> Result<DensityCurveModel, FieldError> {
 
 fn exposure_count_supported(count: usize) -> bool {
     // Native density payloads and indexed curve consumers use signed 32-bit counts.
-    count > 0 && count <= i32::MAX as usize
+    count > 0 && i32::try_from(count).is_ok()
 }
 fn read_log_exposure(data: &Value) -> Result<Vec<f64>, FieldError> {
     let field = "data.log_exposure";

@@ -49,8 +49,7 @@ impl fmt::Display for AssetError {
             Self::ProfileDecode(source) => write!(f, "{source}"),
             Self::ProfileCompletion(source) => write!(f, "{source}"),
             Self::ProfileCachePoisoned { role } => write!(f, "{role:?} profile cache poisoned"),
-            Self::Reconstruction(source) => write!(f, "{source}"),
-            Self::Cmf(source) => write!(f, "{source}"),
+            Self::Reconstruction(source) | Self::Cmf(source) => write!(f, "{source}"),
             Self::CsvSource { source, error } => write!(f, "{source:?}: {error}"),
             Self::CsvCachePoisoned { source } => write!(f, "{source:?} CSV source cache poisoned"),
             Self::Calibration(source) => write!(f, "{source}"),
@@ -71,8 +70,7 @@ impl std::error::Error for AssetError {
             Self::Catalog(source) => Some(source.as_ref()),
             Self::ProfileDecode(source) => Some(source),
             Self::ProfileCompletion(source) => Some(source),
-            Self::Reconstruction(source) => Some(source.as_ref()),
-            Self::Cmf(source) => Some(source.as_ref()),
+            Self::Reconstruction(source) | Self::Cmf(source) => Some(source.as_ref()),
             Self::CsvSource { error, .. } => Some(error),
             Self::Calibration(source) => Some(source.as_ref()),
             Self::Noise(source) => Some(source.as_ref()),
@@ -104,8 +102,12 @@ impl SpectraLut {
         }
     }
 
-    pub fn samples(&self) -> &[f32] {
-        &self.samples
+    pub fn samples(&self) -> &[f32; crate::reconstruction::SPECTRA_SAMPLE_COUNT] {
+        // Only the fixed-shape NPY loader supplies this immutable allocation.
+        self.samples
+            .as_slice()
+            .try_into()
+            .expect("Assets establishes reconstruction shape")
     }
 
     /// Decoded-sample resource fingerprint: canonical zero signs/NaNs, zero maps
@@ -352,7 +354,7 @@ impl Assets {
                 .lock()
                 .map_err(|_| AssetError::CalibrationCachePoisoned)?;
             if cached.is_none() {
-                *cached = Some(prepared.clone());
+                *cached = Some(prepared);
             }
             cached
                 .as_ref()

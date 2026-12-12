@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use film_juicer_core::assets::NoiseBundle;
+use film_juicer_core::data_io::noise::{Stbn, Wang};
 
 pub(crate) struct NoiseOwner {
     bundle: Arc<NoiseBundle>,
@@ -26,11 +27,11 @@ impl NoiseOwner {
     pub(crate) fn view(&self) -> NoiseView<'_> {
         NoiseView {
             stbn: self.bundle.stbn().bytes(),
-            stbn_dimensions: self.bundle.stbn().dimensions(),
+            stbn_dimensions: Stbn::DIMENSIONS,
             wang_tiles: self.bundle.wang().tiles(),
             wang_lut: self.bundle.wang().lut(),
-            wang_dimensions: self.bundle.wang().dimensions(),
-            wang_colors: self.bundle.wang().colors(),
+            wang_dimensions: Wang::DIMENSIONS,
+            wang_colors: Wang::COLORS,
         }
     }
 }

@@ -330,7 +330,15 @@ impl std::fmt::Display for Error {
                     "Film-Juicer could not establish the identity of the resolved {diffusion} settings."
                 );
             }
-            _ => return write!(f, "Film-Juicer could not prepare {diffusion}."),
+            Field::SigmaUm
+            | Field::TotalStrength
+            | Field::ScatterCore
+            | Field::ScatterTail
+            | Field::ScatterTailWeight
+            | Field::FirstBounceSigma
+            | Field::ReflectionStrength
+            | Field::BounceCount
+            | Field::BounceDecay => return write!(f, "Film-Juicer could not prepare {diffusion}."),
         };
         write!(f, "The {prefix} {control} control is invalid.")
     }

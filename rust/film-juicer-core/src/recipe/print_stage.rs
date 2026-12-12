@@ -41,7 +41,9 @@ pub(super) fn acquire_calibration(
             calibration::ErrorKind::Read(std::io::ErrorKind::OutOfMemory) => {
                 return Err(AssetError::Calibration(error).into());
             }
-            _ => return Err(PrepareError::Calibration(CalibrationError::Resource(error))),
+            calibration::ErrorKind::Read(_) | calibration::ErrorKind::Malformed(_) => {
+                return Err(PrepareError::Calibration(CalibrationError::Resource(error)));
+            }
         },
         Err(error) => return Err(error.into()),
     };
@@ -120,7 +122,7 @@ pub(super) fn prepare(
         .map_err(PrepareError::PrintDevelopment)?;
     let neutral = match calibration {
         Calibration::Calibrated(cc) => cc,
-        _ => print::CURRENT_NEUTRAL_CMY_CC,
+        Calibration::MissingFile | Calibration::MissingEntry => print::CURRENT_NEUTRAL_CMY_CC,
     };
     let filters = print::Filters::new(
         neutral,
@@ -159,8 +161,8 @@ pub(super) fn illuminate(
     illuminants: &Illuminants,
     print: &PrintAssembly,
 ) -> Result<PrintIllumination, PrepareError> {
-    let source = named_illuminant(illuminants, print.illuminant_key)?
-        .ok_or(ControlError::PrintIlluminant)?;
+    let source =
+        named_illuminant(illuminants, print.illuminant_key).ok_or(ControlError::PrintIlluminant)?;
     let main = print::Illuminant::new(print.filters.illumination_params(false), &source)
         .map_err(PrepareError::PrintIlluminant)?;
     Ok(PrintIllumination { source, main })

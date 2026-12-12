@@ -66,7 +66,7 @@ fn owned_result_survives_source_expiry_and_preserves_signed_exposure() {
                     assert_eq!(
                         reconstruction::sample_tc_lut(lut.samples(), [1.0, 0.0, 0.0]).unwrap(),
                         expected
-                    )
+                    );
                 });
             }
         });
