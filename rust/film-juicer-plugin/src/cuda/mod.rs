@@ -78,6 +78,10 @@ impl Failure {
             diagnostic: [0; 1024],
             length: 0,
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The bounded writer always succeeds. A Display error must preserve the original status and any diagnostic prefix."
+        )]
         let _ = write!(failure, "{message}");
         failure
     }

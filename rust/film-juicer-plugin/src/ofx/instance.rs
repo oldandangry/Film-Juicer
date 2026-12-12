@@ -153,6 +153,10 @@ impl<'a> Capture<'a> {
 }
 impl Drop for Capture<'_> {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "Action handlers propagate fail errors. Drop can only invalidate any capture left armed."
+        )]
         let _ = self.fail(CaptureFailureKind::Host, "parameter action abandoned");
     }
 }
@@ -300,7 +304,18 @@ impl Controls<'_> {
                     AssetError::ProfileCompletion(_)
                     | AssetError::MissingProfile { .. }
                     | AssetError::ProfileDecode(_) => Ok(None),
-                    _ => Err(Status::FATAL),
+                    AssetError::Catalog(_)
+                    | AssetError::ProfileCachePoisoned { .. }
+                    | AssetError::Reconstruction(_)
+                    | AssetError::Cmf(_)
+                    | AssetError::CsvSource { .. }
+                    | AssetError::CsvCachePoisoned { .. }
+                    | AssetError::Calibration(_)
+                    | AssetError::CalibrationCachePoisoned
+                    | AssetError::Noise(_)
+                    | AssetError::NoiseCachePoisoned
+                    | AssetError::Derived(_)
+                    | AssetError::GrainV2(..) => Err(Status::FATAL),
                 };
             }
         };

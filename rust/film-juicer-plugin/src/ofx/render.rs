@@ -252,7 +252,12 @@ fn is_allocation(error: &state::Error) -> bool {
                 | PrepareError::Tc(reconstruction::TcError::AllocationFailure)
                 | PrepareError::PrintDevelopment(profile::PrintDensityError::Capacity)
         ),
-        _ => false,
+        state::Error::Uninitialized
+        | state::Error::Capturing
+        | state::Error::RefreshRequired
+        | state::Error::InvalidCaptureTicket
+        | state::Error::InvalidCaptureOperation
+        | state::Error::Poisoned => false,
     }
 }
 

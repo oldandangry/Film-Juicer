@@ -81,7 +81,20 @@ pub(super) fn preflight_camera_lens_blur(sigma_um: f32) -> Result<(), Failure> {
 fn noise_failure(error: &AssetError) -> Failure {
     let category = match error {
         AssetError::Noise(error) => crate::asset_noise::noise_category(error.kind()),
-        _ => sys::FJ_STATUS_INTERNAL_FAILURE,
+        AssetError::Catalog(_)
+        | AssetError::MissingProfile { .. }
+        | AssetError::ProfileDecode(_)
+        | AssetError::ProfileCompletion(_)
+        | AssetError::ProfileCachePoisoned { .. }
+        | AssetError::Reconstruction(_)
+        | AssetError::Cmf(_)
+        | AssetError::CsvSource { .. }
+        | AssetError::CsvCachePoisoned { .. }
+        | AssetError::Calibration(_)
+        | AssetError::CalibrationCachePoisoned
+        | AssetError::NoiseCachePoisoned
+        | AssetError::Derived(_)
+        | AssetError::GrainV2(..) => sys::FJ_STATUS_INTERNAL_FAILURE,
     };
     Failure::new(category, error.to_string())
 }
