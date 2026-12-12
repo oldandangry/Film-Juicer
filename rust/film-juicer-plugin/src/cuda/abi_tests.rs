@@ -608,6 +608,7 @@ static FACTS: &[usize] = &[
     FJ_HALATION_FIR_REFLECT as usize,
     FJ_HALATION_YVV_REPLICATE as usize,
     FJ_HALATION_YVV_REPLICATE_FACTORED as usize,
+    FJ_HALATION_HALF_GRID as usize,
     FJ_HALATION_TAIL_COMPONENTS as usize,
     FJ_HALATION_MAX_BOUNCES as usize,
     FJ_DIR_OPERATOR_NONE as usize,
@@ -735,7 +736,7 @@ mod tests {
             })
             .map(|value| value.trim().parse().unwrap())
             .collect();
-        assert_eq!(expected.len(), 683);
+        assert_eq!(expected.len(), 684);
         assert_eq!(FACTS, expected);
     }
 

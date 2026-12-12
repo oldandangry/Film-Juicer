@@ -80,6 +80,7 @@ pub enum HalationGaussianKind {
 #[derive(Clone, Copy, Debug)]
 pub struct HalationGaussian {
     kind: HalationGaussianKind,
+    half_grid: bool,
     radius: i32,
     fir_weights: [f32; 19],
     yvv: [f32; 4],
@@ -147,6 +148,7 @@ fn factored_coefficients([b, a1, a2, a3]: [f64; 4]) -> Option<[f32; 4]> {
 impl HalationGaussian {
     const IDENTITY: Self = Self {
         kind: HalationGaussianKind::Identity,
+        half_grid: false,
         radius: 0,
         fir_weights: [0.0; 19],
         yvv: [0.0; 4],
@@ -250,6 +252,9 @@ impl HalationGaussian {
 
     pub fn kind(&self) -> HalationGaussianKind {
         self.kind
+    }
+    pub fn half_grid(&self) -> bool {
+        self.half_grid
     }
     pub fn radius(&self) -> i32 {
         self.radius
@@ -366,6 +371,7 @@ impl HalationFrame {
     pub fn new(
         input: HalationFrameInput,
         pixel_size_um: f32,
+        extent: [i32; 2],
     ) -> Result<Option<Self>, HalationFrameError> {
         if input.recipe_hash == 0 {
             return Ok(None);
@@ -417,6 +423,9 @@ impl HalationFrame {
             }; 3],
         };
         let pixel = f64::from(pixel_size_um);
+        // A broad bounce spans at least 7.5 samples on the reduced grid.
+        const HALF_GRID_MIN_SIGMA_PX: f64 = 15.0;
+        let even_grid = extent.iter().all(|&n| n >= 8 && n % 2 == 0);
         for (channel, output) in result.channels.iter_mut().enumerate() {
             if input.scatter_active {
                 let scale = f64::from(input.scatter_spatial_scale);
@@ -466,13 +475,27 @@ impl HalationFrame {
                         first_sigma * BOUNCE_MULTIPLIERS[index] * scale / pixel,
                         1.0e-6,
                     );
-                    *bounce = HalationGaussian::new(
-                        sigma,
-                        HalationFrameField::Bounce,
-                        channel,
-                        Some(index),
-                        input.legacy_reflection,
-                    )?;
+                    let filter = |sigma| {
+                        HalationGaussian::new(
+                            sigma,
+                            HalationFrameField::Bounce,
+                            channel,
+                            Some(index),
+                            input.legacy_reflection,
+                        )
+                    };
+                    // Admit the physical width first, including the advanced radius limit.
+                    *bounce = filter(sigma)?;
+                    if even_grid
+                        && output.total_strength > 0.0
+                        && matches!(index, 1 | 2)
+                        && sigma >= HALF_GRID_MIN_SIGMA_PX
+                    {
+                        *bounce = HalationGaussian {
+                            half_grid: true,
+                            ..filter(sigma * 0.5)?
+                        };
+                    }
                 }
             }
         }
@@ -528,7 +551,7 @@ mod tests {
             assert_eq!(input.first_sigma_um, *recipe.first_sigma_um());
             input
         };
-        let frame = HalationFrame::new(input, 10.0).unwrap().unwrap();
+        let frame = HalationFrame::new(input, 10.0, [8, 8]).unwrap().unwrap();
         assert_eq!(frame.recipe_hash(), input.recipe_hash);
         assert_eq!(
             frame.scatter_amount().to_bits(),
@@ -537,6 +560,103 @@ mod tests {
         for (channel, expected) in frame.channels().iter().zip(input.total_strength) {
             assert_eq!(channel.total_strength().to_bits(), expected.to_bits());
         }
+    }
+
+    #[test]
+    fn bounce_grids_preserve_physical_width_and_full_grid_admission() {
+        let mut input = HalationFrameInput {
+            recipe_hash: 1,
+            back_reflection_active: true,
+            halation_spatial_scale: 1.0,
+            total_strength: [0.05, 0.015, 0.0],
+            first_sigma_um: [11.23, 10.0, 40.0],
+            scatter_active: true,
+            scatter_spatial_scale: 8.0,
+            ..Default::default()
+        };
+        for legacy in [true, false] {
+            input.legacy_reflection = legacy;
+            let make = |extent| HalationFrame::new(input, 1.0, extent).unwrap().unwrap();
+            let frame = make([8, 10]);
+            let full = make([7, 10]);
+            for (c, channel) in frame.channels().iter().enumerate() {
+                let prior = &full.channels()[c];
+                assert_eq!(channel.core.yvv, prior.core.yvv);
+                for (tail, old) in channel.tail.iter().zip(prior.tail) {
+                    assert!(!tail.half_grid);
+                    assert_eq!(tail.yvv, old.yvv);
+                }
+                for (i, filter) in channel.bounce.iter().enumerate() {
+                    let reduced = (c == 0 && (1..=2).contains(&i)) || (c == 1 && i == 2);
+                    assert_eq!(filter.half_grid, reduced);
+                    assert_eq!(filter.kind, prior.bounce[i].kind);
+                    if reduced {
+                        let sigma =
+                            f64::from(input.first_sigma_um[c]) * ((i + 1) as f64).sqrt() * 0.5;
+                        let expected = HalationGaussian::new(
+                            sigma,
+                            HalationFrameField::Bounce,
+                            c,
+                            Some(i),
+                            legacy,
+                        )
+                        .unwrap();
+                        assert_eq!(filter.yvv, expected.yvv);
+                        assert_ne!(filter.yvv, prior.bounce[i].yvv);
+                    } else {
+                        assert_eq!(filter.yvv, prior.bounce[i].yvv);
+                    }
+                }
+            }
+            for extent in [[6, 8], [8, 6], [9, 8], [8, 9]] {
+                assert!(
+                    make(extent)
+                        .channels
+                        .iter()
+                        .all(|c| c.bounce.iter().all(|b| !b.half_grid))
+                );
+            }
+        }
+        input.first_sigma_um = [800.0; 3];
+        assert!(matches!(
+            HalationFrame::new(input, 1.0, [8, 8]),
+            Err(HalationFrameError::AdvancedRadius { index: Some(1), .. })
+        ));
+    }
+
+    #[test]
+    fn bounce_threshold_and_custom_counts_are_per_slot() {
+        let threshold = (15.0 / std::f64::consts::SQRT_2) as f32;
+        let mut input = HalationFrameInput {
+            recipe_hash: 1,
+            back_reflection_active: true,
+            halation_spatial_scale: 1.0,
+            total_strength: [1.0; 3],
+            first_sigma_um: [threshold.next_down(), threshold.next_up(), 40.0],
+            ..Default::default()
+        };
+        for count in 1..=5 {
+            input.bounce_count = count;
+            input.bounce_weights = [0.0; 5];
+            input.bounce_weights[..count].fill(1.0 / count as f32);
+            let plan = HalationFrame::new(input, 1.0, [8, 8]).unwrap().unwrap();
+            assert_eq!(plan.bounce_weights, input.bounce_weights);
+            assert!(!plan.channels[0].bounce[1].half_grid);
+            assert_eq!(plan.channels[1].bounce[1].half_grid, count >= 2);
+            assert_eq!(
+                plan.channels[2].bounce.map(|b| b.half_grid),
+                [false, count >= 2, count >= 3, false, false]
+            );
+        }
+        input.back_reflection_active = false;
+        let inactive = HalationFrame::new(input, 1.0, [8, 8]).unwrap().unwrap();
+        assert_eq!(inactive.bounce_count, 0);
+        assert!(
+            inactive
+                .channels
+                .iter()
+                .all(|c| c.bounce.iter().all(|b| !b.half_grid))
+        );
     }
 
     #[test]
@@ -700,6 +820,7 @@ mod tests {
         let result = HalationFrame::new(
             input(&row["input"]),
             f32::from_bits(row["input"]["pixel_size_um"].as_u64().unwrap() as u32),
+            [0, 0], // This capture certifies the original full-grid coefficients.
         );
         if let Err(error) = result {
             let expected = &checked["cases"][name];

@@ -158,6 +158,10 @@ namespace JuicerCuda {
                     return "BackReflectionAccumulatorClear";
                 case JuicerCuda::ScatterHalationLaunchStage::BackReflectionBounce:
                     return "BackReflectionBounce";
+                case JuicerCuda::ScatterHalationLaunchStage::BackReflectionDownsample:
+                    return "BackReflectionDownsample";
+                case JuicerCuda::ScatterHalationLaunchStage::BackReflectionReconstruct:
+                    return "BackReflectionReconstruct";
                 case JuicerCuda::ScatterHalationLaunchStage::BackReflectionFinalize:
                     return "BackReflectionFinalize";
                 case JuicerCuda::ScatterHalationLaunchStage::None:

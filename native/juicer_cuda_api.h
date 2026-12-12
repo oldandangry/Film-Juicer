@@ -442,6 +442,9 @@ typedef struct FjDiffusion {
 #define FJ_HALATION_FIR_REFLECT 1U
 #define FJ_HALATION_YVV_REPLICATE 2U
 #define FJ_HALATION_YVV_REPLICATE_FACTORED 3U
+/* OR into kind only for active YVV bounces 1 and 2 (zero-based).
+ * Both dimensions and the sigma used for the supplied coefficients are halved. */
+#define FJ_HALATION_HALF_GRID 4U
 #define FJ_HALATION_TAIL_COMPONENTS 3U
 #define FJ_HALATION_MAX_BOUNCES 5U
 typedef struct FjHalationGaussian {

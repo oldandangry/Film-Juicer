@@ -8,6 +8,8 @@
 #include <iterator>
 #include <limits>
 
+#include "Cuda/JuicerCudaExecutor.h"
+
 namespace {
 
     static_assert(static_cast<std::uint32_t>(Spektrafilm::ScanRoute::NegativeDirectScan) == FJ_ROUTE_NEGATIVE_DIRECT);
@@ -142,8 +144,11 @@ namespace {
         constexpr std::size_t kFirWeightCount = ScatterHalationGaussianDescriptor{}.firWeights.size();
         static_assert(kFirWeightCount == std::size(FjHalationGaussian{}.fir_weights));
         constexpr int kMaxFirRadius = static_cast<int>((kFirWeightCount - 1) / 2);
-        const bool fir = source.kind == FJ_HALATION_FIR_REFLECT;
-        if (source.kind > FJ_HALATION_YVV_REPLICATE_FACTORED ||
+        out.halfGrid = (source.kind & FJ_HALATION_HALF_GRID) != 0;
+        const auto kind = source.kind & ~FJ_HALATION_HALF_GRID;
+        const bool fir = kind == FJ_HALATION_FIR_REFLECT;
+        if (kind > FJ_HALATION_YVV_REPLICATE_FACTORED ||
+            (out.halfGrid && kind != FJ_HALATION_YVV_REPLICATE && kind != FJ_HALATION_YVV_REPLICATE_FACTORED) ||
             (fir ? source.radius < 1 || source.radius > kMaxFirRadius : source.radius != 0)) {
             return invalid_descriptor(diagnostic, "optics.scatter_halation.gaussian");
         }
@@ -155,13 +160,13 @@ namespace {
                 return invalid_descriptor(diagnostic, "optics.scatter_halation.fir_weights");
             }
         }
-        if (source.kind == FJ_HALATION_YVV_REPLICATE || source.kind == FJ_HALATION_YVV_REPLICATE_FACTORED) {
+        if (kind == FJ_HALATION_YVV_REPLICATE || kind == FJ_HALATION_YVV_REPLICATE_FACTORED) {
             if (!std::all_of(std::begin(source.yvv), std::end(source.yvv), [](float value) {
                     return std::isfinite(value);
                 })) {
                 return invalid_descriptor(diagnostic, "optics.scatter_halation.yvv");
             }
-            if (source.kind == FJ_HALATION_YVV_REPLICATE_FACTORED &&
+            if (kind == FJ_HALATION_YVV_REPLICATE_FACTORED &&
                 (!(source.yvv[0] > 0.0f && source.yvv[0] < 1.0f &&
                    source.yvv[1] > 0.0f && static_cast<double>(source.yvv[1]) < 2.0 * (1.0 + source.yvv[2]) &&
                    source.yvv[2] > 0.0f && source.yvv[2] < 1.0f) ||
@@ -173,7 +178,7 @@ namespace {
                    })) {
             return invalid_descriptor(diagnostic, "optics.scatter_halation.unused_yvv");
         }
-        out.kind = static_cast<ScatterHalationGaussianKind>(source.kind);
+        out.kind = static_cast<ScatterHalationGaussianKind>(kind);
         out.radius = source.radius;
         std::copy_n(source.fir_weights, out.firWeights.size(), out.firWeights.begin());
         std::copy_n(source.yvv, out.yvv.size(), out.yvv.begin());
@@ -213,9 +218,7 @@ namespace {
     }
 
     bool decode_optics(
-        const FjOptics& source,
-        JuicerCuda::PreparedDescriptors& out,
-        std::string& diagnostic) {
+        const FjOptics& source, const JuicerCuda::FrameRect& renderWindow, JuicerCuda::PreparedDescriptors& out, std::string& diagnostic) {
         constexpr std::uint32_t kOpticsFlags =
             FJ_OPTICS_CAMERA_DIFFUSION | FJ_OPTICS_ENLARGER_DIFFUSION | FJ_OPTICS_SCATTER_HALATION | FJ_OPTICS_HIGHLIGHT_BOOST;
         if ((source.flags & ~kOpticsFlags) != 0 ||
@@ -253,6 +256,9 @@ namespace {
         }
         if ((source.flags & FJ_OPTICS_SCATTER_HALATION) != 0) {
             const FjScatterHalation& halation = source.scatter_halation;
+            const auto width = static_cast<std::int64_t>(renderWindow.x2) - renderWindow.x1;
+            const auto height = static_cast<std::int64_t>(renderWindow.y2) - renderWindow.y1;
+            const bool evenGrid = width >= 8 && height >= 8 && width % 2 == 0 && height % 2 == 0;
             if (halation.recipe_hash == 0) {
                 return invalid_descriptor(diagnostic, "optics.scatter_halation.recipe_hash");
             }
@@ -298,12 +304,21 @@ namespace {
                         return false;
                     }
                 }
+                if (output.core.halfGrid || std::any_of(output.tail.begin(), output.tail.end(), [](const auto& tail) {
+                        return tail.halfGrid;
+                    })) {
+                    return invalid_descriptor(diagnostic, "optics.scatter_halation.scatter_grid");
+                }
                 for (std::size_t component = 0; component < output.bounce.size(); ++component) {
                     if (component >= descriptor.bounceCount && input.bounce[component].kind != FJ_HALATION_IDENTITY) {
                         return invalid_descriptor(diagnostic, "optics.scatter_halation.unused_bounce");
                     }
                     if (!decode_halation_gaussian(input.bounce[component], output.bounce[component], diagnostic)) {
                         return false;
+                    }
+                    if (output.bounce[component].halfGrid &&
+                        ((component != 1 && component != 2) || !evenGrid || output.totalStrength == 0.0F)) {
+                        return invalid_descriptor(diagnostic, "optics.scatter_halation.bounce_grid");
                     }
                 }
             }
@@ -598,7 +613,8 @@ namespace JuicerCuda {
         const FjPreparedHostData& source,
         PreparedDescriptors& out,
         std::string& diagnostic,
-        float pixelSizeUm) {
+        float pixelSizeUm,
+        const FrameRect& renderWindow) {
         out = {};
         diagnostic.clear();
         if (source.route > FJ_ROUTE_POSITIVE_PRINT ||
@@ -664,7 +680,7 @@ namespace JuicerCuda {
         std::copy_n(color.native_rgb_to_d65_xyz, 9, gamut.transform.nativeRgbToD65Xyz.begin());
         std::copy_n(color.d65_xyz_to_native_rgb, 9, gamut.transform.d65XyzToNativeRgb.begin());
         gamut.transform.outputColorSpace = decoded.color.encoding.colorSpace;
-        if (!decode_optics(source.optics, decoded, diagnostic) ||
+        if (!decode_optics(source.optics, renderWindow, decoded, diagnostic) ||
             !decode_spatial_dir(source.spatial_dir, pixelSizeUm, decoded, diagnostic) ||
             !decode_grain(source.grain, decoded, diagnostic) ||
             !decode_effects(source.effects, decoded, diagnostic)) {

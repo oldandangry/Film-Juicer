@@ -1285,6 +1285,23 @@ namespace {
         return input;
     }
 
+    void add_reduced_bounces(FjPreparedHostData& input) {
+        input.optics.flags |= FJ_OPTICS_SCATTER_HALATION;
+        input.optics.full_frame = input.spatial_dir.full_frame_extent;
+        auto& schedule = input.optics.scatter_halation;
+        schedule.recipe_hash = 23;
+        schedule.bounce_count = 3;
+        schedule.bounce_weights[0] = 4.F / 7.F;
+        schedule.bounce_weights[1] = 2.F / 7.F;
+        schedule.bounce_weights[2] = 1.F / 7.F;
+        schedule.renormalize = 1;
+        auto& red = schedule.channels[0];
+        red.total_strength = 0.25F;
+        red.bounce[0] = {FJ_HALATION_YVV_REPLICATE, 0, {}, {0.75F, 0.25F, 0.F, 0.F}};
+        red.bounce[1] = {FJ_HALATION_YVV_REPLICATE | FJ_HALATION_HALF_GRID, 0, {}, {0.5F, 0.5F, 0.F, 0.F}};
+        red.bounce[2] = {FJ_HALATION_YVV_REPLICATE | FJ_HALATION_HALF_GRID, 0, {}, {0.25F, 0.75F, 0.F, 0.F}};
+    }
+
     class ProductionScan : public testing::Test {
     protected:
         void SetUp() override {
@@ -2142,7 +2159,7 @@ namespace {
         }
 
         void check_half_grid_tails(std::span<const JuicerTest::CertifiedBoundary> boundaries);
-        void check_half_grid_abort(unsigned tails);
+        void check_half_grid_abort(unsigned tails, bool reducedBounces = false);
 
         void read_half_grid_output(HalfGridPixels& words, bool rendered) {
             ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
@@ -2433,6 +2450,228 @@ namespace {
         std::size_t halfGridPitch = 0;
         HalfGridPixels halfGridPixels;
     };
+
+    TEST_F(DirLayouts, ReducedBouncesRejectInvalidSlotsKindsAndExtents) {
+        auto input = halation_dir_input(backing);
+        add_reduced_bounces(input);
+        auto& red = input.optics.scatter_halation.channels[0];
+        JuicerCuda::PreparedDescriptors descriptors;
+        std::string error;
+        const auto decode = [&](int width, int height) {
+            return JuicerCuda::decode_prepared_descriptors(input, descriptors, error, 1000.F, {0, 0, width, height});
+        };
+        ASSERT_TRUE(decode(8, 8)) << error;
+        ASSERT_TRUE(descriptors.halation);
+        EXPECT_TRUE(descriptors.halation->channels[0].bounce[1].halfGrid);
+        EXPECT_FALSE(decode(8, 9));
+        EXPECT_FALSE(decode(9, 8));
+        EXPECT_FALSE(decode(8, 6));
+        EXPECT_FALSE(decode(6, 8));
+        for (auto* filter : {&red.core, &red.tail[0], &red.bounce[0], &red.bounce[3]}) {
+            const auto prior = *filter;
+            *filter = red.bounce[1];
+            EXPECT_FALSE(decode(8, 8));
+            *filter = prior;
+        }
+        red.total_strength = 0.F;
+        EXPECT_FALSE(decode(8, 8));
+        red.total_strength = 0.25F;
+        red.bounce[1] = red.core;
+        red.bounce[1].kind |= FJ_HALATION_HALF_GRID;
+        EXPECT_FALSE(decode(8, 8));
+    }
+
+    TEST_F(DirLayouts, ReducedBouncesMatchWithBorrowedAndDedicatedScratch) {
+        const auto boundary = half_grid_fixture();
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide, true));
+        for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
+            HalfGridPixels borrowed;
+            for (const bool dedicated : {false, true}) {
+                ASSERT_NO_FATAL_FAILURE(new_owner());
+                ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
+                Observation observation;
+                if (dedicated) {
+                    observation.unavailablePlane = "spatial DIR rawCorrectionM";
+                    observation.failAllocationOnce = true;
+                }
+                auto input = half_grid_input(boundary, observation, route, DirAccumulation::First);
+                add_reduced_bounces(input);
+                ASSERT_EQ(observe(input, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                EXPECT_EQ(observation.halationFilterAllocations, dedicated ? 1U : 0U);
+                HalfGridPixels rendered;
+                ASSERT_NO_FATAL_FAILURE(read_half_grid_output(rendered, true));
+                if (dedicated) {
+                    EXPECT_EQ(rendered, borrowed);
+                } else {
+                    borrowed = rendered;
+                }
+            }
+        }
+    }
+
+    TEST_F(DirLayouts, ReducedBouncesMatchSequentialFiltersAndReplicateBorders) {
+        constexpr int width = 18;
+        constexpr int height = 10;
+        constexpr std::size_t stride = width + 3;
+        constexpr std::size_t area = static_cast<std::size_t>(width) * height;
+        constexpr std::size_t plane = stride * height;
+        constexpr std::size_t count = 3 * plane + 2 * area + 1;
+        float* memory = nullptr;
+        ASSERT_EQ(cudaMalloc(&memory, count * sizeof(float)), cudaSuccess);
+        const std::unique_ptr<float, decltype(&cudaFree)> storage(memory, cudaFree);
+        auto input = halation_dir_input(backing);
+        add_reduced_bounces(input);
+        input.optics.scatter_halation.scatter_amount = 0.F;
+        std::string error;
+        JuicerCuda::PreparedDescriptors descriptors;
+        ASSERT_TRUE(JuicerCuda::decode_prepared_descriptors(input, descriptors, error, 1000.F, {0, 0, width, height})) << error;
+        ASSERT_TRUE(descriptors.halation);
+        auto& schedule = *descriptors.halation;
+        auto& red = schedule.channels[0];
+        JuicerCuda::ScatterHalationPreparedView view{};
+        view.descriptor = &schedule;
+        view.fullFrameWidth = width;
+        view.fullFrameHeight = height;
+        view.currentCarrier = {memory, memory + plane, memory + 2 * plane, stride};
+        view.filterTemp = memory + 3 * plane;
+        view.weightedAccumulation = view.filterTemp + area;
+        std::vector<float> raster(count, kCanary);
+        std::vector<float> result(count);
+        const auto run = [&](std::vector<float>& accumulation) {
+            ASSERT_EQ(cudaMemcpyAsync(memory, raster.data(), count * sizeof(float), cudaMemcpyHostToDevice, stream), cudaSuccess);
+            ASSERT_EQ(JuicerCuda::launch_scatter_halation(view, stream).status, cudaSuccess);
+            ASSERT_EQ(cudaMemcpyAsync(result.data(), memory, count * sizeof(float), cudaMemcpyDeviceToHost, stream), cudaSuccess);
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            EXPECT_EQ(result.back(), kCanary);
+            EXPECT_TRUE(std::equal(result.begin() + plane, result.begin() + 3 * plane, raster.begin() + plane));
+            for (std::size_t y = 0; y < height; ++y) {
+                for (std::size_t x = width; x < stride; ++x) {
+                    EXPECT_EQ(result[y * stride + x], kCanary);
+                }
+            }
+            accumulation.assign(result.begin() + 3 * plane + area, result.end() - 1);
+        };
+        const auto filters = red.bounce;
+        const auto weights = schedule.bounceWeights;
+        std::vector<float> pair;
+        for (const bool factored : {false, true}) {
+            SCOPED_TRACE(factored ? "factored YVV" : "legacy YVV");
+            red.bounce = filters;
+            if (factored) {
+                for (const int index : {1, 2}) {
+                    auto& filter = red.bounce[index];
+                    filter.kind = ScatterHalationGaussianKind::YvvReplicateFactored;
+                    filter.yvv = {0.5F, index == 1 ? 0.5F : 0.25F, 0.125F, 0.F};
+                }
+            }
+            for (std::size_t y = 0; y < height; ++y) {
+                std::fill_n(raster.begin() + static_cast<std::ptrdiff_t>(y * stride), width, 1.F);
+            }
+            schedule.bounceCount = 3;
+            schedule.bounceWeights = weights;
+            ASSERT_NO_FATAL_FAILURE(run(pair));
+            for (float sample : pair) {
+                EXPECT_FLOAT_EQ(sample, 1.F);
+            }
+            for (std::size_t y = 0; y < height; ++y) {
+                std::fill_n(raster.begin() + static_cast<std::ptrdiff_t>(y * stride), width, 0.F);
+            }
+            raster[0] = 1.F;
+            raster[4 * stride + 9] = 0.375F;
+            ASSERT_NO_FATAL_FAILURE(run(pair));
+            const auto pairedFilters = red.bounce;
+            const auto isolate = [&](const ScatterHalationGaussianDescriptor& filter, std::vector<float>& samples) {
+                red.bounce = {};
+                if (filter.halfGrid) {
+                    schedule.bounceCount = 2;
+                    schedule.bounceWeights = {0.F, 1.F};
+                    red.bounce[1] = filter;
+                } else {
+                    schedule.bounceCount = 1;
+                    schedule.bounceWeights = {1.F};
+                    red.bounce[0] = filter;
+                }
+                ASSERT_NO_FATAL_FAILURE(run(samples));
+            };
+            std::array<std::vector<float>, 3> isolated;
+            for (std::size_t i = 0; i < isolated.size(); ++i) {
+                ASSERT_NO_FATAL_FAILURE(isolate(pairedFilters[i], isolated[i]));
+            }
+            EXPECT_NE(isolated[1], isolated[2]);
+            bool orderSensitive = false;
+            for (std::size_t i = 0; i < area; ++i) {
+                const float prior = weights[0] * isolated[0][i];
+                const float expected = std::fma(weights[2], isolated[2][i], std::fma(weights[1], isolated[1][i], prior));
+                EXPECT_EQ(std::bit_cast<std::uint32_t>(pair[i]), std::bit_cast<std::uint32_t>(expected));
+                orderSensitive |= expected != std::fma(weights[1], isolated[1][i], std::fma(weights[2], isolated[2][i], prior));
+            }
+            EXPECT_TRUE(orderSensitive);
+
+            // Use the same two recurrences at full size to distinguish a wrong grid from a wrong slot.
+            auto fullSecondFilter = pairedFilters[1];
+            auto fullThirdFilter = pairedFilters[2];
+            fullSecondFilter.halfGrid = false;
+            fullThirdFilter.halfGrid = false;
+            std::vector<float> fullSecond;
+            std::vector<float> fullThird;
+            ASSERT_NO_FATAL_FAILURE(isolate(fullSecondFilter, fullSecond));
+            ASSERT_NO_FATAL_FAILURE(isolate(fullThirdFilter, fullThird));
+            ASSERT_NE(fullSecond, isolated[1]);
+            ASSERT_NE(fullThird, isolated[2]);
+            ASSERT_NE(fullSecond, fullThird);
+
+            // Only bounce 3 qualifies. It must add to both full-grid contributions at its own weight.
+            red.bounce = pairedFilters;
+            red.bounce[1] = fullSecondFilter;
+            schedule.bounceCount = 3;
+            schedule.bounceWeights = weights;
+            std::vector<float> thirdOnly;
+            ASSERT_NO_FATAL_FAILURE(run(thirdOnly));
+            for (std::size_t i = 0; i < area; ++i) {
+                const float prior = std::fma(weights[1], fullSecond[i], weights[0] * isolated[0][i]);
+                const float expected = std::fma(weights[2], isolated[2][i], prior);
+                EXPECT_EQ(std::bit_cast<std::uint32_t>(thirdOnly[i]), std::bit_cast<std::uint32_t>(expected)) << i;
+            }
+
+            // Resume on the full grid at bounce 4 after the shared reconstruction.
+            red.bounce = pairedFilters;
+            red.bounce[3] = fullSecondFilter;
+            red.bounce[4] = fullThirdFilter;
+            schedule.bounceCount = 5;
+            schedule.bounceWeights = {16.F / 31.F, 8.F / 31.F, 4.F / 31.F, 2.F / 31.F, 1.F / 31.F};
+            const auto& fiveWeights = schedule.bounceWeights;
+            std::vector<float> five;
+            ASSERT_NO_FATAL_FAILURE(run(five));
+            for (std::size_t i = 0; i < area; ++i) {
+                float expected = fiveWeights[0] * isolated[0][i];
+                expected = std::fma(fiveWeights[1], isolated[1][i], expected);
+                expected = std::fma(fiveWeights[2], isolated[2][i], expected);
+                expected = std::fma(fiveWeights[3], fullSecond[i], expected);
+                expected = std::fma(fiveWeights[4], fullThird[i], expected);
+                EXPECT_EQ(std::bit_cast<std::uint32_t>(five[i]), std::bit_cast<std::uint32_t>(expected)) << i;
+            }
+        }
+        // A unit recurrence isolates the box average and centre-aligned interpolation.
+        schedule.bounceCount = 2;
+        schedule.bounceWeights = {0.F, 1.F};
+        red.bounce = {};
+        red.bounce[1] = filters[1];
+        red.bounce[1].yvv = {1.F, 0.F, 0.F, 0.F};
+        ASSERT_NO_FATAL_FAILURE(run(pair));
+        EXPECT_EQ(pair[0], 0.25F);
+        EXPECT_EQ(pair[1], 0.1875F);
+        EXPECT_EQ(pair[width + 1], 0.140625F);
+        EXPECT_EQ(pair[2], 0.0625F);
+        EXPECT_EQ(pair.back(), 0.F);
+        raster[0] = 0.F;
+        raster[(height - 1) * stride + width - 1] = 1.F;
+        ASSERT_NO_FATAL_FAILURE(run(pair));
+        EXPECT_EQ(pair.back(), 0.25F);
+        EXPECT_EQ(pair[area - 2], 0.1875F);
+        EXPECT_EQ(pair[area - width - 2], 0.140625F);
+        EXPECT_EQ(pair[area - 3], 0.0625F);
+        EXPECT_EQ(pair.front(), 0.F);
+    }
 
     TEST_F(DirLayouts, HalfGridDispatchAcrossLayoutsAndConsumers) {
         const auto boundary = half_grid_fixture();
@@ -2985,7 +3224,11 @@ namespace {
         check_half_grid_abort(3);
     }
 
-    void DirLayouts::check_half_grid_abort(unsigned tails) {
+    TEST_F(DirLayouts, ReducedBouncesFenceBorrowedScratchAfterDownstreamAbort) {
+        check_half_grid_abort(1, true);
+    }
+
+    void DirLayouts::check_half_grid_abort(unsigned tails, bool reducedBounces) {
         const auto boundary = half_grid_fixture();
         constexpr auto route = FJ_ROUTE_NEGATIVE_DIRECT;
         constexpr auto first = DirAccumulation::First;
@@ -3000,6 +3243,9 @@ namespace {
                 components[1] = components[2];
                 components[1].weight = 0.00489949F;
                 components[3].weight -= components[1].weight;
+            }
+            if (reducedBounces) {
+                add_reduced_bounces(prepared);
             }
             return prepared;
         };
@@ -6369,7 +6615,7 @@ namespace {
         effects.gate_scratch = std::bit_cast<FjScratch>(gateScratch);
         JuicerCuda::PreparedDescriptors descriptors;
         std::string error;
-        ASSERT_TRUE(JuicerCuda::decode_prepared_descriptors(input, descriptors, error, 1000.F)) << error;
+        ASSERT_TRUE(JuicerCuda::decode_prepared_descriptors(input, descriptors, error, 1000.F, {0, 0, kWidth, kHeight})) << error;
         ASSERT_TRUE(descriptors.effects);
         JuicerCuda::FilmDefectsPayload payload{};
         JuicerCuda::GateWeavePayload weave{};

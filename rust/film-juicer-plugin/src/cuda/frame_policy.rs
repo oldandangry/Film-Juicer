@@ -116,6 +116,10 @@ fn halation_gaussian(value: &optics::HalationGaussian) -> sys::FjHalationGaussia
             optics::HalationGaussianKind::YvvReplicateFactored => {
                 sys::FJ_HALATION_YVV_REPLICATE_FACTORED
             }
+        } | if value.half_grid() {
+            sys::FJ_HALATION_HALF_GRID
+        } else {
+            0
         },
         radius: value.radius(),
         fir_weights: *value.fir_weights(),
@@ -237,7 +241,11 @@ pub(super) fn prepare(
 
     let halation_input = optics::HalationFrameInput::from(optics_recipe.scatter_halation());
     let halation = catch_unwind(AssertUnwindSafe(|| {
-        optics::HalationFrame::new(halation_input, geometry.pixel_size_um())
+        optics::HalationFrame::new(
+            halation_input,
+            geometry.pixel_size_um(),
+            [full_frame.width, full_frame.height],
+        )
     }))
     .map_err(|_| Error {
         diagnostic: "scatter/halation frame preparation panicked".to_owned(),
@@ -304,4 +312,60 @@ pub(super) fn prepare(
         },
         optics: projected_optics,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_grid_tag_only_modifies_eligible_bounce_kinds() {
+        for legacy in [true, false] {
+            let input = optics::HalationFrameInput {
+                recipe_hash: 1,
+                scatter_active: true,
+                back_reflection_active: true,
+                scatter_amount: 1.0,
+                scatter_spatial_scale: 1.0,
+                halation_spatial_scale: 1.0,
+                first_sigma_um: [65.0; 3],
+                total_strength: [0.05, 0.015, 0.0],
+                scatter_core_um: [2.0; 3],
+                scatter_tail_um: [9.0; 3],
+                scatter_tail_weight: [0.5; 3],
+                bounce_count: 3,
+                bounce_weights: [4.0 / 7.0, 2.0 / 7.0, 1.0 / 7.0, 0.0, 0.0],
+                renormalize: true,
+                legacy_scatter: true,
+                legacy_reflection: legacy,
+            };
+            let plan = optics::HalationFrame::new(input, 5.787037, [6048, 4032])
+                .unwrap()
+                .unwrap();
+            let projected = halation_projection(&plan);
+            assert_eq!(projected.bounce_weights, *plan.bounce_weights());
+            for (c, channel) in projected.channels.iter().enumerate() {
+                assert_eq!(channel.core.kind & sys::FJ_HALATION_HALF_GRID, 0);
+                assert!(
+                    channel
+                        .tail
+                        .iter()
+                        .all(|g| g.kind & sys::FJ_HALATION_HALF_GRID == 0)
+                );
+                for (i, filter) in channel.bounce.iter().enumerate() {
+                    let reduced = c < 2 && matches!(i, 1 | 2);
+                    assert_eq!(filter.kind & sys::FJ_HALATION_HALF_GRID != 0, reduced);
+                    assert_eq!(filter.yvv, *plan.channels()[c].bounce()[i].yvv());
+                    if reduced {
+                        let kind = if legacy {
+                            sys::FJ_HALATION_YVV_REPLICATE
+                        } else {
+                            sys::FJ_HALATION_YVV_REPLICATE_FACTORED
+                        };
+                        assert_eq!(filter.kind, kind | sys::FJ_HALATION_HALF_GRID);
+                    }
+                }
+            }
+        }
+    }
 }

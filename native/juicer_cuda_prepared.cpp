@@ -313,7 +313,7 @@ namespace JuicerCuda {
         bool thumbnail) {
         diagnostic.clear();
         PreparedDescriptors descriptors;
-        if (!decode_prepared_descriptors(source, descriptors, diagnostic, frame.pixelSizeUm) || !validate_spans(source, diagnostic) ||
+        if (!decode_prepared_descriptors(source, descriptors, diagnostic, frame.pixelSizeUm, frame.renderWindow) || !validate_spans(source, diagnostic) ||
             !validate_frame_binding(source, frame, snapshot, diagnostic)) {
             return false;
         }
