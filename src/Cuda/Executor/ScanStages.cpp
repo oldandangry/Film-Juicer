@@ -103,6 +103,8 @@ namespace JuicerCuda {
 #if defined(JUICER_TEST_SEAMS)
             JuicerTest::observe_scanner_lens_weights(frame.stream, lensWeights);
 #endif
+            const bool useGateOutput = gateOutputActive && !grainDebugActive;
+            const bool useGateTransmittance = useGateOutput && descriptors.effects && descriptors.effects->gateTransmittanceActive;
             launchError = juicer_cuda_focused_scanner_post_output(
                 &run,
                 {optical.rgb.r, optical.rgb.g, optical.rgb.b},
@@ -112,24 +114,11 @@ namespace JuicerCuda {
                 post.active ? post.unsharp.weights : nullptr,
                 post.active ? post.unsharp.radius : 0,
                 post.active ? descriptors.post.unsharpAmount : 0.0f,
-                gateOutputActive && !grainDebugActive
-                    ? &effects.film
-                    : nullptr,
-                gateOutputActive && !grainDebugActive
-                    ? &effects.weave
-                    : nullptr,
-                gateOutputActive && !grainDebugActive &&
-                        descriptors.effects->gateTransmittanceActive
-                    ? optical.scanner.gateTransmittance
-                    : nullptr,
-                gateOutputActive && !grainDebugActive &&
-                        descriptors.effects->gateTransmittanceActive
-                    ? optical.scanner.gateTransmittanceWidth
-                    : 0,
-                gateOutputActive && !grainDebugActive &&
-                        descriptors.effects->gateTransmittanceActive
-                    ? optical.scanner.gateTransmittanceHeight
-                    : 0,
+                useGateOutput ? &effects.film : nullptr,
+                useGateOutput ? &effects.weave : nullptr,
+                useGateTransmittance ? optical.scanner.gateTransmittance : nullptr,
+                useGateTransmittance ? optical.scanner.gateTransmittanceWidth : 0,
+                useGateTransmittance ? optical.scanner.gateTransmittanceHeight : 0,
                 frame.stream);
             // Focused RGB can alias the spatial-DIR filtered planes, so scanner output is their final consumer.
             if (launchError == cudaSuccess && descriptors.dir.hash != 0) {
@@ -249,6 +238,8 @@ namespace JuicerCuda {
                 run.filmDevelop.spatialDir.logRawG = nullptr;
                 run.filmDevelop.spatialDir.logRawR = nullptr;
             }
+            const bool useGateOutput = gateOutputActive && !grainDebugActive;
+            const bool useGateTransmittance = useGateOutput && descriptors.effects && descriptors.effects->gateTransmittanceActive;
             launchError = juicer_cuda_focused_scanner_post_output(
                 &run,
                 {optical.rgb.r, optical.rgb.g, optical.rgb.b},
@@ -258,24 +249,11 @@ namespace JuicerCuda {
                 post.active ? post.unsharp.weights : nullptr,
                 post.active ? post.unsharp.radius : 0,
                 post.active ? descriptors.post.unsharpAmount : 0.0f,
-                gateOutputActive && !grainDebugActive
-                    ? &effects.film
-                    : nullptr,
-                gateOutputActive && !grainDebugActive
-                    ? &effects.weave
-                    : nullptr,
-                gateOutputActive && !grainDebugActive &&
-                        descriptors.effects->gateTransmittanceActive
-                    ? optical.scanner.gateTransmittance
-                    : nullptr,
-                gateOutputActive && !grainDebugActive &&
-                        descriptors.effects->gateTransmittanceActive
-                    ? optical.scanner.gateTransmittanceWidth
-                    : 0,
-                gateOutputActive && !grainDebugActive &&
-                        descriptors.effects->gateTransmittanceActive
-                    ? optical.scanner.gateTransmittanceHeight
-                    : 0,
+                useGateOutput ? &effects.film : nullptr,
+                useGateOutput ? &effects.weave : nullptr,
+                useGateTransmittance ? optical.scanner.gateTransmittance : nullptr,
+                useGateTransmittance ? optical.scanner.gateTransmittanceWidth : 0,
+                useGateTransmittance ? optical.scanner.gateTransmittanceHeight : 0,
                 frame.stream);
             // Focused RGB can alias the spatial-DIR filtered planes, so scanner output is their final consumer.
             if (launchError == cudaSuccess && descriptors.dir.hash != 0) {

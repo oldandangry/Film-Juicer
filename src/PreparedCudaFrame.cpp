@@ -1515,17 +1515,17 @@ namespace JuicerProcess {
         }
 
         std::array<std::optional<WorkspaceLayout>, 6> scratchCandidates{};
-        int scratchCandidateCount = 0;
         auto add_scratch_candidate = [&](const std::optional<WorkspaceLayout>& selected) {
             if (!selected) {
                 return;
             }
             const auto& candidate = *selected;
-            if (scratchCandidateCount >= static_cast<int>(scratchCandidates.size())) {
-                return;
-            }
-            for (int index = 0; index < scratchCandidateCount; ++index) {
-                const WorkspaceLayout& existing = *scratchCandidates[static_cast<std::size_t>(index)];
+            for (auto& slot : scratchCandidates) {
+                if (!slot) {
+                    slot = candidate;
+                    return;
+                }
+                const WorkspaceLayout& existing = *slot;
                 if (existing.allocation().spatialDirScratchTier == candidate.allocation().spatialDirScratchTier &&
                     existing.allocation().spatialDirTargetScratchTier == candidate.allocation().spatialDirTargetScratchTier &&
                     dir_plane_roles_equal(existing.allocation().spatialDirPlaneRoles, candidate.allocation().spatialDirPlaneRoles) &&
@@ -1535,8 +1535,6 @@ namespace JuicerProcess {
                     return;
                 }
             }
-            scratchCandidates[static_cast<std::size_t>(scratchCandidateCount)] = candidate;
-            ++scratchCandidateCount;
         };
         const bool strictYvv = spatial_dir_descriptor_has_strict_yvv(descriptor);
         const auto& extent = descriptor.renderExtent;
@@ -1621,7 +1619,7 @@ namespace JuicerProcess {
         } else {
             add_scratch_candidate(workspace.layout());
         }
-        if (scratchCandidateCount <= 0) {
+        if (!scratchCandidates.front()) {
             outError.diagnostic = "spatial DIR descriptor produced no supported scratch candidates";
             return false;
         }
@@ -1637,9 +1635,12 @@ namespace JuicerProcess {
             _state->scatterHalationFilterBlock
                 ? JuicerCuda::SpatialDirRawPair{}
                 : JuicerCuda::SpatialDirRawPair{_state->scatterHalationFilterTemp, _state->scatterHalationWeightedAccumulation};
-        for (int candidateIndex = 0; candidateIndex < scratchCandidateCount; ++candidateIndex) {
-            WorkspaceLayout candidate =
-                *scratchCandidates[static_cast<std::size_t>(candidateIndex)];
+        for (std::size_t candidateIndex = 0; candidateIndex < scratchCandidates.size(); ++candidateIndex) {
+            const auto& slot = scratchCandidates[candidateIndex];
+            if (!slot) {
+                break;
+            }
+            WorkspaceLayout candidate = *slot;
             if (!_state->scratchWorkspace.retainedLeaseActive &&
                 !_state->ensure_scratch_workspace(candidate, cudaStreamOpaque, scratchAdmissionError)) {
                 canRetry = false;
@@ -1656,7 +1657,7 @@ namespace JuicerProcess {
             }
 #if JUICER_DIAGNOSTICS_COMPILED
             if (JTRACE_ENABLED(1)) {
-                trace_dir_candidate(descriptor.hash, candidate, candidateIndex);
+                trace_dir_candidate(descriptor.hash, candidate, static_cast<int>(candidateIndex));
             }
 #endif
 
@@ -1671,7 +1672,7 @@ namespace JuicerProcess {
                 canRetry,
                 scratchAdmissionError);
             if (!candidateSucceeded) {
-                if (canRetry && candidateIndex + 1 < scratchCandidateCount) {
+                if (canRetry && candidateIndex + 1 < scratchCandidates.size() && scratchCandidates[candidateIndex + 1]) {
                     continue;
                 }
                 outError = scratchAdmissionError;
