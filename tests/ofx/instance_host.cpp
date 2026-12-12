@@ -169,7 +169,7 @@ namespace ofx_test {
                    status == kOfxStatReplyNo || status == kOfxStatReplyDefault;
         }
         template <class F>
-        static OfxStatus guarded(Impl& self, F&& f) noexcept {
+        static OfxStatus guarded(Impl& self, const F& f) noexcept {
             try {
                 return f();
             } catch (...) {

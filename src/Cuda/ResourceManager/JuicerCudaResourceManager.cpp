@@ -519,15 +519,15 @@ namespace JuicerCuda {
             return true;
         }
 
-        template <typename Action, typename Reclaim = decltype(&JuicerCuda::reap_retired_allocations), typename CanRetry = decltype(&JuicerCuda::allocation_capacity_exhausted)>
+        template <typename Action, typename Reclaim, typename CanRetry>
         static bool execute_allocation_with_reclaim_retry(
             SubmissionTransaction& transaction,
             JuicerCuda::Resources& resources,
             const char* commandName,
-            Action&& action,
+            const Action& action,
             Failure& outError,
-            Reclaim reclaim = JuicerCuda::reap_retired_allocations,
-            CanRetry canRetry = JuicerCuda::allocation_capacity_exhausted) {
+            Reclaim reclaim,
+            CanRetry canRetry) {
             outError = {};
             if (action(outError)) {
                 return true;
@@ -606,7 +606,7 @@ namespace JuicerCuda {
             SubmissionTransaction& transaction,
             Resources& resources,
             const char* commandName,
-            Action&& action,
+            const Action& action,
             bool& canRetry,
             Failure& outError) {
             return execute_allocation_with_reclaim_retry(
