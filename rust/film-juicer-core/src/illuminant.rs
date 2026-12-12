@@ -17,9 +17,18 @@ pub enum ErrorKind {
 
 #[derive(Debug)]
 pub struct Error {
-    pub kind: ErrorKind,
-    pub coverage: Coverage,
+    kind: ErrorKind,
+    coverage: Coverage,
     detail: &'static str,
+}
+
+impl Error {
+    pub fn kind(&self) -> ErrorKind {
+        self.kind
+    }
+    pub fn coverage(&self) -> Coverage {
+        self.coverage
+    }
 }
 
 impl fmt::Display for Error {

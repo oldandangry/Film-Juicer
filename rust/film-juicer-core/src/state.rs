@@ -292,10 +292,16 @@ impl State {
     }
 
     fn current(&self, capture: u64) -> Result<bool, Error> {
+        Ok(self.current_mode(capture)?.is_some())
+    }
+    fn current_mode(&self, capture: u64) -> Result<Option<CaptureMode>, Error> {
         if capture == 0 || capture > self.issued {
             return Err(Error::InvalidCaptureTicket);
         }
-        Ok(matches!(self.pending, Pending::Capturing { ticket, .. } if ticket == capture))
+        let Pending::Capturing { ticket, mode, .. } = self.pending else {
+            return Ok(None);
+        };
+        Ok((ticket == capture).then_some(mode))
     }
     fn input(&self) -> Result<(&Arc<Params>, u64), Error> {
         match &self.pending {
@@ -564,11 +570,8 @@ impl Publication {
     }
     pub fn invalidate(&self, capture: u64, failure: CaptureFailure) -> Result<Update, Error> {
         let mut state = self.lock()?;
-        if !state.current(capture)? {
+        let Some(mode) = state.current_mode(capture)? else {
             return Ok(Update::Ignored);
-        }
-        let Pending::Capturing { mode, .. } = state.pending else {
-            unreachable!("current ticket must own a capture")
         };
         state.pending = Pending::Failed {
             failure,
@@ -818,6 +821,10 @@ impl HostWrite {
 impl Drop for HostWrite {
     fn drop(&mut self) {
         if let Some(publication) = self.publication.take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "finish returns errors to the caller. Drop can only record abandonment on the publication."
+            )]
             let _ = publication.finish_write(Err(CaptureFailure::new(
                 CaptureFailureKind::Host,
                 "registered host write abandoned",
@@ -2421,10 +2428,10 @@ mod tests {
                 }
                 "rebuild" => {
                     publication.stage(valid(2, direct())).unwrap();
-                    let _ = publication.admit_state(|_| {
+                    drop(publication.admit_state(|_| {
                         publication.stage(valid(1, direct())).unwrap();
                         panic!("intentional rebuild poison");
-                    });
+                    }));
                 }
                 "blocked" => publication.block(),
                 _ => unreachable!(),

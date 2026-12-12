@@ -161,7 +161,7 @@ fn available_curve(
 ) -> Result<Option<[f32; 81]>, AssetError> {
     match result {
         Ok(curve) => Ok(Some(curve)),
-        Err(error) if error.kind == illuminant::ErrorKind::Preparation => Ok(None),
+        Err(error) if error.kind() == illuminant::ErrorKind::Preparation => Ok(None),
         Err(error) => Err(DerivedError::Illuminant { label, error }.into()),
     }
 }
@@ -209,7 +209,7 @@ impl Assets {
                             )?;
                         }
                     }
-                    Err(error) if error.kind == illuminant::ErrorKind::Preparation => (),
+                    Err(error) if error.kind() == illuminant::ErrorKind::Preparation => (),
                     Err(error) => {
                         return Err(DerivedError::Illuminant {
                             label: "KG3",
@@ -426,9 +426,9 @@ mod tests {
         ));
         let leaf = derived.source().unwrap();
         let cause = leaf.downcast_ref::<illuminant::Error>().unwrap();
-        assert_eq!(cause.kind, illuminant::ErrorKind::Capacity);
+        assert_eq!(cause.kind(), illuminant::ErrorKind::Capacity);
         assert_eq!(
-            cause.coverage,
+            cause.coverage(),
             illuminant::Coverage {
                 warnings: 0,
                 min_nm: 272.767_97,
@@ -663,10 +663,11 @@ mod tests {
             .output_boundary(source(&transform), transform.contract_hash())
             .unwrap();
         let profile = assets.film("kodak_portra_400").unwrap();
-        let _ = std::panic::catch_unwind(|| {
+        std::panic::catch_unwind(|| {
             let _guard = assets.illuminants.lock().unwrap();
             panic!("bounded illuminant cleanup poison");
-        });
+        })
+        .unwrap_err();
         let result = assets.release_cached_payloads();
         assert!(matches!(
             result,

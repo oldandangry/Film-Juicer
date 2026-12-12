@@ -171,24 +171,22 @@ fn resume_failure(
     panic: Box<dyn std::any::Any + Send>,
     diagnostic: &mut impl Write,
 ) -> ! {
-    match retain_failure(root, seed, case, bytes) {
-        Ok(path) => {
-            let _ = writeln!(
-                diagnostic,
-                "NPY failure seed={seed:016x} case={case} bytes={} artifact={}",
-                bytes.len(),
-                path.display()
-            );
-        }
-        Err(error) => {
-            let _ = writeln!(
-                diagnostic,
-                "NPY failure seed={seed:016x} case={case} bytes={} sample could not be saved under {}: {error}",
-                bytes.len(),
-                root.display()
-            );
-        }
-    }
+    // Even a broken diagnostic stream must leave the original panic in charge.
+    let report = match retain_failure(root, seed, case, bytes) {
+        Ok(path) => writeln!(
+            diagnostic,
+            "NPY failure seed={seed:016x} case={case} bytes={} artifact={}",
+            bytes.len(),
+            path.display()
+        ),
+        Err(error) => writeln!(
+            diagnostic,
+            "NPY failure seed={seed:016x} case={case} bytes={} sample could not be saved under {}: {error}",
+            bytes.len(),
+            root.display()
+        ),
+    };
+    drop(report);
     std::panic::resume_unwind(panic)
 }
 
@@ -218,7 +216,8 @@ impl FailureDirectory {
 impl Drop for FailureDirectory {
     fn drop(&mut self) {
         if !std::thread::panicking() {
-            let _ = std::fs::remove_dir_all(&self.0);
+            // Only temporary control artifacts remain after a successful test.
+            drop(std::fs::remove_dir_all(&self.0));
         }
     }
 }

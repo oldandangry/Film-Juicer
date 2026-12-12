@@ -381,12 +381,25 @@ impl GrainV2Bank {
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]
 pub struct GrainV2Table {
-    pub footprint: f32,
-    pub mean_density: [[f32; LEVELS]; RECORDS],
-    pub correlation: [[f32; LEVELS]; RECORDS],
+    pub(crate) footprint: f32,
+    pub(crate) mean_density: [[f32; LEVELS]; RECORDS],
+    pub(crate) correlation: [[f32; LEVELS]; RECORDS],
     bank_identity: u64,
     version: u64,
 }
+
+impl GrainV2Table {
+    pub fn footprint(&self) -> f32 {
+        self.footprint
+    }
+    pub fn mean_density(&self) -> &[[f32; LEVELS]; RECORDS] {
+        &self.mean_density
+    }
+    pub fn correlation(&self) -> &[[f32; LEVELS]; RECORDS] {
+        &self.correlation
+    }
+}
+
 #[derive(Deserialize)]
 struct Manifest<'a> {
     version: u32,
@@ -634,9 +647,8 @@ fn measure(bank: &GrainV2Bank, footprint: f32) -> Result<GrainV2Table, GrainV2Er
         .try_reserve_exact(LEVELS * SAMPLES)
         .map_err(GrainV2Error::Allocation)?;
     fields.resize(LEVELS * SAMPLES, 0.0_f64);
-    let (fields, []) = fields.as_chunks_mut::<SAMPLES>() else {
-        unreachable!()
-    };
+    // The exact multiple above leaves no partial level.
+    let fields = fields.as_chunks_mut::<SAMPLES>().0;
     for r in 0..RECORDS {
         let positions = (0..128 * 128).map(|i| {
             let x = f64::from((i % 128 * 7919) % 4096) * pitch;
@@ -1288,7 +1300,8 @@ mod tests {
         struct Scratch(PathBuf);
         impl Drop for Scratch {
             fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
+                // Scratch cleanup must not replace the bank failure under test.
+                drop(fs::remove_dir_all(&self.0));
             }
         }
 
