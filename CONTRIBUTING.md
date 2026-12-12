@@ -188,7 +188,7 @@ migration baseline and its
   - A local variable that never changes is `const`. Pointers are exempt because the
     check misjudges them. It does not see variables declared with `auto`.
   - A `const` member function that only returns a value is `[[nodiscard]]`. The check
-    does not see `__device__` functions or functions that take a non-`const` pointer.
+    skips some functions, such as `__device__` ones and those that take a pointer.
   - CUDA sources have no `-Wall -Wextra` warnings on the GPU or the host side. The
     build itself checks C++ sources.
 - `scripts/check.py hygiene` reports:
