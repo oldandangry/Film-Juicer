@@ -15,6 +15,7 @@ Checks: >
   bugprone-implicit-widening-of-multiplication-result,
   bugprone-inaccurate-erase,
   bugprone-infinite-loop,
+  bugprone-integer-division,
   bugprone-misplaced-widening-cast,
   bugprone-narrowing-conversions,
   bugprone-raw-memory-call-on-non-trivial-type,
@@ -23,6 +24,8 @@ Checks: >
   bugprone-shared-ptr-array-mismatch,
   bugprone-suspicious-include,
   bugprone-suspicious-memset-usage,
+  bugprone-switch-missing-default-case,
+  bugprone-unchecked-optional-access,
   bugprone-undefined-memory-manipulation,
   bugprone-unhandled-self-assignment,
   bugprone-unique-ptr-array-mismatch,
@@ -30,12 +33,18 @@ Checks: >
   bugprone-unused-raii,
   bugprone-use-after-move,
   clang-analyzer-optin.performance.Padding,
+  cppcoreguidelines-missing-std-forward,
   cppcoreguidelines-pro-type-member-init,
   cppcoreguidelines-slicing,
+  cppcoreguidelines-special-member-functions,
+  hicpp-exception-baseclass,
   misc-const-correctness,
   misc-new-delete-overloads,
+  misc-redundant-expression,
   misc-throw-by-value-catch-by-reference,
   misc-uniqueptr-reset-release,
+  misc-unused-using-decls,
+  misc-use-internal-linkage,
   modernize-use-nodiscard,
   performance-enum-size,
   performance-for-range-copy,
@@ -46,6 +55,7 @@ Checks: >
   performance-move-constructor-init,
   performance-unnecessary-copy-initialization,
   performance-unnecessary-value-param,
+  readability-avoid-nested-conditional-operator,
   readability-duplicate-include,
   readability-identifier-naming,
   readability-inconsistent-declaration-parameter-name,
@@ -57,7 +67,14 @@ Checks: >
   readability-redundant-member-init,
   readability-redundant-preprocessor
 
+# Reports a default that would hide a new enumerator. GCC does not know the option, so the build cannot use it.
+ExtraArgsBefore: [-Wcovered-switch-default]
+# The internal linkage check skips headers, and .cuh is not one of its default extensions.
+HeaderFileExtensions: [h, cuh, inc]
+
 CheckOptions:
+  cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor: true
+  cppcoreguidelines-special-member-functions.AllowMissingMoveFunctionsWhenCopyIsDeleted: true
   # Clang 22 misjudges pointers that are written through or passed on as void*.
   misc-const-correctness.WarnPointersAsPointers: false
   readability-identifier-naming.ClassCase: CamelCase

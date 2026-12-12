@@ -189,8 +189,19 @@ migration baseline and its
     check misjudges them. It does not see variables declared with `auto`.
   - A `const` member function that only returns a value is `[[nodiscard]]`. The check
     skips some functions, such as `__device__` ones and those that take a pointer.
+  - A function or type that only one source file uses is `static` or in an unnamed
+    namespace. Any other is declared in a header, never by hand in a source file.
+  - A class that declares a destructor, copy or move operation declares all five. The
+    move operations may be left out when copying is deleted.
+  - A conditional operator does not contain another one.
+  - A `switch` that names every value of an enum has no `default`, so a new value is
+    reported. A `switch` over any other type has one.
+  - An `std::optional` is checked before it is read, and a thrown type derives from
+    `std::exception`.
   - CUDA sources have no `-Wall -Wextra` warnings on the GPU or the host side. The
     build itself checks C++ sources.
+  - Tests are exempt from the rules for private helpers and `std::optional`. The checks
+    do not see that shipping code calls a test hook, or that `ASSERT_TRUE` ends a test.
 - `scripts/check.py hygiene` reports:
   - A `NOLINT` without words beside it or in a `//` comment on the line above.
     Whether the words explain the warning is for review.

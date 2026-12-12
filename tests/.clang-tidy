@@ -1,0 +1,5 @@
+# Tests define hooks that only shipping code declares, and the optional check does not understand gtest assertions.
+InheritParentConfig: true
+Checks: >
+  -misc-use-internal-linkage,
+  -bugprone-unchecked-optional-access
