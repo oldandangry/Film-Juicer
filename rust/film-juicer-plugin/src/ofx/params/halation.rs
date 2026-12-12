@@ -12,7 +12,7 @@ pub(super) fn describe_advanced(parameters: &Parameters<'_>) -> Result<(), Statu
     let group = c"HalationAdvancedGroup";
     let p = parameters.define(ofx_str(sys::kOfxParamTypeGroup), group)?;
     p.set_string(ofx_str(sys::kOfxPropLabel), 0, c"Advanced Halation")?;
-    let _ = p.set_int(ofx_str(sys::kOfxParamPropGroupOpen), 0, 0);
+    p.set_optional(OptionalProperty::ClosedGroup);
     p.set_string(ofx_str(sys::kOfxParamPropParent), 0, c"HalationGroup")?;
 
     for (name, label, hint, values, maximum, display_max, increment) in [
@@ -53,7 +53,7 @@ pub(super) fn describe_advanced(parameters: &Parameters<'_>) -> Result<(), Statu
         ParamId::HalationReflectionSource.name(),
     )?;
     p.set_string(ofx_str(sys::kOfxPropLabel), 0, c"Reflection Source")?;
-    let _ = p.set_string(ofx_str(sys::kOfxParamPropHint), 0, c"Profile follows the selected stock. Custom uses saved absolute RGB strength and width, initially set to the schema defaults. Switching to Custom can change the result immediately.");
+    p.set_optional(OptionalProperty::Hint(c"Profile follows the selected stock. Custom uses saved absolute RGB strength and width, initially set to the schema defaults. Switching to Custom can change the result immediately."));
     option(&p, c"Profile")?;
     option(&p, c"Custom")?;
     p.set_int(ofx_str(sys::kOfxParamPropDefault), 0, 0)?;
@@ -92,7 +92,7 @@ pub(super) fn describe_advanced(parameters: &Parameters<'_>) -> Result<(), Statu
         ParamId::HalationBounceCount.name(),
     )?;
     p.set_string(ofx_str(sys::kOfxPropLabel), 0, c"Bounces")?;
-    let _ = p.set_string(ofx_str(sys::kOfxParamPropHint), 0, c"Number of Gaussian bounces used for back-reflection. Advanced Gaussian widths can be at most 1024 pixels at the rendered frame size.");
+    p.set_optional(OptionalProperty::Hint(c"Number of Gaussian bounces used for back-reflection. Advanced Gaussian widths can be at most 1024 pixels at the rendered frame size."));
     p.set_int(ofx_str(sys::kOfxParamPropDefault), 0, defaults.bounce_count)?;
     p.set_int(ofx_str(sys::kOfxParamPropMin), 0, 1)?;
     p.set_int(
@@ -114,7 +114,7 @@ pub(super) fn describe_advanced(parameters: &Parameters<'_>) -> Result<(), Statu
         ParamId::HalationBounceDecay.name(),
     )?;
     p.set_string(ofx_str(sys::kOfxPropLabel), 0, c"Bounce Decay")?;
-    let _ = p.set_string(ofx_str(sys::kOfxParamPropHint), 0, c"Amplitude ratio between consecutive back-reflection bounces. Zero uses only the first bounce. One weights all bounces equally.");
+    p.set_optional(OptionalProperty::Hint(c"Amplitude ratio between consecutive back-reflection bounces. Zero uses only the first bounce. One weights all bounces equally."));
     p.set_double(ofx_str(sys::kOfxParamPropDefault), 0, defaults.bounce_decay)?;
     p.set_double(ofx_str(sys::kOfxParamPropMin), 0, 0.0)?;
     p.set_double(ofx_str(sys::kOfxParamPropMax), 0, 1.0)?;
@@ -129,7 +129,7 @@ pub(super) fn describe_advanced(parameters: &Parameters<'_>) -> Result<(), Statu
         ParamId::HalationRenormalize.name(),
     )?;
     p.set_string(ofx_str(sys::kOfxPropLabel), 0, c"Renormalize")?;
-    let _ = p.set_string(ofx_str(sys::kOfxParamPropHint), 0, c"Preserve uniform exposure by dividing by one plus the reflection strength in each channel. Turn off for additive reflection.");
+    p.set_optional(OptionalProperty::Hint(c"Preserve uniform exposure by dividing by one plus the reflection strength in each channel. Turn off for additive reflection."));
     p.set_int(
         ofx_str(sys::kOfxParamPropDefault),
         0,
@@ -174,7 +174,7 @@ pub(super) fn describe_advanced(parameters: &Parameters<'_>) -> Result<(), Statu
     ] {
         let p = parameters.define(ofx_str(sys::kOfxParamTypeDouble), name)?;
         p.set_string(ofx_str(sys::kOfxPropLabel), 0, label)?;
-        let _ = p.set_string(ofx_str(sys::kOfxParamPropHint), 0, hint);
+        p.set_optional(OptionalProperty::Hint(hint));
         p.set_double(ofx_str(sys::kOfxParamPropDefault), 0, default)?;
         p.set_double(ofx_str(sys::kOfxParamPropMin), 0, 0.0)?;
         p.set_double(ofx_str(sys::kOfxParamPropMax), 0, maximum)?;
@@ -197,7 +197,7 @@ fn describe_halation_rgb(
     increment: f64,
 ) -> Result<(), Status> {
     p.set_string(ofx_str(sys::kOfxPropLabel), 0, label)?;
-    let _ = p.set_string(ofx_str(sys::kOfxParamPropHint), 0, hint);
+    p.set_optional(OptionalProperty::Hint(hint));
     for (index, value, dimension) in [
         (0, values[0], c"R"),
         (1, values[1], c"G"),

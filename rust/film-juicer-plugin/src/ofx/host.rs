@@ -418,7 +418,35 @@ pub(crate) struct Properties<'a> {
     handle: sys::OfxPropertySetHandle,
 }
 
+pub(super) enum OptionalProperty<'a> {
+    ShortLabel(&'a CStr),
+    LongLabel(&'a CStr),
+    Hint(&'a CStr),
+    ClosedGroup,
+}
+
 impl Properties<'_> {
+    pub(super) fn set_optional(&self, property: OptionalProperty<'_>) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "OFXS treats host rejection of these presentation properties as nonfatal. Callers prepare any fallible storage first."
+        )]
+        let _ = match property {
+            OptionalProperty::ShortLabel(label) => {
+                self.set_string(ofx_str(sys::kOfxPropShortLabel), 0, label)
+            }
+            OptionalProperty::LongLabel(label) => {
+                self.set_string(ofx_str(sys::kOfxPropLongLabel), 0, label)
+            }
+            OptionalProperty::Hint(hint) => {
+                self.set_string(ofx_str(sys::kOfxParamPropHint), 0, hint)
+            }
+            OptionalProperty::ClosedGroup => {
+                self.set_int(ofx_str(sys::kOfxParamPropGroupOpen), 0, 0)
+            }
+        };
+    }
+
     pub(crate) fn set_catalog_string(
         &self,
         name: &CStr,
