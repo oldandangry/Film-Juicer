@@ -496,7 +496,6 @@ namespace JuicerCuda {
                         _retiringBytes -= record.bytes;
                         break;
                     case DeviceReservationState::Released:
-                    default:
                         outError = "invalid_proven_context_loss_record_state";
                         return false;
                 }

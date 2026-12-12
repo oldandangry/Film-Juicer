@@ -64,9 +64,8 @@ namespace JuicerProcess {
                 return "DedicatedPreparedPlanes";
             case JuicerCuda::ScatterHalationCarrierSource::CameraDiffusionStagePlanes:
                 return "CameraDiffusionStagePlanes";
-            default:
-                return "Unknown";
         }
+        return "Unknown";
     }
 
     bool derive_scatter_halation_allocation_shape(

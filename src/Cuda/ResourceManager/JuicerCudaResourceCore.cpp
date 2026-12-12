@@ -204,30 +204,34 @@ namespace JuicerCuda::ResourceManager {
         : _allocation(allocation), _scanner(scanner), _grain(grain), _grainShape(shape), _glareBlur(glareBlur) {
     }
 
+    static bool select_grain_planes(Spektrafilm::LegacyGrainScratchShape grainShape, ScratchRequestAttachments& physical) noexcept {
+        switch (grainShape) {
+            case Spektrafilm::LegacyGrainScratchShape::None:
+            case Spektrafilm::LegacyGrainScratchShape::Streamed:
+                return true;
+            case Spektrafilm::LegacyGrainScratchShape::StreamedShared:
+                physical.needGrainShared = true;
+                return true;
+            case Spektrafilm::LegacyGrainScratchShape::StreamedLayers:
+                physical.needGrainLayerWork = true;
+                return true;
+            case Spektrafilm::LegacyGrainScratchShape::StreamedLayersShared:
+                physical.needGrainLayerWork = true;
+                physical.needGrainShared = true;
+                return true;
+        }
+        return false;
+    }
+
     std::optional<WorkspaceLayout> WorkspaceLayout::create(
         const ScratchRequestExtent& extent, const DirScratchRequest& spatialDir, const ScratchRequestAttachments& attachments, Spektrafilm::LegacyGrainScratchShape grainShape) noexcept {
         if (attachments.needAux || attachments.needGrainFrameUniforms ||
             attachments.needGrainLayerWork || attachments.needGrainShared) {
             return std::nullopt;
         }
-        bool layers = false;
-        bool shared = false;
-        switch (grainShape) {
-            case Spektrafilm::LegacyGrainScratchShape::None:
-            case Spektrafilm::LegacyGrainScratchShape::Streamed:
-                break;
-            case Spektrafilm::LegacyGrainScratchShape::StreamedShared:
-                shared = true;
-                break;
-            case Spektrafilm::LegacyGrainScratchShape::StreamedLayers:
-                layers = true;
-                break;
-            case Spektrafilm::LegacyGrainScratchShape::StreamedLayersShared:
-                layers = true;
-                shared = true;
-                break;
-            default:
-                return std::nullopt;
+        auto physical = attachments;
+        if (!select_grain_planes(grainShape, physical)) {
+            return std::nullopt;
         }
         const auto* dir = std::get_if<ActiveDirScratch>(&spatialDir);
         if (attachments.aliasScannerRgbFromSpatialDirFiltered &&
@@ -237,25 +241,29 @@ namespace JuicerCuda::ResourceManager {
         const bool grainActive = grainShape != Spektrafilm::LegacyGrainScratchShape::None;
         const bool reuseRaw = grainActive && attachments.aliasScannerRgbFromSpatialDirFiltered && dir &&
                               dir->_source.roles.rawCorrectionPlanes == 3 && dir->_target.roles.rawCorrectionPlanes == 3;
-        auto physical = attachments;
         if (grainActive) {
             physical.needOptics = true;
             physical.needSharedTmp = true;
             physical.needBlurred = true;
             physical.needGrainFrameUniforms = true;
             physical.needAux = !reuseRaw;
-            physical.needGrainLayerWork = layers && !reuseRaw;
-            physical.needGrainShared = shared && !reuseRaw;
+            if (reuseRaw) {
+                physical.needGrainLayerWork = false;
+                physical.needGrainShared = false;
+            }
         }
         const auto allocation = make_scratch_request_descriptor(extent, spatialDir, physical);
         if (!allocation) {
             return std::nullopt;
         }
-        const auto scanner = !allocation->needOptics                             ? ScannerStorage::Absent
-                             : allocation->aliasScannerRgbFromSpatialDirFiltered ? ScannerStorage::DirFiltered
-                                                                                 : ScannerStorage::Dedicated;
-        const auto grain = !grainActive ? GrainStorage::Absent : reuseRaw ? GrainStorage::DirRaw
-                                                                          : GrainStorage::Dedicated;
+        auto scanner = ScannerStorage::Absent;
+        if (allocation->needOptics) {
+            scanner = allocation->aliasScannerRgbFromSpatialDirFiltered ? ScannerStorage::DirFiltered : ScannerStorage::Dedicated;
+        }
+        auto grain = GrainStorage::Absent;
+        if (grainActive) {
+            grain = reuseRaw ? GrainStorage::DirRaw : GrainStorage::Dedicated;
+        }
         const auto glareBlur = attachments.needBlurred ? GlareBlurStorage::Dedicated : GlareBlurStorage::Absent;
         return WorkspaceLayout(*allocation, scanner, grain, grainShape, glareBlur);
     }
