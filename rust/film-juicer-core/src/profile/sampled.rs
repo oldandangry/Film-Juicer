@@ -7,8 +7,8 @@ use std::collections::TryReserveError;
 use std::fmt;
 
 use super::{
-    Antihalation, ChannelModel, DensityCurveModel, DensitySampleError, Polarity, ProfileInfo,
-    ProfileSamples, ProfileSource, ProfileUse, Role, Stage, Support,
+    Antihalation, ChannelModel, DensityCurveModel, DensitySampleError, IlluminantKind, Polarity,
+    ProfileInfo, ProfileSamples, ProfileSource, ProfileUse, Role, Stage, Support,
 };
 use crate::hash;
 
@@ -478,6 +478,10 @@ fn sample_tables(
 }
 
 fn film_processing_defaults(info: &ProfileInfo) -> FilmProcessingDefaults {
+    // Preserve the authored reference for spectral use; only select the DIR class.
+    let tungsten_reference = info.reference_illuminant.starts_with('T')
+        || matches!(info.reference_illuminant_kind,
+            IlluminantKind::Blackbody { temperature_kelvin } if temperature_kelvin == 3200.0);
     let (same, red, green, blue) = if info.polarity == Polarity::Positive {
         (
             [0.2291, 0.1029, 0.2651],
@@ -485,7 +489,7 @@ fn film_processing_defaults(info: &ProfileInfo) -> FilmProcessingDefaults {
             [0.0496, 0.0874],
             [0.0571, 0.2462],
         )
-    } else if info.usage == ProfileUse::Cine && info.reference_illuminant.starts_with('T') {
+    } else if info.usage == ProfileUse::Cine && tungsten_reference {
         (
             [0.4601, 0.4433, 0.4414],
             [0.4313, 0.3157],
@@ -694,6 +698,65 @@ mod tests {
             document["info"]["stage"] = json!("printing");
         }
         super::super::read_source(&document, role).unwrap()
+    }
+
+    #[test]
+    fn cine_bb3200_uses_tungsten_dir_defaults_without_changing_illuminant() {
+        let info = |usage: &str, polarity: &str, reference: &str| {
+            super::super::read_info(
+                &json!({"info": {
+                    "stock": "fotu_fujifilm_eterna_500", "use": usage,
+                    "type": polarity, "reference_illuminant": reference
+                }}),
+                Role::Film,
+            )
+            .unwrap()
+        };
+        let matrix = |p: &FilmProcessingDefaults| {
+            [
+                [
+                    p.gamma_samelayer_rgb[0],
+                    p.gamma_interlayer_r_to_gb[0],
+                    p.gamma_interlayer_r_to_gb[1],
+                ],
+                [
+                    p.gamma_interlayer_g_to_rb[0],
+                    p.gamma_samelayer_rgb[1],
+                    p.gamma_interlayer_g_to_rb[1],
+                ],
+                [
+                    p.gamma_interlayer_b_to_rg[0],
+                    p.gamma_interlayer_b_to_rg[1],
+                    p.gamma_samelayer_rgb[2],
+                ],
+            ]
+        };
+        let tungsten = matrix(&film_processing_defaults(&info("cine", "negative", "T")));
+        for reference in ["BB3200", "bb3200.0", "BB3.2e3"] {
+            let parsed = info("cine", "negative", reference);
+            assert_eq!(matrix(&film_processing_defaults(&parsed)), tungsten);
+            assert_eq!(parsed.reference_illuminant(), reference);
+            assert_eq!(
+                parsed.reference_illuminant_kind(),
+                IlluminantKind::Blackbody {
+                    temperature_kelvin: 3200.0
+                }
+            );
+        }
+        let daylight = matrix(&film_processing_defaults(&info("cine", "negative", "D55")));
+        assert_ne!(daylight, tungsten);
+        assert_eq!(
+            matrix(&film_processing_defaults(&info(
+                "cine", "negative", "BB5500"
+            ))),
+            daylight
+        );
+        for (usage, polarity) in [("still", "negative"), ("cine", "positive")] {
+            assert_eq!(
+                matrix(&film_processing_defaults(&info(usage, polarity, "BB3200"))),
+                matrix(&film_processing_defaults(&info(usage, polarity, "T")))
+            );
+        }
     }
 
     #[test]
