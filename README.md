@@ -352,7 +352,7 @@ for the Rust model/host and native CUDA boundaries.
 
 The Windows presets are **windows-clang-debug** and
 **windows-clang-release**, using ClangCl from Visual Studio 2026, CUDA Toolkit
-13.2, and C++20 for both host and CUDA code. MSVC v145 and the Windows SDK
+13.2, and C++20 for both host and CUDA code. MSVC and the Windows SDK
 remain required for the Windows ABI and as NVCC's host toolchain. The build uses
 the vendored OpenFX 1.4 C headers, including the Resolve CUDA extensions, and
 the vendored JSON headers for native tests. A sibling SDK checkout and Eigen

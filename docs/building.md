@@ -9,7 +9,10 @@ for model, host, ABI and native execution entry points.
 The OpenFX 1.4 headers and the native tests’ nlohmann JSON headers are vendored.
 
 Use CMake 4.3 or newer and Ninja. Install the Visual Studio C++/CMake and Clang
-tools, MSVC v145, the Windows SDK, and CUDA 13.2. Set `CUDA_PATH_V13_2` to that toolkit.
+tools, MSVC 14.51 or 14.44, the Windows SDK, and CUDA 13.2. Set `CUDA_PATH_V13_2` to that toolkit.
+CUDA 13.2 crashes with MSVC 14.52, the default in Visual Studio 18.12. There,
+install MSVC 14.51 or 14.44 as an individual component and select it with
+`-vcvars_ver`. GitHub Actions uses 14.44 because its Windows image includes it.
 Visual Studio supplies the x64 developer environment when selecting a Windows
 preset. Command-line Windows builds need an x64 developer command prompt with
 CMake, Ninja and the VS LLVM tools available. ClangCl builds use MSVC explicitly
@@ -215,5 +218,5 @@ protects Load/Describe/Unload from host C++ runtime symbol collisions; it still
 does not replace a Resolve render.
 
 Visual Studio uses this CMake project directly; the retired MSBuild solution and
-project files are not required. MSVC v145 and the Windows SDK remain required as
+project files are not required. MSVC and the Windows SDK remain required as
 the Windows ABI, standard-library, and NVCC host toolchain.

@@ -94,25 +94,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          # Retain the qualified CUDA 13.2 host toolset across runner image updates.
-          $toolset = "14.51"
-          $installerDir = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
-          $vswhere = Join-Path $installerDir "vswhere.exe"
+          # CUDA 13.2 crashes with MSVC 14.52, the image default. The image also includes 14.44.
+          $toolset = "14.44"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -version "[18.0,19.0)" `
-            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -requires Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64 `
             -property installationPath
-          if (!$vsPath) { throw "Visual Studio 18 with the x64 C++ tools was not found" }
-          $compiler = Join-Path $vsPath "VC\Tools\MSVC\$toolset.*\bin\Hostx64\x64\cl.exe"
-          if (!(Test-Path -Path $compiler -PathType Leaf)) {
-            $component = "Microsoft.VisualStudio.Component.VC.$toolset.x86.x64"
-            $setup = Join-Path $installerDir "setup.exe"
-            $install = Start-Process -FilePath $setup -ArgumentList @(
-              "modify", "--installPath", "`"$vsPath`"", "--add", $component, "--quiet", "--norestart"
-            ) -WindowStyle Hidden -Wait -PassThru
-            if ($install.ExitCode -notin @(0, 3010) -or !(Test-Path -Path $compiler -PathType Leaf)) {
-              throw "MSVC $toolset installation failed: $($install.ExitCode)"
-            }
-          }
+          if (!$vsPath) { throw "Visual Studio 18 with the MSVC $toolset x64 tools was not found" }
           $devCmd = Join-Path $vsPath "Common7\Tools\VsDevCmd.bat"
           $developerEnvironment = & $env:ComSpec /d /s /c `
             "`"$devCmd`" -no_logo -arch=x64 -host_arch=x64 -vcvars_ver=$toolset && set"
