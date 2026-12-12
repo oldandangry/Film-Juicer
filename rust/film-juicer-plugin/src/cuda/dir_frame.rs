@@ -185,7 +185,7 @@ mod tests {
                 .zip(plan.components_with_filter_grids())
                 .enumerate()
             {
-                let reduced = half_grid && slot >= 2;
+                let reduced = half_grid && slot > 0;
                 let stride = if reduced { 2 } else { 1 };
                 assert_eq!(grid, [width / stride, height / stride]);
                 assert_eq!(projected.weight, resolved.weight());
@@ -220,6 +220,14 @@ mod tests {
                 }
             }
             if half_grid {
+                assert_ne!(
+                    prepared.components[1].boundary_identity,
+                    prepared.components[2].boundary_identity
+                );
+                assert_ne!(
+                    prepared.components[1].boundary_identity,
+                    prepared.components[3].boundary_identity
+                );
                 assert_ne!(
                     prepared.components[2].boundary_identity,
                     prepared.components[3].boundary_identity
