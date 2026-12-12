@@ -180,14 +180,17 @@ migration baseline and its
   - Functions take at most three `bool` parameters, except `extern "C"` functions.
     Test names have no `test_` prefix.
 - `scripts/check.py format`: native `if`, `else` and loop bodies always have braces.
+  The formatter skips macro definitions, so review those.
 - `scripts/check.py tidy`:
   - Native types, aliases and typedefs use `PascalCase`, functions and methods
     `snake_case`, and global constants `kPascalCase`. The `IgnoredRegexp` entries in
     `.clang-tidy` list the accepted colour, photographic and OFX spellings, such as `logE`.
   - A local variable that never changes is `const`. Pointers are exempt because the
-    check misjudges them.
-  - A `const` member function that only returns a value is `[[nodiscard]]`.
-  - CUDA sources have no `-Wall -Wextra` warnings. The build itself checks C++ sources.
+    check misjudges them. It does not see variables declared with `auto`.
+  - A `const` member function that only returns a value is `[[nodiscard]]`. The check
+    does not see `__device__` functions or functions that take a non-`const` pointer.
+  - CUDA sources have no `-Wall -Wextra` warnings on the GPU or the host side. The
+    build itself checks C++ sources.
 - `scripts/check.py hygiene` reports:
   - A `NOLINT` without words beside it or in a `//` comment on the line above.
     Whether the words explain the warning is for review.

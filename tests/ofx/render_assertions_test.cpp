@@ -22,7 +22,6 @@ TEST(RenderAssertions, RejectsNumericalAndChannelRegressions) {
 }
 
 TEST(RenderAssertions, RejectsNonFiniteActualAndExpected) {
-    const unsigned index = 0;
     for (const float invalid : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()}) {
         const std::array<float, 1> finite{0.3f};
         const std::array<float, 1> corrupt{invalid};

@@ -271,8 +271,9 @@ namespace ofx_test {
         }
 #define PROP_SET(NAME, TYPE, VALUE)                                                        \
     static OfxStatus NAME(OfxPropertySetHandle h, const char* n, int i, TYPE v) noexcept { \
-        if (!h)                                                                            \
+        if (!h) {                                                                          \
             return kOfxStatErrBadHandle;                                                   \
+        }                                                                                  \
         auto& b = bag(h);                                                                  \
         return guarded(*b.owner, [&] {                                                     \
             return set(b, n, i, VALUE, #NAME);                                             \
@@ -285,8 +286,9 @@ namespace ofx_test {
 #undef PROP_SET
 #define PROP_GET(NAME, TYPE)                                                                \
     static OfxStatus NAME(OfxPropertySetHandle h, const char* n, int i, TYPE* v) noexcept { \
-        if (!h)                                                                             \
+        if (!h) {                                                                           \
             return kOfxStatErrBadHandle;                                                    \
+        }                                                                                   \
         auto& b = bag(h);                                                                   \
         return guarded(*b.owner, [&] {                                                      \
             return get(b, n, i, v, #NAME);                                                  \
