@@ -12,6 +12,7 @@
 #include <numbers>
 #include <optional>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -45,6 +46,7 @@
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
 #include "Cuda/Resources/ResourceInternals.h"
 #include "Hash.h"
+#include "JuicerDirBoundary.h"
 #include "Logging.h"
 #include "ProcessRoot.h"
 #include "juicer_cuda_api.h"
@@ -94,7 +96,14 @@ namespace JuicerTest {
         void (*beforeFirstFree)(void*) = nullptr;
     };
 
+    struct CertifiedBoundary {
+        FjDirBoundaryInput request{};
+        FjDirBoundaryView view{};
+        std::vector<double> weights;
+    };
+
     struct DirObservation {
+        std::span<const CertifiedBoundary> certifiedBoundaries;
         std::unique_ptr<float, decltype(&cudaFree)>* pendingBlurBacking = nullptr;
         JuicerCuda::Resources* undersizeBlur = nullptr;
         struct Allocation {
@@ -109,6 +118,7 @@ namespace JuicerTest {
         FjDirBoundaryView boundary{};
         std::optional<double> boundaryAccuracy;
         unsigned boundaryCalls = 0;
+        bool forceSequentialHalfGrid = false;
         unsigned halfGridDownsamples = 0;
         unsigned halfGridInitializedChannels = 0;
         unsigned halfGridAccumulatedChannels = 0;
@@ -501,6 +511,10 @@ namespace JuicerTest {
                 observation.tempPlanes = 1;
                 break;
         }
+    }
+
+    bool force_sequential_half_grid() noexcept {
+        return dirObservation && dirObservation->forceSequentialHalfGrid;
     }
 
     cudaError_t after_half_grid_downsample(dim3 grid, bool initialize, cudaStream_t stream) noexcept {
@@ -1100,20 +1114,32 @@ namespace {
         if (observation) {
             ++observation->boundaryCalls;
         }
-        if (!observation || !input || observation->boundary.identity != input->component.boundary_identity ||
-            observation->boundary.width != input->width || observation->boundary.height != input->height ||
-            (observation->boundaryAccuracy &&
-             *observation->boundaryAccuracy != input->component.boundary_truncation_accuracy)) {
+        if (observation && input && !observation->certifiedBoundaries.empty()) {
+            // The decoder carries halfGrid separately. The provider sees YVV on the local grid.
+            const auto requested = JuicerDirBoundary::derivation(*input);
+            for (const auto& boundary : observation->certifiedBoundaries) {
+                if (requested == JuicerDirBoundary::derivation(boundary.request) &&
+                    input->component.sigma_px == boundary.request.component.sigma_px &&
+                    input->component.reference_operator == FJ_DIR_OPERATOR_YVV_REFLECT && input->component.radius == 0) {
+                    *output = boundary.view;
+                    *failure = {};
+                    return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
+                }
+            }
+        } else if (observation && input && observation->boundary.identity == input->component.boundary_identity &&
+                   observation->boundary.width == input->width && observation->boundary.height == input->height &&
+                   (!observation->boundaryAccuracy ||
+                    *observation->boundaryAccuracy == input->component.boundary_truncation_accuracy)) {
+            *output = observation->boundary;
             *failure = {};
-            failure->reason = FJ_DIR_BOUNDARY_REQUEST;
-            return {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
+            if (observation->invalidBoundary) {
+                output->weights = nullptr;
+            }
+            return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
         }
-        *output = observation->boundary;
         *failure = {};
-        if (observation->invalidBoundary) {
-            output->weights = nullptr;
-        }
-        return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
+        failure->reason = FJ_DIR_BOUNDARY_REQUEST;
+        return {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
     }
 
     struct Input {
@@ -1827,9 +1853,21 @@ namespace {
         using Json = nlohmann::json;
         using Observation = JuicerTest::DirObservation;
         using Words = std::array<std::uint32_t, kFrameWords>;
-        static constexpr int kHalfGridFrameCapacity = 18;
-        static constexpr std::size_t kHalfGridPitch = kHalfGridFrameCapacity * 4 + 3;
-        using HalfGridPixels = std::array<float, kHalfGridPitch * kHalfGridFrameCapacity>;
+        static constexpr int kPartialSide = 18;
+        static constexpr std::size_t kPartialPixels = static_cast<std::size_t>(kPartialSide) * kPartialSide;
+        using HalfGridPixels = std::vector<float>;
+        struct HalfGridLayout {
+            std::string_view unavailablePlane;
+            int raw;
+            int temp;
+            unsigned downsampleLaunches;
+        };
+        static constexpr std::array kHalfGridLayouts{
+            HalfGridLayout{"", 3, 3, 1},
+            HalfGridLayout{"spatial DIR filterTempC", 3, 2, 3},
+            HalfGridLayout{"spatial DIR filterTempM", 3, 1, 3},
+            HalfGridLayout{"spatial DIR rawCorrectionM", 1, 1, 3},
+        };
 
         void SetUp() override {
             ProductionScan::SetUp();
@@ -1914,44 +1952,51 @@ namespace {
             return Json::parse(file);
         }
 
-        void set_half_grid_frame(int extent) {
-            ASSERT_LE(extent, kHalfGridFrameCapacity);
-            if (!halfGridSource) {
+        void set_half_grid_frame(int width, int height, bool contrastStep = false) {
+            halfGridPitch = static_cast<std::size_t>(width) * 4 + 3;
+            const auto count = halfGridPitch * static_cast<std::size_t>(height);
+            if (halfGridPixels.size() != count) {
+                halfGridPixels.resize(count);
                 float* deviceSource = nullptr;
-                ASSERT_EQ(cudaMalloc(&deviceSource, sizeof(halfGridPixels)), cudaSuccess);
+                ASSERT_EQ(cudaMalloc(&deviceSource, count * sizeof(float)), cudaSuccess);
                 halfGridSource.reset(deviceSource);
                 float* deviceOutput = nullptr;
-                ASSERT_EQ(cudaMalloc(&deviceOutput, sizeof(halfGridPixels)), cudaSuccess);
+                ASSERT_EQ(cudaMalloc(&deviceOutput, count * sizeof(float)), cudaSuccess);
                 halfGridOutput.reset(deviceOutput);
             }
             constexpr int origin = -3;
-            const FjRect bounds{origin, origin, origin + extent, origin + extent};
+            const FjRect bounds{origin, origin, origin + width, origin + height};
             frame.source.address = reinterpret_cast<std::uintptr_t>(halfGridSource.get());
             frame.destination.address = reinterpret_cast<std::uintptr_t>(halfGridOutput.get());
-            frame.source.row_bytes = frame.destination.row_bytes = kHalfGridPitch * sizeof(float);
+            frame.source.row_bytes = frame.destination.row_bytes = static_cast<std::ptrdiff_t>(halfGridPitch * sizeof(float));
             frame.source.bounds = frame.destination.bounds = bounds;
             frame.render_window = frame.full_frame_extent = bounds;
-            frame.effects_geometry.pixel_definition = {origin, origin, extent, extent};
+            frame.effects_geometry.pixel_definition = {origin, origin, width, height};
             const JuicerCuda::FrameRect sourceBounds{bounds.x1, bounds.y1, bounds.x2, bounds.y2};
             const auto preview = JuicerCuda::make_auto_exposure_preview_descriptor(sourceBounds, sourceBounds, {});
             meter = {bounds, bounds, preview.previewWidth, preview.previewHeight, 0, preview.hash};
-            for (int y = 0; y < extent; ++y) {
-                for (int x = 0; x < extent; ++x) {
-                    const auto word = static_cast<std::size_t>(y) * kHalfGridPitch + static_cast<std::size_t>(x) * 4;
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    const auto word = static_cast<std::size_t>(y) * halfGridPitch + static_cast<std::size_t>(x) * 4;
                     halfGridPixels[word] = 0.125F + 0.012F * static_cast<float>((x + 3 * y) % 17);
                     halfGridPixels[word + 1] = 0.25F + 0.02F * static_cast<float>((2 * x + y) % 13);
                     halfGridPixels[word + 2] = 0.375F + 0.015F * static_cast<float>((x + y) % 11);
+                    // A broad step survives both wide filters through the final density lookup.
+                    if (contrastStep && x + y < width / 2) {
+                        for (std::size_t channel = 0; channel < 3; ++channel) {
+                            halfGridPixels[word + channel] *= 0.0625F;
+                        }
+                    }
                     halfGridPixels[word + 3] = 0.5F + 0.03125F * static_cast<float>((x ^ y) % 8);
                 }
             }
-            ASSERT_EQ(cudaMemcpyAsync(halfGridSource.get(), halfGridPixels.data(), sizeof(halfGridPixels), cudaMemcpyHostToDevice, stream), cudaSuccess);
+            ASSERT_EQ(cudaMemcpyAsync(halfGridSource.get(), halfGridPixels.data(), count * sizeof(float), cudaMemcpyHostToDevice, stream), cudaSuccess);
             reset_half_grid_output();
         }
 
         void reset_half_grid_output() {
-            HalfGridPixels canary{};
-            canary.fill(kCanary);
-            ASSERT_EQ(cudaMemcpyAsync(halfGridOutput.get(), canary.data(), sizeof(canary), cudaMemcpyHostToDevice, stream), cudaSuccess);
+            HalfGridPixels canary(halfGridPixels.size(), kCanary);
+            ASSERT_EQ(cudaMemcpyAsync(halfGridOutput.get(), canary.data(), canary.size() * sizeof(float), cudaMemcpyHostToDevice, stream), cudaSuccess);
             ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
         }
 
@@ -1961,18 +2006,15 @@ namespace {
             IdentityOnly
         };
 
-        FjPreparedHostData half_grid_input(const Json& fixtures, Observation& observation, std::uint32_t route, DirAccumulation accumulation) {
+        FjPreparedHostData half_grid_base(std::uint32_t route, DirAccumulation accumulation) {
             const auto schedule = route == FJ_ROUTE_NEGATIVE_PRINT ? Schedule::Planes : Schedule::FusedDir;
             auto input = backing.prepared(route, schedule, true);
             input.scanner_correction = {0, 1.F, 0.F, 1.F};
             input.dir_couplers.matrix_rgb[0] = -kDirStrength[0];
-            const auto extent = frame.full_frame_extent.x2 - frame.full_frame_extent.x1;
-            const bool reduced = extent == kHalfGridFrameCapacity;
-            const int samples = reduced ? extent / 2 : extent;
             const auto& bounds = frame.full_frame_extent;
             auto& spatial = input.spatial_dir;
             spatial.render_extent = spatial.full_frame_extent = spatial.filter_domain_extent =
-                {bounds.x1, bounds.y1, extent, extent};
+                {bounds.x1, bounds.y1, bounds.x2 - bounds.x1, bounds.y2 - bounds.y1};
             if (schedule == Schedule::Planes) {
                 input.effects.render_extent = input.effects.full_frame_extent = spatial.render_extent;
                 input.effects.session_seed = frame.session_seed;
@@ -1984,10 +2026,17 @@ namespace {
                 f.reference_operator = FJ_DIR_OPERATOR_IDENTITY;
             }
             spatial.components[0].weight = accumulation == DirAccumulation::First ? 0.F : 0.625F;
+            return input;
+        }
+
+        FjPreparedHostData half_grid_input(const Json& fixtures, Observation& observation, std::uint32_t route, DirAccumulation accumulation, bool reduced = true) {
+            auto input = half_grid_base(route, accumulation);
             if (accumulation == DirAccumulation::IdentityOnly) {
                 return input;
             }
-
+            auto& spatial = input.spatial_dir;
+            const auto extent = spatial.render_extent.width;
+            const int samples = reduced ? extent / 2 : extent;
             const auto& reference = fixtures.at("cases").at(static_cast<std::size_t>(samples - 8));
             auto& tail = spatial.components[3];
             tail.reference_operator = reduced ? FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT : FJ_DIR_OPERATOR_YVV_REFLECT;
@@ -2019,14 +2068,91 @@ namespace {
             return input;
         }
 
+        FjPreparedHostData half_grid_pair(const Json& fixtures, Observation& observation, std::uint32_t route, DirAccumulation accumulation) {
+            auto input = half_grid_input(fixtures, observation, route, accumulation);
+            auto& components = input.spatial_dir.components;
+            components[2] = components[3];
+            // Use unequal, non-dyadic decimal weights to exercise both rounding steps.
+            components[2].weight = 0.01948995F;
+            components[3].weight -= components[2].weight;
+            return input;
+        }
+
+        static void load_boundary(const Json& cases, std::string_view name, JuicerTest::CertifiedBoundary& boundary) {
+            const auto row = std::ranges::find_if(cases, [&](const Json& fixtureRow) {
+                return fixtureRow.at("input").at("name").get_ref<const std::string&>() == name;
+            });
+            ASSERT_NE(row, cases.end());
+            ASSERT_TRUE(row->at("success").get<bool>());
+            const auto& input = row->at("input");
+            const auto& component = input.at("component");
+            auto& request = boundary.request;
+            auto& filter = request.component;
+            // Reuse the certified local grid, without the original full-grid operator or radius.
+            const auto decode = [](const Json& word) {
+                return std::bit_cast<double>(word.get<std::uint64_t>());
+            };
+            filter.reference_operator = FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT;
+            filter.sigma_px = std::bit_cast<float>(component.at("sigma").get<std::uint32_t>());
+            filter.weight = std::bit_cast<float>(component.at("weight").get<std::uint32_t>());
+            filter.feedforward = decode(component.at("feedforward"));
+            filter.normalization_denominator = decode(component.at("denominator"));
+            filter.feedforward_numerator = decode(component.at("numerator"));
+            for (std::size_t i = 0; i < 3; ++i) {
+                filter.feedback[i] = decode(component.at("feedback").at(i));
+                filter.feedback_numerators[i] = decode(component.at("numerators").at(i));
+            }
+            filter.boundary_truncation_accuracy = decode(component.at("accuracy"));
+            filter.boundary_certification_tolerance = decode(component.at("tolerance"));
+            filter.boundary_derivation_version = component.at("version").get<std::uint32_t>();
+            auto& view = boundary.view;
+            view.identity = filter.boundary_identity = row->at("key").get<std::uint64_t>();
+            view.width = request.width = input.at("width").get<int>();
+            view.height = request.height = input.at("height").get<int>();
+            const auto& horizontal = row->at("horizontal");
+            const auto& vertical = row->at("vertical");
+            view.horizontal_length = horizontal.at("length").get<int>();
+            view.vertical_length = vertical.at("length").get<int>();
+            view.horizontal_terminal_size = horizontal.at("terminal_size").get<int>();
+            view.vertical_terminal_size = vertical.at("terminal_size").get<int>();
+            for (std::size_t i = 0; i < 9; ++i) {
+                view.horizontal_terminal[i] = decode(horizontal.at("terminal").at(i));
+                view.vertical_terminal[i] = decode(vertical.at("terminal").at(i));
+            }
+            for (const auto* axis : {&horizontal, &vertical}) {
+                for (const auto& word : axis->at("weights")) {
+                    boundary.weights.push_back(decode(word));
+                }
+            }
+            view.weights = boundary.weights.data();
+            view.count = boundary.weights.size();
+        }
+
+        static testing::AssertionResult corrections_ready(const Observation& observation, std::size_t count) {
+            // The first failed copy stops the loop. Otherwise readback records stream synchronization.
+            if (observation.readback != cudaSuccess) {
+                return testing::AssertionFailure() << cudaGetErrorString(observation.readback);
+            }
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                if (observation.planes[channel].size() != count) {
+                    return testing::AssertionFailure() << "Missing correction " << channel;
+                }
+            }
+            return testing::AssertionSuccess();
+        }
+
+        void check_half_grid_pair(std::span<const JuicerTest::CertifiedBoundary> boundaries);
+        void check_half_grid_abort(bool paired);
+
         void read_half_grid_output(HalfGridPixels& words, bool rendered) {
             ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
-            ASSERT_EQ(cudaMemcpy(words.data(), halfGridOutput.get(), sizeof(words), cudaMemcpyDeviceToHost), cudaSuccess);
+            words.resize(halfGridPixels.size());
+            ASSERT_EQ(cudaMemcpy(words.data(), halfGridOutput.get(), words.size() * sizeof(float), cudaMemcpyDeviceToHost), cudaSuccess);
             const auto extent = static_cast<std::size_t>(frame.render_window.x2 - frame.render_window.x1);
             for (std::size_t i = 0; i < words.size(); ++i) {
-                if (!rendered || i / kHalfGridPitch >= extent || i % kHalfGridPitch >= extent * 4) {
+                if (!rendered || i % halfGridPitch >= extent * 4) {
                     EXPECT_EQ(words[i], kCanary);
-                } else if (i % kHalfGridPitch % 4 == 3) {
+                } else if (i % halfGridPitch % 4 == 3) {
                     EXPECT_EQ(std::bit_cast<std::uint32_t>(words[i]), std::bit_cast<std::uint32_t>(halfGridPixels[i]));
                 } else {
                     EXPECT_TRUE(std::isfinite(words[i]));
@@ -2304,28 +2430,16 @@ namespace {
         std::uint64_t submissionId = 0;
         std::unique_ptr<float, decltype(&cudaFree)> halfGridSource{nullptr, cudaFree};
         std::unique_ptr<float, decltype(&cudaFree)> halfGridOutput{nullptr, cudaFree};
-        HalfGridPixels halfGridPixels{};
+        std::size_t halfGridPitch = 0;
+        HalfGridPixels halfGridPixels;
     };
 
     TEST_F(DirLayouts, HalfGridDispatchAcrossLayoutsAndConsumers) {
         const auto boundary = half_grid_fixture();
-        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kHalfGridFrameCapacity));
-        struct Layout {
-            std::string_view unavailablePlane;
-            int raw;
-            int temp;
-            unsigned downsampleLaunches;
-        };
-        constexpr std::array layouts{
-            Layout{"", 3, 3, 1},
-            Layout{"spatial DIR filterTempC", 3, 2, 3},
-            Layout{"spatial DIR filterTempM", 3, 1, 3},
-            Layout{"spatial DIR rawCorrectionM", 1, 1, 3},
-        };
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
         for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
             SCOPED_TRACE(route);
-            constexpr auto side = static_cast<std::size_t>(kHalfGridFrameCapacity);
-            constexpr auto count = side * side;
+            constexpr auto count = kPartialPixels;
             const bool fused = route == FJ_ROUTE_NEGATIVE_DIRECT;
             std::array<std::vector<float>, 3> firstPlanes;
             for (const auto accumulation : {DirAccumulation::First, DirAccumulation::Add}) {
@@ -2341,9 +2455,10 @@ namespace {
                     ASSERT_EQ(observe(half_grid_input(boundary, identity, route, DirAccumulation::IdentityOnly), identity).status.category,
                               FJ_STATUS_SUCCESS)
                         << diagnostic;
+                    ASSERT_TRUE(corrections_ready(identity, kPartialPixels));
                     EXPECT_EQ(identity.halfGridDownsamples, 0U);
                 }
-                for (const auto& layout : layouts) {
+                for (const auto& layout : kHalfGridLayouts) {
                     if (!fused && layout.temp != 3) {
                         continue;
                     }
@@ -2358,6 +2473,7 @@ namespace {
                     EXPECT_EQ(observation.builds, 1U);
                     EXPECT_EQ(observation.finalLayouts, 1U);
                     EXPECT_EQ(observation.fusedDirScanner, fused);
+                    ASSERT_TRUE(corrections_ready(observation, kPartialPixels));
                     EXPECT_EQ(observation.halfGridExtent, (std::array<unsigned, 2>{9, 9}));
                     EXPECT_EQ(observation.halfGridDownsamples, layout.downsampleLaunches);
                     EXPECT_EQ(observation.halfGridInitializedChannels, first ? 3U : 0U);
@@ -2405,12 +2521,170 @@ namespace {
         }
     }
 
+    TEST_F(DirLayouts, HalfGridPairMatchesSequentialBitsAcrossLayoutsAndConsumers) {
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
+        check_half_grid_pair({});
+    }
+
+    TEST_F(DirLayouts, HalfGridPairPreservesDistinctCertifiedFilters) {
+        std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
+        ASSERT_TRUE(file.is_open());
+        const auto payload = Json::parse(file);
+        std::array<JuicerTest::CertifiedBoundary, 2> boundaries{};
+        ASSERT_NO_FATAL_FAILURE(load_boundary(payload.at("cases"), "route-0/pixel-8-2", boundaries[0]));
+        ASSERT_NO_FATAL_FAILURE(load_boundary(payload.at("cases"), "route-0/pixel-8-3", boundaries[1]));
+        const auto& first = boundaries[0].request.component;
+        const auto& second = boundaries[1].request.component;
+        ASSERT_NE(first.boundary_identity, second.boundary_identity);
+        ASSERT_NE(first.sigma_px, second.sigma_px);
+        ASSERT_NE(first.feedforward, second.feedforward);
+        ASSERT_GT(first.weight, 0.F);
+        ASSERT_GT(second.weight, 0.F);
+        ASSERT_NE(first.weight, second.weight);
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(128, 96, true));
+        ASSERT_NO_FATAL_FAILURE(check_half_grid_pair(boundaries));
+
+        // Change just the filter-to-slot assignment. Keep the two weights fixed.
+        Observation reference;
+        HalfGridPixels expected;
+        for (const auto& slots : {std::array{0U, 1U}, std::array{1U, 0U}, std::array{0U, 0U}, std::array{1U, 1U}}) {
+            SCOPED_TRACE(testing::PrintToString(slots));
+            ASSERT_NO_FATAL_FAILURE(new_owner());
+            ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
+            auto input = half_grid_base(FJ_ROUTE_NEGATIVE_DIRECT, DirAccumulation::First);
+            auto& components = input.spatial_dir.components;
+            for (std::size_t i = 0; i < 2; ++i) {
+                components[i + 2] = boundaries[slots[i]].request.component;
+                components[i + 2].weight = boundaries[i].request.component.weight;
+            }
+            Observation result;
+            result.certifiedBoundaries = boundaries;
+            ASSERT_EQ(observe(input, result).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_TRUE(corrections_ready(result, std::size_t{128} * 96));
+            EXPECT_EQ(result.halfGridDownsamples, 1U);
+            HalfGridPixels outputPixels;
+            ASSERT_NO_FATAL_FAILURE(read_half_grid_output(outputPixels, true));
+            if (slots == std::array{0U, 1U}) {
+                reference = std::move(result);
+                expected = std::move(outputPixels);
+            } else {
+                for (std::size_t channel = 0; channel < 3; ++channel) {
+                    EXPECT_NE(result.planes[channel], reference.planes[channel]);
+                }
+                EXPECT_NE(outputPixels, expected);
+            }
+        }
+    }
+
+    TEST_F(DirLayouts, FailedCorrectionReadbacksCannotMatchBySize) {
+        Observation sequential;
+        Observation shared;
+        for (auto* result : {&sequential, &shared}) {
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                result->planes[channel].resize(64);
+            }
+            ASSERT_TRUE(corrections_ready(*result, 64));
+            result->readback = cudaErrorInvalidValue;
+            EXPECT_FALSE(corrections_ready(*result, 64));
+        }
+        EXPECT_EQ(sequential.planes, shared.planes);
+    }
+
+    TEST_F(DirLayouts, HalfGridReconstructionRoundsInterpolationProductsAndOrderedAdds) {
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(8, 8));
+        // At (1,1) the 4x4 grid uses taps 0,1,4,5. The first tail is two planes past the second.
+        std::array<float, 48> reduced{};
+        const auto value = [](std::uint32_t word) {
+            return std::bit_cast<float>(word);
+        };
+        reduced[32] = value(0x3f58ea6d);
+        reduced[33] = value(0x3f6989ac);
+        reduced[36] = value(0x3f2d302c);
+        reduced[37] = value(0x3e173a89);
+        reduced[0] = value(0x3f2b0486);
+        reduced[1] = value(0x3f42d4a5);
+        reduced[4] = value(0x3e4d17cd);
+        reduced[5] = value(0x3e174165);
+        ASSERT_EQ(cudaMemcpyAsync(halfGridSource.get(), reduced.data(), sizeof(reduced), cudaMemcpyHostToDevice, stream), cudaSuccess);
+        const auto prior = value(0x3d4b9ef6);
+        for (const bool initialize : {true, false}) {
+            auto* const pixel = halfGridOutput.get() + 9;
+            ASSERT_EQ(cudaMemcpyAsync(pixel, &prior, sizeof(prior), cudaMemcpyHostToDevice, stream), cudaSuccess);
+            ASSERT_EQ(JuicerTest::reconstruct_half_grid_8x8(halfGridSource.get(), halfGridOutput.get(), value(0x3c9fa963), initialize, value(0x3eb6056a), stream), cudaSuccess);
+            std::uint32_t word = 0;
+            ASSERT_EQ(cudaMemcpyAsync(&word, pixel, sizeof(word), cudaMemcpyDeviceToHost, stream), cudaSuccess);
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            // Exact rational interpolation with binary32 ties-to-even gives samples 3f48a3a0 and
+            // 3f10b48e, then separately rounded products 3c7a44c4 and 3e4dc6d9.
+            EXPECT_EQ(word, initialize ? 0x3e5d6b25U : 0x3e882972U);
+        }
+    }
+
+    void DirLayouts::check_half_grid_pair(std::span<const JuicerTest::CertifiedBoundary> boundaries) {
+        const auto boundary = half_grid_fixture();
+        const auto width = static_cast<unsigned>(frame.render_window.x2 - frame.render_window.x1);
+        const auto height = static_cast<unsigned>(frame.render_window.y2 - frame.render_window.y1);
+        for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
+            SCOPED_TRACE(route);
+            for (const auto accumulation : {DirAccumulation::First, DirAccumulation::Add}) {
+                SCOPED_TRACE(static_cast<int>(accumulation));
+                for (const auto& layout : kHalfGridLayouts) {
+                    const auto unavailable = layout.unavailablePlane;
+                    if (route == FJ_ROUTE_NEGATIVE_PRINT && !unavailable.empty()) {
+                        continue;
+                    }
+                    SCOPED_TRACE(unavailable);
+                    const unsigned launches = layout.downsampleLaunches;
+                    Observation sequential;
+                    Observation shared;
+                    HalfGridPixels expected{};
+                    HalfGridPixels actual{};
+                    for (auto* observation : {&sequential, &shared}) {
+                        ASSERT_NO_FATAL_FAILURE(new_owner());
+                        ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
+                        observation->unavailablePlane = unavailable;
+                        observation->forceSequentialHalfGrid = observation == &sequential;
+                        auto input = boundaries.empty() ? half_grid_pair(boundary, *observation, route, accumulation)
+                                                        : half_grid_base(route, accumulation);
+                        observation->certifiedBoundaries = boundaries;
+                        for (std::size_t i = 0; i < boundaries.size(); ++i) {
+                            input.spatial_dir.components[i + 2] = boundaries[i].request.component;
+                        }
+                        ASSERT_EQ(observe(input, *observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                        ASSERT_TRUE(corrections_ready(*observation, static_cast<std::size_t>(width) * height));
+                        EXPECT_EQ(observation->rawPlanes, layout.raw);
+                        EXPECT_EQ(observation->tempPlanes, layout.temp);
+                        EXPECT_EQ(observation->halfGridExtent, (std::array<unsigned, 2>{width / 2, height / 2}));
+                        EXPECT_EQ(observation->boundaryCalls, 2U);
+                        EXPECT_EQ(observation->failedAllocations != 0, !unavailable.empty());
+                        EXPECT_EQ(observation->halfGridDownsamples, observation == &sequential ? 2 * launches : launches);
+                        EXPECT_EQ(observation->halfGridInitializedChannels, accumulation == DirAccumulation::First ? 3U : 0U);
+                        EXPECT_EQ(observation->fusedDirScanner, route == FJ_ROUTE_NEGATIVE_DIRECT);
+                        ASSERT_NO_FATAL_FAILURE(read_half_grid_output(observation == &sequential ? expected : actual, true));
+                    }
+                    EXPECT_EQ(shared.halfGridAccumulatedChannels, accumulation == DirAccumulation::First ? 0U : 3U);
+                    EXPECT_EQ(sequential.halfGridAccumulatedChannels, shared.halfGridAccumulatedChannels + 3U);
+                    for (std::size_t channel = 0; channel < 3; ++channel) {
+                        const auto& plane = shared.planes[channel];
+                        const auto& reference = sequential.planes[channel];
+                        for (std::size_t i = 0; i < plane.size(); ++i) {
+                            ASSERT_EQ(std::bit_cast<std::uint32_t>(plane[i]), std::bit_cast<std::uint32_t>(reference[i])) << channel << " at " << i;
+                        }
+                    }
+                    for (std::size_t i = 0; i < actual.size(); ++i) {
+                        ASSERT_EQ(std::bit_cast<std::uint32_t>(actual[i]), std::bit_cast<std::uint32_t>(expected[i])) << i;
+                    }
+                }
+            }
+        }
+    }
+
     TEST_F(DirLayouts, HalfGridRejectsStaleBoundaryOnColdAndWarmRoots) {
         const auto boundary = half_grid_fixture();
         constexpr auto route = FJ_ROUTE_NEGATIVE_DIRECT;
         constexpr auto first = DirAccumulation::First;
         const auto staleKey = boundary.at("cases").at(0).at("key").get<std::uint64_t>();
-        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kHalfGridFrameCapacity));
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
         const auto reject = [&](Observation& observation, const FjPreparedHostData& input) {
             const auto outcome = observe(input, observation);
             EXPECT_EQ(outcome.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
@@ -2429,7 +2703,7 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(reject(cold, stale));
 
         ASSERT_NO_FATAL_FAILURE(new_owner());
-        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(8));
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(8, 8));
         Observation prime;
         JuicerCuda::Resources* root = nullptr;
         prime.trackedAllocation.label = "spatial DIR reflected boundary";
@@ -2437,7 +2711,7 @@ namespace {
         prime.trackedAllocation.beforeAllocate = [](JuicerCuda::Resources& resources, void* user) {
             *static_cast<JuicerCuda::Resources**>(user) = &resources;
         };
-        ASSERT_EQ(observe(half_grid_input(boundary, prime, route, first), prime).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(observe(half_grid_input(boundary, prime, route, first, false), prime).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         ASSERT_NE(root, nullptr);
         auto& binding = root->spatialDirBoundaries[3];
         ASSERT_NE(binding.weights, nullptr);
@@ -2445,7 +2719,7 @@ namespace {
         EXPECT_EQ(prime.boundaryCalls, 1U);
         EXPECT_EQ(prime.halfGridDownsamples, 0U);
 
-        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kHalfGridFrameCapacity));
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
         Observation warm;
         stale = half_grid_input(boundary, warm, route, first);
         stale.spatial_dir.components[3].boundary_identity = staleKey;
@@ -2472,12 +2746,14 @@ namespace {
         ASSERT_EQ(observe(half_grid_input(boundary, hit, route, first), hit).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         EXPECT_EQ(hit.boundaryCalls, 0U);
         EXPECT_EQ(hit.halfGridDownsamples, 1U);
+        ASSERT_TRUE(corrections_ready(valid, kPartialPixels));
+        ASSERT_TRUE(corrections_ready(hit, kPartialPixels));
         EXPECT_EQ(hit.planes, valid.planes);
     }
 
     TEST_F(DirLayouts, HalfGridAdmitsTheSameFilterInEitherTailSlot) {
         const auto boundary = half_grid_fixture();
-        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kHalfGridFrameCapacity));
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
         Observation last;
         const auto input = half_grid_input(boundary, last, FJ_ROUTE_NEGATIVE_DIRECT, DirAccumulation::Add);
         ASSERT_EQ(observe(input, last).status.category, FJ_STATUS_SUCCESS) << diagnostic;
@@ -2490,12 +2766,14 @@ namespace {
         EXPECT_EQ(previous.boundaryCalls, 1U);
         EXPECT_EQ(previous.halfGridDownsamples, 1U);
         EXPECT_EQ(previous.halfGridAccumulatedChannels, 3U);
+        ASSERT_TRUE(corrections_ready(last, kPartialPixels));
+        ASSERT_TRUE(corrections_ready(previous, kPartialPixels));
         EXPECT_EQ(previous.planes, last.planes);
     }
 
     TEST_F(DirLayouts, HalfGridRejectsMalformedRawEligibilityBeforePreparation) {
         const auto boundary = half_grid_fixture();
-        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kHalfGridFrameCapacity));
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
         const auto reject = [&](const char* reason, const auto& invalidate) {
             SCOPED_TRACE(reason);
             Observation observation;
@@ -2540,16 +2818,29 @@ namespace {
     }
 
     TEST_F(DirLayouts, HalfGridFailureAfterDownsampleFencesScratchForSuccessor) {
+        check_half_grid_abort(false);
+    }
+
+    TEST_F(DirLayouts, HalfGridPairFailureAfterDownsampleFencesScratchForSuccessor) {
+        check_half_grid_abort(true);
+    }
+
+    void DirLayouts::check_half_grid_abort(bool paired) {
         const auto boundary = half_grid_fixture();
         constexpr auto route = FJ_ROUTE_NEGATIVE_DIRECT;
         constexpr auto first = DirAccumulation::First;
-        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kHalfGridFrameCapacity));
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
         GaussianObservations probe;
         const ObserveGaussians watch(probe);
+        const auto input = [&](Observation& observation) {
+            return paired ? half_grid_pair(boundary, observation, route, first)
+                          : half_grid_input(boundary, observation, route, first);
+        };
         Observation good;
-        ASSERT_EQ(observe(half_grid_input(boundary, good, route, first), good).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(observe(input(good), good).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         ASSERT_NE(probe.resources, nullptr);
         auto& root = *probe.resources;
+        ASSERT_TRUE(corrections_ready(good, kPartialPixels));
         HalfGridPixels goodPixels{};
         ASSERT_NO_FATAL_FAILURE(read_half_grid_output(goodPixels, true));
         ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
@@ -2564,7 +2855,7 @@ namespace {
             EXPECT_EQ(queued, cudaSuccess);
             return cudaErrorInvalidValue;
         };
-        const auto failure = observe(half_grid_input(boundary, fault, route, first), fault);
+        const auto failure = observe(input(fault), fault);
         EXPECT_EQ(failure.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
         EXPECT_EQ(failure.status.api, FJ_API_CUDA_RUNTIME);
         EXPECT_EQ(failure.status.native_code, cudaErrorInvalidValue);
@@ -2605,8 +2896,9 @@ namespace {
         HalfGridPixels outputPixels{};
         ASSERT_NO_FATAL_FAILURE(read_half_grid_output(outputPixels, false));
         Observation successor;
-        ASSERT_EQ(observe(half_grid_input(boundary, successor, route, first), successor).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(observe(input(successor), successor).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         EXPECT_EQ(successor.halfGridDownsamples, 1U);
+        ASSERT_TRUE(corrections_ready(successor, kPartialPixels));
         EXPECT_EQ(successor.planes, good.planes);
         ASSERT_NO_FATAL_FAILURE(read_half_grid_output(outputPixels, true));
         EXPECT_EQ(outputPixels, goodPixels);

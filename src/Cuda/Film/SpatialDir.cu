@@ -790,7 +790,8 @@ namespace {
         int width,
         int height,
         float weight,
-        bool initialize) {
+        bool initialize,
+        float secondWeight) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
         const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
         if (x >= width || y >= height) {
@@ -807,28 +808,40 @@ namespace {
         // about the outer half-pixel, which duplicates the endpoint there.
         const int nextX = min(max(homeX + ((x & 1) != 0 ? 1 : -1), 0), halfWidth - 1);
         const int nextY = min(max(homeY + ((y & 1) != 0 ? 1 : -1), 0), height / 2 - 1);
-        const float* home = input + static_cast<std::size_t>(homeY) * halfWidth;
-        const float* next = input + static_cast<std::size_t>(nextY) * halfWidth;
-        const float near = home[homeX] * 0.75f + home[nextX] * 0.25f;
-        const float far = next[homeX] * 0.75f + next[nextX] * 0.25f;
-        const float weighted = (near * 0.75f + far * 0.25f) * weight;
+        const auto reconstruct = [&](const float* plane, float tailWeight) {
+            const float* home = plane + static_cast<std::size_t>(homeY) * halfWidth;
+            const float* next = plane + static_cast<std::size_t>(nextY) * halfWidth;
+            const float near = __fmaf_rn(home[homeX], 0.75f, __fmul_rn(home[nextX], 0.25f));
+            const float far = __fmaf_rn(next[homeX], 0.75f, __fmul_rn(next[nextX], 0.25f));
+            const float sample = __fmaf_rn(near, 0.75f, __fmul_rn(far, 0.25f));
+            // Round the weighted contribution separately from each accumulator add.
+            return __fmul_rn(sample, tailWeight);
+        };
         const std::size_t index = static_cast<std::size_t>(y) * width + x;
-        output[index] = initialize ? weighted : output[index] + weighted;
+        const std::size_t count = static_cast<std::size_t>(halfWidth) * (height / 2);
+        const float first = reconstruct(secondWeight > 0.0f ? input + 2 * count : input, weight);
+        float sum = initialize ? first : __fadd_rn(output[index], first);
+        if (secondWeight > 0.0f) {
+            sum = __fadd_rn(sum, reconstruct(input, secondWeight));
+        }
+        output[index] = sum;
     }
 
-    cudaError_t accumulate_half_grid_tail(
+    cudaError_t accumulate_half_grid_tails(
         DirPlanes<const float> raw,
         DirPlanes<float> accumulators,
         DirPlanes<float> temps,
         dim3 frame,
         const JuicerCuda::SpatialDirFilterSpec& tail,
+        const JuicerCuda::SpatialDirFilterSpec* secondTail,
         bool initialize,
         cudaStream_t stream) {
         const unsigned int width = frame.x / 2;
         const unsigned int height = frame.y / 2;
         const std::size_t count = static_cast<std::size_t>(width) * height;
-        // Two disjoint quarter-frame ranges per active temporary. The
-        // vertical reverse sweep writes over the now-dead area averages.
+        // Each full-sized temp holds four reduced planes. The first is the
+        // average, the second is reused by both horizontal/vertical sweeps.
+        // On this stream the last vertical pass can overwrite the average.
         const DirPlanes<float> forward{
             temps.y + count,
             temps.m ? temps.m + count : nullptr,
@@ -847,21 +860,35 @@ namespace {
             return error;
         }
 #endif
-        spatial_dir_iir_horizontal_channels_kernel<<<dim3((height + 31) / 32, frame.z), 32, 0, stream>>>(
-            temps.y, temps.m, temps.c, forward.y, forward.m, forward.c, static_cast<int>(width), static_cast<int>(height), tail.iir, tail.horizontalBoundary);
-        error = cudaGetLastError();
-        if (error != cudaSuccess) {
-            return error;
+        const auto filter = [&](const JuicerCuda::SpatialDirFilterSpec& component, DirPlanes<float> output) {
+            spatial_dir_iir_horizontal_channels_kernel<<<dim3((height + 31) / 32, frame.z), 32, 0, stream>>>(
+                temps.y, temps.m, temps.c, forward.y, forward.m, forward.c, static_cast<int>(width), static_cast<int>(height), component.iir, component.horizontalBoundary);
+            const cudaError_t horizontal = cudaGetLastError();
+            if (horizontal != cudaSuccess) {
+                return horizontal;
+            }
+            spatial_dir_iir_vertical_accumulate_channels_kernel<<<dim3((width + 127) / 128, frame.z), 128, 0, stream>>>(
+                forward.y, forward.m, forward.c, forward.y, forward.m, forward.c, output.y, output.m, output.c, static_cast<int>(width), static_cast<int>(height), component.iir, component.verticalBoundary, 1.0f, 1);
+            return cudaGetLastError();
+        };
+        if (secondTail) {
+            // Keep tail 1 in the third quarter until both results are ready.
+            const DirPlanes<float> first{
+                temps.y + 2 * count,
+                temps.m ? temps.m + 2 * count : nullptr,
+                temps.c ? temps.c + 2 * count : nullptr};
+            error = filter(tail, first);
+            if (error != cudaSuccess) {
+                return error;
+            }
         }
-        spatial_dir_iir_vertical_accumulate_channels_kernel<<<dim3((width + 127) / 128, frame.z), 128, 0, stream>>>(
-            forward.y, forward.m, forward.c, forward.y, forward.m, forward.c, temps.y, temps.m, temps.c, static_cast<int>(width), static_cast<int>(height), tail.iir, tail.verticalBoundary, 1.0f, 1);
-        error = cudaGetLastError();
+        error = filter(secondTail ? *secondTail : tail, temps);
         if (error != cudaSuccess) {
             return error;
         }
         const dim3 fullBlocks((frame.x + 31) / 32, (frame.y + 7) / 8, frame.z);
         spatial_dir_half_grid_reconstruct_kernel<<<fullBlocks, threads, 0, stream>>>(
-            {temps.y, temps.m, temps.c}, accumulators, static_cast<int>(frame.x), static_cast<int>(frame.y), tail.weight, initialize);
+            {temps.y, temps.m, temps.c}, accumulators, static_cast<int>(frame.x), static_cast<int>(frame.y), tail.weight, initialize, secondTail ? secondTail->weight : 0.0f);
         return cudaGetLastError();
     }
 
@@ -883,7 +910,6 @@ cudaError_t build_spatial_dir_impl(
     float* logRawB = request.planes.logRawB;
     float* logRawG = request.planes.logRawG;
     float* logRawR = request.planes.logRawR;
-    const float gaussianWeight = request.gaussian.weight;
     void* cudaStreamOpaque = request.streamOpaque;
     if (params.width <= 0 || params.height <= 0) {
         return cudaSuccess;
@@ -1300,6 +1326,7 @@ cudaError_t build_spatial_dir_impl(
 
     auto accumulate_component = [&](
                                     const JuicerCuda::SpatialDirFilterSpec& component,
+                                    const JuicerCuda::SpatialDirFilterSpec* secondTail,
                                     bool initialize)
         -> cudaError_t {
         if (component.halfGrid) {
@@ -1310,18 +1337,19 @@ cudaError_t build_spatial_dir_impl(
                                                : JuicerTest::YvvLayout::Sequential);
 #endif
             if (haveAliasedForwardYvvScratch) {
-                return accumulate_half_grid_tail(
+                return accumulate_half_grid_tails(
                     {rawCorrectionY, rawCorrectionM, rawCorrectionC},
                     {filteredCorrectionY, filteredCorrectionM, filteredCorrectionC},
                     {filterTemp, filterTempM, filterTempC},
                     dim3(static_cast<unsigned int>(params.width), static_cast<unsigned int>(params.height), 3),
                     component,
+                    secondTail,
                     initialize,
                     stream);
             }
             for (int channel = 0; channel < 3; ++channel) {
-                const cudaError_t error = accumulate_half_grid_tail(
-                    {rawCorrections[channel]}, {filteredCorrections[channel]}, {filterTemp}, dim3(static_cast<unsigned int>(params.width), static_cast<unsigned int>(params.height)), component, initialize, stream);
+                const cudaError_t error = accumulate_half_grid_tails(
+                    {rawCorrections[channel]}, {filteredCorrections[channel]}, {filterTemp}, dim3(static_cast<unsigned int>(params.width), static_cast<unsigned int>(params.height)), component, secondTail, initialize, stream);
                 if (error != cudaSuccess) {
                     return error;
                 }
@@ -1400,6 +1428,7 @@ cudaError_t build_spatial_dir_impl(
     auto accumulate_streamed_component = [&](
                                              int channel,
                                              const JuicerCuda::SpatialDirFilterSpec& component,
+                                             const JuicerCuda::SpatialDirFilterSpec* secondTail,
                                              bool initialize)
         -> cudaError_t {
         if (channel < 0 || channel >= 3 || !(component.weight >= 0.0f)) {
@@ -1412,8 +1441,8 @@ cudaError_t build_spatial_dir_impl(
                 JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::Streamed);
             }
 #endif
-            return accumulate_half_grid_tail(
-                {rawCorrectionY}, {filteredCorrection}, {filterTemp}, dim3(static_cast<unsigned int>(params.width), static_cast<unsigned int>(params.height)), component, initialize, stream);
+            return accumulate_half_grid_tails(
+                {rawCorrectionY}, {filteredCorrection}, {filterTemp}, dim3(static_cast<unsigned int>(params.width), static_cast<unsigned int>(params.height)), component, secondTail, initialize, stream);
         }
         if (component.filterOperator == JuicerCuda::SpatialDirFilterOperator::Identity) {
             const std::size_t count =
@@ -1453,71 +1482,44 @@ cudaError_t build_spatial_dir_impl(
             initialize);
     };
 
-    if (haveComponentStreamedYvvScratch) {
-        for (int channel = 0; channel < 3; ++channel) {
-            err = launch_streamed_channel_corrections(channel);
-            if (err != cudaSuccess) {
-                return err;
+    const auto& tail1 = request.tails[1];
+    const auto& tail2 = request.tails[2];
+    bool shareResampling = tail1.halfGrid && tail1.weight > 0.0f && tail2.halfGrid && tail2.weight > 0.0f;
+#if defined(JUICER_TEST_SEAMS)
+    shareResampling = shareResampling && !JuicerTest::force_sequential_half_grid();
+#endif
+    const auto accumulate_components = [&](auto accumulate) -> cudaError_t {
+        bool initialized = false;
+        for (const auto* component : componentSpecs) {
+            if (!(component->weight > 0.0f)) {
+                continue;
             }
-            bool channelAccumulatorInitialized = false;
-            if (gaussianWeight > 0.0f) {
-                err = accumulate_streamed_component(
-                    channel,
-                    request.gaussian,
-                    true);
-                if (err != cudaSuccess) {
-                    return err;
-                }
-                channelAccumulatorInitialized = true;
+            const auto* secondTail = shareResampling && component == &tail1 ? &tail2 : nullptr;
+            const cudaError_t error = accumulate(*component, secondTail, !initialized);
+            if (error != cudaSuccess || secondTail) {
+                return error;
             }
-            for (int component = 0; component < 3; ++component) {
-                if (!(request.tails[component].weight > 0.0f)) {
-                    continue;
-                }
-                const bool initializeComponent = !channelAccumulatorInitialized;
-                err = accumulate_streamed_component(
-                    channel,
-                    request.tails[component],
-                    initializeComponent);
-                if (err != cudaSuccess) {
-                    return err;
-                }
-                channelAccumulatorInitialized = true;
-            }
-            if (!channelAccumulatorInitialized) {
-                return cudaErrorInvalidValue;
-            }
+            initialized = true;
         }
         return cudaGetLastError();
-    }
+    };
 
-    bool accumulatorInitialized = false;
-    if (gaussianWeight > 0.0f) {
-        err = accumulate_component(
-            request.gaussian,
-            true);
-        if (err != cudaSuccess)
+    if (!haveComponentStreamedYvvScratch) {
+        return accumulate_components(accumulate_component);
+    }
+    for (int channel = 0; channel < 3; ++channel) {
+        err = launch_streamed_channel_corrections(channel);
+        if (err != cudaSuccess) {
             return err;
-        accumulatorInitialized = true;
-    }
-
-    for (int component = 0; component < 3; ++component) {
-        if (!(request.tails[component].weight > 0.0f)) {
-            continue;
         }
-        const bool initializeComponent = !accumulatorInitialized;
-        err = accumulate_component(
-            request.tails[component],
-            initializeComponent);
-        if (err != cudaSuccess)
+        err = accumulate_components([&](const auto& component, const auto* secondTail, bool initialize) {
+            return accumulate_streamed_component(channel, component, secondTail, initialize);
+        });
+        if (err != cudaSuccess) {
             return err;
-        accumulatorInitialized = true;
+        }
     }
-    if (!accumulatorInitialized) {
-        return cudaErrorInvalidValue;
-    }
-
-    return cudaGetLastError();
+    return cudaSuccess;
 }
 
 template <typename Params>
@@ -1607,3 +1609,11 @@ extern "C" cudaError_t juicer_cuda_build_spatial_dir(
     }
     return build_spatial_dir_impl(*hParams, request);
 }
+
+#if defined(JUICER_TEST_SEAMS)
+cudaError_t JuicerTest::reconstruct_half_grid_8x8(const float* reduced, float* accumulator, float weight, bool initialize, float secondWeight, cudaStream_t stream) {
+    spatial_dir_half_grid_reconstruct_kernel<<<1, dim3(8, 8), 0, stream>>>(
+        {reduced}, {accumulator}, 8, 8, weight, initialize, secondWeight);
+    return cudaGetLastError();
+}
+#endif
