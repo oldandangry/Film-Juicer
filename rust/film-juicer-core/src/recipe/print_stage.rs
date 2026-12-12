@@ -161,8 +161,8 @@ pub(super) fn illuminate(
     illuminants: &Illuminants,
     print: &PrintAssembly,
 ) -> Result<PrintIllumination, PrepareError> {
-    let source = named_illuminant(illuminants, print.illuminant_key)?
-        .ok_or(ControlError::PrintIlluminant)?;
+    let source =
+        named_illuminant(illuminants, print.illuminant_key).ok_or(ControlError::PrintIlluminant)?;
     let main = print::Illuminant::new(print.filters.illumination_params(false), &source)
         .map_err(PrepareError::PrintIlluminant)?;
     Ok(PrintIllumination { source, main })

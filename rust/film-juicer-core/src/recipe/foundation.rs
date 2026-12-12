@@ -31,12 +31,9 @@ impl Observer {
     }
 }
 
-pub(super) fn named_illuminant(
-    curves: &Illuminants,
-    label: &str,
-) -> Result<Option<[f32; 81]>, PrepareError> {
+pub(super) fn named_illuminant(curves: &Illuminants, label: &str) -> Option<[f32; 81]> {
     let key = illuminant::normalize_label(label);
-    Ok(match key.as_str() {
+    match key.as_str() {
         "D65" => curves.d65().copied(),
         "D55" => curves.d55().copied(),
         "D50" => curves.d50().copied(),
@@ -46,16 +43,16 @@ pub(super) fn named_illuminant(
         "K75P" | "KINOTON75P" => curves.k75p().copied(),
         "EQUAL" | "EQUALENERGY" | "EQUAL-ENERGY" => Some(illuminant::equal_energy()),
         _ => None,
-    })
+    }
 }
 pub(super) fn profile_illuminant(
     curves: &Illuminants,
     label: &str,
     kind: IlluminantKind,
-) -> Result<Option<[f32; 81]>, PrepareError> {
+) -> Option<[f32; 81]> {
     match kind {
         IlluminantKind::Blackbody { temperature_kelvin } => {
-            Ok(Some(illuminant::blackbody(temperature_kelvin as f32)))
+            Some(illuminant::blackbody(temperature_kelvin as f32))
         }
         IlluminantKind::Named => named_illuminant(curves, label),
     }
@@ -113,11 +110,9 @@ pub(super) fn acquire_foundation(
         &illuminants,
         profile.info().reference_illuminant(),
         profile.info().reference_illuminant_kind(),
-    )?;
-    let reference_white = reference_white_samples
-        .map(|samples| optional_white(observer.borrow(), &samples))
-        .transpose()?
-        .flatten();
+    );
+    let reference_white =
+        reference_white_samples.and_then(|samples| optional_white(observer.borrow(), &samples));
     let mut integrated_d65 = None;
     let mut reconstructed_white = None;
     let mut tc_source = None;
@@ -129,10 +124,7 @@ pub(super) fn acquire_foundation(
                 && let Some(white) = reference_white
             {
                 let prepared = reconstruction::reference_white(
-                    source
-                        .samples()
-                        .try_into()
-                        .expect("Assets establishes reconstruction shape"),
+                    source.samples(),
                     profile
                         .processing_defaults()
                         .hanatos_spectral_gaussian_blur_default,
@@ -152,9 +144,7 @@ pub(super) fn acquire_foundation(
         Some(Method::Arctic2026Beta04) => {
             integrated_d65 = illuminants
                 .d65()
-                .map(|samples| optional_white(observer.borrow(), samples))
-                .transpose()?
-                .flatten();
+                .and_then(|samples| optional_white(observer.borrow(), samples));
             tc_source = Some(assets.arctic()?);
         }
         None => (),
@@ -202,13 +192,11 @@ pub(super) fn build_tables(
     })
 }
 
-fn optional_white(
-    observer: spectral::Observer<'_>,
-    illuminant: &[f32; 81],
-) -> Result<Option<[f32; 3]>, PrepareError> {
-    Ok(spectral::integrate_white(observer, illuminant)
+fn optional_white(observer: spectral::Observer<'_>, illuminant: &[f32; 81]) -> Option<[f32; 3]> {
+    // Film input selects the required projection white and reports its absence.
+    spectral::integrate_white(observer, illuminant)
         .ok()
-        .map(|white| *white.xyz()))
+        .map(|white| *white.xyz())
 }
 
 #[cfg(test)]
@@ -387,7 +375,7 @@ mod tests {
             let source = test_film_source(&document).unwrap();
             assert_eq!(source.info().reference_illuminant(), label);
             assert_eq!(source.info().reference_illuminant_kind(), kind);
-            let selected = profile_illuminant(&curves, label, kind).unwrap().unwrap();
+            let selected = profile_illuminant(&curves, label, kind).unwrap();
             assert_eq!(
                 selected.map(f32::to_bits),
                 white_curve.map(f32::to_bits),
@@ -418,11 +406,7 @@ mod tests {
             ("", None),
             (" _-?! ", None),
         ] {
-            assert_eq!(
-                named_illuminant(&curves, label).unwrap(),
-                expected,
-                "{label}"
-            );
+            assert_eq!(named_illuminant(&curves, label), expected, "{label}");
         }
         document["info"]["viewing_illuminant"] = json!("invalid viewing");
         for label in ["", " _-?! ", "BB_3400", "incandescent", "th-kg3l"] {

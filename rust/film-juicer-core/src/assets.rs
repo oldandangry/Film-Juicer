@@ -102,8 +102,12 @@ impl SpectraLut {
         }
     }
 
-    pub fn samples(&self) -> &[f32] {
-        &self.samples
+    pub fn samples(&self) -> &[f32; crate::reconstruction::SPECTRA_SAMPLE_COUNT] {
+        // Only the fixed-shape NPY loader supplies this immutable allocation.
+        self.samples
+            .as_slice()
+            .try_into()
+            .expect("Assets establishes reconstruction shape")
     }
 
     /// Decoded-sample resource fingerprint: canonical zero signs/NaNs, zero maps

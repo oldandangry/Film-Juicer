@@ -234,7 +234,7 @@ pub(super) fn prepare(
             film.asset_token(),
         ),
     };
-    let scanner_illuminant = profile_illuminant(&acquired.illuminants, viewing, viewing_kind)?
+    let scanner_illuminant = profile_illuminant(&acquired.illuminants, viewing, viewing_kind)
         .ok_or(ControlError::ScannerPayload(params.scan_route))?;
     let Ok(scanner_white) =
         spectral::integrate_white(acquired.observer.borrow(), &scanner_illuminant)
