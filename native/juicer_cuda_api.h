@@ -490,7 +490,7 @@ typedef struct FjOptics {
 #define FJ_DIR_OPERATOR_IDENTITY 1U
 #define FJ_DIR_OPERATOR_FIR_REFLECT 2U
 #define FJ_DIR_OPERATOR_YVV_REFLECT 3U
-/* Tail 2 only. Sigma and coefficients use the half grid. Radius is zero. */
+/* Tails only. Sigma and coefficients use the half grid. Radius is zero. */
 #define FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT 4U
 typedef struct FjDirGaussian {
     float sigma_px; /* Samples on the operator's grid. */

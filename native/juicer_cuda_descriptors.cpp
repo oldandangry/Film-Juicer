@@ -356,9 +356,9 @@ namespace {
             const bool halfGrid = input.reference_operator == FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT;
             const bool yvv = halfGrid || input.reference_operator == FJ_DIR_OPERATOR_YVV_REFLECT;
             if (halfGrid &&
-                (index < 2 || input.radius != 0 ||
+                (index == 0 || input.radius != 0 ||
                  !std::isfinite(input.weight) || !(input.weight > 0.0f) ||
-                 !std::isfinite(input.sigma_px) || !(input.sigma_px >= 16.0f) ||
+                 !std::isfinite(input.sigma_px) || !(input.sigma_px >= (index == 1 ? 8.0f : 16.0f)) ||
                  descriptor.filterDomainExtent.width < 8 || descriptor.filterDomainExtent.width % 2 != 0 ||
                  descriptor.filterDomainExtent.height < 8 || descriptor.filterDomainExtent.height % 2 != 0)) {
                 return invalid_descriptor(diagnostic, "spatial_dir.half_grid_tail");

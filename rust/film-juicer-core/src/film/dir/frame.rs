@@ -325,12 +325,13 @@ impl Plan {
         };
         let full = progress.full_frame_extent;
         if full.width >= 8 && full.height >= 8 && full.width % 2 == 0 && full.height % 2 == 0 {
-            // The Gaussian and tail 0 retain their full-grid sampling.
-            for slot in 2..=3 {
+            // Slot zero is the full-grid Gaussian. Compare in full-resolution pixels.
+            for slot in 1..=3 {
+                let min_sigma_px = if slot == 1 { 16.0 } else { 32.0 };
                 let tail = progress.components[slot];
                 if tail.operator == Operator::YvvReflect
                     && tail.weight > 0.0
-                    && tail.sigma_px >= 32.0
+                    && tail.sigma_px >= min_sigma_px
                 {
                     let mut reduced = Component {
                         operator: Operator::HalfGridYvvReflect,
@@ -509,7 +510,7 @@ mod tests {
             .enumerate()
         {
             assert_eq!(a.weight(), b.weight());
-            if i >= 2 {
+            if i > 0 {
                 assert_eq!(b.operator(), Operator::HalfGridYvvReflect);
                 assert_eq!(grid, [9, 4]);
                 assert_eq!(b.sigma_px(), a.sigma_px() * 0.5);
@@ -526,7 +527,7 @@ mod tests {
                 assert_eq!(b.coefficients(), a.coefficients());
             }
         }
-        for (width, height) in [(7, 8), (8, 7), (9, 8), (8, 9), (1, 8)] {
+        for (width, height) in [(6, 8), (8, 6), (7, 8), (8, 7), (9, 8), (8, 9), (1, 8)] {
             let domain = Domain {
                 width,
                 height,
@@ -551,9 +552,14 @@ mod tests {
         }
         use Operator::{HalfGridYvvReflect, None as Inactive, YvvReflect};
         for (sigma, weight, expected) in [
-            (16.0, 0.125, [YvvReflect, HalfGridYvvReflect]),
-            (11.0, 0.125, [YvvReflect, YvvReflect]),
-            (80.0, 0.0, [Inactive, Inactive]),
+            (
+                25.0,
+                0.125,
+                [YvvReflect, HalfGridYvvReflect, HalfGridYvvReflect],
+            ),
+            (16.0, 0.125, [YvvReflect, YvvReflect, HalfGridYvvReflect]),
+            (11.0, 0.125, [YvvReflect, YvvReflect, YvvReflect]),
+            (80.0, 0.0, [Inactive, Inactive, Inactive]),
         ] {
             let plan = Plan::new(Input {
                 diffusion_tail_um: sigma,
@@ -562,7 +568,7 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-            for ((tail, grid), operator) in plan.components_with_filter_grids()[2..]
+            for ((tail, grid), operator) in plan.components_with_filter_grids()[1..]
                 .iter()
                 .zip(expected)
             {
@@ -578,6 +584,44 @@ mod tests {
                 if operator == Inactive {
                     assert_eq!(tail.weight(), 0.0);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn half_grid_thresholds_use_full_grid_sigma() {
+        let full = Domain {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 8,
+        };
+        for (slot, ratio, threshold) in [
+            (1, 0.5360_f32, 16.0_f32),
+            (2, 1.5236, 32.0),
+            (3, 2.7684, 32.0),
+        ] {
+            let at = threshold / ratio;
+            for (tail_um, reduced) in [(at.next_down(), false), (at, true), (at.next_up(), true)] {
+                let plan = Plan::new(Input {
+                    active: true,
+                    diffusion_size_um: 40.0,
+                    diffusion_tail_um: tail_um,
+                    diffusion_tail_weight: 0.03,
+                    pixel_size_um: 1.0,
+                    render_extent: full,
+                    full_frame_extent: full,
+                    recipe_hash: 1,
+                })
+                .unwrap()
+                .unwrap();
+                let (tail, grid) = plan.components_with_filter_grids()[slot];
+                assert_eq!(tail.operator() == Operator::HalfGridYvvReflect, reduced);
+                assert_eq!(grid, if reduced { [4, 4] } else { [8, 8] });
+                assert_eq!(
+                    tail.sigma_px() * if reduced { 2.0 } else { 1.0 },
+                    tail_um * ratio
+                );
             }
         }
     }
