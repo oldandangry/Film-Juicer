@@ -505,7 +505,9 @@ def check_tidy(args):
         raise ValueError(f"files absent from the configured compile database: {sorted(missing)}")
     entries = [entry for entry in entries if not selected or entry.path in selected]
     # clang-tidy reads every native compile variant for a named C or C++ file.
-    native = sorted({entry.path for entry in entries if Path(entry.path).suffix != ".cu"})
+    native = {entry.path for entry in entries if Path(entry.path).suffix != ".cu"}
+    # The largest files take minutes, so start them first instead of waiting for one at the end.
+    native = sorted(native, key=lambda path: (-(ROOT / path).stat().st_size, path))
     with TemporaryDirectory(prefix="juicer-clang-cuda-") as temporary:
         overlay = prepare_cuda_overlay(ROOT, Path(temporary))
         commands = [([tidy, "-p", build, "--warnings-as-errors=*", ROOT / path], ROOT) for path in native]

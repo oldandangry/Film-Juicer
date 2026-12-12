@@ -152,11 +152,14 @@ independent review and land the reviewed commit on `testing`.
 
 Use CMake presets for the native build, shipping Rust archive and staged
 bundle. Run native cases with CTest and Rust cases directly with locked
-workspace nextest and Cargo doctests in Debug and Release. Run Rust tests
-serially until their shared resources support parallel runs. The default
+workspace nextest and Cargo doctests in Debug and Release. The default
 testing-enabled build supplies the registered binaries, modules and resources.
 CTest enforces a 300-second per-test timeout. See the executable commands in
 the [build](docs/building.md) and [test](tests/README.md) guides.
+
+Nextest runs each Rust test in its own process, with as many at once as the
+machine has processors. Include the process ID in the name of every file or
+folder a test writes.
 
 Use standard runner results. A failed case or an empty requested selection
 fails its job. The `archive/spectral-cutover-2026-11` tag preserves the

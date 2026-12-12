@@ -30,7 +30,7 @@ both pass, run the Rust and GPU selections for that profile.
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/out/build/linux-debug/cargo"
-cargo nextest run --workspace --locked --test-threads 1
+cargo nextest run --workspace --locked
 cargo test --workspace --doc --locked
 ctest --preset linux-debug -L '^gpu$' -LE '^multi-gpu$' --no-tests=error --output-on-failure
 ```
@@ -40,7 +40,7 @@ commands for Release.
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/out/build/linux-release/cargo"
-cargo nextest run --workspace --locked --release --test-threads 1
+cargo nextest run --workspace --locked --release
 cargo test --workspace --doc --locked --release
 ```
 
@@ -65,8 +65,8 @@ select the corresponding ignored test explicitly. Use the matching Cargo
 target directory and add `--release` for Release captures.
 
 ```sh
-cargo nextest run -p film-juicer-core --locked --test-threads 1 --run-ignored ignored-only -E 'test(=optics::gaussian::tests::external_native_capture)'
-cargo nextest run -p film-juicer-core --locked --test-threads 1 --run-ignored ignored-only -E 'test(=optics::halation_frame::tests::external_native_capture)'
+cargo nextest run -p film-juicer-core --locked --run-ignored ignored-only -E 'test(=optics::gaussian::tests::external_native_capture)'
+cargo nextest run -p film-juicer-core --locked --run-ignored ignored-only -E 'test(=optics::halation_frame::tests::external_native_capture)'
 ```
 
 ### Release package checks

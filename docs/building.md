@@ -170,7 +170,7 @@ with the matching tools and preset once the build and audit pass.
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/out/build/linux-debug/cargo"
-cargo nextest run --workspace --locked --test-threads 1
+cargo nextest run --workspace --locked
 cargo test --workspace --doc --locked
 ctest --preset linux-debug -L '^gpu$' -LE '^multi-gpu$' --no-tests=error --output-on-failure
 ```
@@ -180,7 +180,7 @@ commands for Release.
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/out/build/linux-release/cargo"
-cargo nextest run --workspace --locked --release --test-threads 1
+cargo nextest run --workspace --locked --release
 cargo test --workspace --doc --locked --release
 ```
 
