@@ -41,9 +41,6 @@ impl PostEffectsAttempt {
     pub fn radii(&self) -> &[i32; 3] {
         &self.radii
     }
-    pub fn schema(&self) -> u32 {
-        SCHEMA
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -230,7 +227,7 @@ mod tests {
     fn project(fields: &PostEffectsAttempt, hash: u64) -> Value {
         json!({"route": fields.route() as u32, "glare_active": fields.glare_active(),
             "values": fields.values().map(f32::to_bits), "radii": fields.radii(),
-            "schema": fields.schema(), "hash": hash})
+            "schema": SCHEMA, "hash": hash})
     }
     #[test]
     fn complete_native_fields_identity_failures_and_owned_lifetime() {

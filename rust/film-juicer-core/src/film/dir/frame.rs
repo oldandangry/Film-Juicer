@@ -70,15 +70,9 @@ impl Component {
     pub fn coefficients(&self) -> &[f64; 9] {
         &self.coefficients
     }
-    pub fn boundary_accuracy(&self) -> f64 {
-        1.0e-11
-    }
-    pub fn boundary_tolerance(&self) -> f64 {
-        5.0e-7
-    }
-    pub fn boundary_version(&self) -> u32 {
-        1
-    }
+    pub const BOUNDARY_ACCURACY: f64 = 1.0e-11;
+    pub const BOUNDARY_TOLERANCE: f64 = 5.0e-7;
+    pub const BOUNDARY_VERSION: u32 = 1;
 
     fn build_iir(&mut self) -> Result<(), Field> {
         let q = 0.98711 * f64::from(self.sigma_px) - 0.96330;
@@ -469,15 +463,15 @@ mod tests {
                 assert_eq!(actual.to_bits(), expected.as_u64().unwrap());
             }
             assert_eq!(
-                c.boundary_accuracy().to_bits(),
+                Component::BOUNDARY_ACCURACY.to_bits(),
                 row["accuracy"].as_u64().unwrap()
             );
             assert_eq!(
-                c.boundary_tolerance().to_bits(),
+                Component::BOUNDARY_TOLERANCE.to_bits(),
                 row["tolerance"].as_u64().unwrap()
             );
             assert_eq!(
-                u64::from(c.boundary_version()),
+                u64::from(Component::BOUNDARY_VERSION),
                 row["version"].as_u64().unwrap()
             );
         }

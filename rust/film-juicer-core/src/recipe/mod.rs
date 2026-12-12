@@ -23,7 +23,6 @@ mod scanner_stage;
 use crate::capture::HalationControls;
 #[cfg(test)]
 use print_stage::print_glare_hash;
-use scanner_stage::OUTPUT_KNEE;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControlError {
@@ -687,12 +686,7 @@ impl OutputGamut {
     pub fn hash(&self) -> u64 {
         self.hash
     }
-    pub fn lightness_knee(&self) -> &[f32; 3] {
-        &OUTPUT_KNEE
-    }
-    pub fn chroma_knee(&self) -> &[f32; 3] {
-        &OUTPUT_KNEE
-    }
+    pub const KNEE: [f32; 3] = [0.95, 1.0, 1.6];
 }
 impl FilmReconstruction {
     pub fn tc_lut(&self) -> Option<&reconstruction::FilmTcLut> {
