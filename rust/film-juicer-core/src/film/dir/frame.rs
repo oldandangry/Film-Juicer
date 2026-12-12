@@ -511,7 +511,7 @@ mod tests {
         {
             assert_eq!(a.weight(), b.weight());
             if i > 0 {
-                assert_eq!(b.operator(), Operator::HalfGridYvvReflect);
+                assert_eq!(b.operator(), HalfGridYvvReflect);
                 assert_eq!(grid, [9, 4]);
                 assert_eq!(b.sigma_px(), a.sigma_px() * 0.5);
                 assert_eq!(b.radius(), 0);

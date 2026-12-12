@@ -668,8 +668,8 @@ pub fn sample_tc_lut(
     Ok(out)
 }
 
-impl std::fmt::Display for TcError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for TcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.diagnostic())
     }
 }

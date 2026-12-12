@@ -631,7 +631,7 @@ impl Publication {
     pub(crate) fn admit_render_frame_with(
         &self,
         input: FrameInput<'_>,
-        frame: crate::recipe::RenderFrame,
+        frame: recipe::RenderFrame,
         prepare: impl FnOnce(&Params) -> Result<RenderState, PrepareError>,
     ) -> Result<Arc<RenderState>, Error> {
         self.admit_frame_with(input, |params, _| prepare(params), Some(frame))
@@ -656,7 +656,7 @@ impl Publication {
         &self,
         input: FrameInput<'_>,
         prepare: impl FnOnce(&Params, Option<&RenderState>) -> Result<RenderState, PrepareError>,
-        frame: Option<crate::recipe::RenderFrame>,
+        frame: Option<recipe::RenderFrame>,
     ) -> Result<Arc<RenderState>, Error> {
         if !std::ptr::eq(input.publication, self) {
             return Err(Error::InvalidCaptureOperation);
@@ -1299,7 +1299,7 @@ mod tests {
             };
             publication.stage(valid(1, film_params(36.0))).unwrap();
             let admit_grid = |rendered_long_edge_px, candidate_full_grid| {
-                let frame = recipe::RenderFrame::Ordinary(crate::film::grain::grain_v2::Raster {
+                let frame = recipe::RenderFrame::Ordinary(film::grain::grain_v2::Raster {
                     rendered_long_edge_px,
                     candidate_full_grid,
                 });
@@ -1453,7 +1453,7 @@ mod tests {
             let authored = || {
                 let mut captured = params(route, 1);
                 captured.grain.active = true;
-                captured.grain_v2 = film::grain::grain_v2::Selection::GrainV2(controls);
+                captured.grain_v2 = Selection::GrainV2(controls);
                 captured
             };
             let admit = |frame| {
@@ -2359,7 +2359,7 @@ mod tests {
                         first,
                         |_| panic!("matching Film raster rebuilt"),
                     ))
-                    .unwrap()
+                    .unwrap();
             });
             let waiter = scope.spawn(move || {
                 REBUILD_WAITER.set(Some(waiting_tx));
@@ -2738,7 +2738,7 @@ mod tests {
         );
         match publication.frame_input() {
             Err(Error::CaptureFailed(failure)) => {
-                assert_eq!(failure.diagnostic(), "action UI failed")
+                assert_eq!(failure.diagnostic(), "action UI failed");
             }
             _ => panic!("current action failure was lost"),
         }
@@ -2776,7 +2776,7 @@ mod tests {
         );
         match publication.frame_input() {
             Err(Error::CaptureFailed(failure)) => {
-                assert_eq!(failure.diagnostic(), "physical failure")
+                assert_eq!(failure.diagnostic(), "physical failure");
             }
             _ => panic!("physical failure was replaced"),
         }
@@ -2816,7 +2816,7 @@ mod tests {
             );
             match publication.frame_input() {
                 Err(Error::CaptureFailed(failure)) => {
-                    assert_eq!(failure.diagnostic(), "reader failed")
+                    assert_eq!(failure.diagnostic(), "reader failed");
                 }
                 _ => panic!("first failure must remain"),
             }
@@ -3084,7 +3084,7 @@ mod tests {
                 );
                 match publication.frame_input() {
                     Err(Error::CaptureFailed(failure)) => {
-                        assert_eq!(failure.diagnostic(), "partial write")
+                        assert_eq!(failure.diagnostic(), "partial write");
                     }
                     _ => panic!("physical write failure lost"),
                 }
@@ -3126,10 +3126,10 @@ mod tests {
     #[test]
     fn render_read_supersedes_a_read_on_another_thread() {
         let publication = Arc::new(Publication::new());
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
         let worker_publication = Arc::clone(&publication);
-        let worker = std::thread::spawn(move || {
+        let worker = thread::spawn(move || {
             let old = begin(&worker_publication, CaptureMode::Change);
             let old_revision = reading(&worker_publication, old);
             ready_tx.send(()).unwrap();

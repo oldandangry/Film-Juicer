@@ -17,7 +17,7 @@ use film_juicer_core::recipe::{self, RenderFrame, PrepareError};
 use film_juicer_core::route::ScanRoute;
 use triomphe::Arc;
 
-#[allow(
+#[expect(
     unsafe_code,
     reason = "test-only injection at the real allocator boundary"
 )]

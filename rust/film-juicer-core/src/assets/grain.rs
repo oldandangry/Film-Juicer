@@ -624,8 +624,8 @@ fn measure(bank: &GrainV2Bank, footprint: f32) -> Result<GrainV2Table, GrainV2Er
     };
     for r in 0..RECORDS {
         let positions = (0..128 * 128).map(|i| {
-            let x = ((i % 128 * 7919) % 4096) as f64 * pitch;
-            let y = ((i / 128 * 104729) % 4096) as f64 * pitch;
+            let x = f64::from((i % 128 * 7919) % 4096) * pitch;
+            let y = f64::from((i / 128 * 104729) % 4096) * pitch;
             (x, y)
         });
         for k in (0..LEVELS).step_by(2) {

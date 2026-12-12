@@ -160,7 +160,7 @@ fn wang_incomplete_assets_and_wrong_size() {
     let incomplete = [
         (absent.clone(), metadata.clone(), absent.clone()),
         (tiles_path(), absent.clone(), absent.clone()),
-        (absent.clone(), absent.clone(), absent.clone()),
+        (absent.clone(), absent.clone(), absent),
     ];
     let ids = ["missing-tiles", "missing-metadata", "both-missing"];
     let cases_ids: Vec<_> = IntoIterator::into_iter(ids)

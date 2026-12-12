@@ -498,9 +498,9 @@ mod tests {
             let mut m = identity;
             m[0] = det;
             if expected_identity {
-                assert_eq!(super::inverse(m), identity);
+                assert_eq!(inverse(m), identity);
             } else {
-                assert_ne!(super::inverse(m), identity);
+                assert_ne!(inverse(m), identity);
             }
             assert!(
                 cases_remaining.remove(&case),

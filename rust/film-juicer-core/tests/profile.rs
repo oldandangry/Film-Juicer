@@ -2285,7 +2285,7 @@ fn classifies_catalog_entries() {
         let row = AsRef::<str>::as_ref(&(id)).to_owned();
         match entry.path.file_name().unwrap().to_str().unwrap() {
             "bad.json" | "trailing.json" => {
-                assert!(matches!(entry.kind, CatalogEntryErrorKind::Json(_)))
+                assert!(matches!(entry.kind, CatalogEntryErrorKind::Json(_)));
             }
             "no-stock.json" => assert!(matches!(entry.kind, CatalogEntryErrorKind::MissingStock)),
             _ => assert!(matches!(entry.kind, CatalogEntryErrorKind::UnsupportedRole)),
@@ -3230,7 +3230,7 @@ fn illuminant_kinds_preserve_original_decimal_bits_and_named_precedence() {
                 assert_eq!(original, label);
                 match kind {
                     IlluminantKind::Blackbody { temperature_kelvin } => {
-                        assert_eq!(temperature_kelvin.to_bits(), expected.to_bits())
+                        assert_eq!(temperature_kelvin.to_bits(), expected.to_bits());
                     }
                     IlluminantKind::Named => panic!("BB must retain its decimal interpretation"),
                 }

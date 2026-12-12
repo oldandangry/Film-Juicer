@@ -41,11 +41,9 @@ impl Call {
 
 fn valid<T>(pointer: *const T) -> bool {
     !pointer.is_null()
-        && (pointer as usize).is_multiple_of(std::mem::align_of::<T>())
-        && std::mem::size_of::<T>() <= isize::MAX as usize
-        && (pointer as usize)
-            .checked_add(std::mem::size_of::<T>())
-            .is_some()
+        && (pointer as usize).is_multiple_of(align_of::<T>())
+        && isize::try_from(size_of::<T>()).is_ok()
+        && (pointer as usize).checked_add(size_of::<T>()).is_some()
 }
 
 /// Synchronous native callback that prepares a Gaussian kernel into call-local backing.

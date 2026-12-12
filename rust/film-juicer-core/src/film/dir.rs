@@ -4,7 +4,6 @@ pub mod frame;
 pub mod boundary;
 
 use std::fmt;
-use std::mem::size_of;
 
 use crate::hash;
 use crate::profile::Polarity;

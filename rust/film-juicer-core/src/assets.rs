@@ -352,7 +352,7 @@ impl Assets {
                 .lock()
                 .map_err(|_| AssetError::CalibrationCachePoisoned)?;
             if cached.is_none() {
-                *cached = Some(prepared.clone());
+                *cached = Some(prepared);
             }
             cached
                 .as_ref()

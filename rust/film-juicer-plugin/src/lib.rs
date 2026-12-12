@@ -10,7 +10,7 @@ mod asset_noise;
 mod cuda;
 mod instance;
 mod ofx;
-#[allow(
+#[expect(
     unsafe_code,
     reason = "the OS edge resolves the loaded module and reads the native clock"
 )]

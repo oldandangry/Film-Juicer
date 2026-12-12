@@ -71,10 +71,7 @@ fn diffusion(controls: &Controls<'_>, print: bool) -> Result<optics::DiffusionPa
     Ok(capture::diffusion(active, family, values))
 }
 
-fn capture_dir(
-    controls: &Controls<'_>,
-    positive: bool,
-) -> Result<film_juicer_core::film::dir::Params, CaptureError> {
+fn capture_dir(controls: &Controls<'_>, positive: bool) -> Result<film::dir::Params, CaptureError> {
     let active = controls.integer(ParamId::CouplersActive)? != 0;
     let stock = controls.integer(ParamId::CouplersGammaUseStock)? != 0;
     let mut dir = film::dir::capture_defaults(active, stock);

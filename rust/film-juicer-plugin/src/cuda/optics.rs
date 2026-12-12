@@ -2,7 +2,6 @@
 
 use super::sys::{FjGaussianKernelInput, FjGaussianKernelView, FjGaussianKernelFailure};
 use super::edge::Diagnostic;
-use std::mem::{align_of, size_of};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use film_juicer_core::optics;
 use crate::cuda::sys::{
@@ -21,7 +20,7 @@ fn valid_extent<T>(pointer: *const T, count: usize) -> bool {
     !pointer.is_null()
         && (pointer as usize).is_multiple_of(align_of::<T>())
         && count.checked_mul(size_of::<T>()).is_some_and(|bytes| {
-            bytes <= isize::MAX as usize && (pointer as usize).checked_add(bytes).is_some()
+            isize::try_from(bytes).is_ok() && (pointer as usize).checked_add(bytes).is_some()
         })
 }
 

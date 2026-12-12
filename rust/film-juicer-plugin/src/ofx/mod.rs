@@ -12,7 +12,7 @@ mod params;
 mod param_id;
 mod controls;
 mod instance;
-#[allow(
+#[expect(
     unsafe_code,
     reason = "the OFX edge admits binary-lived host tables and creates callback-scoped capabilities"
 )]
@@ -239,12 +239,17 @@ fn unload() -> Result<(), Status> {
     result
 }
 
-#[allow(
-    unsafe_code,
-    dead_code,
+#[expect(
     nonstandard_style,
     clippy::allow_attributes_without_reason,
-    reason = "bindgen preserves foreign declarations and emits layout assertions with generated lint attributes; complete suites precede host-adapter consumers"
+    reason = "bindgen preserves foreign declarations and emits layout assertions with generated lint attributes"
+)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the bindings cover more of the OFX headers than the plug-in uses"
+    )
 )]
 pub(super) mod sys;
 

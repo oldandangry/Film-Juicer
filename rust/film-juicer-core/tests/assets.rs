@@ -614,7 +614,7 @@ fn ordinary_noise_errors_are_cached_until_release() {
         match case {
             "missing_stbn" | "missing_wang" => assert_eq!(error.kind(), NoiseErrorKind::Missing),
             "malformed_stbn" | "malformed_wang" => {
-                assert!(matches!(error.kind(), NoiseErrorKind::Length { .. }))
+                assert!(matches!(error.kind(), NoiseErrorKind::Length { .. }));
             }
             _ => assert_eq!(error.kind(), NoiseErrorKind::Json),
         }

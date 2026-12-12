@@ -392,7 +392,7 @@ struct Contents {
     scanner_hash: u64,
 }
 
-#[allow(
+#[expect(
     clippy::large_enum_variant,
     reason = "The complete state has one fallibly reserved backing; inline route storage avoids another substantial allocation and preserves one completion owner."
 )]

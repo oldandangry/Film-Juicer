@@ -1,7 +1,7 @@
 //! Observations and independently typed consumers of the vendored OFX boundary.
 
 use core::ffi::{c_char, c_int, c_uint, c_void};
-use core::mem::{align_of, offset_of, size_of};
+use core::mem::offset_of;
 
 use super::sys::*;
 

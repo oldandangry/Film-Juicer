@@ -613,7 +613,7 @@ mod tests {
 
     #[test]
     fn metadata_short_reads_and_errors() {
-        let bytes = std::fs::read(
+        let bytes = fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources/Noise/Wang/tiles.json"),
         )
         .unwrap();

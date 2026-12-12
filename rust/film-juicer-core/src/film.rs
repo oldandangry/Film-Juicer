@@ -7,7 +7,6 @@ pub mod grain;
 pub mod reference;
 
 use std::fmt;
-use std::mem::size_of;
 use std::sync::Arc;
 
 use crate::hash;

@@ -2,7 +2,7 @@
 
 use std::fmt::{self, Write};
 
-#[allow(
+#[expect(
     unsafe_code,
     dead_code,
     clippy::allow_attributes_without_reason,
@@ -10,13 +10,13 @@ use std::fmt::{self, Write};
 )]
 pub(super) mod sys;
 
-#[allow(
+#[expect(
     unsafe_code,
     reason = "the held-render edge admits foreign storage and dispatches synchronous scoped callbacks"
 )]
 pub(crate) mod edge;
 
-#[allow(
+#[expect(
     unsafe_code,
     reason = "the cold DIR callback projects into render-local backing"
 )]
@@ -26,7 +26,7 @@ mod effects_frame;
 mod effects_projection;
 mod geometry;
 mod grain_frame;
-#[allow(
+#[expect(
     unsafe_code,
     reason = "Gaussian callback projection validates call-local foreign records"
 )]
@@ -45,7 +45,7 @@ pub(crate) fn projected_grain_v2(
 }
 mod frame_policy;
 pub(crate) const GRAIN_V2_TIME_RANGE: std::ops::RangeInclusive<f64> = -1_000_000.0..=1_000_000.0;
-#[allow(
+#[expect(
     unsafe_code,
     reason = "call-local scanner and Gaussian candidates back the synchronous native preparation callbacks"
 )]
@@ -53,7 +53,7 @@ mod host_preparation;
 mod projection;
 mod render;
 
-#[allow(
+#[expect(
     unsafe_code,
     reason = "the sole native owning handle confines construction, terminal FFI and justified thread traits to this edge"
 )]

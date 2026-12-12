@@ -360,7 +360,7 @@ pub(super) fn direct(
 pub(super) fn finish(
     stage: ScannerStage,
     route: ScanRoute,
-    polarity: crate::profile::Polarity,
+    polarity: Polarity,
     viewing: &str,
     reference: &reference::Reference,
 ) -> (ScannerOutput, u64) {

@@ -420,7 +420,7 @@ fn completed_hull_survives_source_expiry_and_thread_transfer() {
         assert_eq!(
             hull.xy()[0].map(f32::to_bits),
             hull.xy()[1024].map(f32::to_bits)
-        )
+        );
     })
     .join()
     .unwrap();

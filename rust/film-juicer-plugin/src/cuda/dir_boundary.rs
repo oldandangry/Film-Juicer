@@ -1,7 +1,6 @@
 //! Reflected-boundary projection for a cold native cache miss.
 
 use std::ffi::c_void;
-use std::mem::{align_of, size_of};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use film_juicer_core::film::dir::boundary::{Boundary, Error, Input};
 
@@ -81,7 +80,7 @@ fn status(reason: u32) -> FjStatus {
 fn valid<T>(pointer: *const T) -> bool {
     !pointer.is_null()
         && (pointer as usize).is_multiple_of(align_of::<T>())
-        && size_of::<T>() <= isize::MAX as usize
+        && isize::try_from(size_of::<T>()).is_ok()
         && (pointer as usize).checked_add(size_of::<T>()).is_some()
 }
 
