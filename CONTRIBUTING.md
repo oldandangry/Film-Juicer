@@ -180,7 +180,7 @@ migration baseline and its
   - Functions take at most three `bool` parameters, except `extern "C"` functions.
     Test names have no `test_` prefix.
 - `scripts/check.py format`: native `if`, `else` and loop bodies always have braces.
-  The formatter skips macro definitions, so review those.
+  The formatter does not add them inside macro definitions, so review those.
 - `scripts/check.py tidy`:
   - Native types, aliases and typedefs use `PascalCase`, functions and methods
     `snake_case`, and global constants `kPascalCase`. The `IgnoredRegexp` entries in
