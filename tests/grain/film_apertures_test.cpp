@@ -150,9 +150,11 @@ namespace {
         [[nodiscard]] FjPreparedHostData prepare(const Aperture& row, const FjFilmGrain& grain, FjAutoExposure meter, CapturePolarity polarity) const {
             FjPreparedHostData value{};
             const bool positive = polarity == CapturePolarity::Positive;
-            value.route = positive
-                              ? (row.print ? FJ_ROUTE_POSITIVE_PRINT : FJ_ROUTE_POSITIVE_DIRECT)
-                              : (row.print ? FJ_ROUTE_NEGATIVE_PRINT : FJ_ROUTE_NEGATIVE_DIRECT);
+            if (positive) {
+                value.route = row.print ? FJ_ROUTE_POSITIVE_PRINT : FJ_ROUTE_POSITIVE_DIRECT;
+            } else {
+                value.route = row.print ? FJ_ROUTE_NEGATIVE_PRINT : FJ_ROUTE_NEGATIVE_DIRECT;
+            }
             value.capture_polarity = positive ? FJ_POLARITY_POSITIVE : FJ_POLARITY_NEGATIVE;
             value.film_profile_key = {"grain-v2-density-oracle", 23};
             value.film_profile_asset_version = 1;
@@ -494,8 +496,13 @@ namespace {
             }
             ASSERT_GE(probe.record, 0);
             ASSERT_LT(probe.record, Film::kRecords);
-            ++counts[footprint == 1.F ? 0U : footprint == 9.375F ? 1U
-                                                                 : 2U];
+            if (footprint == 1.F) {
+                ++counts[0];
+            } else if (footprint == 9.375F) {
+                ++counts[1];
+            } else {
+                ++counts[2];
+            }
             const auto result = GrainPrototype::evaluate_sample(bank, probe);
             EXPECT_NEAR(result.delta, expected, result.roundingBound)
                 << probe.pitch << ' ' << probe.x << ' ' << probe.y << ' ' << probe.seed << ' ' << probe.record;

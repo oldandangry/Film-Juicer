@@ -1108,10 +1108,12 @@ namespace {
             return {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         }
         *failure = {};
-        const auto& taps = gaussianObservations && gaussianObservations->observeOverlap
-                               ? (input->sigma_px == 0.75F ? kGaussianB : kGaussianA)
-                           : JuicerTest::dirObservation && !JuicerTest::dirObservation->useNonIdentityGaussian ? identity
-                                                                                                               : weights;
+        const auto& taps = [&]() -> const auto& {
+            if (gaussianObservations && gaussianObservations->observeOverlap) {
+                return input->sigma_px == 0.75F ? kGaussianB : kGaussianA;
+            }
+            return JuicerTest::dirObservation && !JuicerTest::dirObservation->useNonIdentityGaussian ? identity : weights;
+        }();
         *output = {input->radius, input->sigma_px, span(taps)};
         return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
     }
@@ -2956,7 +2958,12 @@ namespace {
                     const float between = (a + full) + b;
                     const float trailing = (a + b) + full;
                     distinguishesOrder = distinguishesOrder || between != trailing;
-                    const float ordered = identitySlot == 0 ? a + b : (identitySlot == 2 ? between : trailing);
+                    float ordered = trailing;
+                    if (identitySlot == 0) {
+                        ordered = a + b;
+                    } else if (identitySlot == 2) {
+                        ordered = between;
+                    }
                     for (const auto* result : {&sequential, &shared}) {
                         ASSERT_EQ(std::bit_cast<std::uint32_t>(result->planes[channel][i]), std::bit_cast<std::uint32_t>(ordered)) << channel << " at " << i;
                     }
