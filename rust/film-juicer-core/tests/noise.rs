@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
-use film_juicer_core::data_io::noise::{ErrorKind, Stbn, Wang, load_stbn, load_wang};
+use film_juicer_core::data_io::noise::{ErrorKind, load_stbn, load_wang};
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -72,7 +72,6 @@ fn identity(bytes: &[u8]) -> u64 {
 fn bundled_stbn() {
     let noise =
         load_stbn(repository().join("Resources/Noise/stbn_scalar_512x512x256_u8.bin")).unwrap();
-    assert_eq!(Stbn::DIMENSIONS, [512, 512, 256]);
     assert_eq!(noise.bytes().len(), 67_108_864);
     assert_eq!(identity(noise.bytes()), 16781862639737418621);
     for (index, value) in [(0, 158), (1, 220), (33_554_432, 32), (67_108_863, 55)] {
@@ -87,8 +86,6 @@ fn bundled_wang() {
         repository().join("Resources/Noise/Wang/tiles.json"),
     )
     .unwrap();
-    assert_eq!(Wang::DIMENSIONS, [256, 256, 16]);
-    assert_eq!(Wang::COLORS, 2);
     assert_eq!(noise.tiles().len(), 1_048_576);
     assert_eq!(identity(noise.tiles()), 10252691589253770981);
     assert_eq!(

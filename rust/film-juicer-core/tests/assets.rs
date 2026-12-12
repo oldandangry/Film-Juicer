@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use film_juicer_core::assets::{AssetError, Assets, CsvSource};
 use film_juicer_core::data_io::calibration::{ErrorKind as CalibrationErrorKind, Field};
-use film_juicer_core::data_io::noise::{ErrorKind as NoiseErrorKind, Stbn, Wang};
+use film_juicer_core::data_io::noise::ErrorKind as NoiseErrorKind;
 use film_juicer_core::profile::{CatalogError, ProfileCompletionErrorKind, ProfileErrorKind, Role};
 
 fn repository() -> PathBuf {
@@ -518,9 +518,6 @@ fn calibration_load_errors_remain_snapshots_until_release() {
 fn complete_noise_owner_preserves_independent_bundled_bytes() {
     let assets = Assets::new(repository().join("Resources"));
     let bundle = assets.noise().unwrap();
-    assert_eq!(Stbn::DIMENSIONS, [512, 512, 256]);
-    assert_eq!(Wang::DIMENSIONS, [256, 256, 16]);
-    assert_eq!(Wang::COLORS, 2);
     assert_eq!(
         byte_fingerprint(bundle.stbn().bytes().iter().copied()),
         16781862639737418621

@@ -227,6 +227,8 @@ pub struct Correction {
 }
 
 impl Correction {
+    pub const SCHEMA_VERSION: u32 = 1;
+
     pub fn direct(params: Params, input: Option<DirectInput<'_>>) -> Result<Self, CorrectionError> {
         if !params.direct_inputs_required()? {
             return Ok(Self::inactive(params.route));
@@ -459,7 +461,6 @@ impl Correction {
     pub fn exposure_scale(&self) -> f32 {
         self.value(7, 1.0)
     }
-    pub const SCHEMA_VERSION: u32 = 1;
     pub fn hash(&self) -> u64 {
         self.trace().map_or(0, |trace| trace.hash)
     }

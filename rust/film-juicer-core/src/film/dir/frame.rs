@@ -44,6 +44,10 @@ pub struct Component {
 }
 
 impl Component {
+    pub const BOUNDARY_ACCURACY: f64 = 1.0e-11;
+    pub const BOUNDARY_TOLERANCE: f64 = 5.0e-7;
+    pub const BOUNDARY_VERSION: u32 = 1;
+
     const EMPTY: Self = Self {
         sigma_px: 0.0,
         weight: 0.0,
@@ -70,9 +74,6 @@ impl Component {
     pub fn coefficients(&self) -> &[f64; 9] {
         &self.coefficients
     }
-    pub const BOUNDARY_ACCURACY: f64 = 1.0e-11;
-    pub const BOUNDARY_TOLERANCE: f64 = 5.0e-7;
-    pub const BOUNDARY_VERSION: u32 = 1;
 
     fn build_iir(&mut self) -> Result<(), Field> {
         let q = 0.98711 * f64::from(self.sigma_px) - 0.96330;

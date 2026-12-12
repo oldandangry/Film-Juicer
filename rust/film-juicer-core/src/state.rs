@@ -2428,10 +2428,12 @@ mod tests {
                 }
                 "rebuild" => {
                     publication.stage(valid(2, direct())).unwrap();
-                    drop(publication.admit_state(|_| {
-                        publication.stage(valid(1, direct())).unwrap();
-                        panic!("intentional rebuild poison");
-                    }));
+                    publication
+                        .admit_state(|_| {
+                            publication.stage(valid(1, direct())).unwrap();
+                            panic!("intentional rebuild poison");
+                        })
+                        .unwrap();
                 }
                 "blocked" => publication.block(),
                 _ => unreachable!(),

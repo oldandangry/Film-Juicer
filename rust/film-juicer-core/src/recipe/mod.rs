@@ -674,6 +674,9 @@ impl ScannerOutput {
     }
 }
 impl OutputGamut {
+    /// Threshold, limit and power shared by lightness and chroma compression.
+    pub const KNEE: [f32; 3] = [0.95, 1.0, 1.6];
+
     pub fn enabled(&self) -> bool {
         self.enabled
     }
@@ -686,7 +689,6 @@ impl OutputGamut {
     pub fn hash(&self) -> u64 {
         self.hash
     }
-    pub const KNEE: [f32; 3] = [0.95, 1.0, 1.6];
 }
 impl FilmReconstruction {
     pub fn tc_lut(&self) -> Option<&reconstruction::FilmTcLut> {

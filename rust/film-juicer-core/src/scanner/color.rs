@@ -41,6 +41,8 @@ pub struct Color {
     hash: u64,
 }
 impl Color {
+    pub const INPUT_IS_OUTPUT_SPACE: bool = true;
+
     pub fn new(input: ColorInput) -> Result<Self, ColorError> {
         if input.illuminant_hash == 0 {
             return Err(ColorError::Illuminant);
@@ -94,7 +96,6 @@ impl Color {
     pub fn apply_cctf(&self) -> bool {
         self.apply_cctf
     }
-    pub const INPUT_IS_OUTPUT_SPACE: bool = true;
     pub fn cctf(&self) -> color::Cctf {
         self.cctf
     }

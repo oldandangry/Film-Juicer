@@ -315,9 +315,13 @@ impl Callback<'_> {
         // This is best-effort completion/admission delivery, after native unlock.
         // Fallible terminated storage avoids letting a diagnostic replace failure.
         if let Ok(bytes) = super::instance_access::terminated(text.as_bytes()) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a message the host rejects or panics on must not change the action's result"
+            )]
             // SAFETY: All strings live through this synchronous variadic call.
             // A fixed %s treats arbitrary diagnostic percent signs as text.
-            drop(catch_unwind(AssertUnwindSafe(|| unsafe {
+            let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
                 (self.loaded.suites.message)(
                     self.effect.cast(),
                     ofx_str(sys::kOfxMessageError).as_ptr(),
@@ -325,7 +329,7 @@ impl Callback<'_> {
                     c"%s".as_ptr(),
                     bytes.as_ptr().cast::<std::ffi::c_char>(),
                 )
-            })));
+            }));
         }
     }
 }

@@ -171,8 +171,11 @@ fn resume_failure(
     panic: Box<dyn std::any::Any + Send>,
     diagnostic: &mut impl Write,
 ) -> ! {
-    // Even a broken diagnostic stream must leave the original panic in charge.
-    let report = match retain_failure(root, seed, case, bytes) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a broken diagnostic stream must leave the original panic in charge"
+    )]
+    let _ = match retain_failure(root, seed, case, bytes) {
         Ok(path) => writeln!(
             diagnostic,
             "NPY failure seed={seed:016x} case={case} bytes={} artifact={}",
@@ -186,7 +189,6 @@ fn resume_failure(
             root.display()
         ),
     };
-    drop(report);
     std::panic::resume_unwind(panic)
 }
 
@@ -216,8 +218,11 @@ impl FailureDirectory {
 impl Drop for FailureDirectory {
     fn drop(&mut self) {
         if !std::thread::panicking() {
-            // Only temporary control artifacts remain after a successful test.
-            drop(std::fs::remove_dir_all(&self.0));
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "only temporary files remain after a successful test"
+            )]
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 }

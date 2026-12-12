@@ -1300,8 +1300,11 @@ mod tests {
         struct Scratch(PathBuf);
         impl Drop for Scratch {
             fn drop(&mut self) {
-                // Scratch cleanup must not replace the bank failure under test.
-                drop(fs::remove_dir_all(&self.0));
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "scratch cleanup must not replace the bank failure under test"
+                )]
+                let _ = fs::remove_dir_all(&self.0);
             }
         }
 

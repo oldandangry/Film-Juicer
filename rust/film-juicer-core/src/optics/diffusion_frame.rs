@@ -41,35 +41,33 @@ pub struct Components {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
 enum SampleField {
-    PixelSizeUm = 1,
-    FullFrameExtent = 2,
-    Family = 3,
-    RadiusPixels = 4,
-    SampleDescriptorHash = 5,
-    SampleDescriptorInactive = 6,
-    GroupWeights = 7,
-    GroupCentersUm = 8,
-    EffectiveWarmth = 9,
-    SpatialScale = 10,
-    ComponentExpansion = 11,
-    ComponentCount = 12,
-    HaloChannelWeights = 13,
-    ComponentOutput = 14,
+    PixelSizeUm,
+    FullFrameExtent,
+    Family,
+    RadiusPixels,
+    SampleDescriptorHash,
+    SampleDescriptorInactive,
+    GroupWeights,
+    GroupCentersUm,
+    EffectiveWarmth,
+    SpatialScale,
+    ComponentExpansion,
+    ComponentCount,
+    HaloChannelWeights,
+    ComponentOutput,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
 enum FrameField {
-    PixelSizeUm = 1,
-    Route = 15,
-    FullFrameDomain = 16,
-    EnlargerRoute = 17,
-    LinearDomain = 18,
-    StageSample = 19,
-    StageHash = 20,
-    FrameSetHash = 21,
+    PixelSizeUm,
+    Route,
+    FullFrameDomain,
+    EnlargerRoute,
+    LinearDomain,
+    StageSample,
+    StageHash,
+    FrameSetHash,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,19 +93,6 @@ impl Error {
     }
     fn frame(stage: u32, field: FrameField) -> Self {
         Self(ErrorKind::Frame { stage, field })
-    }
-    pub fn field(self) -> u32 {
-        match self.0 {
-            ErrorKind::Sample(field) => field as u32,
-            ErrorKind::Frame { field, .. } => field as u32,
-        }
-    }
-
-    pub fn stage(self) -> u32 {
-        match self.0 {
-            ErrorKind::Sample(_) => 0,
-            ErrorKind::Frame { stage, .. } => stage,
-        }
     }
 
     pub fn diagnostic(self) -> &'static str {
