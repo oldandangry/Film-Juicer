@@ -335,7 +335,7 @@ namespace JuicerCuda::Diffusion::Detail {
         }
         blockValues[threadIdx.x] = storedAsDouble;
         __syncthreads();
-        for (int stride = kThreadsPerBlock / 2; stride > 0; stride /= 2) {
+        for (unsigned int stride = kThreadsPerBlock / 2; stride > 0; stride /= 2) {
             if (threadIdx.x < stride) {
                 blockValues[threadIdx.x] += blockValues[threadIdx.x + stride];
             }
@@ -357,7 +357,7 @@ namespace JuicerCuda::Diffusion::Detail {
         }
         blockValues[threadIdx.x] = local;
         __syncthreads();
-        for (int stride = kThreadsPerBlock / 2; stride > 0; stride /= 2) {
+        for (unsigned int stride = kThreadsPerBlock / 2; stride > 0; stride /= 2) {
             if (threadIdx.x < stride) {
                 blockValues[threadIdx.x] += blockValues[threadIdx.x + stride];
             }

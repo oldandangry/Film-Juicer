@@ -187,6 +187,7 @@ migration baseline and its
   - A local variable that never changes is `const`. Pointers are exempt because the
     check misjudges them.
   - A `const` member function that only returns a value is `[[nodiscard]]`.
+  - CUDA sources have no `-Wall -Wextra` warnings. The build itself checks C++ sources.
 - `scripts/check.py hygiene` reports:
   - A `NOLINT` without words beside it or in a `//` comment on the line above.
     Whether the words explain the warning is for review.
