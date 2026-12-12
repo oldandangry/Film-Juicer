@@ -462,6 +462,14 @@ def prepare_cuda_overlay(root: Path, log_dir: Path) -> Path:
         "// CUDA 13 removed this header; Clang 22's runtime wrapper still includes it.\n#pragma once\n",
         encoding="utf-8",
     )
+    if os.name == "nt":
+        (overlay / "cmath").write_text(
+            "// MSVC 14.44's std::lerp calls fma(long double), which Clang's CUDA headers do not declare.\n"
+            "#pragma once\n"
+            "namespace std { __attribute__((device)) long double fma(long double, long double, long double); }\n"
+            "#include_next <cmath>\n",
+            encoding="utf-8",
+        )
     vendor = root / "third_party/openrand/util.h"
     try:
         text = vendor.read_text(encoding="utf-8")
