@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -64,9 +65,12 @@ namespace JuicerCuda {
     };
 
     // Internal exception mapped by the caller after prepared-frame unwinding.
-    struct ExecutionFailure {
+    struct ExecutionFailure final : std::exception {
+        explicit ExecutionFailure(Failure detail, bool deferred = false) noexcept;
+        [[nodiscard]] const char* what() const noexcept override;
+
         Failure failure;
-        bool deferredDirError = false;
+        bool deferredDirError;
     };
 
     struct PendingContextLossRecovery {

@@ -1,7 +1,16 @@
+#include <utility>
+
 #include "Cuda/Executor/Stages.h"
 
 
 namespace JuicerCuda {
+
+    ExecutionFailure::ExecutionFailure(Failure detail, bool deferred) noexcept
+        : failure(std::move(detail)), deferredDirError(deferred) {}
+
+    const char* ExecutionFailure::what() const noexcept {
+        return failure.diagnostic.c_str();
+    }
 
     const char* nonempty_cstr_or(const char* value, const char* fallback) {
         return (value && value[0] != '\0') ? value : fallback;
