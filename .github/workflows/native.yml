@@ -258,7 +258,7 @@ jobs:
       - name: Analyze Debug native compilation
         if: matrix.suite == 'host' && matrix.profile == 'Debug'
         shell: bash
-        run: python scripts/check.py tidy --build-dir "out/build/$PRESET"
+        run: python scripts/check.py tidy --build-dir "out/build/$PRESET" --jobs 4
 
       - name: Cache pinned bindgen CLI
         if: matrix.suite == 'host' && matrix.profile == 'Debug'

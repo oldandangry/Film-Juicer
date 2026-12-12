@@ -115,7 +115,7 @@ directory and point `FJ_PORTRA_CERTIFICATE` at that directory.
 ```sh
 FJ_PORTRA_CERTIFICATE=/absolute/path/to/validation-directory \
   cargo nextest run --locked -p film-juicer-core \
-  --test-threads 1 -E 'test(calibration_intervals_enclose_executed_words_and_signed_guards)'
+  -E 'test(calibration_intervals_enclose_executed_words_and_signed_guards)'
 ```
 
 The request has schema `portra-certificate-request-v1`, a `mode`, and ordered,

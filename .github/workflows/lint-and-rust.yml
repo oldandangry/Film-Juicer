@@ -119,5 +119,5 @@ jobs:
           options=()
           if [[ "$PROFILE" == Release ]]; then options+=(--release); fi
           python scripts/check.py rust "${options[@]}"
-          cargo nextest run --workspace --locked --test-threads 1 "${options[@]}"
+          cargo nextest run --workspace --locked "${options[@]}"
           cargo test --workspace --doc --locked "${options[@]}"
