@@ -5,6 +5,7 @@ use std::fmt::{self, Write};
 #[expect(
     unsafe_code,
     dead_code,
+    clippy::allow_attributes,
     clippy::allow_attributes_without_reason,
     reason = "bindgen emits foreign declarations and layout assertions with generated lint attributes, and ABI tests exercise the generated records"
 )]

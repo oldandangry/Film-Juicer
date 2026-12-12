@@ -248,6 +248,7 @@ fn unload() -> Result<(), Status> {
 
 #[expect(
     nonstandard_style,
+    clippy::allow_attributes,
     clippy::allow_attributes_without_reason,
     reason = "bindgen preserves foreign declarations and emits layout assertions with generated lint attributes"
 )]

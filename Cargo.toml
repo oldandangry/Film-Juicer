@@ -19,6 +19,10 @@ unexpected_cfgs = "deny"
 improper_ctypes = "deny"
 improper_ctypes_definitions = "deny"
 unfulfilled_lint_expectations = "deny"
+redundant_imports = "deny"
+trivial_numeric_casts = "deny"
+unused_lifetimes = "deny"
+unused_qualifications = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -31,6 +35,23 @@ unimplemented = "deny"
 dbg_macro = "deny"
 fn_params_excessive_bools = "deny"
 redundant_test_prefix = "deny"
+# Failures and defaults stay visible.
+allow_attributes = "deny"
+let_underscore_must_use = "deny"
+match_same_arms = "deny"
+mem_forget = "deny"
+unused_result_ok = "deny"
+wildcard_enum_match_arm = "deny"
+# Signatures, imports and conversions say what they do.
+cast_lossless = "deny"
+checked_conversions = "deny"
+implicit_clone = "deny"
+manual_let_else = "deny"
+partial_pub_fields = "deny"
+redundant_clone = "deny"
+semicolon_if_nothing_returned = "deny"
+unnecessary_wraps = "deny"
+unused_self = "deny"
 
 [profile.dev]
 opt-level = 3
