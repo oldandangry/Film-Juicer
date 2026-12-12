@@ -100,16 +100,15 @@ fn profile_document(role: Role) -> Value {
 fn assert_field_error(error: ProfileError, field: &str, expected: Requirement) {
     assert!(error.path.ends_with("source.json"));
     assert!(error.to_string().contains(field));
-    match error.kind {
-        ProfileErrorKind::Field {
-            field: actual,
-            requirement,
-        } => {
-            assert_eq!(actual, field);
-            assert_eq!(requirement, expected);
-        }
-        other => panic!("expected field error for {field}, got {other:?}"),
-    }
+    let ProfileErrorKind::Field {
+        field: actual,
+        requirement,
+    } = error.kind
+    else {
+        panic!("expected field error for {field}, got {:?}", error.kind);
+    };
+    assert_eq!(actual, field);
+    assert_eq!(requirement, expected);
 }
 
 const FILM_CATALOG: &[(&str, &str)] = &[
@@ -2418,17 +2417,17 @@ fn rejects_catalog_duplicates_per_role() {
             ("kodak_portra_endura", "printing")
         };
         dir.write_entry("duplicate.json", json!({"stock":key,"stage":stage}));
-        match load_catalog(&dir.0).unwrap_err() {
-            CatalogError::DuplicateKey {
-                role: actual,
-                key: actual_key,
-                ..
-            } => {
-                assert_eq!(actual, role);
-                assert_eq!(actual_key, key);
-            }
-            error => panic!("{error}"),
-        }
+        let error = load_catalog(&dir.0).unwrap_err();
+        let CatalogError::DuplicateKey {
+            role: actual,
+            key: actual_key,
+            ..
+        } = error
+        else {
+            panic!("{error}");
+        };
+        assert_eq!(actual, role);
+        assert_eq!(actual_key, key);
 
         assert!(
             role_cases_remaining.remove(&row_case),

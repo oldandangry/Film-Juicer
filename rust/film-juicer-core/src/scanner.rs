@@ -152,7 +152,14 @@ impl CorrectionError {
             | Self::PrintMidgray(trace)
             | Self::Invalid(trace)
             | Self::Identity(trace) => Some(trace),
-            _ => None,
+            Self::DirectInputs
+            | Self::DirectReference
+            | Self::DirectScan
+            | Self::DirectLookup
+            | Self::PrintInputs
+            | Self::PrintReferenceLookup
+            | Self::PrintScan
+            | Self::PrintLookup => None,
         }
     }
 }

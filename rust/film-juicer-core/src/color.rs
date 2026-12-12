@@ -339,7 +339,7 @@ pub fn input_matrices(space: InputSpace) -> InputMatrices {
         },
         nominal_white_xyz: match space {
             InputSpace::Aces2065_1 => INPUT_ACES_WHITE,
-            _ => INPUT_D65,
+            InputSpace::DavinciWideGamut | InputSpace::Bt2020 | InputSpace::SrgbRec709 => INPUT_D65,
         },
         xyz_to_linear_srgb: inverse(SRGB_TO_XYZ),
         d65_white_xyz: INPUT_D65,

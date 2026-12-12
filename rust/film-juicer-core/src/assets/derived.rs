@@ -41,7 +41,9 @@ impl std::error::Error for DerivedError {
             Self::Hull(error) => Some(error),
             Self::Boundary(error) => Some(error),
             Self::Illuminant { error, .. } => Some(error),
-            _ => None,
+            Self::Allocation(_) | Self::Internal(_) | Self::Resource(_) | Self::Unsupported(_) => {
+                None
+            }
         }
     }
 }

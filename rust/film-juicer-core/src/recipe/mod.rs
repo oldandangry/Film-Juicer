@@ -281,10 +281,9 @@ impl StdError for PrepareError {
             Self::Input(error) => Some(error),
             Self::Optics(error) => Some(error),
             Self::HighlightBoost(error) => Some(error),
-            Self::Minimum(error) => Some(error),
+            Self::Minimum(error) | Self::Bounds(error) => Some(error),
             Self::Grain(error) => Some(error),
             Self::Effects(error) => Some(error),
-            Self::Bounds(error) => Some(error),
             Self::ReferenceWhite(error) => Some(error),
             Self::Tc(error) => Some(error),
             Self::Reference(error) => Some(error),
@@ -300,7 +299,7 @@ impl StdError for PrepareError {
             Self::ScannerPostEffects(error) => Some(error),
             Self::ContentsAllocation(error) => Some(error),
             Self::Dir { error, .. } => Some(error),
-            _ => None,
+            Self::GrainV2Geometry | Self::GrainV2Footprint { .. } => None,
         }
     }
 }

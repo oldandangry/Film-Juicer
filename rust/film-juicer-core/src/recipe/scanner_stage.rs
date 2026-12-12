@@ -238,13 +238,11 @@ pub(super) fn prepare(
     };
     let scanner_illuminant = profile_illuminant(&acquired.illuminants, viewing, viewing_kind)?
         .ok_or(ControlError::ScannerPayload(params.scan_route))?;
-    let scanner_white =
-        match spectral::integrate_white(acquired.observer.borrow(), &scanner_illuminant) {
-            Ok(white) => white,
-            Err(_) => {
-                return Err(ControlError::ScannerPayload(params.scan_route).into());
-            }
-        };
+    let Ok(scanner_white) =
+        spectral::integrate_white(acquired.observer.borrow(), &scanner_illuminant)
+    else {
+        return Err(ControlError::ScannerPayload(params.scan_route).into());
+    };
     let scanner_tables = build_tables(
         scanner_profile,
         &scanner_illuminant,

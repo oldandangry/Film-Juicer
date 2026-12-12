@@ -183,7 +183,12 @@ impl std::error::Error for Error {
         match self {
             Self::CaptureFailed(failure) => Some(failure),
             Self::Preparation(error) => Some(error),
-            _ => None,
+            Self::Uninitialized
+            | Self::Capturing
+            | Self::RefreshRequired
+            | Self::InvalidCaptureTicket
+            | Self::InvalidCaptureOperation
+            | Self::Poisoned => None,
         }
     }
 }

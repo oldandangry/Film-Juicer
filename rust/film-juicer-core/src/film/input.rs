@@ -102,7 +102,14 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Sensitivity(error) => Some(error),
-            _ => None,
+            Self::MissingHanatosWindow
+            | Self::MissingHanatosSurface
+            | Self::InvalidHanatosBlur
+            | Self::MissingProjectionWhite
+            | Self::MissingTcSource(_)
+            | Self::MissingInputHull
+            | Self::ZeroIdentity
+            | Self::Panic(_) => None,
         }
     }
 }

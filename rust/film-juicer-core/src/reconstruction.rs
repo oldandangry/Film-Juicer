@@ -575,7 +575,7 @@ pub fn build_tc_lut(input: Input<'_>) -> Result<FilmTcLut, TcError> {
             spectral_blur: sigma,
             ..
         } if sigma > 0.0 => Some(blur_spectra(input.spectra, sigma)?),
-        _ => None,
+        Method::Hanatos { .. } | Method::Arctic => None,
     };
     let selected = blurred.as_deref().unwrap_or(input.spectra);
     let mut denominator = [1.0; 3];
@@ -604,7 +604,7 @@ pub fn build_tc_lut(input: Input<'_>) -> Result<FilmTcLut, TcError> {
             projected_white(input.projection_white_xyz)
                 .map_err(|_| TcError::InvalidSurfaceWhite)?,
         )),
-        _ => None,
+        Method::Hanatos { .. } | Method::Arctic => None,
     };
     for c in 0..192 {
         let tc_c = c as f32 / 191.0;

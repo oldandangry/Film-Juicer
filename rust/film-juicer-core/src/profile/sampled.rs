@@ -219,7 +219,7 @@ impl std::error::Error for PrintDensityError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Density { source, .. } => Some(source),
-            _ => None,
+            Self::InvalidGamma | Self::Size | Self::Capacity | Self::ZeroHash => None,
         }
     }
 }
@@ -346,7 +346,12 @@ impl std::error::Error for ProfileCompletionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.kind {
             ProfileCompletionErrorKind::Density { source, .. } => Some(source),
-            _ => None,
+            ProfileCompletionErrorKind::SelectedRole
+            | ProfileCompletionErrorKind::EmptyAxis
+            | ProfileCompletionErrorKind::NanAxis { .. }
+            | ProfileCompletionErrorKind::DescendingAxis { .. }
+            | ProfileCompletionErrorKind::Size
+            | ProfileCompletionErrorKind::Capacity => None,
         }
     }
 }

@@ -28,7 +28,7 @@ impl Operator {
     fn sample_spacing(self) -> i32 {
         match self {
             Self::HalfGridYvvReflect => 2,
-            _ => 1,
+            Self::None | Self::Identity | Self::FirReflect | Self::YvvReflect => 1,
         }
     }
 }

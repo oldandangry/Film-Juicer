@@ -106,7 +106,22 @@ impl GrainV2Stock {
             Self::Provia100F | Self::Ektachrome100 | Self::Kodachrome64 | Self::Velvia100 => {
                 CapturePolarity::Positive
             }
-            _ => CapturePolarity::Negative,
+            Self::Portra400
+            | Self::Gold200
+            | Self::Ektar100
+            | Self::C200
+            | Self::Pro400H
+            | Self::Xtra400
+            | Self::UltraMax400
+            | Self::Verita200D
+            | Self::Vision3_250D
+            | Self::Vision3_500T
+            | Self::Vision3_50D
+            | Self::Vision3_200T
+            | Self::Portra160
+            | Self::Portra800
+            | Self::Portra800Push1
+            | Self::Portra800Push2 => CapturePolarity::Negative,
         }
     }
 
@@ -330,7 +345,7 @@ impl std::error::Error for GrainV2Error {
             Self::Io(error) => Some(error.as_ref()),
             Self::Manifest(error) => Some(error.as_ref()),
             Self::Allocation(error) => Some(error),
-            _ => None,
+            Self::OwnerAllocation | Self::Invalid(_) | Self::CachePoisoned => None,
         }
     }
 }

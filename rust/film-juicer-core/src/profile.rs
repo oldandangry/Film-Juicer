@@ -238,7 +238,9 @@ impl std::error::Error for CatalogError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Directory { source, .. } => Some(source),
-            _ => None,
+            Self::DuplicateKey { .. } | Self::EmptyRole { .. } | Self::MissingDefault { .. } => {
+                None
+            }
         }
     }
 }
