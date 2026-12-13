@@ -110,8 +110,8 @@ namespace JuicerCuda {
         const float* JUICER_RESTRICT epsY = nullptr;
         const float* JUICER_RESTRICT baseDensityMin = nullptr;
         int K = 0;
-        float min_cmy[3] = {0.0f, 0.0f, 0.0f};
-        float inv_max_cmy[3] = {1.0f, 1.0f, 1.0f};
+        float minCmy[3] = {0.0f, 0.0f, 0.0f};
+        float invMaxCmy[3] = {1.0f, 1.0f, 1.0f};
     };
 
     struct SpatialDirPayload {

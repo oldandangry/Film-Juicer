@@ -265,21 +265,21 @@ namespace JuicerCuda {
         const Resources::DeviceOpticsScratch& scratch) noexcept {
         const std::size_t planeBytes = scratch.capacityElements * sizeof(float);
         std::size_t bytes = 0;
-        auto add_plane = [&](const float* ptr) noexcept {
+        auto addPlane = [&](const float* ptr) noexcept {
             if (ptr) {
                 bytes += planeBytes;
             }
         };
-        add_plane(scratch.rgbR);
-        add_plane(scratch.rgbG);
-        add_plane(scratch.rgbB);
+        addPlane(scratch.rgbR);
+        addPlane(scratch.rgbG);
+        addPlane(scratch.rgbB);
         bytes += scratch.blurredCapacityElements * sizeof(float);
-        add_plane(scratch.aux);
+        addPlane(scratch.aux);
         if (scratch.grainFrameUniforms) {
             bytes += sizeof(GrainFrameUniforms);
         }
-        add_plane(scratch.grainTmp);
-        add_plane(scratch.grainTmpShared);
+        addPlane(scratch.grainTmp);
+        addPlane(scratch.grainTmpShared);
         return bytes;
     }
 
@@ -295,22 +295,22 @@ namespace JuicerCuda {
         const Resources::DeviceSpatialDirScratch& scratch) noexcept {
         const std::size_t planeBytes = scratch.capacityElements * sizeof(float);
         std::size_t bytes = 0;
-        auto add_plane = [&](const float* ptr) noexcept {
+        auto addPlane = [&](const float* ptr) noexcept {
             if (ptr) {
                 bytes += planeBytes;
             }
         };
-        add_plane(scratch.rawCorrectionY);
-        add_plane(scratch.rawCorrectionM);
-        add_plane(scratch.rawCorrectionC);
-        add_plane(scratch.filteredCorrectionY);
-        add_plane(scratch.filteredCorrectionM);
-        add_plane(scratch.filteredCorrectionC);
-        add_plane(scratch.filterTempM);
-        add_plane(scratch.filterTempC);
-        add_plane(scratch.logRawB);
-        add_plane(scratch.logRawG);
-        add_plane(scratch.logRawR);
+        addPlane(scratch.rawCorrectionY);
+        addPlane(scratch.rawCorrectionM);
+        addPlane(scratch.rawCorrectionC);
+        addPlane(scratch.filteredCorrectionY);
+        addPlane(scratch.filteredCorrectionM);
+        addPlane(scratch.filteredCorrectionC);
+        addPlane(scratch.filterTempM);
+        addPlane(scratch.filterTempC);
+        addPlane(scratch.logRawB);
+        addPlane(scratch.logRawG);
+        addPlane(scratch.logRawR);
         return bytes;
     }
 
@@ -556,7 +556,7 @@ namespace JuicerCuda {
         auto candidate = scratch;
         std::array<float*, 3> acquired{};
         std::size_t count = 0;
-        const auto ensure_plane = [&](float*& plane, const char* label) {
+        const auto ensurePlane = [&](float*& plane, const char* label) {
             if (plane) {
                 return true;
             }
@@ -567,9 +567,9 @@ namespace JuicerCuda {
             return true;
         };
 
-        if (!ensure_plane(candidate.logRawB, "retained spatial DIR final logRawB") ||
-            !ensure_plane(candidate.logRawG, "retained spatial DIR final logRawG") ||
-            !ensure_plane(candidate.logRawR, "retained spatial DIR final logRawR")) {
+        if (!ensurePlane(candidate.logRawB, "retained spatial DIR final logRawB") ||
+            !ensurePlane(candidate.logRawG, "retained spatial DIR final logRawG") ||
+            !ensurePlane(candidate.logRawR, "retained spatial DIR final logRawR")) {
             outCanRetry = rollback_dir_acquisition(resources, lock, std::span(acquired).first(count), "spatial DIR cached log raw rollback failed: ", outError) &&
                           allocation_capacity_exhausted(outError);
             return false;
@@ -1165,7 +1165,7 @@ namespace JuicerCuda {
         const size_t planeBytes = resources.scannerScratch.capacityElements * sizeof(float);
 
         if (!needScannerRgbScratch) {
-            auto retire_rgb_plane = [&](float*& ptr, const char* label) {
+            auto retireRgbPlane = [&](float*& ptr, const char* label) {
                 if (!ptr) {
                     return true;
                 }
@@ -1183,9 +1183,9 @@ namespace JuicerCuda {
                 ptr = nullptr;
                 return true;
             };
-            if (!retire_rgb_plane(resources.scannerScratch.rgbR, "scannerScratch.rgbR alias release") ||
-                !retire_rgb_plane(resources.scannerScratch.rgbG, "scannerScratch.rgbG alias release") ||
-                !retire_rgb_plane(resources.scannerScratch.rgbB, "scannerScratch.rgbB alias release")) {
+            if (!retireRgbPlane(resources.scannerScratch.rgbR, "scannerScratch.rgbR alias release") ||
+                !retireRgbPlane(resources.scannerScratch.rgbG, "scannerScratch.rgbG alias release") ||
+                !retireRgbPlane(resources.scannerScratch.rgbB, "scannerScratch.rgbB alias release")) {
                 return false;
             }
         }

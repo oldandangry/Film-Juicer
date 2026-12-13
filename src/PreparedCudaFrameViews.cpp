@@ -100,7 +100,7 @@ namespace JuicerProcess {
                 msg += " unsharp_amount=";
                 msg += descriptor ? std::to_string(descriptor->unsharpAmount) : "0";
 
-                const auto append_scratch_bool = [&](const char* name, const void* value) {
+                const auto appendScratchBool = [&](const char* name, const void* value) {
                     msg += " scratch_";
                     msg += name;
                     msg += "=";
@@ -110,19 +110,19 @@ namespace JuicerProcess {
                 msg += scratch && scratch->active ? "1" : "0";
                 msg += " scratch_rgb_aliased_from_spatial_dir_filtered=";
                 msg += scratch && scratch->rgbAliasedFromSpatialDirFiltered ? "1" : "0";
-                append_scratch_bool("rgb_r", scratch ? scratch->rgbR : nullptr);
-                append_scratch_bool("rgb_g", scratch ? scratch->rgbG : nullptr);
-                append_scratch_bool("rgb_b", scratch ? scratch->rgbB : nullptr);
-                append_scratch_bool("tmp", scratch ? scratch->tmp : nullptr);
-                append_scratch_bool("blurred", scratch ? scratch->glareBlur : nullptr);
-                append_scratch_bool("aux", scratch ? scratch->aux : nullptr);
-                append_scratch_bool("gate_transmittance", scratch ? scratch->gateTransmittance : nullptr);
+                appendScratchBool("rgb_r", scratch ? scratch->rgbR : nullptr);
+                appendScratchBool("rgb_g", scratch ? scratch->rgbG : nullptr);
+                appendScratchBool("rgb_b", scratch ? scratch->rgbB : nullptr);
+                appendScratchBool("tmp", scratch ? scratch->tmp : nullptr);
+                appendScratchBool("blurred", scratch ? scratch->glareBlur : nullptr);
+                appendScratchBool("aux", scratch ? scratch->aux : nullptr);
+                appendScratchBool("gate_transmittance", scratch ? scratch->gateTransmittance : nullptr);
                 msg += " scratch_gate_transmittance_width=";
                 msg += std::to_string(scratch ? scratch->gateTransmittanceWidth : 0);
                 msg += " scratch_gate_transmittance_height=";
                 msg += std::to_string(scratch ? scratch->gateTransmittanceHeight : 0);
 
-                const auto append_kernel =
+                const auto appendKernel =
                     [&](const char* prefix, const Root::PreparedCudaFrame::KernelView* kernel) {
                         msg += " ";
                         msg += prefix;
@@ -133,9 +133,9 @@ namespace JuicerProcess {
                         msg += "_radius=";
                         msg += std::to_string(kernel ? kernel->radius : 0);
                     };
-                append_kernel("lens", lensBlur);
-                append_kernel("unsharp", unsharp);
-                append_kernel("glare", glare);
+                appendKernel("lens", lensBlur);
+                appendKernel("unsharp", unsharp);
+                appendKernel("glare", glare);
                 JTRACE("CUDA", msg);
             } catch (...) {
                 JuicerLogging::discard_current_exception();
@@ -217,7 +217,7 @@ namespace JuicerProcess {
             view.staticNoise.wangHeight > 0 &&
             view.staticNoise.wangCount > 0 &&
             view.staticNoise.wangColors > 0;
-        auto gaussian_ready =
+        auto gaussianReady =
             [](const Spektrafilm::LegacyGrainGaussian& gaussian,
                const JuicerCuda::LegacyGrainPreparedGaussianView& prepared) {
                 if (gaussian.radius <= 0) {
@@ -236,14 +236,14 @@ namespace JuicerProcess {
              index < descriptor.correlation.size();
              ++index) {
             ready = ready &&
-                    gaussian_ready(
+                    gaussianReady(
                         descriptor.correlation[index],
                         view.correlation[index]);
         }
         for (std::size_t layer = 0; layer < 3; ++layer) {
             for (std::size_t channel = 0; channel < 3; ++channel) {
                 ready = ready &&
-                        gaussian_ready(
+                        gaussianReady(
                             descriptor.dyeCloud[layer][channel],
                             view.dyeCloud[layer][channel]);
             }

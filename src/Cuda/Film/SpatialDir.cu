@@ -1028,7 +1028,7 @@ static cudaError_t build_spatial_dir_impl(
         static_cast<unsigned int>((params.width + threads2D.x - 1) / threads2D.x),
         static_cast<unsigned int>((params.height + threads2D.y - 1) / threads2D.y));
 
-    auto launch_corrections = [&]() -> cudaError_t {
+    auto launchCorrections = [&]() -> cudaError_t {
         DirRawCorrectionOutputs outputs{};
         outputs.correctionY = rawCorrectionY;
         outputs.correctionM = rawCorrectionM;
@@ -1043,7 +1043,7 @@ static cudaError_t build_spatial_dir_impl(
         return cudaGetLastError();
     };
 
-    auto launch_streamed_channel_corrections = [&](int channel) -> cudaError_t {
+    auto launchStreamedChannelCorrections = [&](int channel) -> cudaError_t {
         dir_raw_correction_channel_source_build_kernel<<<blocks2D, threads2D, 0, stream>>>(
             params,
             channel,
@@ -1053,15 +1053,15 @@ static cudaError_t build_spatial_dir_impl(
     };
 
     if (!haveComponentStreamedScratch) {
-        err = launch_corrections();
+        err = launchCorrections();
         if (err != cudaSuccess) {
             return err;
         }
     }
 
-    auto accumulate_fir_plane = [&](const float* rawCorrection, float* filteredCorrection, const float* k, int r, float sigma, // NOLINT(bugprone-easily-swappable-parameters) Radius and sigma describe the same FIR kernel.
-                                    float weight,
-                                    bool initialize)
+    auto accumulateFirPlane = [&](const float* rawCorrection, float* filteredCorrection, const float* k, int r, float sigma, // NOLINT(bugprone-easily-swappable-parameters) Radius and sigma describe the same FIR kernel.
+                                  float weight,
+                                  bool initialize)
         -> cudaError_t {
         if (!rawCorrection || !filteredCorrection || !(sigma > 0.0f) ||
             !(sigma < 3.0f) || !(weight >= 0.0f)) {
@@ -1088,7 +1088,7 @@ static cudaError_t build_spatial_dir_impl(
         return cudaGetLastError();
     };
 
-    auto accumulate_yvv_channels = [&](const float* raw0, const float* raw1, const float* raw2, float* filtered0, float* filtered1, float* filtered2, const JuicerCuda::SpatialDirFilterSpec& component, bool initialize) -> cudaError_t {
+    auto accumulateYvvChannels = [&](const float* raw0, const float* raw1, const float* raw2, float* filtered0, float* filtered1, float* filtered2, const JuicerCuda::SpatialDirFilterSpec& component, bool initialize) -> cudaError_t {
         if (!raw0 || !raw1 || !raw2 || !filtered0 || !filtered1 || !filtered2 ||
             !(component.weight >= 0.0f) ||
             !haveAliasedForwardYvvScratch) {
@@ -1142,7 +1142,7 @@ static cudaError_t build_spatial_dir_impl(
 
     const float* rawCorrections[3] = {rawCorrectionY, rawCorrectionM, rawCorrectionC};
     float* filteredCorrections[3] = {filteredCorrectionY, filteredCorrectionM, filteredCorrectionC};
-    auto accumulate_yvv_low_scratch_pair = [&](const JuicerCuda::SpatialDirFilterSpec& component, bool initialize) -> cudaError_t {
+    auto accumulateYvvLowScratchPair = [&](const JuicerCuda::SpatialDirFilterSpec& component, bool initialize) -> cudaError_t {
         if (!rawCorrectionY || !rawCorrectionM || !rawCorrectionC ||
             !filteredCorrectionY || !filteredCorrectionM || !filteredCorrectionC ||
             !(component.weight >= 0.0f) || !haveLowScratchPairYvvScratch) {
@@ -1235,7 +1235,7 @@ static cudaError_t build_spatial_dir_impl(
         return cudaGetLastError();
     };
 
-    auto accumulate_yvv_sequential_single_channel = [&](const JuicerCuda::SpatialDirFilterSpec& component, bool initialize) -> cudaError_t {
+    auto accumulateYvvSequentialSingleChannel = [&](const JuicerCuda::SpatialDirFilterSpec& component, bool initialize) -> cudaError_t {
         if (!(component.weight >= 0.0f) ||
             !haveSingleTempSequentialYvvScratch) {
             return cudaErrorInvalidValue;
@@ -1283,7 +1283,7 @@ static cudaError_t build_spatial_dir_impl(
         return cudaSuccess;
     };
 
-    auto accumulate_yvv_component_streamed = [&](float* filteredCorrection, const JuicerCuda::SpatialDirFilterSpec& component, bool initialize) -> cudaError_t {
+    auto accumulateYvvComponentStreamed = [&](float* filteredCorrection, const JuicerCuda::SpatialDirFilterSpec& component, bool initialize) -> cudaError_t {
         if (!filteredCorrection || !(component.weight >= 0.0f) ||
             !haveComponentStreamedYvvScratch) {
             return cudaErrorInvalidValue;
@@ -1325,7 +1325,7 @@ static cudaError_t build_spatial_dir_impl(
         return cudaGetLastError();
     };
 
-    auto accumulate_component = [&](DirComponents components, bool initialize) -> cudaError_t {
+    auto accumulateComponent = [&](DirComponents components, bool initialize) -> cudaError_t {
         const auto& component = *components.front();
         if (component.halfGrid) {
 #if defined(JUICER_TEST_SEAMS)
@@ -1379,7 +1379,7 @@ static cudaError_t build_spatial_dir_impl(
 #if defined(JUICER_TEST_SEAMS)
                 JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::ThreeTemp);
 #endif
-                return accumulate_yvv_channels(
+                return accumulateYvvChannels(
                     rawCorrectionY,
                     rawCorrectionM,
                     rawCorrectionC,
@@ -1393,14 +1393,14 @@ static cudaError_t build_spatial_dir_impl(
 #if defined(JUICER_TEST_SEAMS)
                 JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::TwoTempPair);
 #endif
-                return accumulate_yvv_low_scratch_pair(
+                return accumulateYvvLowScratchPair(
                     component,
                     initialize);
             }
 #if defined(JUICER_TEST_SEAMS)
             JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::Sequential);
 #endif
-            return accumulate_yvv_sequential_single_channel(
+            return accumulateYvvSequentialSingleChannel(
                 component,
                 initialize);
         }
@@ -1408,7 +1408,7 @@ static cudaError_t build_spatial_dir_impl(
             return cudaErrorInvalidValue;
         }
         for (int channel = 0; channel < 3; ++channel) {
-            const cudaError_t componentErr = accumulate_fir_plane(
+            const cudaError_t componentErr = accumulateFirPlane(
                 rawCorrections[channel],
                 filteredCorrections[channel],
                 component.kernel,
@@ -1423,7 +1423,7 @@ static cudaError_t build_spatial_dir_impl(
         return cudaSuccess;
     };
 
-    auto accumulate_streamed_component = [&](int channel, DirComponents components, bool initialize) -> cudaError_t {
+    auto accumulateStreamedComponent = [&](int channel, DirComponents components, bool initialize) -> cudaError_t {
         const auto& component = *components.front();
         if (channel < 0 || channel >= 3 || !(component.weight >= 0.0f)) {
             return cudaErrorInvalidValue;
@@ -1458,7 +1458,7 @@ static cudaError_t build_spatial_dir_impl(
                 JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::Streamed);
             }
 #endif
-            return accumulate_yvv_component_streamed(
+            return accumulateYvvComponentStreamed(
                 filteredCorrection,
                 component,
                 initialize);
@@ -1466,7 +1466,7 @@ static cudaError_t build_spatial_dir_impl(
         if (component.filterOperator != JuicerCuda::SpatialDirFilterOperator::FirReflect) {
             return cudaErrorInvalidValue;
         }
-        return accumulate_fir_plane(
+        return accumulateFirPlane(
             rawCorrectionY,
             filteredCorrection,
             component.kernel,
@@ -1476,7 +1476,7 @@ static cudaError_t build_spatial_dir_impl(
             initialize);
     };
 
-    const auto accumulate_components = [&](auto accumulate) -> cudaError_t {
+    const auto accumulateComponents = [&](auto accumulate) -> cudaError_t {
         DirComponents remaining(componentSpecs, activeCount);
         while (!remaining.empty()) {
             // Group adjacent active tails only. A full-grid contribution
@@ -1500,15 +1500,15 @@ static cudaError_t build_spatial_dir_impl(
     };
 
     if (!haveComponentStreamedYvvScratch) {
-        return accumulate_components(accumulate_component);
+        return accumulateComponents(accumulateComponent);
     }
     for (int channel = 0; channel < 3; ++channel) {
-        err = launch_streamed_channel_corrections(channel);
+        err = launchStreamedChannelCorrections(channel);
         if (err != cudaSuccess) {
             return err;
         }
-        err = accumulate_components([&](DirComponents components, bool initialize) {
-            return accumulate_streamed_component(channel, components, initialize);
+        err = accumulateComponents([&](DirComponents components, bool initialize) {
+            return accumulateStreamedComponent(channel, components, initialize);
         });
         if (err != cudaSuccess) {
             return err;

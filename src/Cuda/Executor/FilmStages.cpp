@@ -142,7 +142,7 @@ namespace JuicerCuda {
         cudaStream_t stream,
         JuicerCuda::Failure& failure) {
         auto& outDiagnostic = failure.diagnostic;
-        const auto stage_label = [](JuicerCuda::ScatterHalationLaunchStage stage) {
+        const auto stageLabel = [](JuicerCuda::ScatterHalationLaunchStage stage) {
             switch (stage) {
                 case JuicerCuda::ScatterHalationLaunchStage::Binding:
                     return "Binding";
@@ -169,7 +169,7 @@ namespace JuicerCuda {
             }
             return static_cast<const char*>(nullptr);
         };
-        const auto channel_label = [](JuicerCuda::ScatterHalationLaunchChannel channel) {
+        const auto channelLabel = [](JuicerCuda::ScatterHalationLaunchChannel channel) {
             switch (channel) {
                 case JuicerCuda::ScatterHalationLaunchChannel::Red:
                     return "Red";
@@ -182,7 +182,7 @@ namespace JuicerCuda {
             }
             return static_cast<const char*>(nullptr);
         };
-        const auto valid_distinct_planes = [](const auto& planes, int width) {
+        const auto validDistinctPlanes = [](const auto& planes, int width) {
             return planes.redSensitive && planes.greenSensitive &&
                    planes.blueSensitive &&
                    planes.rowStrideFloats >= static_cast<std::size_t>(width) &&
@@ -190,8 +190,8 @@ namespace JuicerCuda {
                    planes.redSensitive != planes.blueSensitive &&
                    planes.greenSensitive != planes.blueSensitive;
         };
-        const auto append_identity = [&](const char* failedRequirement,
-                                         cudaError_t status) {
+        const auto appendIdentity = [&](const char* failedRequirement,
+                                        cudaError_t status) {
             outDiagnostic = "ScatterHalationLaunchFailure route=";
             outDiagnostic += nonempty_cstr_or(route, "unknown");
             outDiagnostic += " domain=FilmLinearExposure film_profile_key=";
@@ -219,7 +219,7 @@ namespace JuicerCuda {
             view.fullFrameWidth <= 0 || view.fullFrameHeight <= 0 ||
             !view.filterTemp || !view.weightedAccumulation ||
             view.filterTemp == view.weightedAccumulation) {
-            append_identity("prepared_view_binding", cudaErrorInvalidValue);
+            appendIdentity("prepared_view_binding", cudaErrorInvalidValue);
             return false;
         }
         if (view.carrierSource ==
@@ -230,7 +230,7 @@ namespace JuicerCuda {
                 !view.currentCarrier.blueSensitive &&
                 view.currentCarrier.rowStrideFloats == 0;
             if (!cameraDiffusionLeaseActive || !preparedCarrierEmpty ||
-                !valid_distinct_planes(
+                !validDistinctPlanes(
                     cameraDiffusionCarrier,
                     view.fullFrameWidth) ||
                 cameraDiffusionCarrier.redSensitive == view.filterTemp ||
@@ -242,7 +242,7 @@ namespace JuicerCuda {
                 cameraDiffusionCarrier.blueSensitive == view.filterTemp ||
                 cameraDiffusionCarrier.blueSensitive ==
                     view.weightedAccumulation) {
-                append_identity(
+                appendIdentity(
                     "camera_diffusion_carrier_binding",
                     cudaErrorInvalidValue);
                 return false;
@@ -253,10 +253,10 @@ namespace JuicerCuda {
                    cameraDiffusionCarrier.greenSensitive ||
                    cameraDiffusionCarrier.blueSensitive ||
                    cameraDiffusionCarrier.rowStrideFloats != 0 ||
-                   !valid_distinct_planes(
+                   !validDistinctPlanes(
                        view.currentCarrier,
                        view.fullFrameWidth)) {
-            append_identity("dedicated_carrier_binding", cudaErrorInvalidValue);
+            appendIdentity("dedicated_carrier_binding", cudaErrorInvalidValue);
             return false;
         }
 
@@ -269,16 +269,16 @@ namespace JuicerCuda {
         if (result.stage != JuicerCuda::ScatterHalationLaunchStage::Binding) {
             failure.status = JuicerCuda::runtime_failure_status(result.status);
         }
-        append_identity(
+        appendIdentity(
             result.stage == JuicerCuda::ScatterHalationLaunchStage::Binding
                 ? "launcher_binding"
                 : "launcher_submission",
             result.status);
-        if (const char* stage = stage_label(result.stage)) {
+        if (const char* stage = stageLabel(result.stage)) {
             outDiagnostic += " observing_stage=";
             outDiagnostic += stage;
         }
-        if (const char* channel = channel_label(result.channel)) {
+        if (const char* channel = channelLabel(result.channel)) {
             outDiagnostic += " observing_channel=";
             outDiagnostic += channel;
         }

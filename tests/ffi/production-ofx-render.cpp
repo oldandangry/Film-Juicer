@@ -253,25 +253,25 @@ namespace {
     public:
         explicit Module(const std::filesystem::path& path, std::string_view error = "unable to load production OFX module") {
 #ifdef _WIN32
-            handle_ = LoadLibraryW(path.c_str());
+            _handle = LoadLibraryW(path.c_str());
 #else
-            handle_ = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+            _handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
 #endif
-            require(handle_ != nullptr, error);
+            require(_handle != nullptr, error);
         }
         Module(const Module&) = delete;
         Module& operator=(const Module&) = delete;
         ~Module() {
-            if (handle_) {
+            if (_handle) {
                 close_unchecked();
             }
         }
         template <class T>
         T find_symbol(const char* name) const {
 #ifdef _WIN32
-            auto* address = GetProcAddress(handle_, name);
+            auto* address = GetProcAddress(_handle, name);
 #else
-            auto* address = dlsym(handle_, name);
+            auto* address = dlsym(_handle, name);
 #endif
             return reinterpret_cast<T>(address);
         }
@@ -284,7 +284,7 @@ namespace {
         [[nodiscard]] bool loaded_from(const std::filesystem::path& path) const {
 #ifdef _WIN32
             std::array<wchar_t, 32768> filename{};
-            const auto length = GetModuleFileNameW(handle_, filename.data(), static_cast<DWORD>(filename.size()));
+            const auto length = GetModuleFileNameW(_handle, filename.data(), static_cast<DWORD>(filename.size()));
             return length > 0 && length < filename.size() && std::filesystem::equivalent(path, filename.data());
 #else
             Dl_info info{};
@@ -293,14 +293,14 @@ namespace {
 #endif
         }
         void close() {
-            require(handle_ != nullptr, "production module already closed");
+            require(_handle != nullptr, "production module already closed");
 #ifdef _WIN32
-            const bool closed = FreeLibrary(handle_) != 0;
+            const bool closed = FreeLibrary(_handle) != 0;
 #else
-            const bool closed = dlclose(handle_) == 0;
+            const bool closed = dlclose(_handle) == 0;
 #endif
             if (closed) {
-                handle_ = nullptr;
+                _handle = nullptr;
             }
             require(closed, "production module unload failed");
         }
@@ -308,42 +308,42 @@ namespace {
     private:
         void close_unchecked() noexcept {
 #ifdef _WIN32
-            (void)FreeLibrary(handle_);
+            (void)FreeLibrary(_handle);
 #else
-            (void)dlclose(handle_);
+            (void)dlclose(_handle);
 #endif
-            handle_ = nullptr;
+            _handle = nullptr;
         }
 #ifdef _WIN32
-        HMODULE handle_ = nullptr;
+        HMODULE _handle = nullptr;
 #else
-        void* handle_ = nullptr;
+        void* _handle = nullptr;
 #endif
     };
     // Discovery exercises the module on hosts without an installed CUDA driver.
     // Only the GPU paths resolve driver entry points.
     class CudaDriver final {
 #ifdef _WIN32
-        Module library_{"nvcuda.dll", "unable to load CUDA driver"};
+        Module _library{"nvcuda.dll", "unable to load CUDA driver"};
 #else
-        Module library_{"libcuda.so.1", "unable to load CUDA driver"};
+        Module _library{"libcuda.so.1", "unable to load CUDA driver"};
 #endif
 
     public:
-        const decltype(&cuInit) init = library_.symbol<decltype(&cuInit)>("cuInit");
-        const decltype(&cuCtxGetCurrent) get_current = library_.symbol<decltype(&cuCtxGetCurrent)>("cuCtxGetCurrent");
-        const decltype(&cuCtxSetCurrent) set_current = library_.symbol<decltype(&cuCtxSetCurrent)>("cuCtxSetCurrent");
+        const decltype(&cuInit) init = _library.symbol<decltype(&cuInit)>("cuInit");
+        const decltype(&cuCtxGetCurrent) getCurrent = _library.symbol<decltype(&cuCtxGetCurrent)>("cuCtxGetCurrent");
+        const decltype(&cuCtxSetCurrent) setCurrent = _library.symbol<decltype(&cuCtxSetCurrent)>("cuCtxSetCurrent");
 
         void check(CUresult result, std::string_view operation) const {
             if (result != CUDA_SUCCESS) {
                 const char* name = nullptr;
-                (void)error_name_(result, &name);
+                (void)_errorName(result, &name);
                 throw std::runtime_error(std::string(operation) + ": " + (name ? name : "CUDA driver failure"));
             }
         }
 
     private:
-        const decltype(&cuGetErrorName) error_name_ = library_.symbol<decltype(&cuGetErrorName)>("cuGetErrorName");
+        const decltype(&cuGetErrorName) _errorName = _library.symbol<decltype(&cuGetErrorName)>("cuGetErrorName");
     };
 
     struct ContextRestore final {
@@ -355,13 +355,13 @@ namespace {
         ContextRestore& operator=(const ContextRestore&) = delete;
         ~ContextRestore() {
             if (!restored) {
-                (void)driver.set_current(original);
+                (void)driver.setCurrent(original);
             }
         }
         void restore() {
-            driver.check(driver.set_current(original), "restore original CUDA context");
+            driver.check(driver.setCurrent(original), "restore original CUDA context");
             CUcontext current = nullptr;
-            driver.check(driver.get_current(&current), "check restored CUDA context");
+            driver.check(driver.getCurrent(&current), "check restored CUDA context");
             restored = current == original;
             require(restored, "original CUDA context was not restored");
         }
@@ -398,31 +398,31 @@ namespace {
     };
     class Lifecycle final {
     public:
-        Lifecycle(OfxPlugin* plugin, InstanceHost& host) : plugin_(plugin), host_(host) {}
+        Lifecycle(OfxPlugin* plugin, InstanceHost& host) : _plugin(plugin), _host(host) {}
         Lifecycle(const Lifecycle&) = delete;
         Lifecycle& operator=(const Lifecycle&) = delete;
         ~Lifecycle() {
-            for (auto* effect : effects_) {
+            for (auto* effect : _effects) {
                 if (effect) {
                     (void)call(kOfxActionDestroyInstance, effect);
                 }
             }
-            if (loaded_) {
+            if (_loaded) {
                 (void)call(kOfxActionUnload);
             }
         }
         OfxStatus call(const char* action, const void* effect = nullptr, OfxPropertySetHandle in = nullptr) const {
-            return plugin_->mainEntry(action, effect, in, nullptr);
+            return _plugin->mainEntry(action, effect, in, nullptr);
         }
         OfxStatus load() {
-            plugin_->setHost(host_.binding());
+            _plugin->setHost(_host.binding());
             const auto status = call(kOfxActionLoad);
-            loaded_ = status == kOfxStatOK;
+            _loaded = status == kOfxStatOK;
             return status;
         }
         void created(OfxImageEffectHandle effect) {
             try {
-                effects_.push_back(effect);
+                _effects.push_back(effect);
             } catch (...) {
                 if (call(kOfxActionDestroyInstance, effect) != kOfxStatOK) {
                     std::fputs("secondary failure: unpublished production effect destruction failed\n", stderr);
@@ -431,25 +431,25 @@ namespace {
             }
         }
         OfxStatus destroy(OfxImageEffectHandle effect) {
-            auto it = std::find(effects_.begin(), effects_.end(), effect);
-            require(it != effects_.end() && *it, "effect lifecycle mismatch");
+            auto it = std::find(_effects.begin(), _effects.end(), effect);
+            require(it != _effects.end() && *it, "effect lifecycle mismatch");
             *it = nullptr;
             return call(kOfxActionDestroyInstance, effect);
         }
         OfxStatus unload() {
-            require(std::all_of(effects_.begin(), effects_.end(), [](auto* p) {
+            require(std::all_of(_effects.begin(), _effects.end(), [](auto* p) {
                         return p == nullptr;
                     }),
                     "module unload before effect destruction");
-            loaded_ = false;
+            _loaded = false;
             return call(kOfxActionUnload);
         }
 
     private:
-        OfxPlugin* plugin_;
-        InstanceHost& host_;
-        std::vector<OfxImageEffectHandle> effects_;
-        bool loaded_ = false;
+        OfxPlugin* _plugin;
+        InstanceHost& _host;
+        std::vector<OfxImageEffectHandle> _effects;
+        bool _loaded = false;
     };
 
     std::vector<float> active_pixels(const std::vector<float>& pitched, const Case& test) {
@@ -540,7 +540,7 @@ namespace {
 
     class StreamGate final {
     public:
-        explicit StreamGate(cudaStream_t stream) : stream_(stream) {
+        explicit StreamGate(cudaStream_t stream) : _stream(stream) {
             require_cuda(cudaLaunchHostFunc(stream, &wait, this), "gate supplied render stream");
         }
 
@@ -548,35 +548,35 @@ namespace {
         StreamGate& operator=(const StreamGate&) = delete;
         ~StreamGate() {
             open();
-            (void)cudaStreamSynchronize(stream_);
+            (void)cudaStreamSynchronize(_stream);
         }
 
         void open() {
             {
-                const std::lock_guard lock(mutex_);
-                open_ = true;
+                const std::lock_guard lock(_mutex);
+                _open = true;
             }
-            wake_.notify_one();
+            _wake.notify_one();
         }
 
         [[nodiscard]] bool timed_out() const {
-            return timedOut_.load();
+            return _timedOut.load();
         }
 
     private:
         static void CUDART_CB wait(void* user) {
             auto& gate = *static_cast<StreamGate*>(user);
-            std::unique_lock lock(gate.mutex_);
-            gate.timedOut_ = !gate.wake_.wait_for(lock, std::chrono::seconds(12), [&] {
-                return gate.open_;
+            std::unique_lock lock(gate._mutex);
+            gate._timedOut = !gate._wake.wait_for(lock, std::chrono::seconds(12), [&] {
+                return gate._open;
             });
         }
 
-        cudaStream_t stream_;
-        std::mutex mutex_;
-        std::condition_variable wake_;
-        bool open_ = false;
-        std::atomic_bool timedOut_{false};
+        cudaStream_t _stream;
+        std::mutex _mutex;
+        std::condition_variable _wake;
+        bool _open = false;
+        std::atomic_bool _timedOut{false};
     };
 
     struct PassImages {
@@ -596,10 +596,10 @@ namespace {
         const auto outputBefore = host.image_release_count(effect, "Output");
         host.clear_calls();
         CUcontext before = nullptr, after = nullptr;
-        driver.check(driver.get_current(&before), "inspect context before render");
+        driver.check(driver.getCurrent(&before), "inspect context before render");
         const auto gate = holdStream ? std::make_unique<StreamGate>(device.stream) : nullptr;
         const OfxStatus status = lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args());
-        driver.check(driver.get_current(&after), "inspect context after render");
+        driver.check(driver.getCurrent(&after), "inspect context after render");
         if (gate) {
             require(cudaStreamQuery(device.stream) == cudaErrorNotReady && !gate->timed_out(),
                     "OFX returned with the supplied stream still gated");
@@ -683,11 +683,11 @@ namespace {
     class ScratchBundle final {
     public:
         explicit ScratchBundle(const std::filesystem::path& artifacts, std::string_view label = "print-channel")
-            : directory_(artifacts / std::string(label)) {
-            directory_ += '-';
-            directory_ += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+            : _directory(artifacts / std::string(label)) {
+            _directory += '-';
+            _directory += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
             std::filesystem::create_directories(artifacts);
-            require(std::filesystem::create_directory(directory_), "create isolated fixture bundle");
+            require(std::filesystem::create_directory(_directory), "create isolated fixture bundle");
         }
 
         ScratchBundle(const ScratchBundle&) = delete;
@@ -695,18 +695,18 @@ namespace {
         ~ScratchBundle() noexcept {
             try {
                 std::error_code error;
-                std::filesystem::remove_all(directory_, error);
+                std::filesystem::remove_all(_directory, error);
             } catch (...) {
                 std::fputs("could not remove isolated fixture bundle\n", stderr);
             }
         }
 
         [[nodiscard]] const std::filesystem::path& directory() const {
-            return directory_;
+            return _directory;
         }
 
     private:
-        std::filesystem::path directory_;
+        std::filesystem::path _directory;
     };
 
     Json captured_preflash(const EditedRenderInputs& input) {
@@ -755,13 +755,13 @@ namespace {
                 value = value.get<double>() + 0.125;
             }
         }
-        const auto write_profile = [&](const char* key, const Json& profile) {
+        const auto writeProfile = [&](const char* key, const Json& profile) {
             std::ofstream file(profiles / (std::string(key) + ".json"));
             file << profile;
             file.close();
             require(static_cast<bool>(file), "write isolated edited profile");
         };
-        write_profile(kRetryFilm, retry);
+        writeProfile(kRetryFilm, retry);
 
         auto viewing = Json::parse(std::ifstream(profiles / "kodak_portra_endura.json"));
         auto& info = viewing.at("info");
@@ -770,7 +770,7 @@ namespace {
         // The loaded catalog retains each stock. Give the alternate specimen
         // a key and the same calibration; its paper samples are unchanged.
         info.at("stock") = kViewingPaper;
-        write_profile(kViewingPaper, viewing);
+        writeProfile(kViewingPaper, viewing);
         const auto calibrationPath = bundle / "Contents/Resources/filters/neutral_print_filters.json";
         auto calibration = Json::parse(std::ifstream(calibrationPath));
         auto& paper = calibration.at("kodak_portra_endura");
@@ -974,7 +974,7 @@ namespace {
         const CudaDriver driver;
         driver.check(driver.init(0), "initialize CUDA driver");
         CUcontext original = nullptr;
-        driver.check(driver.get_current(&original), "read CUDA context");
+        driver.check(driver.getCurrent(&original), "read CUDA context");
         ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select CUDA device");
 #if JUICER_DIAGNOSTICS_COMPILED
@@ -1248,7 +1248,7 @@ namespace {
         const CudaDriver driver;
         driver.check(driver.init(0), "initialize CUDA for the grain comparison");
         CUcontext original = nullptr;
-        driver.check(driver.get_current(&original), "read original CUDA context");
+        driver.check(driver.getCurrent(&original), "read original CUDA context");
         ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select comparison CUDA device");
         Module module(path);
@@ -1340,7 +1340,7 @@ namespace {
         const CudaDriver driver;
         driver.check(driver.init(0), "initialize CUDA driver");
         CUcontext original = nullptr;
-        driver.check(driver.get_current(&original), "read original CUDA context");
+        driver.check(driver.getCurrent(&original), "read original CUDA context");
         ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select CUDA device");
         const auto product = input.module.parent_path().parent_path().parent_path();
@@ -1434,7 +1434,7 @@ namespace {
         const CudaDriver driver;
         driver.check(driver.init(0), "initialize CUDA driver");
         CUcontext original = nullptr;
-        driver.check(driver.get_current(&original), "read original CUDA context");
+        driver.check(driver.getCurrent(&original), "read original CUDA context");
         const ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select CUDA device");
         const Module module(path);
@@ -1597,7 +1597,7 @@ namespace {
             return words;
         };
         using Read = std::pair<std::string_view, std::string_view>;
-        const auto check_reads = [&](bool initial, std::initializer_list<Read> expected) {
+        const auto checkReads = [&](bool initial, std::initializer_list<Read> expected) {
             const auto& calls = host.calls();
             auto sourceImage = calls.size();
             auto outputImage = calls.size();
@@ -1634,13 +1634,13 @@ namespace {
 
         flag({1});
         const auto coldThumbnail = render();
-        check_reads(true, {{"Source", "dimension"}, {"Source", "get_int"}, {"Output", "dimension"}});
+        checkReads(true, {{"Source", "dimension"}, {"Source", "get_int"}, {"Output", "dimension"}});
         flag({});
         const auto legacy = render();
         require(legacy != coldThumbnail, "Legacy grade matched the simplified thumbnail");
         host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {1});
         require(render() == legacy, "untagged draft did not match ordinary Legacy words");
-        check_reads(false, {{"Source", "dimension"}, {"Output", "dimension"}});
+        checkReads(false, {{"Source", "dimension"}, {"Output", "dimension"}});
         host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {0});
         flag({1});
         require(render() == coldThumbnail, "warm tagged Legacy words changed");
@@ -1670,7 +1670,7 @@ namespace {
         require(render() == off, "ordinary words did not recover after reverting nested edit");
         flag({1, 0});
         require(render() == off, "non-scalar thumbnail flag simplified the frame");
-        check_reads(false, {{"Source", "dimension"}, {"Output", "dimension"}});
+        checkReads(false, {{"Source", "dimension"}, {"Output", "dimension"}});
         require(lifecycle.destroy(effect) == kOfxStatOK, "destroy Legacy thumbnail effect");
         device.release_images();
     }
@@ -1797,7 +1797,7 @@ namespace {
         const CudaDriver driver;
         driver.check(driver.init(0), "initialize CUDA driver");
         CUcontext original = nullptr;
-        driver.check(driver.get_current(&original), "read original CUDA context");
+        driver.check(driver.getCurrent(&original), "read original CUDA context");
         ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select CUDA device");
         if (thumbnailRoute == "negative-direct") {
@@ -1907,15 +1907,15 @@ namespace {
                 require(lifecycle.call(kOfxActionInstanceChanged, effect, args) == kOfxStatReplyDefault,
                         "preview control change");
             };
-            const auto select_stock = [&](const char* key, const char* route) {
+            const auto selectStock = [&](const char* key, const char* route) {
                 change("FilmProfileKey", {std::string(key)});
                 // The profile edit sets the stock's default scan route.
                 change("ScanRoute", {std::string(route)});
                 require(host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(route)},
                         "stock switch did not restore the requested route");
             };
-            const auto change_stock = [&](const char* key) {
-                select_stock(key, test.route);
+            const auto changeStock = [&](const char* key) {
+                selectStock(key, test.route);
             };
             auto render = [&](double time) {
                 host.set_property(host.action_args(), kOfxPropTime, {time});
@@ -1927,27 +1927,27 @@ namespace {
                 }
                 return words;
             };
-            const auto thumbnail_reference = [&](double time) {
+            const auto thumbnailReference = [&](double time) {
                 return render_thumbnail_reference(host, effect, change, [&] {
                     return render(time);
                 });
             };
-            const auto check_velvia_timeline_and_thumbnail = [&](double time) {
-                change_stock(kVelvia100Key);
+            const auto checkVelviaTimelineAndThumbnail = [&](double time) {
+                changeStock(kVelvia100Key);
                 const auto on = render(time);
                 change("GrainActive", {0});
                 const auto off = render(time);
                 require(on != off, "Velvia Grain v2 did not change timeline pixels");
                 change("GrainActive", {1});
-                const auto thumbnail = thumbnail_reference(time);
+                const auto thumbnail = thumbnailReference(time);
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {1});
                 require(render(time) == thumbnail, "Velvia thumbnail did not match the manually simplified grade");
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {});
                 require(render(time) == on, "Velvia did not recover its fixed timeline frame after the thumbnail");
             };
-            const auto check_stock_sampling = [&](double time, const char* key) {
+            const auto checkStockSampling = [&](double time, const char* key) {
                 const std::string stock(key);
-                change_stock(key);
+                changeStock(key);
                 const auto full = render(time);
                 require(render(37.0) != full, stock + " integer and fractional frames must differ");
                 change("GrainActive", {0});
@@ -1958,7 +1958,7 @@ namespace {
                 const auto legacy = render(time);
                 require(legacy != off && legacy != full, stock + " Legacy did not select a distinct grain path");
                 change("GrainModel", {std::string("film_v1")});
-                const auto thumbnail = thumbnail_reference(time);
+                const auto thumbnail = thumbnailReference(time);
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {1});
                 require(render(time) == thumbnail, stock + " flagged thumbnail did not match the manually simplified grade");
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {});
@@ -1988,8 +1988,8 @@ namespace {
                 return full;
             };
 
-            const auto check_negative_stock = [&](double time, const char* key, double highGainEv = 3.0) {
-                const auto full = check_stock_sampling(time, key);
+            const auto checkNegativeStock = [&](double time, const char* key, double highGainEv = 3.0) {
+                const auto full = checkStockSampling(time, key);
                 const std::string stock(key);
                 change("CameraFilmFormatMm", {8.0});
                 change("FilmGrainAmountEv", {highGainEv});
@@ -2014,13 +2014,13 @@ namespace {
                 constexpr double time = 37.375;
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
-                change_stock("kodak_portra_400");
+                changeStock("kodak_portra_400");
                 const auto control = render(time);
-                const auto trial = check_negative_stock(time, portraTrialKey);
+                const auto trial = checkNegativeStock(time, portraTrialKey);
                 require(trial != control, "the Portra trial and Portra 400 must deliver distinct output");
-                change_stock("kodak_portra_400");
+                changeStock("kodak_portra_400");
                 require(render(time) == control, "Portra 400 did not recover after the Portra trial");
-                change_stock(portraTrialKey);
+                changeStock(portraTrialKey);
                 require(render(time) == trial, "the Portra trial did not recover after Portra 400");
                 if (!captures.empty()) {
                     std::filesystem::create_directories(captures);
@@ -2035,7 +2035,7 @@ namespace {
                     capture(trialLabel, "on", trial);
                     change("GrainActive", {0});
                     capture(trialLabel, "off", render(time));
-                    change_stock("kodak_portra_400");
+                    changeStock("kodak_portra_400");
                     capture("400", "off", render(time));
                     capture("400", "on", control);
                 }
@@ -2049,15 +2049,15 @@ namespace {
                 constexpr double time = 37.375;
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
-                change_stock("kodak_portra_800");
+                changeStock("kodak_portra_800");
                 const auto normal = render(time);
-                const auto push1 = check_negative_stock(time, portraPushStocks[0]);
-                const auto push2 = check_negative_stock(time, portraPushStocks[1]);
+                const auto push1 = checkNegativeStock(time, portraPushStocks[0]);
+                const auto push2 = checkNegativeStock(time, portraPushStocks[1]);
                 require(normal != push1 && normal != push2 && push1 != push2,
                         "normal and both pushed Portra 800 profiles must deliver distinct output");
-                change_stock(portraPushStocks[0]);
+                changeStock(portraPushStocks[0]);
                 require(render(time) == push1, "Push 1 did not recover its fixed-time words after Push 2");
-                change_stock("kodak_portra_800");
+                changeStock("kodak_portra_800");
                 require(render(time) == normal, "normal Portra 800 did not recover its fixed-time words after both pushes");
                 routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"stocks", portraPushStocks}, {"stock_switch_recovery_word_exact", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}});
                 require(lifecycle.destroy(effect) == kOfxStatOK, "Portra 800 pushes destroy");
@@ -2068,15 +2068,15 @@ namespace {
                 constexpr double time = 37.375;
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
-                change_stock("kodak_vision3_250d");
+                changeStock("kodak_vision3_250d");
                 const auto control = render(time);
-                const auto daylight = check_negative_stock(time, vision3TrialStocks[0]);
-                const auto tungsten = check_negative_stock(time, vision3TrialStocks[1]);
+                const auto daylight = checkNegativeStock(time, vision3TrialStocks[0]);
+                const auto tungsten = checkNegativeStock(time, vision3TrialStocks[1]);
                 require(control != daylight && control != tungsten && daylight != tungsten,
                         "Vision3 250D, 50D and 200T must produce distinct Grain v2 words");
-                change_stock(vision3TrialStocks[0]);
+                changeStock(vision3TrialStocks[0]);
                 require(render(time) == daylight, "50D did not recover its fixed-time words after 200T");
-                change_stock("kodak_vision3_250d");
+                changeStock("kodak_vision3_250d");
                 require(render(time) == control, "250D did not recover its fixed-time words after 50D and 200T");
                 routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"stocks", vision3TrialStocks}, {"vision3_250d_50d_200t_50d_250d_word_exact", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}});
                 require(lifecycle.destroy(effect) == kOfxStatOK, "Vision3 50D and 200T destroy");
@@ -2087,16 +2087,16 @@ namespace {
                 constexpr double time = 37.375;
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
-                change_stock("kodak_portra_400");
+                changeStock("kodak_portra_400");
                 const auto portra = render(time);
-                const auto verita = check_negative_stock(time, cinemaStocks[0]);
-                const auto daylight = check_negative_stock(time, cinemaStocks[1]);
-                const auto tungsten = check_negative_stock(time, cinemaStocks[2], 2.5);
+                const auto verita = checkNegativeStock(time, cinemaStocks[0]);
+                const auto daylight = checkNegativeStock(time, cinemaStocks[1]);
+                const auto tungsten = checkNegativeStock(time, cinemaStocks[2], 2.5);
                 require(verita != daylight && verita != tungsten && daylight != tungsten,
                         "VERITA and Vision3 stocks must produce distinct Grain v2 words");
-                change_stock(cinemaStocks[0]);
+                changeStock(cinemaStocks[0]);
                 require(render(time) == verita, "VERITA did not recover its fixed-time words after both Vision3 stocks");
-                change_stock("kodak_portra_400");
+                changeStock("kodak_portra_400");
                 require(render(time) == portra, "Portra did not recover its fixed-time words after VERITA and Vision3");
                 routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"stocks", cinemaStocks}, {"verita_250d_500t_verita_portra", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}});
                 require(lifecycle.destroy(effect) == kOfxStatOK, "VERITA and Vision3 destroy");
@@ -2108,19 +2108,19 @@ namespace {
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
                 const auto portra = render(time);
-                const auto xtra = check_negative_stock(time, "fujifilm_xtra_400");
-                const auto ultramax = check_negative_stock(time, "kodak_ultramax_400");
+                const auto xtra = checkNegativeStock(time, "fujifilm_xtra_400");
+                const auto ultramax = checkNegativeStock(time, "kodak_ultramax_400");
                 require(xtra != ultramax, "X-Tra and Ultramax must produce distinct Grain v2 words");
-                change_stock("fujifilm_xtra_400");
+                changeStock("fujifilm_xtra_400");
                 require(render(time) == xtra, "X-Tra did not recover its fixed-time words after Ultramax");
-                change_stock("kodak_portra_400");
+                changeStock("kodak_portra_400");
                 require(render(time) == portra, "Portra did not recover its fixed-time words after X-Tra and Ultramax");
                 routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"stocks", {"fujifilm_xtra_400", "kodak_ultramax_400"}}, {"xtra_ultramax_xtra_portra", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}, {"small_format_high_gain_reduced_colour", true}});
                 require(lifecycle.destroy(effect) == kOfxStatOK, "stock pair destroy");
                 device.release_images();
                 continue;
             }
-            const auto reject_admission = [&](std::string_view expected, bool diagnosticHasGeometry = false) {
+            const auto rejectAdmission = [&](std::string_view expected, bool diagnosticHasGeometry = false) {
                 host.clear_calls();
                 const auto sourceBefore = host.image_release_count(effect, "Source");
                 const auto outputBefore = host.image_release_count(effect, "Output");
@@ -2139,7 +2139,7 @@ namespace {
             };
             if (portra160 && unitFootprintHighGain) {
                 constexpr double time = 37.375;
-                change_stock("kodak_portra_160");
+                changeStock("kodak_portra_160");
                 change("GrainModel", {std::string("film_v1")});
                 change("CameraFilmFormatMm", {8.0});
                 change("FilmGrainTexelPitchUm", {0.5});
@@ -2154,7 +2154,7 @@ namespace {
                     const auto passing = render(time);
                     require(passing != off, "Portra 160 reduced Colour was inactive at +2.75 EV");
                     change("FilmGrainAmountEv", {3.0});
-                    reject_admission("Grain v2 exceeds the scanner and enlarger transmission range");
+                    rejectAdmission("Grain v2 exceeds the scanner and enlarger transmission range");
                     change("FilmGrainAmountEv", {2.75});
                     require(render(time) == passing, "Portra 160 did not recover its exact reduced-Colour pixels");
                 }
@@ -2166,7 +2166,7 @@ namespace {
             if (portra800 && unitFootprintHighGain) {
                 constexpr double time = 37.375;
                 constexpr double recoveryEv = 2.7;
-                change_stock(portraTrialKey);
+                changeStock(portraTrialKey);
                 change("GrainModel", {std::string("film_v1")});
                 change("CameraFilmFormatMm", {8.0});
                 change("FilmGrainTexelPitchUm", {0.5});
@@ -2178,7 +2178,7 @@ namespace {
                     const auto passing = render(time);
                     require(passing != off, "Portra 800 grain was inactive at +2.7 EV");
                     change("FilmGrainAmountEv", {3.0});
-                    reject_admission("Grain v2 exceeds the scanner and enlarger transmission range");
+                    rejectAdmission("Grain v2 exceeds the scanner and enlarger transmission range");
                     change("FilmGrainAmountEv", {recoveryEv});
                     require(render(time) == passing, "Portra 800 did not recover its exact pixels");
                 }
@@ -2196,7 +2196,7 @@ namespace {
                 for (std::size_t stockIndex = 0; stockIndex < portraPushStocks.size(); ++stockIndex) {
                     change("GrainActive", {0});
                     const auto* stock = portraPushStocks[stockIndex];
-                    change_stock(stock);
+                    changeStock(stock);
                     const auto off = render(time);
                     change("GrainActive", {1});
                     for (const double colour : {0.0, 0.35, 1.0}) {
@@ -2207,7 +2207,7 @@ namespace {
                         change("FilmGrainAmountEv", {3.0});
                         // At one texel, monochrome Push 1 crosses the spectral floor.
                         if (stockIndex == 0 && colour == 0.0) {
-                            reject_admission("Grain v2 exceeds the scanner and enlarger transmission range");
+                            rejectAdmission("Grain v2 exceeds the scanner and enlarger transmission range");
                             change("FilmGrainAmountEv", {recoveryEv});
                             require(render(time) == passing, "Push 1 did not recover its fixed-time words after spectral rejection");
                         } else {
@@ -2234,7 +2234,7 @@ namespace {
                     }
                     return ektachrome ? ektachromeKey : proviaKey;
                 }();
-                const auto complete_positive_case = [&](Json row, const char* destroyError) {
+                const auto completePositiveCase = [&](Json row, const char* destroyError) {
                     routes.push_back(std::move(row));
                     require(lifecycle.destroy(effect) == kOfxStatOK, destroyError);
                     device.release_images();
@@ -2247,7 +2247,7 @@ namespace {
                     constexpr double highGainEv = 3.0;
                     constexpr double recoveryEv = 2.25;
                     constexpr std::array colours{0.0, 0.35, 1.0};
-                    change_stock(key);
+                    changeStock(key);
                     change("GrainModel", {std::string("film_v1")});
                     change("CameraFilmFormatMm", {formatMm});
                     change("FilmGrainTexelPitchUm", {sizeUm});
@@ -2282,11 +2282,11 @@ namespace {
                             const auto passing = render(time);
                             require(passing != off, "positive grain was inactive at the recovery setting");
                             change("FilmGrainAmountEv", {highGainEv});
-                            reject_admission(projectionAtMax ? projectionGuard : spectralGuard);
+                            rejectAdmission(projectionAtMax ? projectionGuard : spectralGuard);
                             change("FilmGrainAmountEv", {nearestPass[i]});
                             require(render(time) == passing, "positive stock did not recover its fixed frame after maximum gain rejection");
                             change("FilmGrainAmountEv", {spectralFailEv});
-                            reject_admission(spectralGuard);
+                            rejectAdmission(spectralGuard);
                             change("FilmGrainAmountEv", {nearestPass[i]});
                             require(render(time) == passing, "positive stock did not recover its fixed frame after the adjacent spectral rejection");
                             guardCases.push_back({
@@ -2317,7 +2317,7 @@ namespace {
                                 {"active_and_repeatable", true},
                             };
                         }
-                        complete_positive_case(std::move(result), "destroy maximum-gain positive witness");
+                        completePositiveCase(std::move(result), "destroy maximum-gain positive witness");
                         continue;
                     }
                     for (const double colour : colours) {
@@ -2327,7 +2327,7 @@ namespace {
                             const auto passing = render(time);
                             require(passing != off, "E100 grain was inactive at the recovery setting");
                             change("FilmGrainAmountEv", {highGainEv});
-                            reject_admission("Grain v2 projection requires a finite CMY span within 64 D");
+                            rejectAdmission("Grain v2 projection requires a finite CMY span within 64 D");
                             change("FilmGrainAmountEv", {recoveryEv});
                             require(render(time) == passing, "E100 did not recover its fixed frame after projection rejection");
                             change("FilmGrainAmountEv", {highGainEv});
@@ -2362,7 +2362,7 @@ namespace {
                         result["amount_ev"] = highGainEv;
                         result["active_and_repeatable"] = true;
                     }
-                    complete_positive_case(std::move(result), "destroy maximum-gain positive witness");
+                    completePositiveCase(std::move(result), "destroy maximum-gain positive witness");
                     continue;
                 }
                 const auto* negativeRoute = std::string_view(test.route) == "PositivePrintScan" ? "NegativePrintScan" : "NegativeDirectScan";
@@ -2371,29 +2371,29 @@ namespace {
                 change("GrainModel", {std::string("film_v1")});
                 if (ektachrome || kodachrome || velvia) {
                     const auto* comparisonKey = kodachrome ? ektachromeKey : proviaKey;
-                    change_stock(comparisonKey);
+                    changeStock(comparisonKey);
                     const auto comparisonFrame = render(time);
-                    const auto selectedFrame = check_stock_sampling(time, key);
+                    const auto selectedFrame = checkStockSampling(time, key);
                     require(selectedFrame != comparisonFrame, "positive stocks must deliver distinct output");
                     change("CameraFilmFormatPreset", {2});
                     change("FilmGrainTexelPitchUm", sizeDefault);
-                    change_stock(comparisonKey);
+                    changeStock(comparisonKey);
                     require(render(time) == comparisonFrame, "comparison stock did not recover after the positive stock edit");
-                    change_stock(key);
+                    changeStock(key);
                     require(render(time) == selectedFrame, "positive stock did not recover after the comparison stock edit");
                     if (kodachrome || velvia) {
-                        select_stock(key, negativeRoute);
+                        selectStock(key, negativeRoute);
                         require(render(time) == selectedFrame, "OFX route did not follow the positive stock polarity");
-                        change_stock(key);
+                        changeStock(key);
                     }
-                    select_stock("kodak_portra_400", negativeRoute);
+                    selectStock("kodak_portra_400", negativeRoute);
                     const auto negative = render(time);
                     require(negative != selectedFrame && render(time) == negative,
                             "negative stock did not select a distinct repeatable frame");
                     if (!velvia) {
-                        check_velvia_timeline_and_thumbnail(time);
+                        checkVelviaTimelineAndThumbnail(time);
                     }
-                    change_stock(key);
+                    changeStock(key);
                     require(render(time) == selectedFrame, "positive stock did not recover after stock switching");
                     set_grain_geometry(host, effect, {{0, 0, 3840, 2160}, {0, 0, 1920, 1080}, {0.5, 0.5}});
                     change("FilmGrainTexelPitchUm", {0.5});
@@ -2413,41 +2413,41 @@ namespace {
                         require(render(time) == integrated, "integrated proxy did not repeat at the transition");
                         change("CameraFilmFormatMm", {36.0});
                         require(render(time) == cutoff, "calibrated proxy did not recover its exact frame");
-                        complete_positive_case({
-                                                   {"case_id", test.id},
-                                                   {"route", test.routeName},
-                                                   {velvia ? "provia_velvia_provia_velvia_word_exact" : "ektachrome_kodachrome_ektachrome_kodachrome_word_exact", true},
-                                                   {"saved_negative_route_normalized", true},
-                                                   {velvia ? "negative_switch_and_recovery" : "negative_and_velvia_timeline_thumbnail_recovery", true},
-                                                   {"legacy_and_grain_off", true},
-                                                   {"thumbnail_and_fractional_time", true},
-                                                   {"calibrated_and_integrated_proxy", true},
-                                                   {"proxy_transition", {{"format_mm", 36.0}, {"next_format_mm", nextFormatMm}, {"width", 1920}, {"full_width", 3840}, {"size_um", 0.5}, {"amount_ev", 3.0}, {"colour", 0.35}, {"calibrated_rendered_texels", 37.5}, {"calibrated_sample_texels", 37.5}, {"integrated_rendered_texels", static_cast<float>(nextFormatMm * 1000.0 / (1920.0 * 0.5))}, {"integrated_sample_texels", static_cast<float>(nextFormatMm * 1000.0 / (3840.0 * 0.5))}, {"both_active_and_word_exact", true}}},
-                                               },
-                                               "destroy positive stock witness");
+                        completePositiveCase({
+                                                 {"case_id", test.id},
+                                                 {"route", test.routeName},
+                                                 {velvia ? "provia_velvia_provia_velvia_word_exact" : "ektachrome_kodachrome_ektachrome_kodachrome_word_exact", true},
+                                                 {"saved_negative_route_normalized", true},
+                                                 {velvia ? "negative_switch_and_recovery" : "negative_and_velvia_timeline_thumbnail_recovery", true},
+                                                 {"legacy_and_grain_off", true},
+                                                 {"thumbnail_and_fractional_time", true},
+                                                 {"calibrated_and_integrated_proxy", true},
+                                                 {"proxy_transition", {{"format_mm", 36.0}, {"next_format_mm", nextFormatMm}, {"width", 1920}, {"full_width", 3840}, {"size_um", 0.5}, {"amount_ev", 3.0}, {"colour", 0.35}, {"calibrated_rendered_texels", 37.5}, {"calibrated_sample_texels", 37.5}, {"integrated_rendered_texels", static_cast<float>(nextFormatMm * 1000.0 / (1920.0 * 0.5))}, {"integrated_sample_texels", static_cast<float>(nextFormatMm * 1000.0 / (3840.0 * 0.5))}, {"both_active_and_word_exact", true}}},
+                                             },
+                                             "destroy positive stock witness");
                         continue;
                     }
-                    reject_admission("Grain v2 exceeds the scanner and enlarger transmission range");
+                    rejectAdmission("Grain v2 exceeds the scanner and enlarger transmission range");
                     change("FilmGrainAmountEv", {2.75});
                     const auto integrated = render(time);
                     require(integrated != cutoff && render(time) == integrated, "E100 integrated proxy did not recover");
                     change("CameraFilmFormatMm", {36.0});
                     change("FilmGrainAmountEv", {3.0});
                     require(render(time) == cutoff, "E100 did not recover its exact calibrated proxy frame");
-                    complete_positive_case({{"case_id", test.id}, {"route", test.routeName}, {"provia_ektachrome_provia_ektachrome_word_exact", true}, {"negative_and_velvia_timeline_thumbnail_recovery", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}, {"proxy_transition_rejection_and_recovery", true}}, "destroy E100 witness");
+                    completePositiveCase({{"case_id", test.id}, {"route", test.routeName}, {"provia_ektachrome_provia_ektachrome_word_exact", true}, {"negative_and_velvia_timeline_thumbnail_recovery", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}, {"proxy_transition_rejection_and_recovery", true}}, "destroy E100 witness");
                     continue;
                 }
-                select_stock("kodak_portra_400", negativeRoute);
+                selectStock("kodak_portra_400", negativeRoute);
                 const auto portra = render(time);
-                const auto positive = check_stock_sampling(time, proviaKey);
+                const auto positive = checkStockSampling(time, proviaKey);
                 change("CameraFilmFormatPreset", {2});
                 change("FilmGrainTexelPitchUm", sizeDefault);
-                select_stock("kodak_portra_400", negativeRoute);
+                selectStock("kodak_portra_400", negativeRoute);
                 require(render(time) == portra, "Portra did not recover after the Provia edit");
-                change_stock(proviaKey);
+                changeStock(proviaKey);
                 require(render(time) == positive, "Provia did not recover after the Portra edit");
-                check_velvia_timeline_and_thumbnail(time);
-                change_stock(proviaKey);
+                checkVelviaTimelineAndThumbnail(time);
+                changeStock(proviaKey);
                 require(render(time) == positive, "Provia did not recover after the Velvia edit");
                 change("CameraFilmFormatMm", {8.0});
                 change("FilmGrainTexelPitchUm", {0.5});
@@ -2461,7 +2461,7 @@ namespace {
                     const auto on = render(time);
                     require(on != off && render(time) == on, "maximum-gain calibrated Provia proxy must be active and repeatable");
                 }
-                complete_positive_case({{"case_id", test.id}, {"route", test.routeName}, {"full_active_and_repeatable", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}, {"portra_provia_portra_provia_word_exact", true}, {"velvia_timeline_thumbnail_and_provia_recovery", true}, {"maximum_gain_calibrated_proxy", true}}, "destroy Provia witness");
+                completePositiveCase({{"case_id", test.id}, {"route", test.routeName}, {"full_active_and_repeatable", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}, {"portra_provia_portra_provia_word_exact", true}, {"velvia_timeline_thumbnail_and_provia_recovery", true}, {"maximum_gain_calibrated_proxy", true}}, "destroy Provia witness");
                 continue;
             }
             if (vision3Trial) {
@@ -2471,7 +2471,7 @@ namespace {
                 change("FilmGrainTexelPitchUm", {0.5});
                 Json stocks = Json::array();
                 for (const auto* key : vision3TrialStocks) {
-                    change_stock(key);
+                    changeStock(key);
                     change("GrainActive", {0});
                     const auto off = render(time);
                     change("GrainActive", {1});
@@ -2483,7 +2483,7 @@ namespace {
                         change("FilmGrainAmountEv", {3.0});
                         const bool rejected = unitFootprintHighGain && key == vision3TrialStocks[1] && colour == 0.35;
                         if (rejected) {
-                            reject_admission("Grain v2 exceeds the scanner and enlarger transmission range");
+                            rejectAdmission("Grain v2 exceeds the scanner and enlarger transmission range");
                             change("FilmGrainAmountEv", {2.75});
                             require(render(time) == passing, "200T did not recover its paused frame after the spectral rejection");
                         } else {
@@ -2510,17 +2510,17 @@ namespace {
                 Json stocks = Json::array();
                 for (const auto* key : cinemaStocks) {
                     const std::string_view stock(key);
-                    change_stock(key);
+                    changeStock(key);
                     const double recoveryEv = unitFootprintHighGain && stock == cinemaStocks[2] ? 2.0 : 2.5;
                     change("FilmGrainAmountEv", {recoveryEv});
                     const auto passing = render(time);
                     change("FilmGrainAmountEv", {3.0});
                     const bool rejected = stock == cinemaStocks[2] || (unitFootprintHighGain && stock == cinemaStocks[1]);
                     if (rejected) {
-                        reject_admission(spectral);
+                        rejectAdmission(spectral);
                         if (unitFootprintHighGain && stock == cinemaStocks[2]) {
                             change("FilmGrainChromaFraction", {1.0});
-                            reject_admission("Grain v2 projection requires a finite CMY span within 64 D");
+                            rejectAdmission("Grain v2 projection requires a finite CMY span within 64 D");
                             change("FilmGrainChromaFraction", {0.35});
                         }
                         change("FilmGrainAmountEv", {recoveryEv});
@@ -2542,15 +2542,15 @@ namespace {
                 change("CameraFilmFormatMm", {8.0});
                 change("FilmGrainTexelPitchUm", {0.5});
                 change("FilmGrainChromaFraction", {0.35});
-                change_stock("fujifilm_xtra_400");
+                changeStock("fujifilm_xtra_400");
                 change("FilmGrainAmountEv", {3.0});
                 const auto xtra = render(time);
 
-                change_stock("kodak_ultramax_400");
+                changeStock("kodak_ultramax_400");
                 change("FilmGrainAmountEv", {2.5});
                 const auto highGain = render(time);
                 change("FilmGrainAmountEv", {3.0});
-                reject_admission("Grain v2 exceeds the scanner and enlarger transmission range");
+                rejectAdmission("Grain v2 exceeds the scanner and enlarger transmission range");
                 change("FilmGrainAmountEv", {2.5});
                 require(render(time) == highGain, "Ultramax frame did not recover after the high-gain rejection");
                 change("FilmGrainTexelPitchUm", {4.0});
@@ -2560,7 +2560,7 @@ namespace {
                 require(render(time) != subtexel, "Ultramax subtexel grain was inactive");
                 change("GrainActive", {1});
                 change("FilmGrainTexelPitchUm", {0.5});
-                change_stock("fujifilm_xtra_400");
+                changeStock("fujifilm_xtra_400");
                 require(render(time) == xtra, "X-Tra did not recover after the Ultramax admission checks");
                 routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"ultramax_high_gain_recovery", true}, {"subtexel_grain_active", true}});
                 require(lifecycle.destroy(effect) == kOfxStatOK, "stock pair small-format destroy");
@@ -2634,13 +2634,13 @@ namespace {
                         row["alpha_padding_source_preserved"] = true;
                         row["released_both_images_once"] = true;
                         if (height == 96 && width == 4832 && amount == 3.0 && mm == 8.0) {
-                            change_stock("kodak_gold_200");
+                            changeStock("kodak_gold_200");
                             change("GrainActive", {0});
                             const auto goldOff = render(37.375);
                             change("GrainActive", {1});
                             require(render(37.375) != goldOff, "Gold high-gain Grain v2 did not change delivered pixels");
                             row["gold_high_gain_fractional"] = true;
-                            change_stock("kodak_ektar_100");
+                            changeStock("kodak_ektar_100");
                             change("GrainActive", {0});
                             const auto ektarOff = render(37.375);
                             change("GrainActive", {1});
@@ -2652,7 +2652,7 @@ namespace {
                                     "Ektar high-gain zero Colour did not change active grain");
                             change("FilmGrainChromaFraction", colourDefault);
                             require(render(37.375) == ektar, "Ektar high-gain Colour edit did not recover");
-                            change_stock("kodak_portra_400");
+                            changeStock("kodak_portra_400");
                             row["ektar_high_gain_fractional_and_zero_colour"] = true;
                         }
                         if (mm != 36.0 && width != 1920 && amount == 3.0 && colour == 1.0) {
@@ -2750,7 +2750,7 @@ namespace {
             }
             if (eightMmProxy || clippedQuarter) {
                 if (portraTrial) {
-                    change_stock(portraTrialKey);
+                    changeStock(portraTrialKey);
                 }
                 source = flat_grain_source(test);
                 change("CouplersActive", {0});
@@ -2770,7 +2770,7 @@ namespace {
                 require(paused != clean && render(0.0) == paused, "expected active grain and an exact paused repeat");
                 if (eightMmProxy) {
                     set_grain_geometry(host, effect, kBelowMinimumSample);
-                    reject_admission("Grain v2 unsupported sample footprint (film_long_edge_mm=8, grain_size_um=4, footprint_texels=0.1220703125, supported_texels=0.244140625..=240000) (rendered=32x16, action_scale=", true);
+                    rejectAdmission("Grain v2 unsupported sample footprint (film_long_edge_mm=8, grain_size_um=4, footprint_texels=0.1220703125, supported_texels=0.244140625..=240000) (rendered=32x16, action_scale=", true);
                     set_grain_geometry(host, effect, kEightMmProxy);
                     require(render(0.0) == paused, "minimum-width proxy did not recover bit-exactly");
                 }
@@ -2811,7 +2811,7 @@ namespace {
                     row["sample_footprint_recovered"] = true;
                     // At 1:256 each pixel integrates 256 Full cells per axis.
                     // Gold must therefore use the prepared proxy workspace.
-                    change_stock("kodak_gold_200");
+                    changeStock("kodak_gold_200");
                     change("GrainActive", {0});
                     const auto cleanGold = render(0.0);
                     change("GrainActive", {1});
@@ -2819,7 +2819,7 @@ namespace {
                     require(proxyGold != cleanGold && proxyGold == render(0.0),
                             "Gold workspace-backed proxy was not active and repeatable");
                     row["gold_integrated_proxy_workspace"] = true;
-                    change_stock("kodak_ektar_100");
+                    changeStock("kodak_ektar_100");
                     change("GrainActive", {0});
                     const auto cleanEktar = render(0.0);
                     change("GrainActive", {1});
@@ -2866,10 +2866,10 @@ namespace {
                     Json rows = Json::array();
                     Json flags = Json::array();
                     Json mismatches = Json::array();
-                    auto source_flag = [&](std::vector<InstanceValue> values) {
+                    auto sourceFlag = [&](std::vector<InstanceValue> values) {
                         host.set_clip_property(effect, "Source", kOfxImageClipPropThumbnail, std::move(values));
                     };
-                    auto output_flag = [&](std::vector<InstanceValue> values) {
+                    auto outputFlag = [&](std::vector<InstanceValue> values) {
                         host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, std::move(values));
                     };
                     const auto reject = [&](OfxStatus expected, std::string_view id, std::string_view text) {
@@ -2906,8 +2906,8 @@ namespace {
                             }
                         };
                         resized();
-                        source_flag({});
-                        output_flag({});
+                        sourceFlag({});
+                        outputFlag({});
                         change("GrainActive", {0});
                         change("FilmDustAmount", {0.0});
                         change("FilmScratchAmount", {0.0});
@@ -2929,7 +2929,7 @@ namespace {
                         change("GrainActive", {1});
                         const auto grained = render(time);
                         require(grained != artifacts, "absent thumbnail flag suppressed Grain v2");
-                        const auto thumbnail = thumbnail_reference(time);
+                        const auto thumbnail = thumbnailReference(time);
                         require(thumbnail != grained, "thumbnail effects did not change the output");
                         if (width == 92) {
                             struct FlagCase {
@@ -2964,16 +2964,16 @@ namespace {
                                 FlagCase{"source-one-output-string", {1}, {std::string("1")}},
                             };
                             for (const auto& entry : flagCases) {
-                                source_flag(entry.source);
-                                output_flag(entry.output);
+                                sourceFlag(entry.source);
+                                outputFlag(entry.output);
                                 lastEdit = std::string("thumbnail flag ") + entry.id;
                                 require(render(time) == (entry.thumbnail ? thumbnail : grained),
                                         std::string("wrong thumbnail flag pixels: ") + entry.id);
                                 flags.push_back(Json::array({entry.id, entry.thumbnail ? "thumbnail-reference" : "timeline-film"}));
                             }
 
-                            source_flag({1});
-                            output_flag({1});
+                            sourceFlag({1});
+                            outputFlag({1});
                             struct FlagFault {
                                 const char* operation;
                                 OfxStatus status;
@@ -2985,7 +2985,7 @@ namespace {
                                      FlagFault{"get_int", kOfxStatErrUnsupported},
                                  }) {
                                 const auto property = std::string(operation) + "/" + kOfxImageClipPropThumbnail;
-                                auto check_fault = [&](std::string_view clip) {
+                                auto checkFault = [&](std::string_view clip) {
                                     const auto words = render(time);
                                     const auto hits = std::count_if(host.calls().begin(), host.calls().end(), [&](const auto& call) {
                                         return call.target == clip && call.property == kOfxImageClipPropThumbnail &&
@@ -2996,43 +2996,43 @@ namespace {
                                     flags.push_back(Json::array({clip, operation, status, "timeline-film"}));
                                 };
                                 host.fail_next(property, status);
-                                check_fault("Source");
+                                checkFault("Source");
                                 host.fail_on_nth(2, property, status);
-                                check_fault("Output");
+                                checkFault("Output");
                             }
                             require(render(time) == thumbnail, "valid flags did not recover after the property faults");
 
                             // Invalid but still captured as enabled Grain v2; geometry
                             // and stock are unchanged so they cannot mask rejection.
                             change("FilmGrainAmountEv", {4.0});
-                            const auto reject_film_controls = [&] {
+                            const auto rejectFilmControls = [&] {
                                 reject(kOfxStatErrFatal, "FilmJuicerRenderAdmission", kGrainV2Admission);
                             };
-                            reject_film_controls();
-                            source_flag({});
-                            output_flag({});
-                            reject_film_controls();
+                            rejectFilmControls();
+                            sourceFlag({});
+                            outputFlag({});
+                            rejectFilmControls();
                             change("FilmGrainAmountEv", amountDefault);
                             require(render(time) == grained, "restored Grain v2 controls did not recover timeline words");
-                            source_flag({1});
+                            sourceFlag({1});
                             require(render(time) == thumbnail, "restored Grain v2 controls did not recover thumbnail words");
-                            source_flag({});
+                            sourceFlag({});
                             change("FilmGrainAmountEv", {1.0});
                             require(render(time) != grained, "valid Grain v2 amount edit did not change delivered pixels");
                             change("FilmGrainAmountEv", amountDefault);
                             require(render(time) == grained, "timeline did not return to the original Grain v2 amount words");
                         }
-                        source_flag({1});
-                        output_flag({});
+                        sourceFlag({1});
+                        outputFlag({});
                         require(render(time) == thumbnail, "Source thumbnail did not match the manually simplified grade");
-                        source_flag({});
+                        sourceFlag({});
                         geometry(8);
                         const auto timeline = render(time);
                         resized();
-                        output_flag({1});
+                        outputFlag({1});
                         require(render(time) == thumbnail, "Output thumbnail did not match the manually simplified grade");
                         geometry(8);
-                        output_flag({});
+                        outputFlag({});
                         require(render(time) == timeline, "timeline Grain v2 changed after a flagged thumbnail");
                         rows.push_back({{"width", width}, {"height", height}, {"artifacts_change_pixels", true}, {"film_differs_from_artifacts", true}, {"processed_thumbnail_matches", true}, {"timeline_returned", true}});
                     }
@@ -3052,7 +3052,7 @@ namespace {
                     for (const auto* clip : {"Source", "Output"}) {
                         host.set_image_property(effect, clip, kOfxImageEffectPropRenderScale, {1.0, 1.0});
                     }
-                    const auto legacyThumbnail = thumbnail_reference(time);
+                    const auto legacyThumbnail = thumbnailReference(time);
                     geometry(8);
                     change("GrainActive", {1});
                     const auto legacy = render(time);
@@ -3062,12 +3062,12 @@ namespace {
                     }
                     const auto legacyUnit = render(time);
                     require(legacyUnit != legacy, "Legacy did not use its source image scale");
-                    source_flag({1});
-                    output_flag({1});
+                    sourceFlag({1});
+                    outputFlag({1});
                     require(render(time) == legacyThumbnail && legacyThumbnail != legacyUnit,
                             "Legacy thumbnail did not match the manually simplified grade");
-                    source_flag({});
-                    output_flag({});
+                    sourceFlag({});
+                    outputFlag({});
                     geometry(8);
                     require(render(time) == legacy, "Legacy did not recover when the source image scale returned");
                     routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"renders", std::move(rows)}, {"flag_raster", {92, 46}}, {"flag_checks", std::move(flags)}, {"property_faults_recovered", true}, {"film_controls_rejected", {{"thumbnail", kOfxStatErrFatal}, {"timeline", kOfxStatErrFatal}, {"diagnostic", "FilmJuicerRenderAdmission"}, {"recovered", true}}}, {"film_amount_edit_changed_words_and_returned", true}, {"one_pixel_mismatches", std::move(mismatches)}, {"current_image_scale_preserved", true}, {"images_released_once", true}});
@@ -3077,7 +3077,7 @@ namespace {
                 }
                 if (smallerFormats || largerFormats) {
                     Json rows = Json::array();
-                    auto select_format = [&](int preset, double mm) {
+                    auto selectFormat = [&](int preset, double mm) {
                         if (preset == 0) {
                             change("CameraFilmFormatMm", {mm});
                         } else {
@@ -3088,7 +3088,7 @@ namespace {
                                 "effective film format differs from the host edit");
                     };
                     const double frameTime = largerFormats ? 158.0 : 37.0;
-                    auto film_frame = [&](double mm, double size) {
+                    auto filmFrame = [&](double mm, double size) {
                         change("FilmGrainTexelPitchUm", {size});
                         lastEdit += " for " + std::to_string(mm) + " mm at Size " + std::to_string(size);
                         auto frame = render(frameTime);
@@ -3107,9 +3107,9 @@ namespace {
                             host.set_clip_region(effect, clip, OfxRectD{0.0, 0.0, 4832.0, 2016.0});
                         }
                         for (const auto& [preset, mm] : std::array{std::pair{2, 36.0}, std::pair{5, 120.0}}) {
-                            select_format(preset, mm);
+                            selectFormat(preset, mm);
                             for (const double size : {0.5, 1.0, 4.0}) {
-                                (void)film_frame(mm, size);
+                                (void)filmFrame(mm, size);
                             }
                         }
                         const auto thumbnail = render(158.0);
@@ -3120,8 +3120,8 @@ namespace {
                         host.set_image_property(effect, "Output", kOfxImageEffectPropRenderScale, {1.0, 1.0});
                         require(render(158.0) == thumbnail, "thumbnail did not recover after scale rejection");
 
-                        change_stock("kodak_ektar_100");
-                        select_format(5, 120.0);
+                        changeStock("kodak_ektar_100");
+                        selectFormat(5, 120.0);
                         change("FilmGrainTexelPitchUm", {0.5});
                         change("FilmGrainAmountEv", {3.0});
                         change("FilmGrainChromaFraction", {0.35});
@@ -3131,18 +3131,18 @@ namespace {
                         const auto ektarPeriodic = render(frameTime);
                         require(ektarPeriodic != ektarOff && ektarPeriodic == render(frameTime),
                                 "Ektar 120 mm wide periodic render was not active and repeatable");
-                        change_stock("kodak_portra_400");
+                        changeStock("kodak_portra_400");
                         change("FilmGrainAmountEv", amountDefault);
                         change("FilmGrainChromaFraction", colourDefault);
 
                         geometry(1);
                         for (const auto& [preset, mm] : std::array{std::pair{9, 37.72}, std::pair{0, 48.5}, std::pair{3, 56.0}, std::pair{4, 70.0}, std::pair{10, 70.4}, std::pair{5, 120.0}}) {
-                            select_format(preset, mm);
-                            (void)film_frame(mm, 1.0);
+                            selectFormat(preset, mm);
+                            (void)filmFrame(mm, 1.0);
                         }
                         change("CouplersActive", {0});
                         change("GlareActive", {0});
-                        const auto native = film_frame(120.0, 0.5);
+                        const auto native = filmFrame(120.0, 0.5);
                         set_grain_geometry(host, effect, {{0, 0, 9664, 4032}, {0, 0, 4832, 2016}, {0.5, 0.5}});
                         require(render(frameTime) != native, "equal rendered pitch reused native Full grain on the proxy");
                         set_grain_geometry(host, effect, {{0, 0, 4832, 2016}, {0, 0, 4832, 2016}, {1.0, 1.0}});
@@ -3150,32 +3150,32 @@ namespace {
                         std::cout << test.id << " 120 mm equal-pitch Full/proxy/Full passed\n";
                         change("CouplersActive", {1});
                         change("GlareActive", {1});
-                        (void)film_frame(120.0, 4.0);
+                        (void)filmFrame(120.0, 4.0);
                         geometry(2);
-                        (void)film_frame(120.0, 0.5);
+                        (void)filmFrame(120.0, 0.5);
                         geometry(8);
-                        (void)film_frame(120.0, 0.5);
+                        (void)filmFrame(120.0, 0.5);
                         routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"renders", std::move(rows)}, {"thumbnail_recovered", true}, {"ektar_120mm_wide_periodic", true}});
                         require(lifecycle.destroy(effect) == kOfxStatOK, "preview destroy");
                         device.release_images();
                         continue;
                     }
-                    select_format(2, 36.0);
-                    const auto reference = film_frame(36.0, 1.0);
-                    select_format(6, 11.66);
-                    require(film_frame(11.66, 1.0) != reference, "the format edit did not change the delivered image");
-                    select_format(2, 36.0);
-                    require(film_frame(36.0, 1.0) == reference, "36 mm output changed after paused format edits");
+                    selectFormat(2, 36.0);
+                    const auto reference = filmFrame(36.0, 1.0);
+                    selectFormat(6, 11.66);
+                    require(filmFrame(11.66, 1.0) != reference, "the format edit did not change the delivered image");
+                    selectFormat(2, 36.0);
+                    require(filmFrame(36.0, 1.0) == reference, "36 mm output changed after paused format edits");
                     for (const auto& [preset, mm] : std::array{std::pair{2, 36.0}, std::pair{0, 35.0}, std::pair{8, 24.89}, std::pair{6, 11.66}}) {
-                        select_format(preset, mm);
+                        selectFormat(preset, mm);
                         for (const double size : {0.5, 1.0, 4.0}) {
                             if (size != 1.0 || (preset != 2 && preset != 6)) {
-                                (void)film_frame(mm, size);
+                                (void)filmFrame(mm, size);
                             }
                         }
                     }
-                    select_format(0, 8.0);
-                    const auto smaller = film_frame(8.0, 4.0);
+                    selectFormat(0, 8.0);
+                    const auto smaller = filmFrame(8.0, 4.0);
                     change("GrainActive", {0});
                     const auto off = render(37.0);
                     require(smaller != off, "8 mm Grain v2 did not change delivered pixels");
@@ -3185,13 +3185,13 @@ namespace {
 
                     resize(8192, 16);
                     change("GrainModel", {std::string("film_v1")});
-                    select_format(0, 8.0);
+                    selectFormat(0, 8.0);
                     change("FilmGrainTexelPitchUm", {4.0});
-                    reject_admission("Grain v2 unsupported rendered footprint (film_long_edge_mm=8, grain_size_um=4, footprint_texels=0.244140625, supported_texels=0.25..=240000) (rendered=8192x16, action_scale=", true);
+                    rejectAdmission("Grain v2 unsupported rendered footprint (film_long_edge_mm=8, grain_size_um=4, footprint_texels=0.244140625, supported_texels=0.25..=240000) (rendered=8192x16, action_scale=", true);
 
                     geometry(2);
-                    select_format(6, 11.66);
-                    (void)film_frame(11.66, 4.0);
+                    selectFormat(6, 11.66);
+                    (void)filmFrame(11.66, 4.0);
                     routes.push_back({{"case_id", test.id}, {"route", test.routeName}, {"renders", std::move(rows)}, {"paused_36mm_returned", true}, {"current_and_off_at_8mm", true}, {"footprint_recovered", true}});
                     require(lifecycle.destroy(effect) == kOfxStatOK, "preview destroy");
                     device.release_images();
@@ -3300,11 +3300,11 @@ namespace {
                 change("GrainActive", {1});
                 change("GrainModel", {std::string("film_v1")});
                 const auto portra = render(time);
-                change_stock("kodak_ektar_100");
+                changeStock("kodak_ektar_100");
                 const auto ektar = render(time);
                 require(ektar != portra && render(time) == ektar, "Ektar did not select distinct, repeatable Grain v2 words");
                 require(render(37.0) != ektar, "Ektar integer and fractional time produced the same words");
-                change_stock("kodak_gold_200");
+                changeStock("kodak_gold_200");
                 const auto gold = render(time);
                 require(gold != portra && gold != ektar && render(time) == gold, "Gold did not select distinct, repeatable Grain v2 words");
                 require(render(time + 0.25) != gold, "Gold fractional time did not change Grain v2 output");
@@ -3316,24 +3316,24 @@ namespace {
                 const auto goldLegacy = render(time);
                 require(goldLegacy != goldOff && goldLegacy != gold, "Gold Legacy did not select a distinct grain path");
                 change("GrainModel", {std::string("film_v1")});
-                const auto goldThumbnail = thumbnail_reference(time);
+                const auto goldThumbnail = thumbnailReference(time);
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {1});
                 require(render(time) == goldThumbnail, "Gold flagged thumbnail did not match the manually simplified grade");
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {});
-                check_velvia_timeline_and_thumbnail(time);
-                change_stock("kodak_gold_200");
+                checkVelviaTimelineAndThumbnail(time);
+                changeStock("kodak_gold_200");
                 require(render(time) == gold, "Gold did not recover its fixed-time words after the Velvia edit");
                 // OFX capture derives polarity from the stock even with a saved negative key.
                 const auto* positiveRoute = std::string_view(test.route) == "NegativePrintScan"
                                                 ? "PositivePrintScan"
                                                 : "PositiveDirectScan";
-                select_stock("kodak_ektachrome_100", positiveRoute);
+                selectStock("kodak_ektachrome_100", positiveRoute);
                 const auto ektachromePositive = render(time);
                 change("ScanRoute", {std::string(test.route)});
                 require(host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(test.route)} &&
                             render(time) == ektachromePositive,
                         "E100 OFX route did not follow the capture stock polarity");
-                change_stock("kodak_gold_200");
+                changeStock("kodak_gold_200");
                 require(render(time) == gold, "Gold did not recover its fixed-time words after model and thumbnail edits");
                 // At 40 mm and Size 0.5, the rendered pitch is over the
                 // 37.5-texel cutoff while Full cells use half that pitch.
@@ -3348,7 +3348,7 @@ namespace {
                 change("FilmGrainTexelPitchUm", sizeDefault);
                 require(render(time) == gold, "Gold did not return to the original Full output");
 
-                change_stock("kodak_ektar_100");
+                changeStock("kodak_ektar_100");
                 require(render(time) == ektar, "Ektar did not return to its fixed-time words after Gold");
                 change("GrainActive", {0});
                 const auto ektarOff = render(time);
@@ -3358,7 +3358,7 @@ namespace {
                 const auto ektarLegacy = render(time);
                 require(ektarLegacy != ektarOff && ektarLegacy != ektar, "Ektar Legacy did not select a distinct grain path");
                 change("GrainModel", {std::string("film_v1")});
-                const auto ektarThumbnail = thumbnail_reference(time);
+                const auto ektarThumbnail = thumbnailReference(time);
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {1});
                 require(render(time) == ektarThumbnail, "Ektar flagged thumbnail did not match the manually simplified grade");
                 host.set_clip_property(effect, "Output", kOfxImageClipPropThumbnail, {});
@@ -3383,18 +3383,18 @@ namespace {
                 change("CameraFilmFormatPreset", {2});
                 change("FilmGrainTexelPitchUm", sizeDefault);
                 require(render(time) == ektar, "Ektar did not return to the original Full output");
-                const auto c200 = check_negative_stock(time, "fujifilm_c200");
-                const auto pro400h = check_negative_stock(time, "fujifilm_pro_400h");
+                const auto c200 = checkNegativeStock(time, "fujifilm_c200");
+                const auto pro400h = checkNegativeStock(time, "fujifilm_pro_400h");
                 require(c200 != pro400h, "Fujifilm stock edit did not change delivered pixels");
-                change_stock("fujifilm_c200");
+                changeStock("fujifilm_c200");
                 require(render(time) == c200, "C200 did not recover its fixed-time words after Pro 400H");
-                change_stock("fujifilm_pro_400h");
+                changeStock("fujifilm_pro_400h");
                 require(render(time) == pro400h, "Pro 400H did not recover its fixed-time words after C200");
-                change_stock("kodak_ektar_100");
+                changeStock("kodak_ektar_100");
                 require(render(time) == ektar, "Ektar did not recover its fixed-time words after the Fujifilm stocks");
-                change_stock("kodak_gold_200");
+                changeStock("kodak_gold_200");
                 require(render(time) == gold, "Gold did not recover its fixed-time words after the Fujifilm stocks");
-                change_stock("kodak_portra_400");
+                changeStock("kodak_portra_400");
                 require(render(time) == portra, "Portra did not recover its fixed-time words after the Fujifilm stocks");
                 row["fujifilm"] = {{"c200_pro_400h_fixed_time_returns", true}, {"legacy_and_grain_off", true}, {"thumbnail_and_fractional_time", true}, {"calibrated_and_integrated_proxy", true}, {"small_format_high_gain_reduced_colour", true}, {"ektar_gold_portra_restored", true}};
                 row["ektar"] = {{"legacy_and_grain_off", true}, {"thumbnail_and_timeline", true}, {"minimum_amount_maximum_size", true}, {"integer_and_fractional", true}, {"integrated_proxy", true}, {"portra_ektar_gold_ektar_portra", true}};
@@ -3531,7 +3531,7 @@ int main(int argc, char** argv) {
         const CudaDriver driver;
         driver.check(driver.init(0), "initialize CUDA driver");
         CUcontext original = nullptr;
-        driver.check(driver.get_current(&original), "read original CUDA context");
+        driver.check(driver.getCurrent(&original), "read original CUDA context");
         ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select CUDA device");
         Module module(modulePath);

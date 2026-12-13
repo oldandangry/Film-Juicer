@@ -19,7 +19,7 @@
 
 #if defined(JUICER_DRIVER_BOOTSTRAP_TEST)
 namespace JuicerTest {
-    thread_local bool (*allow_driver_lookup)(const char* name) = nullptr;
+    thread_local bool (*allowDriverLookup)(const char* name) = nullptr;
 }
 #endif
 
@@ -339,7 +339,7 @@ namespace {
         for (const bool failOpen : {true, false}) {
             rejectedName = failOpen ? library : "cuCtxGetCurrent";
             attempts = 0;
-            JuicerTest::allow_driver_lookup = [](const char* name) {
+            JuicerTest::allowDriverLookup = [](const char* name) {
                 if (attempts < attempted.size()) {
                     attempted[attempts] = name;
                 }
@@ -350,7 +350,7 @@ namespace {
             std::array<char, 128> text{};
             FjErrorBuffer error{text.data(), text.size(), 0};
             const auto result = fj_cuda_inspect(owner, &input, &context, &error);
-            JuicerTest::allow_driver_lookup = nullptr;
+            JuicerTest::allowDriverLookup = nullptr;
 
             EXPECT_EQ(result.category, FJ_STATUS_PREPARATION_FAILURE);
             EXPECT_EQ(result.api, FJ_API_NONE);

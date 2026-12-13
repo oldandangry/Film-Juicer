@@ -140,7 +140,7 @@ namespace JuicerCuda {
         const ExecutionErrors errors{recovery, frame.traceInfo, "CUDA print route blocked"};
         const GrainModel grainModel = grain_model(input);
         const bool grainDebugActive =
-            descriptors.grain.has_value() && input.grain.coefficients.debug_view != 0;
+            descriptors.grain.has_value() && input.grain.coefficients.debugView != 0;
         const bool filmEffectsActive =
             descriptors.effects.has_value() &&
             descriptors.effects->filmActive;

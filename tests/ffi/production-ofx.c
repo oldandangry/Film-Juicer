@@ -27,9 +27,9 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
     PluginCount count;
-    PluginAt plugin_at;
-    FARPROC count_symbol = GetProcAddress(module, "OfxGetNumberOfPlugins");
-    FARPROC plugin_symbol = GetProcAddress(module, "OfxGetPlugin");
+    PluginAt pluginAt;
+    FARPROC countSymbol = GetProcAddress(module, "OfxGetNumberOfPlugins");
+    FARPROC pluginSymbol = GetProcAddress(module, "OfxGetPlugin");
 #else
 int main(int argc, char** argv) {
     if (argc != 2) {
@@ -40,19 +40,19 @@ int main(int argc, char** argv) {
         return 2;
     }
     PluginCount count;
-    PluginAt plugin_at;
-    void* count_symbol = dlsym(module, "OfxGetNumberOfPlugins");
-    void* plugin_symbol = dlsym(module, "OfxGetPlugin");
+    PluginAt pluginAt;
+    void* countSymbol = dlsym(module, "OfxGetNumberOfPlugins");
+    void* pluginSymbol = dlsym(module, "OfxGetPlugin");
 #endif
-    _Static_assert(sizeof(count) == sizeof(count_symbol) && sizeof(plugin_at) == sizeof(plugin_symbol), "platform function-pointer ABI");
-    memcpy(&count, &count_symbol, sizeof(count));
-    memcpy(&plugin_at, &plugin_symbol, sizeof(plugin_at));
+    _Static_assert(sizeof(count) == sizeof(countSymbol) && sizeof(pluginAt) == sizeof(pluginSymbol), "platform function-pointer ABI");
+    memcpy(&count, &countSymbol, sizeof(count));
+    memcpy(&pluginAt, &pluginSymbol, sizeof(pluginAt));
     int result = 0;
-    if (!count || !plugin_at || count() != 1 || plugin_at(-1) || plugin_at(1) || plugin_at(INT_MIN) || plugin_at(INT_MAX)) {
+    if (!count || !pluginAt || count() != 1 || pluginAt(-1) || pluginAt(1) || pluginAt(INT_MIN) || pluginAt(INT_MAX)) {
         result = 3;
     } else {
-        const OfxPlugin* plugin = plugin_at(0);
-        if (!plugin || plugin != plugin_at(0) || !plugin->setHost || !plugin->mainEntry ||
+        const OfxPlugin* plugin = pluginAt(0);
+        if (!plugin || plugin != pluginAt(0) || !plugin->setHost || !plugin->mainEntry ||
             strcmp(plugin->pluginApi, kOfxImageEffectPluginApi) != 0 ||
             plugin->apiVersion != kOfxImageEffectPluginApiVersion ||
             strcmp(plugin->pluginIdentifier, "com.juicer.Juicer") != 0 ||

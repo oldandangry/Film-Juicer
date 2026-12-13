@@ -43,37 +43,37 @@ namespace ofx_test {
         ContextHost(const ContextHost&) = delete;
         ContextHost& operator=(const ContextHost&) = delete;
         OfxHost* binding() {
-            return &host_;
+            return &_host;
         }
         OfxImageEffectHandle effect_handle();
         OfxPropertySetHandle context_handle();
         void reset_trace();
         std::vector<ContextCall> calls;
         std::vector<ContextCall> startup;
-        std::map<std::string, std::vector<Value>> effect_values;
+        std::map<std::string, std::vector<Value>> effectValues;
         std::vector<Definition> definitions;
         std::map<std::string, OfxStatus> statuses;
-        std::map<std::string, std::pair<std::string, OfxStatus>> status_after;
-        std::map<std::string, bool> null_outputs;
+        std::map<std::string, std::pair<std::string, OfxStatus>> statusAfter;
+        std::map<std::string, bool> nullOutputs;
         std::map<std::string, int> dimensions;
         std::function<void()> reentry;
         std::string context = kOfxImageEffectContextFilter;
-        bool callback_error = false;
+        bool callbackError = false;
 
     private:
         struct Token {
             ContextHost* owner;
             int target;
         };
-        Token host_token_{this, 0}, effect_token_{this, 1}, first_{this, 2}, params_{this, 4}, param_props_{this, 5}, input_{this, 6};
-        std::vector<std::unique_ptr<Token>> tokens_;
-        OfxHost host_{};
-        OfxPropertySuiteV1 property_{};
-        OfxImageEffectSuiteV1 effect_{};
-        OfxParameterSuiteV1 parameter_{};
-        OfxMessageSuiteV1 message_{};
-        OfxMemorySuiteV1 memory_{};
-        OfxMultiThreadSuiteV1 thread_{};
+        Token _hostToken{this, 0}, _effectToken{this, 1}, _first{this, 2}, _params{this, 4}, _paramProps{this, 5}, _input{this, 6};
+        std::vector<std::unique_ptr<Token>> _tokens;
+        OfxHost _host{};
+        OfxPropertySuiteV1 _property{};
+        OfxImageEffectSuiteV1 _effect{};
+        OfxParameterSuiteV1 _parameter{};
+        OfxMessageSuiteV1 _message{};
+        OfxMemorySuiteV1 _memory{};
+        OfxMultiThreadSuiteV1 _thread{};
         OfxStatus record(ContextCall call);
         static const void* fetch(OfxPropertySetHandle, const char*, int) noexcept;
         static OfxStatus effect_properties(OfxImageEffectHandle, OfxPropertySetHandle*) noexcept;

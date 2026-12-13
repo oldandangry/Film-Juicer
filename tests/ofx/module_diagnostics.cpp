@@ -39,7 +39,7 @@ namespace {
     };
 
     void expect_message(ExpectedMessage expected) {
-        require(!messages.callback_error && !messages.reentry && messages.calls.size() == 1, "expected one message and successful callback assertions");
+        require(!messages.callbackError && !messages.reentry && messages.calls.size() == 1, "expected one message and successful callback assertions");
         const auto& message = messages.calls.front();
         require(!message.handle && message.type == kOfxMessageLog && message.id == expected.id && message.format == "%s", "lifecycle message metadata");
         require(message.terminated && message.text == expected.text, "bounded lifecycle message text");

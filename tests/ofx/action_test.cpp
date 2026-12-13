@@ -226,23 +226,23 @@ namespace {
         }
         for (const auto& action : kActions) {
             const std::string prefix = std::string(action.id) + "/";
-            std::string current_id;
+            std::string currentId;
             if (expected) {
                 if (prefix == "unknown/") {
-                    current_id = prefix + "null_action";
+                    currentId = prefix + "null_action";
                     fixture.host.clear_calls();
                     require(fixture.plugin->mainEntry(nullptr, fixture.effect, nullptr, nullptr) == kOfxStatErrBadHandle && fixture.host.calls().empty(), "null action boundary");
                 } else {
-                    current_id = prefix + "missing_effect";
+                    currentId = prefix + "missing_effect";
                     fixture.host.clear_calls();
                     require(fixture.plugin->mainEntry(action.name, nullptr, action.input ? fixture.input : nullptr, action.output ? fixture.output : nullptr) == kOfxStatErrBadHandle && fixture.host.calls().empty(), "missing effect boundary");
                     if (action.input) {
-                        current_id = prefix + "missing_input";
+                        currentId = prefix + "missing_input";
                         fixture.host.clear_calls();
                         require(fixture.plugin->mainEntry(action.name, fixture.effect, nullptr, action.output ? fixture.output : nullptr) == kOfxStatErrBadHandle && fixture.host.calls().empty(), "missing input boundary");
                     }
                     if (action.output) {
-                        current_id = prefix + "missing_output";
+                        currentId = prefix + "missing_output";
                         fixture.host.clear_calls();
                         require(fixture.plugin->mainEntry(action.name, fixture.effect, action.input ? fixture.input : nullptr, nullptr) == kOfxStatErrBadHandle && fixture.host.calls().empty(), "missing output boundary");
                     }
@@ -252,7 +252,7 @@ namespace {
             auto check = [&](Observation actual) {
                 if (expected) {
                     const auto& reference = expected->at(all.size()).at(observations.size());
-                    require(reference.id == current_id && encode(actual) == encode(reference.value), "native action observation");
+                    require(reference.id == currentId && encode(actual) == encode(reference.value), "native action observation");
                     if (all.empty() && observations.empty()) {
                         auto altered = reference.value;
                         altered.status = -100;
@@ -263,9 +263,9 @@ namespace {
                         require(encode(actual) != encode(altered), "candidate accepted reordered action reference");
                     }
                 }
-                observations.push_back({current_id, std::move(actual)});
+                observations.push_back({currentId, std::move(actual)});
             };
-            current_id = prefix + "valid";
+            currentId = prefix + "valid";
             auto valid = fixture.call(action);
             require(valid.status == kOfxStatReplyDefault && valid.output == std::vector<ofx_test::InstanceValue>{42} && trace_matches(valid.calls, action, action.getters.size()), "literal valid action trace");
             auto bad = valid;
@@ -289,26 +289,26 @@ namespace {
             }
             check(std::move(valid));
             if (std::string_view(action.id) == "identity") {
-                current_id = prefix + "null_field";
+                currentId = prefix + "null_field";
                 fixture.host.null_next("get_string/OfxImageEffectPropFieldToRender");
-                auto null_field = fixture.call(action);
-                require(null_field.status == kOfxStatReplyDefault && trace_matches(null_field.calls, action, action.getters.size()), "null field continuation");
-                check(std::move(null_field));
+                auto nullField = fixture.call(action);
+                require(nullField.status == kOfxStatReplyDefault && trace_matches(nullField.calls, action, action.getters.size()), "null field continuation");
+                check(std::move(nullField));
             }
             if (std::string_view(action.id) != "unknown") {
                 for (const char* op : {"effect_properties", "get_pointer/OfxPropInstanceData"}) {
                     for (const int status : kStatuses) {
                         const auto* acquisition = std::string_view(op) == "effect_properties" ? "effect" : "instance";
-                        current_id = prefix + acquisition + "/" + std::to_string(status);
+                        currentId = prefix + acquisition + "/" + std::to_string(status);
                         fixture.host.fail_next(op, status);
                         auto result = fixture.call(action);
-                        const auto expected_status = [&] {
+                        const auto expectedStatus = [&] {
                             if (std::string_view(op) == "effect_properties") {
                                 return accepted(status) ? kOfxStatReplyDefault : status;
                             }
                             return property_status(status);
                         }();
-                        require(result.status == expected_status, "instance acquisition status");
+                        require(result.status == expectedStatus, "instance acquisition status");
                         check(std::move(result));
                     }
                 }
@@ -321,7 +321,7 @@ namespace {
                         }
                     }
                     for (const int status : kStatuses) {
-                        current_id = getter_id(action, getter, status);
+                        currentId = getter_id(action, getter, status);
                         fixture.host.fail_on_nth(occurrence, std::string(getter.operation) + "/" + getter.property, status);
                         auto result = fixture.call(action);
                         const auto count = getter.optional || accepted(status) ? action.getters.size() : i + 1;
@@ -342,8 +342,8 @@ int main(int argc, char** argv) try {
     auto* candidate = OfxGetPlugin(0);
     require(candidate, "candidate descriptor");
     const auto expected = decode(ofx_test::reference::read(argv[2], "actions"));
-    InstanceHost candidate_host;
-    Fixture rust(candidate, candidate_host);
+    InstanceHost candidateHost;
+    Fixture rust(candidate, candidateHost);
     exercise(rust, &expected);
     rust.close();
     return 0;

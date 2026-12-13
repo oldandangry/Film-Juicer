@@ -402,7 +402,7 @@ extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
         (static_cast<unsigned int>(params.width) + threads.x - 1) / threads.x,
         (static_cast<unsigned int>(params.height) + threads.y - 1) / threads.y);
 
-    auto blur_plane = [&](float* plane, const float* kernel, int radius) {
+    auto blurPlane = [&](float* plane, const float* kernel, int radius) {
         return JuicerCuda::blur_plane_in_place(
             {plane, dTmp, params.width, params.height, kernel, radius},
             {blocks, threads, stream});
@@ -420,15 +420,15 @@ extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
     cudaError_t error = cudaSuccess;
     const bool doLensBlur = lensBlurRadius > 0 && dLensBlurKernel;
     if (doLensBlur) {
-        error = blur_plane(rgb.r, dLensBlurKernel, lensBlurRadius);
+        error = blurPlane(rgb.r, dLensBlurKernel, lensBlurRadius);
         if (error != cudaSuccess) {
             return error;
         }
-        error = blur_plane(rgb.g, dLensBlurKernel, lensBlurRadius);
+        error = blurPlane(rgb.g, dLensBlurKernel, lensBlurRadius);
         if (error != cudaSuccess) {
             return error;
         }
-        error = blur_plane(rgb.b, dLensBlurKernel, lensBlurRadius);
+        error = blurPlane(rgb.b, dLensBlurKernel, lensBlurRadius);
         if (error != cudaSuccess) {
             return error;
         }
@@ -439,7 +439,7 @@ extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
         std::isfinite(static_cast<double>(unsharpAmount)) &&
         unsharpAmount > 0.0f;
     if (doUnsharp) {
-        auto unsharp_plane_in_place = [&](float* plane) {
+        auto unsharpPlaneInPlace = [&](float* plane) {
             const int kernelLength = 2 * unsharpRadius + 1;
             const size_t verticalShared =
                 (static_cast<size_t>(kernelLength) +
@@ -468,15 +468,15 @@ extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
             }
             return cudaGetLastError();
         };
-        error = unsharp_plane_in_place(rgb.r);
+        error = unsharpPlaneInPlace(rgb.r);
         if (error != cudaSuccess) {
             return error;
         }
-        error = unsharp_plane_in_place(rgb.g);
+        error = unsharpPlaneInPlace(rgb.g);
         if (error != cudaSuccess) {
             return error;
         }
-        error = unsharp_plane_in_place(rgb.b);
+        error = unsharpPlaneInPlace(rgb.b);
         if (error != cudaSuccess) {
             return error;
         }
