@@ -457,9 +457,9 @@ static __device__ void mallett_layer_exposures_device(
     const float g = fmaxf(0.0f, device_sanitize_channel(rgbSRGB[1]));
     const float b = fmaxf(0.0f, device_sanitize_channel(rgbSRGB[2]));
 
-    float Eb = 0.0f;
-    float Eg = 0.0f;
-    float Er = 0.0f;
+    float E_b = 0.0f;
+    float E_g = 0.0f;
+    float E_r = 0.0f;
 
     for (int i = 0; i < K; ++i) {
         const float illumI = ldg_f(illum + i);
@@ -475,19 +475,19 @@ static __device__ void mallett_layer_exposures_device(
         const float sg = ldg_f(sensG + i);
         const float sr = ldg_f(sensR + i);
         if (isfinite(sb)) {
-            Eb += spd * sb;
+            E_b += spd * sb;
         }
         if (isfinite(sg)) {
-            Eg += spd * sg;
+            E_g += spd * sg;
         }
         if (isfinite(sr)) {
-            Er += spd * sr;
+            E_r += spd * sr;
         }
     }
 
-    E_out[0] = device_isfinite(Eb) ? fmaxf(0.0f, Eb) : 0.0f;
-    E_out[1] = device_isfinite(Eg) ? fmaxf(0.0f, Eg) : 0.0f;
-    E_out[2] = device_isfinite(Er) ? fmaxf(0.0f, Er) : 0.0f;
+    E_out[0] = device_isfinite(E_b) ? fmaxf(0.0f, E_b) : 0.0f;
+    E_out[1] = device_isfinite(E_g) ? fmaxf(0.0f, E_g) : 0.0f;
+    E_out[2] = device_isfinite(E_r) ? fmaxf(0.0f, E_r) : 0.0f;
 }
 
 static __device__ __forceinline__ void reconstruct_film_raw_device(
@@ -684,8 +684,8 @@ static __device__ __forceinline__ void compute_logE_and_layer_pre_device(
 }
 
 static __device__ __forceinline__ float density_to_light_sample_agx_device(float density, float illuminant) {
-    constexpr float kLog2_10 = 3.32192809488736234787f;
-    const float transmitted = exp2f(-density * kLog2_10) * illuminant;
+    constexpr float kLog2Of10 = 3.32192809488736234787f;
+    const float transmitted = exp2f(-density * kLog2Of10) * illuminant;
     return isnan(transmitted) ? 0.0f : transmitted;
 }
 
@@ -1034,9 +1034,9 @@ static __device__ __forceinline__ void signal_dir_failure_device(
 
 static __device__ __forceinline__ unsigned int apply_dir_runtime_logE_device(
     float logE_BGR[3],
-    const float layerD_BGR[3],
+    const float layerDensityBgr[3],
     const JuicerCuda::DirPayload& dir) {
-    if (!logE_BGR || !layerD_BGR) {
+    if (!logE_BGR || !layerDensityBgr) {
         return 0x7u;
     }
     if (dir.mode == JuicerCuda::DirMode::Inactive) {
@@ -1045,7 +1045,7 @@ static __device__ __forceinline__ unsigned int apply_dir_runtime_logE_device(
 
     float corrections[3] = {0.0f, 0.0f, 0.0f};
     unsigned int failures =
-        compute_dir_corrections_device(dir, layerD_BGR, corrections);
+        compute_dir_corrections_device(dir, layerDensityBgr, corrections);
     failures |= finalize_dir_corrections_device(dir, corrections);
     if (failures != 0u) {
         return failures;

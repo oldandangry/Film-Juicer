@@ -411,14 +411,14 @@ namespace {
         int stbnHeightMask = -1;
 
         __device__ GrainRngDevice(
-            const JuicerCuda::GrainPayload* grain_,
+            const JuicerCuda::GrainPayload* grainPayload,
             GrainRngInitializationDevice initialization)
             : rng(
                   initialization.seed,
                   initialization.counterX,
                   openrand::DEFAULT_GLOBAL_SEED,
                   initialization.counterY),
-              grain(grain_),
+              grain(grainPayload),
               absX(initialization.absoluteX),
               absY(initialization.absoluteY),
               seed(initialization.seed),

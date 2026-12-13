@@ -459,12 +459,12 @@ namespace {
 
         double autoEV = 0.0;
         if (sums) {
-            double Yexp = 0.0;
+            double meteredY = 0.0;
             bool hasExposure = false;
             if (meteringMethod == kMethodPartial) {
                 const int lane = sums[0].sumW[0] > 0.0 ? 0 : 3;
                 if (sums[0].sumW[lane] > 0.0) {
-                    Yexp = sums[0].sumY[lane] / sums[0].sumW[lane];
+                    meteredY = sums[0].sumY[lane] / sums[0].sumW[lane];
                     hasExposure = true;
                 }
             } else if (meteringMethod == kMethodMultiZone) {
@@ -478,24 +478,24 @@ namespace {
                     }
                 }
                 if (weightTotal > 0.0) {
-                    Yexp = weightedSum / weightTotal;
+                    meteredY = weightedSum / weightTotal;
                     hasExposure = true;
                 } else if (sums[0].sumW[3] > 0.0) {
-                    Yexp = sums[0].sumY[3] / sums[0].sumW[3];
+                    meteredY = sums[0].sumY[3] / sums[0].sumW[3];
                     hasExposure = true;
                 }
             } else if (meteringMethod == kMethodHighlightWeighted && sums[0].sumW[0] < 1e-12) {
                 if (sums[0].sumW[3] > 0.0) {
-                    Yexp = sums[0].sumY[3] / sums[0].sumW[3];
+                    meteredY = sums[0].sumY[3] / sums[0].sumW[3];
                     hasExposure = true;
                 }
             } else if (sums[0].sumW[0] > 0.0) {
-                Yexp = sums[0].sumY[0] / sums[0].sumW[0];
+                meteredY = sums[0].sumY[0] / sums[0].sumW[0];
                 hasExposure = true;
             }
-            if (hasExposure && isfinite(Yexp)) {
-                if ((Yexp > 0.0) && (kCameraMeterTargetRaw > 0.0)) {
-                    const double exposureRatio = Yexp / kCameraMeterTargetRaw;
+            if (hasExposure && isfinite(meteredY)) {
+                if ((meteredY > 0.0) && (kCameraMeterTargetRaw > 0.0)) {
+                    const double exposureRatio = meteredY / kCameraMeterTargetRaw;
                     const double evComp = -log(exposureRatio) / log(2.0);
                     if (isfinite(evComp)) {
                         autoEV = evComp;

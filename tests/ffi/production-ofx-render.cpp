@@ -1531,7 +1531,7 @@ namespace {
         Ektachrome,
         Kodachrome,
         Velvia,
-        Vision3_50DAnd200T,
+        Vision3Daylight50AndTungsten200,
         Portra160,
         Portra800,
         Portra800Pushes
@@ -1546,7 +1546,7 @@ namespace {
             case GrainV2Witness::XtraAndUltraMax:
                 return scenario == GrainScenario::Hd || scenario == GrainScenario::SmallFormatHighGain;
             case GrainV2Witness::VeritaAndVision3:
-            case GrainV2Witness::Vision3_50DAnd200T:
+            case GrainV2Witness::Vision3Daylight50AndTungsten200:
                 return scenario == GrainScenario::Hd || scenario == GrainScenario::SmallFormatHighGain ||
                        scenario == GrainScenario::UnitFootprintHighGain;
             case GrainV2Witness::Portra160:
@@ -1849,7 +1849,7 @@ namespace {
         const bool xtraAndUltraMax = witness == GrainV2Witness::XtraAndUltraMax;
         const bool veritaAndVision3 = witness == GrainV2Witness::VeritaAndVision3;
         constexpr std::array cinemaStocks{"kodak_verita_200d", "kodak_vision3_250d", "kodak_vision3_500t"};
-        const bool vision3Trial = witness == GrainV2Witness::Vision3_50DAnd200T;
+        const bool vision3Trial = witness == GrainV2Witness::Vision3Daylight50AndTungsten200;
         const bool portra160 = witness == GrainV2Witness::Portra160;
         const bool portra800 = witness == GrainV2Witness::Portra800;
         const bool portraTrial = portra160 || portra800;
@@ -3508,7 +3508,7 @@ int main(int argc, char** argv) {
             return grain_v2_witness(argv[2], GrainV2Witness::Velvia);
         }
         if (argc == 3 && std::string_view(argv[1]) == "--grain-v2-vision3-50d-200t-witness") {
-            return grain_v2_witness(argv[2], GrainV2Witness::Vision3_50DAnd200T);
+            return grain_v2_witness(argv[2], GrainV2Witness::Vision3Daylight50AndTungsten200);
         }
         if ((argc == 3 || argc == 4) && std::string_view(argv[1]) == "--grain-v2-portra-160-witness") {
             const auto captures = argc == 4 ? std::filesystem::path(argv[3]) : std::filesystem::path{};
