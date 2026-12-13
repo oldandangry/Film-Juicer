@@ -128,31 +128,57 @@ namespace JuicerCuda::GrainV2 {
             return a + (b - a) * ax + (c - a) * ay + cross * ax * ay;
         }
 
-        // The horizontal and vertical wrap corrections retain their original order.
-        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-        __device__ float sum_wrapped_quad(FilmQuadLevel sums, float x, float y) {
-            const bool wrapX = x >= kTileSide;
-            const bool wrapY = y >= kTileSide;
-            const float tx = wrapX ? x - kTileSide : x;
-            const float ty = wrapY ? y - kTileSide : y;
-            float total = sum_inside_quad(sums, tx, ty);
-            if (wrapX) {
-                total += sum_inside_quad(sums, static_cast<float>(kTileSide), ty);
-            }
-            if (wrapY) {
-                total += sum_inside_quad(sums, tx, static_cast<float>(kTileSide));
-            }
-            if (wrapX && wrapY) {
-                total += sums[kQuadsPerLevel - 1].bottomRight;
-            }
-            return total;
-        }
-
         __device__ float density_delta_quad(FilmQuadLevel sums, const FilmBox& box, float area, FilmLevel level) {
-            const float integrated = sum_wrapped_quad(sums, box.right, box.bottom) -
-                                     sum_wrapped_quad(sums, box.left, box.bottom) -
-                                     sum_wrapped_quad(sums, box.right, box.top) +
-                                     sum_wrapped_quad(sums, box.left, box.top);
+            constexpr float side = kTileSide;
+            const bool wrapRight = box.right >= side;
+            const bool wrapLeft = box.left >= side;
+            const bool wrapBottom = box.bottom >= side;
+            const bool wrapTop = box.top >= side;
+            const float right = wrapRight ? box.right - side : box.right;
+            const float left = wrapLeft ? box.left - side : box.left;
+            const float bottom = wrapBottom ? box.bottom - side : box.bottom;
+            const float top = wrapTop ? box.top - side : box.top;
+            float bottomRight = sum_inside_quad(sums, right, bottom);
+            float bottomLeft = sum_inside_quad(sums, left, bottom);
+            float topRight = sum_inside_quad(sums, right, top);
+            float topLeft = sum_inside_quad(sums, left, top);
+
+            // Ordered edges can wrap together. Reuse each strip but keep the
+            // horizontal, vertical and diagonal additions in order per corner.
+            if (wrapRight) {
+                const float bottomStrip = sum_inside_quad(sums, side, bottom);
+                const float topStrip = sum_inside_quad(sums, side, top);
+                bottomRight += bottomStrip;
+                topRight += topStrip;
+                if (wrapLeft) {
+                    bottomLeft += bottomStrip;
+                    topLeft += topStrip;
+                }
+            }
+            if (wrapBottom) {
+                const float rightStrip = sum_inside_quad(sums, right, side);
+                const float leftStrip = sum_inside_quad(sums, left, side);
+                bottomRight += rightStrip;
+                bottomLeft += leftStrip;
+                if (wrapTop) {
+                    topRight += rightStrip;
+                    topLeft += leftStrip;
+                }
+            }
+            if (wrapRight && wrapBottom) {
+                const float corner = sums[kQuadsPerLevel - 1].bottomRight;
+                bottomRight += corner;
+                if (wrapLeft) {
+                    bottomLeft += corner;
+                }
+                if (wrapTop) {
+                    topRight += corner;
+                }
+                if (wrapLeft && wrapTop) {
+                    topLeft += corner;
+                }
+            }
+            const float integrated = bottomRight - bottomLeft - topRight + topLeft;
             const float light = level.meanLight + integrated / area;
             return -log10f(fmaxf(light, 1e-9F)) - level.meanDensity;
         }
