@@ -520,14 +520,14 @@ namespace {
         void* pointer = nullptr;
         require(cudaPeekAtLastError() == cudaSuccess, "begin with a clear CUDA Runtime error slot");
 
-        const auto check_refusal = [&] {
+        const auto checkRefusal = [&] {
             require(!allocate_owned_device(resources, &pointer, refusedBytes, "OOM regression", failure) && !pointer &&
                         failure.status.category == FJ_STATUS_ALLOCATION_FAILURE && failure.status.api == FJ_API_CUDA_RUNTIME &&
                         failure.status.native_code == cudaErrorMemoryAllocation &&
                         ledger->snapshot().chargedBytes == 0 && ledger->snapshot().recordCount == 0,
                     "preserve the typed device OOM and roll back its admitted reservation");
         };
-        check_refusal();
+        checkRefusal();
         require(cudaPeekAtLastError() == cudaSuccess, "consume the handled allocation OOM in the issuing Runtime slot");
         require(allocate_owned_device(resources, &pointer, retryBytes, "OOM recovery regression", failure) && pointer &&
                     ledger->record_count_for_context(resources.ownerContextKey, epoch) == 1 &&
@@ -539,7 +539,7 @@ namespace {
         require(cudaMalloc(&pointer, refusedBytes) == cudaErrorMemoryAllocation && !pointer &&
                     cudaPeekAtLastError() == cudaErrorMemoryAllocation,
                 "a real unhandled cudaMalloc OOM populates the Runtime slot");
-        check_refusal();
+        checkRefusal();
         require(cudaGetLastError() == cudaErrorMemoryAllocation, "preserve an OOM already present before the tracked call");
         std::puts("PASS tracked CUDA OOM: typed refusal, rollback, clean Runtime slot, and same-context recovery");
     }
@@ -554,7 +554,7 @@ namespace {
         ScratchRequestAttachments attachments{};
         attachments.needSharedTmp = true;
         const auto request = make_scratch_request_descriptor({16, 16}, ActiveDirScratch::create(1, layout, layout).value(), attachments).value();
-        const auto make_ledger = [](std::uint64_t cap) {
+        const auto makeLedger = [](std::uint64_t cap) {
             std::string diagnostic;
             const auto ledger = DeviceAllocationLedger::create({0, cap}, diagnostic);
             require(ledger && ledger->bind_or_validate_cap(cap, diagnostic), "bind halation DIR fixture ledger");
@@ -570,7 +570,7 @@ namespace {
         Failure failure;
         bool canRetry = false;
         {
-            const auto ledger = make_ledger(planeBytes + 1);
+            const auto ledger = makeLedger(planeBytes + 1);
             Resources resources(key, epoch, ledger);
             SpatialDirRawPair raw;
             require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, producer, failure), "lease one-plane allocation budget");
@@ -582,7 +582,7 @@ namespace {
             require(release_retained_frame_scratch_lease(resources, transaction.leaseGeneration, failure), "release failed raw pair admission");
         }
         for (const auto fault : {cudaErrorInvalidValue, cudaErrorMemoryAllocation, cudaErrorContextIsDestroyed}) {
-            const auto ledger = make_ledger(planeBytes + 1);
+            const auto ledger = makeLedger(planeBytes + 1);
             Resources resources(key, epoch, ledger);
             SpatialDirRawPair raw;
             require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, producer, failure), "lease rollback failure budget");
@@ -606,7 +606,7 @@ namespace {
                     "exact-context drain owns the unpublished allocation after rollback failure");
         }
         {
-            const auto ledger = make_ledger(3 * planeBytes + 1);
+            const auto ledger = makeLedger(3 * planeBytes + 1);
             Resources resources(key, epoch, ledger);
             SpatialDirRawPair raw;
             require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, producer, failure) &&
@@ -623,7 +623,7 @@ namespace {
                         drain_for_context_retire(resources, failure) && ledger->snapshot().chargedBytes == 0,
                     "abort-style release retires each borrowed plane exactly once");
         }
-        const auto ledger = make_ledger(7 * planeBytes + 1);
+        const auto ledger = makeLedger(7 * planeBytes + 1);
         Resources resources(key, epoch, ledger);
         SpatialDirRawPair raw;
         require(acquire_retained_frame_scratch_lease(resources, transaction.leaseGeneration, producer, failure) &&
@@ -1174,7 +1174,7 @@ namespace {
         for (const bool evict : {false, true}) {
             DiffusionContextResources owner;
             PreparedDiffusionLease lease;
-            const auto use_spectrum = [&](std::uint64_t hash) {
+            const auto useSpectrum = [&](std::uint64_t hash) {
                 camera.sample.hash = hash;
                 execution.spectrumKeys[0].sampleHash = hash;
                 execution.spectrumKeys[0].hash = hash;
@@ -1182,8 +1182,8 @@ namespace {
                 require(release_diffusion_resources(owner, lease, streams[0], false, failure), "release retained spectrum");
                 require(cudaStreamSynchronize(streams[0]) == cudaSuccess, "complete retained spectrum");
             };
-            use_spectrum(11);
-            use_spectrum(12);
+            useSpectrum(11);
+            useSpectrum(12);
             require(reap_completed(owner, failure), "reap completed spectrum producers");
             auto& first = owner.spectra.front();
             failBuffer = first.spectra.red;

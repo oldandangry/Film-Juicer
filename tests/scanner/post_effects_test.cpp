@@ -169,7 +169,7 @@ namespace {
             const int wrapped = ((coordinate % period) + period) % period;
             return std::min(wrapped, period - 1 - wrapped);
         };
-        const auto float_result = [](double value) {
+        const auto floatResult = [](double value) {
             return std::isfinite(value) ? static_cast<float>(value) : 0.0F;
         };
 
@@ -225,7 +225,7 @@ namespace {
                                        static_cast<Accumulator>(kernel[static_cast<std::size_t>(tap)]),
                                        sum);
                     }
-                    return float_result(sum);
+                    return floatResult(sum);
                 };
                 ASSERT_EQ(cudaMemcpy(device, planes.data(), planes.size() * sizeof(float), cudaMemcpyHostToDevice), cudaSuccess);
                 ASSERT_EQ(juicer_cuda_focused_scanner_post_output(
@@ -257,9 +257,9 @@ namespace {
                                 // Only the five-tap vertical pass rounds each FMA to Float32.
                                 const float blurred = radius == 2 ? blur(vertical, 0.0F) : blur(vertical, 0.0);
                                 const double v0 = static_cast<double>(value);
-                                value = float_result(std::fma(static_cast<double>(amount),
-                                                              v0 - static_cast<double>(blurred),
-                                                              v0));
+                                value = floatResult(std::fma(static_cast<double>(amount),
+                                                             v0 - static_cast<double>(blurred),
+                                                             v0));
                             }
                             ASSERT_EQ(std::bit_cast<std::uint32_t>(actualPlanes[channel * pixels + pixel]),
                                       std::bit_cast<std::uint32_t>(value))

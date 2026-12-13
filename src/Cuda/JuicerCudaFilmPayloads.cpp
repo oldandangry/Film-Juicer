@@ -423,7 +423,7 @@ namespace JuicerCuda {
                     Spektrafilm::ProfilePolarity::Positive
                 ? 1
                 : 0;
-        outGrain.nSubLayers = static_cast<int>(coefficients.sublayer_count);
+        outGrain.nSubLayers = static_cast<int>(coefficients.sublayerCount);
         outGrain.originX = descriptor.renderExtent.x;
         outGrain.originY = descriptor.renderExtent.y;
         outGrain.seedBase = descriptor.seedBase;
@@ -458,29 +458,29 @@ namespace JuicerCuda {
         outGrain.breathingMix = descriptor.breathingMix;
         outGrain.breathingDriftUmPerFrame =
             descriptor.breathingDriftUmPerFrame;
-        outGrain.debugView = static_cast<int>(coefficients.debug_view);
+        outGrain.debugView = static_cast<int>(coefficients.debugView);
         outGrain.pixelSizeUm = descriptor.pixelSizeUm;
         outGrain.pitchPx = descriptor.pitchPx;
-        outGrain.microStructure[0] = coefficients.micro_structure[0];
-        outGrain.microStructure[1] = coefficients.micro_structure[1];
-        outGrain.clumpTemporalMix = coefficients.clump_temporal_mix;
+        outGrain.microStructure[0] = coefficients.microStructure[0];
+        outGrain.microStructure[1] = coefficients.microStructure[1];
+        outGrain.clumpTemporalMix = coefficients.clumpTemporalMix;
         outGrain.clumpMorphPeriodFrames =
             descriptor.clumpMorphPeriodFrames;
         outGrain.sizeMixWeightFine = descriptor.effectiveFineWeight;
         outGrain.sizeMixWeight = descriptor.effectiveCoarseWeight;
         outGrain.sizeMixWeightMid = descriptor.effectiveMidWeight;
-        outGrain.sizeMixScale = coefficients.size_mix_scale;
+        outGrain.sizeMixScale = coefficients.sizeMixScale;
         outGrain.sizeMixGain = descriptor.sizeMixGain;
         outGrain.amplitude = coefficients.amplitude;
-        outGrain.chromaMix = coefficients.chroma_mix;
-        outGrain.chromaSharedWeight = coefficients.chroma_shared_weight;
-        outGrain.chromaIndWeight = coefficients.chroma_independent_weight;
+        outGrain.chromaMix = coefficients.chromaMix;
+        outGrain.chromaSharedWeight = coefficients.chromaSharedWeight;
+        outGrain.chromaIndWeight = coefficients.chromaIndependentWeight;
         outGrain.debugScale = descriptor.debugScale;
 
         for (std::size_t channel = 0; channel < 3; ++channel) {
             outGrain.densityMin[channel] =
-                coefficients.particle_density_min_cmy[channel];
-            outGrain.uniformity[channel] = coefficients.uniformity_cmy[channel];
+                coefficients.particleDensityMinCmy[channel];
+            outGrain.uniformity[channel] = coefficients.uniformityCmy[channel];
             outGrain.densityMax[channel] = descriptor.densityMaxCmy[channel];
             outGrain.nParticles[channel] = descriptor.nParticlesCmy[channel];
             outGrain.odParticle[channel] = descriptor.odParticleCmy[channel];
@@ -496,7 +496,7 @@ namespace JuicerCuda {
             if (sublayers) {
                 for (std::size_t block = 0; block < 16; ++block) {
                     outGrain.densityLayerAxisBlockPrefixMax[channel][block] =
-                        coefficients.layer_axis_block_prefix_max[channel][block];
+                        coefficients.layerAxisBlockPrefixMax[channel][block];
                 }
             }
         }

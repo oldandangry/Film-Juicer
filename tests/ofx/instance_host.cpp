@@ -46,74 +46,74 @@ namespace ofx_test {
                 bag.properties[kOfxImageEffectPropPixelDepth] = {std::string(kOfxBitDepthFloat)};
                 bag.properties[kOfxImageEffectPropSupportedComponents] = {std::string(kOfxImageComponentRGBA)};
                 bag.properties[kOfxImageEffectPropFrameRate] = {24.0};
-                image_properties[kOfxImagePropData] = {static_cast<void*>(nullptr)};
-                image_properties[kOfxImagePropBounds] = {0, 0, 0, 0};
-                image_properties[kOfxImagePropRowBytes] = {0};
-                image_properties[kOfxImageEffectPropPixelDepth] = {std::string(kOfxBitDepthFloat)};
-                image_properties[kOfxImageEffectPropComponents] = {std::string(kOfxImageComponentRGBA)};
-                image_properties[kOfxImageEffectPropPreMultiplication] = {std::string("OfxImageAlphaUnPremultiplied")};
-                image_properties[kOfxImagePropField] = {std::string(kOfxImageFieldNone)};
-                image_properties[kOfxImagePropUniqueIdentifier] = {std::string("instance-host-image")};
-                image_properties[kOfxImagePropRegionOfDefinition] = {0, 0, 0, 0};
-                image_properties[kOfxImageEffectPropRenderScale] = {1.0, 1.0};
-                image_properties[kOfxImagePropPixelAspectRatio] = {1.0};
+                imageProperties[kOfxImagePropData] = {static_cast<void*>(nullptr)};
+                imageProperties[kOfxImagePropBounds] = {0, 0, 0, 0};
+                imageProperties[kOfxImagePropRowBytes] = {0};
+                imageProperties[kOfxImageEffectPropPixelDepth] = {std::string(kOfxBitDepthFloat)};
+                imageProperties[kOfxImageEffectPropComponents] = {std::string(kOfxImageComponentRGBA)};
+                imageProperties[kOfxImageEffectPropPreMultiplication] = {std::string("OfxImageAlphaUnPremultiplied")};
+                imageProperties[kOfxImagePropField] = {std::string(kOfxImageFieldNone)};
+                imageProperties[kOfxImagePropUniqueIdentifier] = {std::string("instance-host-image")};
+                imageProperties[kOfxImagePropRegionOfDefinition] = {0, 0, 0, 0};
+                imageProperties[kOfxImageEffectPropRenderScale] = {1.0, 1.0};
+                imageProperties[kOfxImagePropPixelAspectRatio] = {1.0};
             }
             ~Clip() = default;
             Clip(const Clip&) = delete;
             Clip& operator=(const Clip&) = delete;
             Bag bag;
             OfxRectD region{0.0, 0.0, 0.0, 0.0};
-            OfxStatus image_status = kOfxStatOK;
-            OfxStatus release_status = kOfxStatOK;
-            bool image_available = true;
+            OfxStatus imageStatus = kOfxStatOK;
+            OfxStatus releaseStatus = kOfxStatOK;
+            bool imageAvailable = true;
             std::size_t releases = 0;
-            std::map<std::string, std::vector<InstanceValue>> image_properties;
+            std::map<std::string, std::vector<InstanceValue>> imageProperties;
             struct Image {
                 Image(Impl* owner, std::string name) : bag(owner, std::move(name)) {}
                 Bag bag;
-                std::string clip_name;
+                std::string clipName;
             };
             std::vector<std::unique_ptr<Image>> images;
         };
         struct Effect {
-            Effect(Impl* owner, const std::string& name) : bag(owner, name), param_set(owner, name + ".params") {}
+            Effect(Impl* owner, const std::string& name) : bag(owner, name), paramSet(owner, name + ".params") {}
             ~Effect() = default;
             Effect(const Effect&) = delete;
             Effect& operator=(const Effect&) = delete;
             Bag bag;
-            Bag param_set;
+            Bag paramSet;
             std::map<std::string, std::unique_ptr<Param>> params;
             std::map<std::string, std::unique_ptr<Clip>> clips;
         };
         OfxHost host{};
         OfxPropertySuiteV1 property{};
-        OfxImageEffectSuiteV1 effect_suite{};
-        OfxParameterSuiteV1 param_suite{};
+        OfxImageEffectSuiteV1 effectSuite{};
+        OfxParameterSuiteV1 paramSuite{};
         OfxMessageSuiteV1 message{};
         OfxMemorySuiteV1 memory{};
         OfxMultiThreadSuiteV1 threads{};
-        Bag host_bag{this, "host"}, context{this, "context"}, action{this, "action"}, output{this, "output"};
+        Bag hostBag{this, "host"}, context{this, "context"}, action{this, "action"}, output{this, "output"};
         std::vector<std::unique_ptr<Bag>> changes;
         Effect descriptor{this, "descriptor"};
         std::vector<std::unique_ptr<Effect>> effects;
         std::vector<InstanceCall> trace;
-        std::string fail_operation, reentry_operation, null_operation;
-        OfxStatus fail_status = kOfxStatOK;
-        int fail_remaining = 1;
-        int null_remaining = 1;
+        std::string failOperation, reentryOperation, nullOperation;
+        OfxStatus failStatus = kOfxStatOK;
+        int failRemaining = 1;
+        int nullRemaining = 1;
         std::function<void()> reentry;
-        std::function<int()> abort_callback;
-        std::function<void(std::string_view)> image_release_observer;
-        std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> message_callback;
+        std::function<int()> abortCallback;
+        std::function<void(std::string_view)> imageReleaseObserver;
+        std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> messageCallback;
         bool error = false;
-        bool fail_after_store = false;
-        bool current_store_failure = false;
-        bool return_failed_string = false;
-        bool reuse_string_storage = false;
-        bool string_storage_used = false;
-        bool abort_requested = false;
-        std::size_t string_reuses = 0;
-        std::array<char, 4096> string_storage{};
+        bool failAfterStore = false;
+        bool currentStoreFailure = false;
+        bool returnFailedString = false;
+        bool reuseStringStorage = false;
+        bool stringStorageUsed = false;
+        bool abortRequested = false;
+        std::size_t stringReuses = 0;
+        std::array<char, 4096> stringStorage{};
 
         static Bag& bag(void* p) {
             return *reinterpret_cast<Bag*>(p);
@@ -132,36 +132,36 @@ namespace ofx_test {
         }
         OfxStatus record(InstanceCall call, std::string_view scope = {}) {
             call.scope = scope;
-            current_store_failure = false;
+            currentStoreFailure = false;
             const std::string operation = call.operation;
             const std::string qualified = operation + "/" + call.property;
             const std::string targeted = operation + "/" + call.target;
-            const auto trace_index = trace.size();
+            const auto traceIndex = trace.size();
             trace.push_back(std::move(call));
             OfxStatus result = kOfxStatOK;
-            bool store_failure = false;
-            if ((operation == fail_operation || qualified == fail_operation || targeted == fail_operation) && --fail_remaining == 0) {
-                fail_operation.clear();
-                result = fail_status;
-                store_failure = fail_after_store;
-                fail_after_store = false;
+            bool storeFailure = false;
+            if ((operation == failOperation || qualified == failOperation || targeted == failOperation) && --failRemaining == 0) {
+                failOperation.clear();
+                result = failStatus;
+                storeFailure = failAfterStore;
+                failAfterStore = false;
             }
-            if (operation == reentry_operation || qualified == reentry_operation || targeted == reentry_operation) {
-                reentry_operation.clear();
+            if (operation == reentryOperation || qualified == reentryOperation || targeted == reentryOperation) {
+                reentryOperation.clear();
                 auto callback = std::move(reentry);
                 if (callback) {
                     callback();
                 }
             }
-            current_store_failure = store_failure;
-            trace[trace_index].status = result;
+            currentStoreFailure = storeFailure;
+            trace[traceIndex].status = result;
             return result;
         }
         bool take_null(const std::string& operation) {
-            if (null_operation != operation || --null_remaining != 0) {
+            if (nullOperation != operation || --nullRemaining != 0) {
                 return false;
             }
-            null_operation.clear();
+            nullOperation.clear();
             return true;
         }
         static bool accepted(OfxStatus status) noexcept {
@@ -219,10 +219,10 @@ namespace ofx_test {
                     return &self.property;
                 }
                 if (!std::strcmp(name, kOfxImageEffectSuite)) {
-                    return &self.effect_suite;
+                    return &self.effectSuite;
                 }
                 if (!std::strcmp(name, kOfxParameterSuite)) {
-                    return &self.param_suite;
+                    return &self.paramSuite;
                 }
                 if (!std::strcmp(name, kOfxMessageSuite)) {
                     return &self.message;
@@ -244,7 +244,7 @@ namespace ofx_test {
                 return kOfxStatErrBadIndex;
             }
             auto status = b.owner->record({op, b.name, key, index, {value}, {}}, b.scope);
-            if (!accepted(status) && !b.owner->current_store_failure) {
+            if (!accepted(status) && !b.owner->currentStoreFailure) {
                 return status;
             }
             auto& values = b.properties[key];
@@ -313,11 +313,11 @@ namespace ofx_test {
             auto& b = bag(h);
             return guarded(*b.owner, [&] {
                 auto status = b.owner->record({"get_string", b.name, n, i, {}, {}}, b.scope);
-                const bool return_value = b.owner->return_failed_string && std::strcmp(n, kOfxParamPropHint) == 0;
-                if (return_value) {
-                    b.owner->return_failed_string = false;
+                const bool returnValue = b.owner->returnFailedString && std::strcmp(n, kOfxParamPropHint) == 0;
+                if (returnValue) {
+                    b.owner->returnFailedString = false;
                 }
-                if (!accepted(status) && !return_value) {
+                if (!accepted(status) && !returnValue) {
                     return status;
                 }
                 if (b.owner->take_null(std::string("get_string/") + n)) {
@@ -340,9 +340,9 @@ namespace ofx_test {
             });
         }
         template <class T, class F>
-        static OfxStatus array_get(OfxPropertySetHandle h, const char* n, int count, T* values, F get_one) noexcept {
+        static OfxStatus array_get(OfxPropertySetHandle h, const char* n, int count, T* values, F getOne) noexcept {
             for (int i = 0; i < count; ++i) {
-                auto status = get_one(h, n, i, &values[i]);
+                auto status = getOne(h, n, i, &values[i]);
                 if (!accepted(status)) {
                     return status;
                 }
@@ -350,9 +350,9 @@ namespace ofx_test {
             return kOfxStatOK;
         }
         template <class T, class F>
-        static OfxStatus array_set(OfxPropertySetHandle h, const char* n, int count, const T* values, F set_one) noexcept {
+        static OfxStatus array_set(OfxPropertySetHandle h, const char* n, int count, const T* values, F setOne) noexcept {
             for (int i = 0; i < count; ++i) {
-                auto status = set_one(h, n, i, values[i]);
+                auto status = setOne(h, n, i, values[i]);
                 if (!accepted(status)) {
                     return status;
                 }
@@ -424,16 +424,16 @@ namespace ofx_test {
             return guarded(*e.bag.owner, [&] {
                 auto status = e.bag.owner->record({"param_set", e.bag.name, {}, 0, {}, {}});
                 const bool null = e.bag.owner->take_null("param_set");
-                *out = null ? nullptr : reinterpret_cast<OfxParamSetHandle>(&e.param_set);
+                *out = null ? nullptr : reinterpret_cast<OfxParamSetHandle>(&e.paramSet);
                 return status;
             });
         }
         Effect& effect_for_set(Bag& set) {
-            if (&descriptor.param_set == &set) {
+            if (&descriptor.paramSet == &set) {
                 return descriptor;
             }
             for (auto& e : effects) {
-                if (&e->param_set == &set) {
+                if (&e->paramSet == &set) {
                     return *e;
                 }
             }
@@ -582,22 +582,22 @@ namespace ofx_test {
                     *out = nullptr;
                     return injected;
                 }
-                if (!accepted(c.image_status) || !c.image_available) {
+                if (!accepted(c.imageStatus) || !c.imageAvailable) {
                     *out = nullptr;
-                    c.bag.owner->trace.back().status = !c.image_available && accepted(c.image_status)
+                    c.bag.owner->trace.back().status = !c.imageAvailable && accepted(c.imageStatus)
                                                            ? kOfxStatFailed
-                                                           : c.image_status;
+                                                           : c.imageStatus;
                     return c.bag.owner->trace.back().status;
                 }
                 auto image = std::make_unique<Clip::Image>(c.bag.owner, c.bag.name + ".image." + std::to_string(c.images.size()));
-                image->clip_name = c.bag.name;
+                image->clipName = c.bag.name;
                 image->bag.scope = c.bag.scope;
-                image->bag.properties = c.image_properties;
+                image->bag.properties = c.imageProperties;
                 auto* ptr = image.get();
                 c.images.push_back(std::move(image));
                 *out = reinterpret_cast<OfxPropertySetHandle>(&ptr->bag);
-                c.bag.owner->trace.back().status = c.image_status;
-                return c.image_status;
+                c.bag.owner->trace.back().status = c.imageStatus;
+                return c.imageStatus;
             });
         }
         static OfxStatus clip_release_image(OfxPropertySetHandle raw) noexcept {
@@ -607,22 +607,22 @@ namespace ofx_test {
             auto& b = bag(raw);
             return guarded(*b.owner, [&] {
                 const auto separator = b.name.find(".image.");
-                if (b.owner->image_release_observer && separator != std::string::npos) {
-                    b.owner->image_release_observer(std::string_view(b.name).substr(0, separator));
+                if (b.owner->imageReleaseObserver && separator != std::string::npos) {
+                    b.owner->imageReleaseObserver(std::string_view(b.name).substr(0, separator));
                 }
                 const auto injected = b.owner->record({"clip_release_image", b.name, {}, 0, {}, b.scope});
                 if (separator != std::string::npos) {
-                    const auto clip_name = b.name.substr(0, separator);
+                    const auto clipName = b.name.substr(0, separator);
                     for (auto& e : b.owner->effects) {
                         if (e->bag.name != b.scope) {
                             continue;
                         }
-                        auto found = e->clips.find(clip_name);
+                        auto found = e->clips.find(clipName);
                         if (found != e->clips.end()) {
                             ++found->second->releases;
-                            if (injected == kOfxStatOK && found->second->release_status != kOfxStatOK) {
-                                b.owner->trace.back().status = found->second->release_status;
-                                return found->second->release_status;
+                            if (injected == kOfxStatOK && found->second->releaseStatus != kOfxStatOK) {
+                                b.owner->trace.back().status = found->second->releaseStatus;
+                                return found->second->releaseStatus;
                             }
                             break;
                         }
@@ -652,8 +652,8 @@ namespace ofx_test {
             }
             auto& e = effect(raw);
             try {
-                const int value = e.bag.owner->abort_callback ? e.bag.owner->abort_callback()
-                                                              : static_cast<int>(e.bag.owner->abort_requested);
+                const int value = e.bag.owner->abortCallback ? e.bag.owner->abortCallback()
+                                                             : static_cast<int>(e.bag.owner->abortRequested);
                 const auto status = e.bag.owner->record({"abort", e.bag.name, {}, 0, {value}, {}});
                 return accepted(status) ? value : 1;
             } catch (...) {
@@ -677,17 +677,17 @@ namespace ofx_test {
                 case InstanceParamKind::StringChoice: {
                     auto& value = std::get<std::string>(p.values.at(0));
                     auto& owner = *p.bag.owner;
-                    if (owner.reuse_string_storage) {
-                        if (value.size() >= owner.string_storage.size()) {
+                    if (owner.reuseStringStorage) {
+                        if (value.size() >= owner.stringStorage.size()) {
                             return kOfxStatErrValue;
                         }
-                        if (owner.string_storage_used) {
-                            ++owner.string_reuses;
+                        if (owner.stringStorageUsed) {
+                            ++owner.stringReuses;
                         }
-                        owner.string_storage.fill('\0');
-                        std::memcpy(owner.string_storage.data(), value.data(), value.size());
-                        owner.string_storage_used = true;
-                        *va_arg(args, char**) = owner.string_storage.data();
+                        owner.stringStorage.fill('\0');
+                        std::memcpy(owner.stringStorage.data(), value.data(), value.size());
+                        owner.stringStorageUsed = true;
+                        *va_arg(args, char**) = owner.stringStorage.data();
                     } else {
                         *va_arg(args, char**) = value.data();
                     }
@@ -732,7 +732,7 @@ namespace ofx_test {
                     return kOfxStatErrUnsupported;
             }
             auto status = p.bag.owner->record({operation, p.bag.name, {}, 0, values, {}}, p.bag.scope);
-            if (accepted(status) || p.bag.owner->current_store_failure) {
+            if (accepted(status) || p.bag.owner->currentStoreFailure) {
                 p.values = std::move(values);
             }
             return status;
@@ -790,35 +790,35 @@ namespace ofx_test {
             return status;
         }
         // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): OFX mandates this variadic callback signature.
-        static OfxStatus host_message(void* raw, const char* message_type, const char* message_id, const char* message_format, ...) noexcept {
-            if (!raw || !message_format) {
+        static OfxStatus host_message(void* raw, const char* messageType, const char* messageId, const char* messageFormat, ...) noexcept {
+            if (!raw || !messageFormat) {
                 return kOfxStatErrBadHandle;
             }
             auto& e = effect(raw);
             va_list args;
-            va_start(args, message_format);
+            va_start(args, messageFormat);
             const OfxStatus status = guarded(*e.bag.owner, [&] {
                 va_list copy;
                 va_copy(copy, args);
-                const int size = std::vsnprintf(nullptr, 0, message_format, copy);
+                const int size = std::vsnprintf(nullptr, 0, messageFormat, copy);
                 va_end(copy);
                 if (size < 0) {
                     return kOfxStatFailed;
                 }
                 std::vector<char> text(static_cast<std::size_t>(size) + 1);
-                std::vsnprintf(text.data(), text.size(), message_format, args);
-                const auto result = e.bag.owner->record({"message", e.bag.name, message_type ? message_type : "", 0, {std::string(message_id ? message_id : ""), std::string(text.data())}, {}});
-                if (!accepted(result) || !e.bag.owner->message_callback) {
+                std::vsnprintf(text.data(), text.size(), messageFormat, args);
+                const auto result = e.bag.owner->record({"message", e.bag.name, messageType ? messageType : "", 0, {std::string(messageId ? messageId : ""), std::string(text.data())}, {}});
+                if (!accepted(result) || !e.bag.owner->messageCallback) {
                     return result;
                 }
-                return e.bag.owner->message_callback(message_type ? message_type : "", message_id ? message_id : "", text.data());
+                return e.bag.owner->messageCallback(messageType ? messageType : "", messageId ? messageId : "", text.data());
             });
             va_end(args);
             return status;
         }
         Impl() {
             message.message = host_message;
-            host.host = reinterpret_cast<OfxPropertySetHandle>(&host_bag);
+            host.host = reinterpret_cast<OfxPropertySetHandle>(&hostBag);
             host.fetchSuite = fetch;
             property.propSetInt = set_int;
             property.propSetDouble = set_double;
@@ -834,24 +834,24 @@ namespace ofx_test {
             property.propGetString = get_string;
             property.propGetPointer = get_pointer;
             property.propGetDimension = dimension;
-            effect_suite.getPropertySet = effect_props;
-            effect_suite.getParamSet = effect_params;
-            effect_suite.clipDefine = clip_define;
-            effect_suite.clipGetHandle = clip_handle;
-            effect_suite.clipGetPropertySet = clip_props;
-            effect_suite.clipGetImage = clip_get_image;
-            effect_suite.clipReleaseImage = clip_release_image;
-            effect_suite.clipGetRegionOfDefinition = clip_region;
-            effect_suite.abort = abort;
-            param_suite.paramDefine = param_define;
-            param_suite.paramSetGetPropertySet = param_set_props;
-            param_suite.paramGetHandle = param_handle;
-            param_suite.paramGetPropertySet = param_props;
-            param_suite.paramGetValue = param_get;
-            param_suite.paramGetValueAtTime = param_get_time;
-            param_suite.paramSetValue = param_set;
-            param_suite.paramSetValueAtTime = param_set_time;
-            auto& h = host_bag.properties;
+            effectSuite.getPropertySet = effect_props;
+            effectSuite.getParamSet = effect_params;
+            effectSuite.clipDefine = clip_define;
+            effectSuite.clipGetHandle = clip_handle;
+            effectSuite.clipGetPropertySet = clip_props;
+            effectSuite.clipGetImage = clip_get_image;
+            effectSuite.clipReleaseImage = clip_release_image;
+            effectSuite.clipGetRegionOfDefinition = clip_region;
+            effectSuite.abort = abort;
+            paramSuite.paramDefine = param_define;
+            paramSuite.paramSetGetPropertySet = param_set_props;
+            paramSuite.paramGetHandle = param_handle;
+            paramSuite.paramGetPropertySet = param_props;
+            paramSuite.paramGetValue = param_get;
+            paramSuite.paramGetValueAtTime = param_get_time;
+            paramSuite.paramSetValue = param_set;
+            paramSuite.paramSetValueAtTime = param_set_time;
+            auto& h = hostBag.properties;
             h[kOfxPropType] = {std::string(kOfxTypeImageEffectHost)};
             h[kOfxPropName] = {std::string("FilmJuicerInstanceHost")};
             h[kOfxPropLabel] = {std::string("FilmJuicerInstanceHost")};
@@ -885,11 +885,11 @@ namespace ofx_test {
             descriptor.bag.properties[kOfxImageEffectPropSupportedContexts] = {};
             descriptor.bag.properties[kOfxImageEffectPropSupportedPixelDepths] = {};
             descriptor.bag.properties[kOfxImageEffectPropClipPreferencesSlaveParam] = {};
-            descriptor.param_set.properties[kOfxPluginPropParamPageOrder] = {};
+            descriptor.paramSet.properties[kOfxPluginPropParamPageOrder] = {};
         }
         Effect& add_effect() {
-            const std::string effect_name = "effect." + std::to_string(effects.size());
-            auto e = std::make_unique<Effect>(this, effect_name);
+            const std::string effectName = "effect." + std::to_string(effects.size());
+            auto e = std::make_unique<Effect>(this, effectName);
             e->bag.properties[kOfxPropType] = {std::string(kOfxTypeImageEffectInstance)};
             e->bag.properties[kOfxImageEffectPropContext] = {std::string(kOfxImageEffectContextFilter)};
             e->bag.properties[kOfxPropInstanceData] = {static_cast<void*>(nullptr)};
@@ -907,7 +907,7 @@ namespace ofx_test {
             }
             for (auto entry : parameters) {
                 auto p = std::make_unique<Param>(this, std::string(entry.name), entry.kind);
-                p->bag.scope = effect_name;
+                p->bag.scope = effectName;
                 p->bag.properties[kOfxParamPropType] = {std::string(type(entry.kind))};
                 p->bag.properties[kOfxParamPropEnabled] = {1};
                 p->bag.properties[kOfxParamPropSecret] = {0};
@@ -920,7 +920,7 @@ namespace ofx_test {
                     }
                 }
                 p->presentation.properties = p->bag.properties;
-                p->presentation.scope = effect_name;
+                p->presentation.scope = effectName;
                 if (p->values.empty()) {
                     switch (entry.kind) {
                         case InstanceParamKind::Double:
@@ -946,7 +946,7 @@ namespace ofx_test {
             }
             for (auto name : kInstanceClips) {
                 auto c = std::make_unique<Clip>(this, std::string(name));
-                c->bag.scope = effect_name;
+                c->bag.scope = effectName;
                 auto found = descriptor.clips.find(std::string(name));
                 if (found != descriptor.clips.end()) {
                     c->bag.properties = found->second->bag.properties;
@@ -970,28 +970,28 @@ namespace ofx_test {
         }
     };
     InstanceHost::InstanceHost()
-        : impl_(std::make_unique<Impl>()) {}
+        : _impl(std::make_unique<Impl>()) {}
     InstanceHost::~InstanceHost() = default;
     OfxHost* InstanceHost::binding() noexcept {
-        return &impl_->host;
+        return &_impl->host;
     }
     OfxImageEffectHandle InstanceHost::descriptor_handle() noexcept {
-        return reinterpret_cast<OfxImageEffectHandle>(&impl_->descriptor);
+        return reinterpret_cast<OfxImageEffectHandle>(&_impl->descriptor);
     }
     OfxPropertySetHandle InstanceHost::context_args() noexcept {
-        return reinterpret_cast<OfxPropertySetHandle>(&impl_->context);
+        return reinterpret_cast<OfxPropertySetHandle>(&_impl->context);
     }
     OfxPropertySetHandle InstanceHost::action_args() noexcept {
-        return reinterpret_cast<OfxPropertySetHandle>(&impl_->action);
+        return reinterpret_cast<OfxPropertySetHandle>(&_impl->action);
     }
     OfxPropertySetHandle InstanceHost::output_args() noexcept {
-        return reinterpret_cast<OfxPropertySetHandle>(&impl_->output);
+        return reinterpret_cast<OfxPropertySetHandle>(&_impl->output);
     }
     OfxImageEffectHandle InstanceHost::create_effect() {
-        return reinterpret_cast<OfxImageEffectHandle>(&impl_->add_effect());
+        return reinterpret_cast<OfxImageEffectHandle>(&_impl->add_effect());
     }
     OfxPropertySetHandle InstanceHost::change_args(const InstanceChange& change, double time) {
-        auto args = std::make_unique<Impl::Bag>(impl_.get(), "change");
+        auto args = std::make_unique<Impl::Bag>(_impl.get(), "change");
         auto& p = args->properties;
         p[kOfxPropChangeReason] = {std::string(change.reason)};
         p[kOfxPropType] = {std::string(change.type)};
@@ -999,7 +999,7 @@ namespace ofx_test {
         p[kOfxPropTime] = {time};
         p[kOfxImageEffectPropRenderScale] = {1.0, 1.0};
         auto* result = args.get();
-        impl_->changes.push_back(std::move(args));
+        _impl->changes.push_back(std::move(args));
         return reinterpret_cast<OfxPropertySetHandle>(result);
     }
     void InstanceHost::set_property(OfxPropertySetHandle handle, std::string_view key, std::vector<InstanceValue> values) {
@@ -1030,76 +1030,76 @@ namespace ofx_test {
     void InstanceHost::set_effect_property(OfxImageEffectHandle effect, std::string_view key, std::vector<InstanceValue> values) {
         Impl::effect(effect).bag.properties[std::string(key)] = std::move(values);
     }
-    void InstanceHost::set_clip_property(OfxImageEffectHandle effect, std::string_view clip_name, const char* key, std::vector<InstanceValue> values) {
-        auto& clip = *Impl::effect(effect).clips.at(std::string(clip_name));
+    void InstanceHost::set_clip_property(OfxImageEffectHandle effect, std::string_view clipName, const char* key, std::vector<InstanceValue> values) {
+        auto& clip = *Impl::effect(effect).clips.at(std::string(clipName));
         set_property(reinterpret_cast<OfxPropertySetHandle>(&clip.bag), key, std::move(values));
     }
-    void InstanceHost::set_image_property(OfxImageEffectHandle effect, std::string_view clip_name, const char* key, std::vector<InstanceValue> values) {
-        auto& clip = *Impl::effect(effect).clips.at(std::string(clip_name));
-        clip.image_properties[std::string(key)] = std::move(values);
+    void InstanceHost::set_image_property(OfxImageEffectHandle effect, std::string_view clipName, const char* key, std::vector<InstanceValue> values) {
+        auto& clip = *Impl::effect(effect).clips.at(std::string(clipName));
+        clip.imageProperties[std::string(key)] = std::move(values);
     }
-    void InstanceHost::set_clip_region(OfxImageEffectHandle effect, std::string_view clip_name, OfxRectD bounds) {
-        Impl::effect(effect).clips.at(std::string(clip_name))->region = bounds;
+    void InstanceHost::set_clip_region(OfxImageEffectHandle effect, std::string_view clipName, OfxRectD bounds) {
+        Impl::effect(effect).clips.at(std::string(clipName))->region = bounds;
     }
-    void InstanceHost::set_image_available(OfxImageEffectHandle effect, std::string_view clip_name, bool available) {
-        Impl::effect(effect).clips.at(std::string(clip_name))->image_available = available;
+    void InstanceHost::set_image_available(OfxImageEffectHandle effect, std::string_view clipName, bool available) {
+        Impl::effect(effect).clips.at(std::string(clipName))->imageAvailable = available;
     }
-    void InstanceHost::set_image_get_status(OfxImageEffectHandle effect, std::string_view clip_name, OfxStatus status) {
-        Impl::effect(effect).clips.at(std::string(clip_name))->image_status = status;
+    void InstanceHost::set_image_get_status(OfxImageEffectHandle effect, std::string_view clipName, OfxStatus status) {
+        Impl::effect(effect).clips.at(std::string(clipName))->imageStatus = status;
     }
-    void InstanceHost::set_image_release_status(OfxImageEffectHandle effect, std::string_view clip_name, OfxStatus status) {
-        Impl::effect(effect).clips.at(std::string(clip_name))->release_status = status;
+    void InstanceHost::set_image_release_status(OfxImageEffectHandle effect, std::string_view clipName, OfxStatus status) {
+        Impl::effect(effect).clips.at(std::string(clipName))->releaseStatus = status;
     }
-    std::size_t InstanceHost::image_release_count(OfxImageEffectHandle effect, std::string_view clip_name) const {
-        return Impl::effect(effect).clips.at(std::string(clip_name))->releases;
+    std::size_t InstanceHost::image_release_count(OfxImageEffectHandle effect, std::string_view clipName) const {
+        return Impl::effect(effect).clips.at(std::string(clipName))->releases;
     }
     void InstanceHost::set_abort(bool abort) noexcept {
-        impl_->abort_requested = abort;
+        _impl->abortRequested = abort;
     }
     void InstanceHost::observe_image_release(std::function<void(std::string_view)> observer) {
-        impl_->image_release_observer = std::move(observer);
+        _impl->imageReleaseObserver = std::move(observer);
     }
 
     std::function<int()> InstanceHost::set_abort_callback(std::function<int()> callback) {
-        return std::exchange(impl_->abort_callback, std::move(callback));
+        return std::exchange(_impl->abortCallback, std::move(callback));
     }
     std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> InstanceHost::set_message_callback(
         std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> callback) {
-        return std::exchange(impl_->message_callback, std::move(callback));
+        return std::exchange(_impl->messageCallback, std::move(callback));
     }
     void InstanceHost::clear_calls() {
-        impl_->trace.clear();
+        _impl->trace.clear();
     }
     std::vector<InstanceCall>& InstanceHost::calls() noexcept {
-        return impl_->trace;
+        return _impl->trace;
     }
     bool InstanceHost::callback_error() const noexcept {
-        return impl_->error;
+        return _impl->error;
     }
     void InstanceHost::fail_next(std::string operation, OfxStatus status) {
-        impl_->fail_operation = std::move(operation);
-        impl_->fail_remaining = 1;
-        impl_->fail_status = status;
-        impl_->fail_after_store = false;
+        _impl->failOperation = std::move(operation);
+        _impl->failRemaining = 1;
+        _impl->failStatus = status;
+        _impl->failAfterStore = false;
     }
     void InstanceHost::store_then_fail_next(std::string operation, OfxStatus status) {
-        impl_->fail_operation = std::move(operation);
-        impl_->fail_status = status;
-        impl_->fail_remaining = 1;
-        impl_->fail_after_store = true;
+        _impl->failOperation = std::move(operation);
+        _impl->failStatus = status;
+        _impl->failRemaining = 1;
+        _impl->failAfterStore = true;
     }
     void InstanceHost::null_next(std::string operation) {
         null_on_nth(std::move(operation), 1);
     }
     void InstanceHost::null_on_nth(std::string operation, int occurrence) {
-        impl_->null_operation = std::move(operation);
-        impl_->null_remaining = occurrence;
+        _impl->nullOperation = std::move(operation);
+        _impl->nullRemaining = occurrence;
     }
     void InstanceHost::fail_on_nth(int occurrence, std::string operation, OfxStatus status) {
-        impl_->fail_operation = std::move(operation);
-        impl_->fail_remaining = occurrence;
-        impl_->fail_status = status;
-        impl_->fail_after_store = false;
+        _impl->failOperation = std::move(operation);
+        _impl->failRemaining = occurrence;
+        _impl->failStatus = status;
+        _impl->failAfterStore = false;
     }
     void InstanceHost::set_parameter_type(OfxImageEffectHandle effect, std::string_view name, std::string type) {
         Impl::effect(effect).params.at(std::string(name))->bag.properties[kOfxParamPropType] = {std::move(type)};
@@ -1111,18 +1111,18 @@ namespace ofx_test {
         Impl::effect(effect).params.at(std::string(name))->presentation.properties[std::string(property)] = std::move(values);
     }
     void InstanceHost::reuse_string_getter_storage(bool enabled) noexcept {
-        impl_->reuse_string_storage = enabled;
-        impl_->string_storage_used = false;
-        impl_->string_reuses = 0;
+        _impl->reuseStringStorage = enabled;
+        _impl->stringStorageUsed = false;
+        _impl->stringReuses = 0;
     }
     std::size_t InstanceHost::string_getter_reuses() const noexcept {
-        return impl_->string_reuses;
+        return _impl->stringReuses;
     }
     void InstanceHost::return_string_on_failure_next(std::string operation, OfxStatus status) {
-        impl_->fail_operation = std::move(operation);
-        impl_->fail_status = status;
-        impl_->fail_remaining = 1;
-        impl_->return_failed_string = true;
+        _impl->failOperation = std::move(operation);
+        _impl->failStatus = status;
+        _impl->failRemaining = 1;
+        _impl->returnFailedString = true;
     }
     void InstanceHost::set_effect_context(OfxImageEffectHandle effect, std::string context) {
         Impl::effect(effect).bag.properties[kOfxImageEffectPropContext] = {std::move(context)};
@@ -1131,7 +1131,7 @@ namespace ofx_test {
         return Impl::effect(effect).bag.name;
     }
     void InstanceHost::reenter_next(std::string operation, std::function<void()> callback) {
-        impl_->reentry_operation = std::move(operation);
-        impl_->reentry = std::move(callback);
+        _impl->reentryOperation = std::move(operation);
+        _impl->reentry = std::move(callback);
     }
 } // namespace ofx_test

@@ -18,7 +18,7 @@ namespace Spectral {
     inline constexpr int kFilmTcLutChannels = 4;
 
     struct Curve {
-        std::vector<float> lambda_nm;
+        std::vector<float> lambdaNm;
         std::vector<float> linear;
     };
 

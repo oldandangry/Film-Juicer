@@ -134,20 +134,20 @@ namespace JuicerCuda {
         Resources* head = nullptr;
 
         void push(Resources* resources) noexcept {
-            resources->deferredDestroyNext = head;
+            resources->_deferredDestroyNext = head;
             head = resources;
         }
 
         Resources* pop() noexcept {
             auto* resources = head;
-            head = resources->deferredDestroyNext;
-            resources->deferredDestroyNext = nullptr;
+            head = resources->_deferredDestroyNext;
+            resources->_deferredDestroyNext = nullptr;
             return resources;
         }
 
         [[nodiscard]] std::size_t size() const noexcept {
             std::size_t count = 0;
-            for (auto* entry = head; entry; entry = entry->deferredDestroyNext) {
+            for (auto* entry = head; entry; entry = entry->_deferredDestroyNext) {
                 ++count;
             }
             return count;
@@ -158,10 +158,10 @@ namespace JuicerCuda {
             while (*link) {
                 auto* entry = *link;
                 if (entry->ownerContextKey == key && entry->contextEpoch == epoch) {
-                    *link = entry->deferredDestroyNext;
+                    *link = entry->_deferredDestroyNext;
                     ready.push(entry);
                 } else {
-                    link = &entry->deferredDestroyNext;
+                    link = &entry->_deferredDestroyNext;
                 }
             }
         }
@@ -171,10 +171,10 @@ namespace JuicerCuda {
             while (*link) {
                 auto* entry = *link;
                 if (entry->contextInvalidatedByProvenLoss) {
-                    *link = entry->deferredDestroyNext;
+                    *link = entry->_deferredDestroyNext;
                     ready.push(entry);
                 } else {
-                    link = &entry->deferredDestroyNext;
+                    link = &entry->_deferredDestroyNext;
                 }
             }
         }

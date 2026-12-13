@@ -125,8 +125,8 @@ namespace Spektrafilm {
             return LegacyGrainScratchShape::None;
         }
         const bool sharedChroma =
-            (coefficients.debug_view == FJ_GRAIN_DEBUG_OFF || coefficients.debug_view == FJ_GRAIN_DEBUG_DELTA_MIX) &&
-            coefficients.chroma_mix < 0.999f && coefficients.chroma_shared_weight > 0.0f;
+            (coefficients.debugView == FJ_GRAIN_DEBUG_OFF || coefficients.debugView == FJ_GRAIN_DEBUG_DELTA_MIX) &&
+            coefficients.chromaMix < 0.999f && coefficients.chromaSharedWeight > 0.0f;
         return select_scratch_shape((coefficients.flags & FJ_GRAIN_SUBLAYERS) != 0, sharedChroma);
     }
 

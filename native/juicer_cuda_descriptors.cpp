@@ -440,21 +440,21 @@ namespace {
         payload.densityLayersHash = source.density_layers_hash;
         FjGrainCoefficients& coefficients = payload.coefficients;
         coefficients.flags = source.flags & kCoefficientFlags;
-        coefficients.debug_view = source.debug_view;
-        coefficients.sublayer_count = source.sublayer_count;
-        std::copy_n(source.micro_structure, 2, coefficients.micro_structure);
-        coefficients.clump_temporal_mix = source.clump_temporal_mix;
-        coefficients.size_mix_scale = source.size_mix_scale;
+        coefficients.debugView = source.debug_view;
+        coefficients.sublayerCount = source.sublayer_count;
+        std::copy_n(source.micro_structure, 2, coefficients.microStructure);
+        coefficients.clumpTemporalMix = source.clump_temporal_mix;
+        coefficients.sizeMixScale = source.size_mix_scale;
         coefficients.amplitude = source.amplitude;
-        coefficients.chroma_mix = source.chroma_mix;
-        coefficients.chroma_shared_weight = source.chroma_shared_weight;
-        coefficients.chroma_independent_weight = source.chroma_independent_weight;
-        std::copy_n(source.particle_density_min_cmy, 3, coefficients.particle_density_min_cmy);
-        std::copy_n(source.uniformity_cmy, 3, coefficients.uniformity_cmy);
+        coefficients.chromaMix = source.chroma_mix;
+        coefficients.chromaSharedWeight = source.chroma_shared_weight;
+        coefficients.chromaIndependentWeight = source.chroma_independent_weight;
+        std::copy_n(source.particle_density_min_cmy, 3, coefficients.particleDensityMinCmy);
+        std::copy_n(source.uniformity_cmy, 3, coefficients.uniformityCmy);
         constexpr std::uint32_t kAxisFlags[] = {
             FJ_GRAIN_AXIS_FINITE_C, FJ_GRAIN_AXIS_FINITE_M, FJ_GRAIN_AXIS_FINITE_Y};
         for (std::size_t channel = 0; channel < std::size(kAxisFlags); ++channel) {
-            std::copy_n(source.layer_axis_block_prefix_max[channel], 16, coefficients.layer_axis_block_prefix_max[channel]);
+            std::copy_n(source.layer_axis_block_prefix_max[channel], 16, coefficients.layerAxisBlockPrefixMax[channel]);
         }
         Spektrafilm::LegacyGrainFrameDescriptor descriptor{};
         descriptor.active = true;

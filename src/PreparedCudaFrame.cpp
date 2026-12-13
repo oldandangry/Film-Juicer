@@ -187,14 +187,14 @@ namespace JuicerProcess {
             msg += std::to_string(descriptor.filterPlan.componentCount);
             append_dir_plane_roles(msg, "", descriptor.planeRoles);
             append_dir_plane_roles(msg, "target_", descriptor.targetPlaneRoles);
-            const auto append_extent = [&](const char* field, const Spektrafilm::DirFrameExtent& extent) {
+            const auto appendExtent = [&](const char* field, const Spektrafilm::DirFrameExtent& extent) {
                 msg += field;
                 msg += std::to_string(extent.x) + "," + std::to_string(extent.y) + "," +
                        std::to_string(extent.width) + "x" + std::to_string(extent.height);
             };
-            append_extent(" render_extent=", descriptor.renderExtent);
-            append_extent(" full_frame_extent=", descriptor.fullFrameExtent);
-            append_extent(" filter_domain_extent=", descriptor.filterDomainExtent);
+            appendExtent(" render_extent=", descriptor.renderExtent);
+            appendExtent(" full_frame_extent=", descriptor.fullFrameExtent);
+            appendExtent(" filter_domain_extent=", descriptor.filterDomainExtent);
             JTRACE("DIR_DESCRIPTOR", msg);
         }
 
@@ -232,7 +232,7 @@ namespace JuicerProcess {
             const Spektrafilm::DirScratchPlaneRoles& targetRoles =
                 request.allocation().spatialDirTargetPlaneRoles;
             const std::string fieldPrefix = prefix && prefix[0] ? std::string(prefix) : "request";
-            auto append_i32 = [&](const char* name, int value) {
+            auto appendI32 = [&](const char* name, int value) {
                 msg += " ";
                 msg += fieldPrefix;
                 msg += "_";
@@ -240,7 +240,7 @@ namespace JuicerProcess {
                 msg += "=";
                 msg += std::to_string(value);
             };
-            auto append_u64 = [&](const char* name, std::uint64_t value) {
+            auto appendU64 = [&](const char* name, std::uint64_t value) {
                 msg += " ";
                 msg += fieldPrefix;
                 msg += "_";
@@ -248,10 +248,10 @@ namespace JuicerProcess {
                 msg += "=";
                 msg += std::to_string(static_cast<unsigned long long>(value));
             };
-            auto append_bool = [&](const char* name, bool value) {
-                append_i32(name, value ? 1 : 0);
+            auto appendBool = [&](const char* name, bool value) {
+                appendI32(name, value ? 1 : 0);
             };
-            auto append_cstr = [&](const char* name, const char* value) {
+            auto appendCstr = [&](const char* name, const char* value) {
                 msg += " ";
                 msg += fieldPrefix;
                 msg += "_";
@@ -260,33 +260,33 @@ namespace JuicerProcess {
                 msg += value && value[0] ? value : "unspecified";
             };
 
-            append_bool("need_optics", request.allocation().needOptics);
-            append_bool("need_spatial_dir", request.allocation().needSpatialDir);
-            append_u64("spatial_dir_descriptor_hash", request.allocation().spatialDirDescriptorHash);
-            append_cstr("spatial_dir_scratch_tier", Spektrafilm::to_cstr(request.allocation().spatialDirScratchTier));
-            append_i32("raw_correction_planes", roles.rawCorrectionPlanes);
-            append_i32("filtered_correction_planes", roles.filteredCorrectionPlanes);
-            append_i32("filter_temp_planes", roles.filterTempPlanes);
-            append_i32("cached_log_raw_planes", roles.cachedLogRawPlanes);
-            append_cstr("spatial_dir_target_scratch_tier", Spektrafilm::to_cstr(request.allocation().spatialDirTargetScratchTier));
-            append_i32("target_raw_correction_planes", targetRoles.rawCorrectionPlanes);
-            append_i32("target_filtered_correction_planes", targetRoles.filteredCorrectionPlanes);
-            append_i32("target_filter_temp_planes", targetRoles.filterTempPlanes);
-            append_i32("target_cached_log_raw_planes", targetRoles.cachedLogRawPlanes);
-            append_i32("requested_width", request.allocation().requestedWidth);
-            append_i32("requested_height", request.allocation().requestedHeight);
-            append_bool("need_blurred", request.allocation().needBlurred);
-            append_bool(
+            appendBool("need_optics", request.allocation().needOptics);
+            appendBool("need_spatial_dir", request.allocation().needSpatialDir);
+            appendU64("spatial_dir_descriptor_hash", request.allocation().spatialDirDescriptorHash);
+            appendCstr("spatial_dir_scratch_tier", Spektrafilm::to_cstr(request.allocation().spatialDirScratchTier));
+            appendI32("raw_correction_planes", roles.rawCorrectionPlanes);
+            appendI32("filtered_correction_planes", roles.filteredCorrectionPlanes);
+            appendI32("filter_temp_planes", roles.filterTempPlanes);
+            appendI32("cached_log_raw_planes", roles.cachedLogRawPlanes);
+            appendCstr("spatial_dir_target_scratch_tier", Spektrafilm::to_cstr(request.allocation().spatialDirTargetScratchTier));
+            appendI32("target_raw_correction_planes", targetRoles.rawCorrectionPlanes);
+            appendI32("target_filtered_correction_planes", targetRoles.filteredCorrectionPlanes);
+            appendI32("target_filter_temp_planes", targetRoles.filterTempPlanes);
+            appendI32("target_cached_log_raw_planes", targetRoles.cachedLogRawPlanes);
+            appendI32("requested_width", request.allocation().requestedWidth);
+            appendI32("requested_height", request.allocation().requestedHeight);
+            appendBool("need_blurred", request.allocation().needBlurred);
+            appendBool(
                 "alias_scanner_rgb_from_spatial_dir_filtered",
                 request.allocation().aliasScannerRgbFromSpatialDirFiltered);
-            append_bool("need_aux", (request.grain_storage() != JuicerCuda::ResourceManager::GrainStorage::Absent));
-            append_bool("need_shared_tmp", request.allocation().needSharedTmp);
-            append_bool(
+            appendBool("need_aux", (request.grain_storage() != JuicerCuda::ResourceManager::GrainStorage::Absent));
+            appendBool("need_shared_tmp", request.allocation().needSharedTmp);
+            appendBool(
                 "need_grain_frame_uniforms",
                 (request.grain_storage() != JuicerCuda::ResourceManager::GrainStorage::Absent));
-            append_bool("need_grain_layer_work", request.grain_uses_layers());
-            append_bool("need_grain_shared", request.grain_uses_shared());
-            append_bool("need_gate_transmittance", request.allocation().needGateTransmittance);
+            appendBool("need_grain_layer_work", request.grain_uses_layers());
+            appendBool("need_grain_shared", request.grain_uses_shared());
+            appendBool("need_gate_transmittance", request.allocation().needGateTransmittance);
         }
 
         void trace_workspace_request_mismatch(
@@ -310,7 +310,7 @@ namespace JuicerProcess {
 
     static bool valid_grain_v2_frame(const FjFilmGrain& input, int width, int height) {
         using namespace JuicerCuda::GrainV2;
-        const auto axis_supported = [renderedTexels = static_cast<double>(input.pitch)](int size) {
+        const auto axisSupported = [renderedTexels = static_cast<double>(input.pitch)](int size) {
             return (size - 0.5) * renderedTexels < kPlacementCenterLimit;
         };
         const bool calibrated = input.sample_step[0] == 0.0 && input.sample_step[1] == 0.0;
@@ -325,8 +325,8 @@ namespace JuicerProcess {
             !std::isfinite(input.gain) || input.gain < 0.F ||
             !std::isfinite(input.chroma_fraction) || input.chroma_fraction < 0.F || input.chroma_fraction > 1.F ||
             width <= left + right || height <= top + bottom ||
-            !axis_supported(width - left - right) ||
-            !axis_supported(height - top - bottom)) {
+            !axisSupported(width - left - right) ||
+            !axisSupported(height - top - bottom)) {
             return false;
         }
         if (calibrated) {
@@ -341,7 +341,7 @@ namespace JuicerProcess {
             X,
             Y
         };
-        const auto sample_axis_supported = [&input, width, height](Axis axis) {
+        const auto sampleAxisSupported = [&input, width, height](Axis axis) {
             const auto index = static_cast<std::size_t>(axis);
             const int size = axis == Axis::X ? width : height;
             const double extent = input.sample_extent[index];
@@ -353,14 +353,14 @@ namespace JuicerProcess {
                 return false;
             }
 
-            const auto raw_edge = [step, start](double pixel) {
+            const auto rawEdge = [step, start](double pixel) {
                 return std::fma(pixel, step, start);
             };
-            if (!std::isfinite(raw_edge(0.0)) || !std::isfinite(raw_edge(size))) {
+            if (!std::isfinite(rawEdge(0.0)) || !std::isfinite(rawEdge(size))) {
                 return false;
             }
-            const auto edge = [&raw_edge, extent](double pixel) {
-                return std::clamp(raw_edge(pixel), 0.0, extent);
+            const auto edge = [&rawEdge, extent](double pixel) {
+                return std::clamp(rawEdge(pixel), 0.0, extent);
             };
             const double first = edge(0.0);
             const double last = edge(size);
@@ -372,7 +372,7 @@ namespace JuicerProcess {
                    (firstEnd > first || (size > 1 && edge(2.0) > first)) &&
                    (lastStart < last || (size > 1 && edge(size - 2.0) < last));
         };
-        return sample_axis_supported(Axis::X) && sample_axis_supported(Axis::Y);
+        return sampleAxisSupported(Axis::X) && sampleAxisSupported(Axis::Y);
     }
 
     static bool validate_legacy_grain_descriptor(
@@ -733,7 +733,7 @@ namespace JuicerProcess {
 
         const bool dedicatedFilter = descriptor && !rawPair.y;
         ScatterHalationAllocationShape shape{};
-        const auto fail_admission = [&](const char* fact, std::size_t allocated, const JuicerCuda::Failure& underlying) {
+        const auto failAdmission = [&](const char* fact, std::size_t allocated, const JuicerCuda::Failure& underlying) {
             outError.status = underlying.status;
             outError.cleanupContextLoss = underlying.cleanupContextLoss;
             if (descriptor) {
@@ -757,7 +757,7 @@ namespace JuicerProcess {
                     frameSet->hash ||
                 resources->ownerContextKey != contextKey ||
                 resources->contextEpoch != transaction.contextEpoch) {
-                return fail_admission("camera_diffusion_exact_context_lease", 0, {});
+                return failAdmission("camera_diffusion_exact_context_lease", 0, {});
             }
         }
 
@@ -769,7 +769,7 @@ namespace JuicerProcess {
                 dedicatedFilter,
                 shape,
                 failedFact)) {
-            return fail_admission(failedFact, 0, {});
+            return failAdmission(failedFact, 0, {});
         }
 
         void* filterBlock = nullptr;
@@ -779,7 +779,7 @@ namespace JuicerProcess {
                                    shape.filterBytes,
                                    "scatter halation filter scratch",
                                    allocationError)) {
-            return fail_admission("filter_allocation_block", 0, allocationError);
+            return failAdmission("filter_allocation_block", 0, allocationError);
         }
 
         void* carrierBlock = nullptr;
@@ -791,7 +791,7 @@ namespace JuicerProcess {
                 shape.carrierBytes,
                 descriptor ? "scatter halation dedicated carrier" : "highlight boost dedicated carrier",
                 allocationError)) {
-            return fail_admission("carrier_allocation_block", shape.filterBytes, allocationError);
+            return failAdmission("carrier_allocation_block", shape.filterBytes, allocationError);
         }
 
         scatterHalationFilterTemp = rawPair.y;
@@ -949,7 +949,7 @@ namespace JuicerProcess {
             return false;
         }
 
-        auto alloc_device = [&](auto*& ptr, std::size_t bytes, const char* label) -> bool {
+        auto allocDevice = [&](auto*& ptr, std::size_t bytes, const char* label) -> bool {
             return allocate_device_bytes(
                 reinterpret_cast<void**>(&ptr),
                 bytes,
@@ -958,25 +958,25 @@ namespace JuicerProcess {
         };
 
         AutoExposureFrameWorkspace next{};
-        if (!alloc_device(next.deviceState.exposureScale, sizeof(float), "frame auto-exposure scale")) {
+        if (!allocDevice(next.deviceState.exposureScale, sizeof(float), "frame auto-exposure scale")) {
             return false;
         }
         if (needsHistogram &&
-            (!alloc_device(next.scratch.maxYBits, sizeof(unsigned int), "frame auto-exposure maxYBits") ||
-             !alloc_device(next.scratch.histogram, sizeof(unsigned int) * 2048u, "frame auto-exposure histogram"))) {
+            (!allocDevice(next.scratch.maxYBits, sizeof(unsigned int), "frame auto-exposure maxYBits") ||
+             !allocDevice(next.scratch.histogram, sizeof(unsigned int) * 2048u, "frame auto-exposure histogram"))) {
             return false;
         }
         if (needsWeights &&
-            (!alloc_device(next.scratch.weightsX, static_cast<std::size_t>(meterWidth) * sizeof(float), "frame auto-exposure weightsX") ||
-             !alloc_device(next.scratch.weightsY, static_cast<std::size_t>(meterHeight) * sizeof(float), "frame auto-exposure weightsY"))) {
+            (!allocDevice(next.scratch.weightsX, static_cast<std::size_t>(meterWidth) * sizeof(float), "frame auto-exposure weightsX") ||
+             !allocDevice(next.scratch.weightsY, static_cast<std::size_t>(meterHeight) * sizeof(float), "frame auto-exposure weightsY"))) {
             return false;
         }
         if (needsPartials &&
-            (!alloc_device(
+            (!allocDevice(
                  next.scratch.partialsA,
                  static_cast<std::size_t>(neededPartials) * sizeof(JuicerCudaAutoExposurePartial),
                  "frame auto-exposure partialsA") ||
-             !alloc_device(
+             !allocDevice(
                  next.scratch.partialsB,
                  static_cast<std::size_t>(neededPartials) * sizeof(JuicerCudaAutoExposurePartial),
                  "frame auto-exposure partialsB"))) {
@@ -1515,7 +1515,7 @@ namespace JuicerProcess {
         }
 
         std::array<std::optional<WorkspaceLayout>, 6> scratchCandidates{};
-        auto add_scratch_candidate = [&](const std::optional<WorkspaceLayout>& selected) {
+        auto addScratchCandidate = [&](const std::optional<WorkspaceLayout>& selected) {
             if (!selected) {
                 return;
             }
@@ -1566,7 +1566,7 @@ namespace JuicerProcess {
                 const Spektrafilm::DirScratchPlaneRoles cachedLogRawBuild =
                     strict_yvv_cached_lograw_alias_plane_roles();
                 const Spektrafilm::DirScratchPlaneRoles cachedLogRawTarget = cachedLogRawBuild;
-                add_scratch_candidate(strict_yvv_workspace_candidate(
+                addScratchCandidate(strict_yvv_workspace_candidate(
                     workspace.layout(),
                     Spektrafilm::DirScratchTier::Tier2,
                     cachedLogRawBuild,
@@ -1575,20 +1575,20 @@ namespace JuicerProcess {
                 const Spektrafilm::DirScratchPlaneRoles cachedLogRawBgBuild =
                     strict_yvv_cached_lograw_bg_alias_plane_roles();
                 const Spektrafilm::DirScratchPlaneRoles cachedLogRawBgTarget = cachedLogRawBgBuild;
-                add_scratch_candidate(strict_yvv_workspace_candidate(
+                addScratchCandidate(strict_yvv_workspace_candidate(
                     workspace.layout(),
                     Spektrafilm::DirScratchTier::Tier2,
                     cachedLogRawBgBuild,
                     Spektrafilm::DirScratchTier::Tier2,
                     cachedLogRawBgTarget));
             }
-            add_scratch_candidate(workspace.layout());
+            addScratchCandidate(workspace.layout());
             const Spektrafilm::DirScratchPlaneRoles lowScratchBuild =
                 strict_yvv_low_scratch_plane_roles();
             Spektrafilm::DirScratchPlaneRoles lowScratchTarget = lowScratchBuild;
             lowScratchTarget.cachedLogRawPlanes =
                 aliasTarget ? 0 : descriptor.targetPlaneRoles.cachedLogRawPlanes;
-            add_scratch_candidate(strict_yvv_workspace_candidate(
+            addScratchCandidate(strict_yvv_workspace_candidate(
                 workspace.layout(),
                 Spektrafilm::DirScratchTier::Tier1IChannels,
                 lowScratchBuild,
@@ -1600,7 +1600,7 @@ namespace JuicerProcess {
             Spektrafilm::DirScratchPlaneRoles singleTempTarget = singleTempBuild;
             singleTempTarget.cachedLogRawPlanes =
                 aliasTarget ? 0 : descriptor.targetPlaneRoles.cachedLogRawPlanes;
-            add_scratch_candidate(strict_yvv_workspace_candidate(
+            addScratchCandidate(strict_yvv_workspace_candidate(
                 workspace.layout(),
                 Spektrafilm::DirScratchTier::Tier1IChannels,
                 singleTempBuild,
@@ -1610,14 +1610,14 @@ namespace JuicerProcess {
             const Spektrafilm::DirScratchPlaneRoles streamedBuild =
                 strict_yvv_component_streamed_plane_roles();
             const Spektrafilm::DirScratchPlaneRoles streamedTarget = streamedBuild;
-            add_scratch_candidate(strict_yvv_workspace_candidate(
+            addScratchCandidate(strict_yvv_workspace_candidate(
                 workspace.layout(),
                 Spektrafilm::DirScratchTier::Tier1IChannels,
                 streamedBuild,
                 Spektrafilm::DirScratchTier::Tier1IChannels,
                 streamedTarget));
         } else {
-            add_scratch_candidate(workspace.layout());
+            addScratchCandidate(workspace.layout());
         }
         if (!scratchCandidates.front()) {
             outError.diagnostic = "spatial DIR descriptor produced no supported scratch candidates";
@@ -2178,8 +2178,8 @@ namespace JuicerProcess {
         const ContextCudaResourceKey contextKey{
             deviceContextKey,
             _state->transaction.contextEpoch};
-        auto fail_preparation = [&](const char* stageTag,
-                                    const char* failurePrefix) {
+        auto failPreparation = [&](const char* stageTag,
+                                   const char* failurePrefix) {
             root.rollback_grain_static_membership(
                 contextKey,
                 membershipChange);
@@ -2193,7 +2193,7 @@ namespace JuicerProcess {
             *_state->legacyGrainDescriptor;
         const bool uploaded = JuicerCuda::ensure_grain_static_assets_uploaded(*_state->grainStaticResources, *noise, cudaStreamOpaque, outError);
         if (!uploaded) {
-            return fail_preparation(
+            return failPreparation(
                 "ensure_grain_static_assets_uploaded",
                 "CUDA grain-static upload failed");
         }
@@ -2211,12 +2211,12 @@ namespace JuicerProcess {
             staticResources.wangColors <= 0) {
             outError.diagnostic =
                 "The prepared CUDA noise tables do not match the legacy grain settings.";
-            return fail_preparation(
+            return failPreparation(
                 "validate_grain_static_resources",
                 "CUDA grain-static identity validation failed");
         }
 
-        const auto prepare_gaussian =
+        const auto prepareGaussian =
             [&](const Spektrafilm::LegacyGrainGaussian& gaussian,
                 JuicerCuda::Resources::DeviceGaussianKernel& slot,
                 JuicerCuda::LegacyGrainPreparedGaussianView& outView) {
@@ -2245,23 +2245,23 @@ namespace JuicerProcess {
         for (std::size_t index = 0;
              index < correlationSlots.size();
              ++index) {
-            if (!prepare_gaussian(
+            if (!prepareGaussian(
                     descriptor.correlation[index],
                     *correlationSlots[index],
                     _state->preparedGrainCorrelation[index])) {
-                return fail_preparation(
+                return failPreparation(
                     "prepare_legacy_grain_correlation",
                     "CUDA grain correlation Gaussian preparation failed");
             }
         }
         for (int layer = 0; layer < 3; ++layer) {
             for (int channel = 0; channel < 3; ++channel) {
-                if (!prepare_gaussian(
+                if (!prepareGaussian(
                         descriptor.dyeCloud[static_cast<std::size_t>(layer)]
                                            [static_cast<std::size_t>(channel)],
                         _state->resources->grainDyeKernel[layer][channel],
                         _state->preparedGrainDyeCloud[layer][channel])) {
-                    return fail_preparation(
+                    return failPreparation(
                         "prepare_legacy_grain_dye_cloud",
                         "CUDA grain dye-cloud Gaussian preparation failed");
                 }
@@ -2277,7 +2277,7 @@ namespace JuicerProcess {
                     descriptor.densityCurvesLayersHash) {
                 outError.diagnostic =
                     "CUDA is missing the identity of the prepared legacy grain density layers.";
-                return fail_preparation(
+                return failPreparation(
                     "prepare_legacy_grain_density_layers",
                     "CUDA grain density-layer preparation failed");
             }
@@ -2296,7 +2296,7 @@ namespace JuicerProcess {
                         baseCurve.n) {
                     outError.diagnostic =
                         "The base density curve does not match the prepared legacy grain layers.";
-                    return fail_preparation(
+                    return failPreparation(
                         "prepare_legacy_grain_density_layers",
                         "CUDA grain density-layer preparation failed");
                 }
@@ -2315,7 +2315,7 @@ namespace JuicerProcess {
                     if (!curve) {
                         outError.diagnostic =
                             "CUDA is missing a required legacy grain density layer curve.";
-                        return fail_preparation(
+                        return failPreparation(
                             "prepare_legacy_grain_density_layers",
                             "CUDA grain density-layer preparation failed");
                     }
@@ -2858,16 +2858,16 @@ namespace JuicerProcess {
             const auto& resources = *frame._state->resources;
             const auto* noise = frame._state->grainStaticResources;
             std::string slots;
-            const auto append_slot = [&](const auto& slot) {
+            const auto appendSlot = [&](const auto& slot) {
                 slots += ' ';
                 slots += std::to_string(reinterpret_cast<std::uintptr_t>(slot.weights));
             };
-            append_slot(resources.grainBlurKernel);
-            append_slot(resources.grainBlurKernelMid);
-            append_slot(resources.grainBlurKernelCoarse);
+            appendSlot(resources.grainBlurKernel);
+            appendSlot(resources.grainBlurKernelMid);
+            appendSlot(resources.grainBlurKernelCoarse);
             for (const auto& layer : resources.grainDyeKernel) {
                 for (const auto& slot : layer) {
-                    append_slot(slot);
+                    appendSlot(slot);
                 }
             }
             return "event=legacy_bindings context=" + std::to_string(reinterpret_cast<std::uintptr_t>(deviceContextKey.contextOpaque)) +

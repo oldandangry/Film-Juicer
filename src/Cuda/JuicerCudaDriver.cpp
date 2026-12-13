@@ -10,7 +10,7 @@
 
 #if defined(JUICER_DRIVER_BOOTSTRAP_TEST)
 namespace JuicerTest {
-    extern thread_local bool (*allow_driver_lookup)(const char* name);
+    extern thread_local bool (*allowDriverLookup)(const char* name);
 }
 #endif
 
@@ -60,16 +60,16 @@ namespace JuicerCuda {
 #if defined(_WIN32) || defined(__linux__)
             auto* const module =
 #if defined(JUICER_DRIVER_BOOTSTRAP_TEST)
-                JuicerTest::allow_driver_lookup && !JuicerTest::allow_driver_lookup(libraryName) ? nullptr :
+                JuicerTest::allowDriverLookup && !JuicerTest::allowDriverLookup(libraryName) ? nullptr :
 #endif
-                                                                                                 open(libraryName);
+                                                                                             open(libraryName);
             if (!module) {
                 result.loadError = unavailable;
                 return result;
             }
             const auto symbol = [&](const char* name) {
 #if defined(JUICER_DRIVER_BOOTSTRAP_TEST)
-                if (JuicerTest::allow_driver_lookup && !JuicerTest::allow_driver_lookup(name)) {
+                if (JuicerTest::allowDriverLookup && !JuicerTest::allowDriverLookup(name)) {
                     return decltype(find(module, name)){};
                 }
 #endif
@@ -88,7 +88,7 @@ namespace JuicerCuda {
 
         const CudaDriverDispatch& cuda_driver_dispatch() {
 #if defined(JUICER_DRIVER_BOOTSTRAP_TEST)
-            if (JuicerTest::allow_driver_lookup) {
+            if (JuicerTest::allowDriverLookup) {
                 thread_local CudaDriverDispatch injected;
                 injected = load_cuda_driver_dispatch();
                 return injected;

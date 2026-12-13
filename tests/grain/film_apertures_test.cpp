@@ -329,15 +329,15 @@ namespace {
                 // The raw-bank oracle adds the offset before normalizing the lookup.
                 const auto& record = bank.tables.records[channel];
                 const float lookupNet = positive ? (record.maximumGross - net[channel]) - record.offset : net[channel];
-                const auto film_density = [&](float transmission) {
+                const auto filmDensity = [&](float transmission) {
                     const double scannerDensity = -std::log10(static_cast<double>(transmission) - 1e-10);
                     return row.print ? (0.75 - scannerDensity) * 8. : scannerDensity;
                 };
                 for (int y = 0; y < height; ++y) {
                     for (const int x : {0, 1, 3, 127, 255, width - 1}) {
                         const auto index = 1 + static_cast<std::size_t>(y) * pitch + 4 * static_cast<std::size_t>(x) + channel;
-                        const double cleanDensity = positive ? film_density(clean[index]) : net[channel];
-                        const double actual = film_density(host[index]) - cleanDensity;
+                        const double cleanDensity = positive ? filmDensity(clean[index]) : net[channel];
+                        const double actual = filmDensity(host[index]) - cleanDensity;
                         if (positive) {
                             EXPECT_NEAR(cleanDensity, net[channel], 5e-5);
                         }

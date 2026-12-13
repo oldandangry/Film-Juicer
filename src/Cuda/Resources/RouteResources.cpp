@@ -902,8 +902,8 @@ namespace JuicerCuda {
                                                    : (!resources.printPreflashIllumFiltered &&
                                                       resources.printPreflashIlluminantDescriptorHash == 0 &&
                                                       resources.printPreflashIllumK == 0);
-            const auto capture_receipt = [&](const char* cacheOutcome,
-                                             const char* mainIlluminantOutcome) {
+            const auto captureReceipt = [&](const char* cacheOutcome,
+                                            const char* mainIlluminantOutcome) {
                 if (!receipt) {
                     return;
                 }
@@ -911,7 +911,7 @@ namespace JuicerCuda {
                     cacheOutcome, mainIlluminantOutcome, descriptors.mainIlluminantHash, descriptors.mainCmyCc, {resources.printFilmDensityTablesDescriptorHash, resources.printProfileTablesDescriptorHash, resources.printMainIlluminantDescriptorHash, resources.printPreflashIlluminantDescriptorHash}, {reinterpret_cast<std::uintptr_t>(resources.printIllumFiltered), reinterpret_cast<std::uintptr_t>(resources.printPreflashIllumFiltered)}, resources.deviceLedger->snapshot().chargedBytes, input.preflashRawCmy};
             };
             if (filmDensityHit && profileHit && mainHit && preflashIlluminantHit) {
-                capture_receipt("hit", "hit");
+                captureReceipt("hit", "hit");
                 return true;
             }
 
@@ -1028,7 +1028,7 @@ namespace JuicerCuda {
                 resources.printPreflashIllumK = 0;
                 resources.printPreflashIlluminantDescriptorHash = 0;
             }
-            capture_receipt("rebuilt", mainHit ? "retained" : "rebuilt");
+            captureReceipt("rebuilt", mainHit ? "retained" : "rebuilt");
             return true;
         }
 

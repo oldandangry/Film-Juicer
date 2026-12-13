@@ -98,22 +98,22 @@ namespace GrainPrototype {
 
         cudaError_t upload(const FilmBank& bank);
         [[nodiscard]] bool resident() const {
-            return sums_ != nullptr;
+            return _sums != nullptr;
         }
         [[nodiscard]] const float* sums() const {
-            return sums_;
+            return _sums;
         }
         [[nodiscard]] const FilmTables& tables() const {
-            return tables_;
+            return _tables;
         }
         [[nodiscard]] void* context() const {
-            return context_;
+            return _context;
         }
 
     private:
-        float* sums_ = nullptr;
-        void* context_ = nullptr;
-        FilmTables tables_{};
+        float* _sums = nullptr;
+        void* _context = nullptr;
+        FilmTables _tables{};
     };
 
     // Immutable quads belong to the exact CUDA context that received them.
@@ -125,18 +125,18 @@ namespace GrainPrototype {
         ~DeviceFilmQuads();
         cudaError_t upload(const std::vector<FilmQuad>& quads);
         [[nodiscard]] bool resident() const {
-            return quads_ != nullptr;
+            return _quads != nullptr;
         }
         [[nodiscard]] const FilmQuad* quads() const {
-            return quads_;
+            return _quads;
         }
         [[nodiscard]] void* context() const {
-            return context_;
+            return _context;
         }
 
     private:
-        FilmQuad* quads_ = nullptr;
-        void* context_ = nullptr;
+        FilmQuad* _quads = nullptr;
+        void* _context = nullptr;
     };
 
     cudaError_t apply_film_quads(const DeviceFilmQuads& bank, const FilmTables& tables, FilmFrame frame, FilmPlanes planes, cudaStream_t stream, FilmBlock block);

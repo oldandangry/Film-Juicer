@@ -17,7 +17,7 @@
 
 #if defined(JUICER_TEST_SEAMS)
 namespace JuicerTest {
-    extern thread_local decltype(&cudaGetDriverEntryPointByVersion) diffusion_context_lookup;
+    extern thread_local decltype(&cudaGetDriverEntryPointByVersion) diffusionContextLookup;
 }
 #endif
 
@@ -48,9 +48,9 @@ namespace JuicerCuda::Diffusion {
 
     static const CurrentContextDispatch& current_context_dispatch() {
 #if defined(JUICER_TEST_SEAMS)
-        if (JuicerTest::diffusion_context_lookup) {
+        if (JuicerTest::diffusionContextLookup) {
             thread_local CurrentContextDispatch injected;
-            injected = lookup_current_context(JuicerTest::diffusion_context_lookup);
+            injected = lookup_current_context(JuicerTest::diffusionContextLookup);
             return injected;
         }
 #endif

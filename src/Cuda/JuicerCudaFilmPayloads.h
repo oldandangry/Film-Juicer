@@ -11,18 +11,18 @@
 
 struct FjGrainCoefficients {
     uint32_t flags;
-    uint32_t debug_view;
-    size_t sublayer_count;
-    float micro_structure[2];
-    float clump_temporal_mix;
-    float size_mix_scale;
+    uint32_t debugView;
+    size_t sublayerCount;
+    float microStructure[2];
+    float clumpTemporalMix;
+    float sizeMixScale;
     float amplitude;
-    float chroma_mix;
-    float chroma_shared_weight;
-    float chroma_independent_weight;
-    float particle_density_min_cmy[3];
-    float uniformity_cmy[3];
-    float layer_axis_block_prefix_max[3][16];
+    float chromaMix;
+    float chromaSharedWeight;
+    float chromaIndependentWeight;
+    float particleDensityMinCmy[3];
+    float uniformityCmy[3];
+    float layerAxisBlockPrefixMax[3][16];
 };
 
 

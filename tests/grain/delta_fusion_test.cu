@@ -256,13 +256,13 @@ int main() try {
     const auto ids = numerical_case_ids();
     require(ids.size() == 154 && std::set<std::string>(ids.begin(), ids.end()).size() == ids.size(), "grain numerical case membership");
     require_cuda(cudaSetDevice(0));
-    std::size_t case_index = 0;
+    std::size_t caseIndex = 0;
     for (const Shape shape : {Shape::Triplet, Shape::SeparateLayers, Shape::FinalLayerUnblurred, Shape::Unblurred, Shape::Simple}) {
         for (const auto extent : {std::array{1, 1}, std::array{1, 11}, std::array{33, 9}}) {
             for (const float minimum : {0.0f, -0.0f, 0.08f, -0.08f, -std::numeric_limits<float>::max()}) {
                 for (const float time : {0.0f, 0.375f}) {
                     const auto id = numerical_case_id(shape, extent[0], extent[1], minimum, time);
-                    require(ids.at(case_index++) == id, "grain numerical case dimensions match intended membership");
+                    require(ids.at(caseIndex++) == id, "grain numerical case dimensions match intended membership");
                     check_case(shape, extent[0], extent[1], minimum, {0.25f, 0.5f, 0.25f}, time);
                 }
             }
@@ -273,12 +273,12 @@ int main() try {
                  std::pair{std::numeric_limits<float>::max(), "max"},
                  std::pair{std::numeric_limits<float>::quiet_NaN(), "nan"}}) {
             const auto id = numerical_case_id(shape, 33, 9, 0.08f, 0.0f, weight_name);
-            require(ids.at(case_index++) == id, "grain numerical case dimensions match intended membership");
+            require(ids.at(caseIndex++) == id, "grain numerical case dimensions match intended membership");
             check_case(shape, 33, 9, 0.08f, {weight, weight, weight}, 0.0f);
         }
     }
-    require(case_index == ids.size(), "grain numerical case membership exhausted");
-    std::cout << "PASS: " << case_index << " unfused grain numerical cases\n";
+    require(caseIndex == ids.size(), "grain numerical case membership exhausted");
+    std::cout << "PASS: " << caseIndex << " unfused grain numerical cases\n";
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());

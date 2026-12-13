@@ -33,7 +33,7 @@ namespace ofx_test::reference {
             }
             return std::bit_cast<double>(std::stoull(text, nullptr, 16));
         }
-        int pointer_token;
+        int pointerToken;
         template <class Variant>
         Json encode_value(const Variant& item) {
             return std::visit([](const auto& v) -> Json {
@@ -78,7 +78,7 @@ namespace ofx_test::reference {
             return item[1].get<std::string>();
         }
         if (tag == "p") {
-            return item[1].get<bool>() ? static_cast<void*>(&pointer_token) : nullptr;
+            return item[1].get<bool>() ? static_cast<void*>(&pointerToken) : nullptr;
         }
         throw std::runtime_error("invalid OFX reference value tag");
     }
@@ -156,7 +156,7 @@ namespace ofx_test::reference {
         for (const auto& d : host.definitions) {
             definitions.push_back(Json::array({d.name, d.type, properties(d.properties)}));
         }
-        return Json::array({calls(host.calls), calls(host.startup), properties(host.effect_values), definitions});
+        return Json::array({calls(host.calls), calls(host.startup), properties(host.effectValues), definitions});
     }
     void context(const Json& record, ContextHost& host) {
         shape(record, 4);
@@ -180,7 +180,7 @@ namespace ofx_test::reference {
                 }
             }
         };
-        properties(record[2], host.effect_values);
+        properties(record[2], host.effectValues);
         if (!record[3].is_array()) {
             throw std::runtime_error("invalid OFX context definitions");
         }

@@ -645,7 +645,7 @@ namespace JuicerCuda {
         const char* stage,
         Resources* overwriteOwner,
         Failure& outError) {
-        const auto retain_unfenced_destination = [&] {
+        const auto retainUnfencedDestination = [&] {
             if (overwriteOwner) {
                 // The caller owns resources.m and the destination is still published.
                 overwriteOwner->frameUseFenceQuarantined = true;
@@ -660,7 +660,7 @@ namespace JuicerCuda {
                     PinnedUploadBlockState::InFlight)) {
                 return PinnedUploadCompletionResult::InFlight;
             }
-            retain_unfenced_destination();
+            retainUnfencedDestination();
             outError.diagnostic = "pinned staging reservation ownership was lost";
             return PinnedUploadCompletionResult::Quarantined;
         }
@@ -688,7 +688,7 @@ namespace JuicerCuda {
             return PinnedUploadCompletionResult::CompletedAfterExceptionalSync;
         }
 
-        retain_unfenced_destination();
+        retainUnfencedDestination();
         const bool quarantined = transition_pinned_upload_reservation(
             reservation,
             PinnedUploadBlockState::Quarantined);

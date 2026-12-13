@@ -567,7 +567,7 @@ namespace JuicerTest {
         }
     }
 
-    constinit thread_local decltype(&cudaGetDriverEntryPointByVersion) diffusion_context_lookup = nullptr;
+    constinit thread_local decltype(&cudaGetDriverEntryPointByVersion) diffusionContextLookup = nullptr;
 
     enum class PrintSubmission : std::uint8_t {
         Exposure,
@@ -1541,7 +1541,7 @@ namespace {
         std::uint64_t id = 1;
         for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
             std::array<std::array<std::uint32_t, kFrameWords>, 4> frames{};
-            const auto render_case = [&](std::size_t index) {
+            const auto renderCase = [&](std::size_t index) {
                 SCOPED_TRACE(testing::Message() << "route=" << route << " dust case=" << index);
                 auto input = backing.prepared(route, Schedule::Source);
                 auto& effects = input.effects;
@@ -1580,7 +1580,7 @@ namespace {
                 }
             };
             for (std::size_t index = 0; index < frames.size(); ++index) {
-                ASSERT_NO_FATAL_FAILURE(render_case(index));
+                ASSERT_NO_FATAL_FAILURE(renderCase(index));
                 for (std::size_t previous = 0; previous < index; ++previous) {
                     EXPECT_NE(frames[index], frames[previous]) << "route=" << route << " dust case=" << index;
                 }
@@ -6040,7 +6040,7 @@ namespace {
         } releaseHolds{holds};
 
         std::array<cudaEvent_t, 3> fences{};
-        const auto check_frame_use = [&](std::size_t index, cudaEvent_t& fence, std::size_t recordsBefore) {
+        const auto checkFrameUse = [&](std::size_t index, cudaEvent_t& fence, std::size_t recordsBefore) {
             ASSERT_GT(JuicerTest::calls.eventRecords, recordsBefore);
             EXPECT_EQ(probe.launches.back().stream, streams[index]);
             EXPECT_EQ(probe.launches.back().weights, probe.candidates[index]);
@@ -6058,17 +6058,17 @@ namespace {
                 return lease.get() == allocation->second.get();
             }));
         };
-        const auto bind_and_queue = [&](std::size_t index, const auto& input, FjAbortCallback abort) {
+        const auto bindAndQueue = [&](std::size_t index, const auto& input, FjAbortCallback abort) {
             frame.stream = reinterpret_cast<std::uintptr_t>(streams[index]);
             frame.destination.address = reinterpret_cast<std::uintptr_t>(outputs[index]);
             const auto recordsBefore = JuicerTest::calls.eventRecords;
             ASSERT_EQ(render(input, index + 2, abort).status.category, FJ_STATUS_SUCCESS) << diagnostic;
             ASSERT_EQ(probe.uploads, index + 1);
             ASSERT_EQ(probe.launches.size(), index + 1);
-            ASSERT_NO_FATAL_FAILURE(check_frame_use(index, fences[index], recordsBefore));
+            ASSERT_NO_FATAL_FAILURE(checkFrameUse(index, fences[index], recordsBefore));
             EXPECT_EQ(resources.scannerLensBlurKernel.weights, probe.candidates[index]);
         };
-        const auto check_pending = [&](const StreamWork& hold, std::size_t index, cudaEvent_t fence) {
+        const auto checkPending = [&](const StreamWork& hold, std::size_t index, cudaEvent_t fence) {
             ASSERT_TRUE(hold.queued);
             ASSERT_FALSE(hold.finished.load());
             ASSERT_FALSE(hold.timedOut.load());
@@ -6077,15 +6077,15 @@ namespace {
             EXPECT_EQ(probe.frees[index], 0U);
         };
 
-        ASSERT_NO_FATAL_FAILURE(bind_and_queue(0, a, {StreamWork::before_scan, &holds[0]}));
+        ASSERT_NO_FATAL_FAILURE(bindAndQueue(0, a, {StreamWork::before_scan, &holds[0]}));
         ASSERT_TRUE(holds[0].wait_until_entered());
         std::puts("Gaussian A1: A key absent before submit, one cold upload in the held frame, fresh output");
-        ASSERT_NO_FATAL_FAILURE(bind_and_queue(1, b, {StreamWork::before_scan, &holds[1]}));
-        ASSERT_NO_FATAL_FAILURE(check_pending(holds[0], 0, fences[0]));
-        ASSERT_NO_FATAL_FAILURE(check_pending(holds[1], 1, fences[1]));
-        ASSERT_NO_FATAL_FAILURE(bind_and_queue(2, a, {}));
-        ASSERT_NO_FATAL_FAILURE(check_pending(holds[0], 0, fences[0]));
-        ASSERT_NO_FATAL_FAILURE(check_pending(holds[1], 1, fences[1]));
+        ASSERT_NO_FATAL_FAILURE(bindAndQueue(1, b, {StreamWork::before_scan, &holds[1]}));
+        ASSERT_NO_FATAL_FAILURE(checkPending(holds[0], 0, fences[0]));
+        ASSERT_NO_FATAL_FAILURE(checkPending(holds[1], 1, fences[1]));
+        ASSERT_NO_FATAL_FAILURE(bindAndQueue(2, a, {}));
+        ASSERT_NO_FATAL_FAILURE(checkPending(holds[0], 0, fences[0]));
+        ASSERT_NO_FATAL_FAILURE(checkPending(holds[1], 1, fences[1]));
         EXPECT_EQ(cudaEventQuery(fences[2]), cudaErrorNotReady);
         EXPECT_EQ(probe.uploads, 3U);
         EXPECT_EQ(probe.resources->gaussianKernelCache.size(), 1U);
@@ -6104,7 +6104,7 @@ namespace {
                         static_cast<void*>(outputs[index]));
         }
 
-        const auto compare_output = [&](float* destination, const std::array<float, 3>& taps) {
+        const auto compareOutput = [&](float* destination, const std::array<float, 3>& taps) {
             std::array<float, kFrameWords> actual{};
             ASSERT_EQ(cudaMemcpy(actual.data(), destination, sizeof(actual), cudaMemcpyDeviceToHost), cudaSuccess);
             for (int y = 0; y < kHeight; ++y) {
@@ -6143,9 +6143,9 @@ namespace {
             ASSERT_TRUE(hold.finished.load());
             ASSERT_FALSE(hold.timedOut.load());
         }
-        ASSERT_NO_FATAL_FAILURE(compare_output(outputs[0], kGaussianA));
-        ASSERT_NO_FATAL_FAILURE(compare_output(outputs[1], kGaussianB));
-        ASSERT_NO_FATAL_FAILURE(compare_output(outputs[2], kGaussianA));
+        ASSERT_NO_FATAL_FAILURE(compareOutput(outputs[0], kGaussianA));
+        ASSERT_NO_FATAL_FAILURE(compareOutput(outputs[1], kGaussianB));
+        ASSERT_NO_FATAL_FAILURE(compareOutput(outputs[2], kGaussianA));
         JuicerCuda::Failure failure;
         std::size_t reclaimed = 0;
         ASSERT_TRUE(JuicerCuda::reap_retired_allocations(*probe.resources, reclaimed, failure)) << failure.diagnostic;
@@ -6161,7 +6161,7 @@ namespace {
         ASSERT_EQ(probe.uploads, 3U);
         EXPECT_EQ(probe.launches.back().stream, streams[2]);
         EXPECT_EQ(probe.launches.back().weights, a2);
-        ASSERT_NO_FATAL_FAILURE(compare_output(spareOutput, kGaussianA));
+        ASSERT_NO_FATAL_FAILURE(compareOutput(spareOutput, kGaussianA));
         std::printf("Gaussian A2 fresh write: same scanner weights %p, poisoned output %p matched A after A1 and B retired\n",
                     static_cast<void*>(a2),
                     static_cast<void*>(spareOutput));
@@ -6176,15 +6176,15 @@ namespace {
         ASSERT_EQ(probe.launches.size(), 5U);
         ASSERT_EQ(probe.uploads, 3U);
         cudaEvent_t abortFence = nullptr;
-        ASSERT_NO_FATAL_FAILURE(check_frame_use(2, abortFence, recordsBeforeAbort));
-        ASSERT_NO_FATAL_FAILURE(check_pending(abortHold, 2, abortFence));
+        ASSERT_NO_FATAL_FAILURE(checkFrameUse(2, abortFence, recordsBeforeAbort));
+        ASSERT_NO_FATAL_FAILURE(checkPending(abortHold, 2, abortFence));
 
         ASSERT_EQ(render(disabled, 7).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         ASSERT_EQ(probe.launches.size(), 5U);
         ASSERT_EQ(resources.scannerLensBlurKernel.weights, nullptr);
         ASSERT_FALSE(resources.gaussianKernelCache.contains(aKey));
         ASSERT_TRUE(JuicerCuda::reap_retired_allocations(resources, reclaimed, failure)) << failure.diagnostic;
-        ASSERT_NO_FATAL_FAILURE(check_pending(abortHold, 2, abortFence));
+        ASSERT_NO_FATAL_FAILURE(checkPending(abortHold, 2, abortFence));
         ASSERT_TRUE(resources.gaussianAllocations.contains(a2));
         EXPECT_EQ(resources.gaussianAllocations.at(a2)->slots, 0U);
         ASSERT_TRUE(probe.liveWeights.contains(a2));
@@ -6561,7 +6561,7 @@ namespace {
             lookupCalls = entryCalls = 0;
             // CUDA's versioned lookup supplies the positional version and flags.
             // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-            JuicerTest::diffusion_context_lookup = [](const char* symbol, void** function, unsigned int version, unsigned long long flags, cudaDriverEntryPointQueryResult* query) -> cudaError_t {
+            JuicerTest::diffusionContextLookup = [](const char* symbol, void** function, unsigned int version, unsigned long long flags, cudaDriverEntryPointQueryResult* query) -> cudaError_t {
                 ++lookupCalls;
                 EXPECT_STREQ(symbol, "cuCtxGetCurrent");
                 EXPECT_EQ(version, 4000U);
@@ -6577,7 +6577,7 @@ namespace {
             };
             JuicerCuda::Failure failure;
             const bool matches = JuicerCuda::Diffusion::current_owner_matches({device, context}, failure);
-            JuicerTest::diffusion_context_lookup = nullptr;
+            JuicerTest::diffusionContextLookup = nullptr;
             EXPECT_EQ(matches, row.matches);
             EXPECT_EQ(lookupCalls, 1U);
             EXPECT_EQ(entryCalls, row.entryCalls);

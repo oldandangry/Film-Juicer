@@ -59,12 +59,12 @@ namespace {
     std::string key(const Call& call) {
         return call.property.empty() ? call.operation : call.operation + "/" + call.property;
     }
-    void check_calls(const Host& host, const std::vector<Call>& expected_calls, std::string_view id) {
-        require(!host.callback_error, std::string(id) + ": callback exception");
-        require(host.calls.size() == expected_calls.size(), std::string(id) + ": wrong call count");
-        for (std::size_t i = 0; i < expected_calls.size(); ++i) {
+    void check_calls(const Host& host, const std::vector<Call>& expectedCalls, std::string_view id) {
+        require(!host.callbackError, std::string(id) + ": callback exception");
+        require(host.calls.size() == expectedCalls.size(), std::string(id) + ": wrong call count");
+        for (std::size_t i = 0; i < expectedCalls.size(); ++i) {
             const auto& a = host.calls[i];
-            const auto& b = expected_calls[i];
+            const auto& b = expectedCalls[i];
             require(a.operation == b.operation && a.property == b.property && a.index == b.index && a.text == b.text && a.integer == b.integer && a.target == b.target,
                     std::string(id) + ": call mismatch at " + std::to_string(i));
         }
@@ -89,29 +89,29 @@ namespace {
     }
     struct DescriptorExpectation {
         const char* label;
-        const char* manifest_path;
+        const char* manifestPath;
     };
 
     void describe(OfxPlugin* plugin, Host& host, const DescriptorExpectation& descriptor) {
         const auto ids = describe_ids();
         require(ids.size() == 282, "Describe membership size");
         const auto baseline = expected(descriptor.label);
-        const auto run_matrix = [&](std::string_view group, const auto& names, const auto& indices, bool is_optional, bool is_acquisition) {
+        const auto runMatrix = [&](std::string_view group, const auto& names, const auto& indices, bool isOptional, bool isAcquisition) {
             for (std::size_t n = 0; n < names.size(); ++n) {
                 for (int status = 0; status < 15; ++status) {
                     const std::string id = std::string(group) + "/" + names[n] + "/status_" + std::to_string(status);
                     host.reset_trace();
                     host.statuses.clear();
-                    host.null_outputs.clear();
+                    host.nullOutputs.clear();
                     const auto index = static_cast<std::size_t>(indices[n]);
                     host.statuses[key(baseline[index])] = status;
                     const int result = action(plugin, kOfxActionDescribe, host.effect_handle());
-                    const bool stop = !accepted(status) && !is_optional;
-                    int expected_result = kOfxStatOK;
+                    const bool stop = !accepted(status) && !isOptional;
+                    int expectedResult = kOfxStatOK;
                     if (stop) {
-                        expected_result = is_acquisition ? status : property_result(status);
+                        expectedResult = isAcquisition ? status : property_result(status);
                     }
-                    require(result == expected_result, id + ": status");
+                    require(result == expectedResult, id + ": status");
                     auto calls = baseline;
                     if (stop) {
                         calls.erase(calls.begin() + static_cast<std::ptrdiff_t>(index + 1), calls.end());
@@ -120,11 +120,11 @@ namespace {
                 }
             }
         };
-        run_matrix("acquire", kAcquisition, std::array{0, 1, 2}, false, true);
-        run_matrix("required", kRequired, kRequiredIndices, false, false);
-        run_matrix("optional", kOptional, kOptionalIndices, true, false);
+        runMatrix("acquire", kAcquisition, std::array{0, 1, 2}, false, true);
+        runMatrix("required", kRequired, kRequiredIndices, false, false);
+        runMatrix("optional", kOptional, kOptionalIndices, true, false);
         host.statuses.clear();
-        host.null_outputs.clear();
+        host.nullOutputs.clear();
         host.reset_trace();
         {
             require(action(plugin, kOfxActionDescribe, host.effect_handle()) == kOfxStatOK, "manifest Describe");
@@ -138,37 +138,37 @@ namespace {
                     actual[call.property] = nlohmann::json::array({call.integer});
                 }
             }
-            std::ifstream in(descriptor.manifest_path);
+            std::ifstream in(descriptor.manifestPath);
             require(bool(in), "manifest open");
             nlohmann::json oracle;
             in >> oracle;
             require(actual == oracle.at("properties"), "manifest mismatch");
         }
-        const auto run = [&](const std::string& id, auto configure, int result, const std::vector<Call>& calls, bool null_effect = false) {
+        const auto run = [&](const std::string& id, auto configure, int result, const std::vector<Call>& calls, bool nullEffect = false) {
             host.reset_trace();
             host.statuses.clear();
-            host.null_outputs.clear();
-            host.context_dimension = 0;
-            host.depth_dimension = 0;
+            host.nullOutputs.clear();
+            host.contextDimension = 0;
+            host.depthDimension = 0;
             configure();
-            require(action(plugin, kOfxActionDescribe, null_effect ? nullptr : host.effect_handle()) == result, id + ": status");
+            require(action(plugin, kOfxActionDescribe, nullEffect ? nullptr : host.effect_handle()) == result, id + ": status");
             check_calls(host, calls, id);
         };
         run("null_effect", [] {}, kOfxStatErrBadHandle, {}, true);
         run("null_first", [&] {
-            host.null_outputs["effect_first"] = true;
+            host.nullOutputs["effect_first"] = true;
         },
             kOfxStatErrBadHandle,
             {baseline[0]});
-        auto no_param = baseline;
-        no_param.erase(no_param.begin() + 2);
+        auto noParam = baseline;
+        noParam.erase(noParam.begin() + 2);
         run("null_param", [&] {
-            host.null_outputs["param_set"] = true;
+            host.nullOutputs["param_set"] = true;
         },
             kOfxStatOK,
-            no_param);
+            noParam);
         run("null_param_props", [&] {
-            host.null_outputs["param_props"] = true;
+            host.nullOutputs["param_props"] = true;
         },
             kOfxStatOK,
             baseline);
@@ -176,7 +176,7 @@ namespace {
             auto prefix = baseline;
             prefix.erase(prefix.begin() + static_cast<std::ptrdiff_t>(i + 1), prefix.end());
             run(std::string("failed_null/") + kAcquisition[i], [&] {
-                host.null_outputs[kAcquisition[i]] = true;
+                host.nullOutputs[kAcquisition[i]] = true;
                 host.statuses[kAcquisition[i]] = kOfxStatErrValue;
             },
                 kOfxStatErrValue,
@@ -188,29 +188,29 @@ namespace {
         },
             kOfxStatOK,
             baseline);
-        auto short_prefix = baseline;
-        short_prefix.erase(short_prefix.begin() + 7, short_prefix.end());
+        auto shortPrefix = baseline;
+        shortPrefix.erase(shortPrefix.begin() + 7, shortPrefix.end());
         run("short_then_value", [&] {
             host.statuses[key(baseline[4])] = kOfxStatErrMemory;
             host.statuses[key(baseline[6])] = kOfxStatErrValue;
         },
             kOfxStatFailed,
-            short_prefix);
+            shortPrefix);
         run("long_then_unknown", [&] {
             host.statuses[key(baseline[5])] = kOfxStatErrMemory;
             host.statuses[key(baseline[6])] = kOfxStatErrUnknown;
         },
             kOfxStatErrMissingHostFeature,
-            short_prefix);
+            shortPrefix);
         run("append_dimensions", [&] {
-            host.context_dimension = 2;
-            host.depth_dimension = 3;
+            host.contextDimension = 2;
+            host.depthDimension = 3;
         },
             kOfxStatOK,
             expected(descriptor.label, 2, 3));
         host.statuses.clear();
-        host.null_outputs.clear();
-        host.context_dimension = host.depth_dimension = 0;
+        host.nullOutputs.clear();
+        host.contextDimension = host.depthDimension = 0;
     }
 } // namespace
 
@@ -259,21 +259,21 @@ int main(int argc, char** argv) try {
         require(host.calls.empty(), "setHost made host call");
     }
     {
-        const std::vector<std::string> load_ids{"property_suite", "effect_suite", "parameter_suite", "message_suite", "effect_properties", "effect_params", "parameter_properties", "property_dimension", "property_string", "property_int", "property_get_string", "property_double", "clip_define", "param_define", "property_get_pointer", "property_set_pointer", "property_get_double", "clip_handle", "param_handle", "param_property", "param_get", "param_set", "empty_message", "property_get_int", "clip_image", "release_image", "clip_region", "abort", "valid_message"};
+        const std::vector<std::string> loadIds{"property_suite", "effect_suite", "parameter_suite", "message_suite", "effect_properties", "effect_params", "parameter_properties", "property_dimension", "property_string", "property_int", "property_get_string", "property_double", "clip_define", "param_define", "property_get_pointer", "property_set_pointer", "property_get_double", "clip_handle", "param_handle", "param_property", "param_get", "param_set", "empty_message", "property_get_int", "clip_image", "release_image", "clip_region", "abort", "valid_message"};
         for (int row = 0; row < 28; ++row) {
             Host missing;
             switch (row) {
                 case 0:
-                    missing.missing_suite = kOfxPropertySuite;
+                    missing.missingSuite = kOfxPropertySuite;
                     break;
                 case 1:
-                    missing.missing_suite = kOfxImageEffectSuite;
+                    missing.missingSuite = kOfxImageEffectSuite;
                     break;
                 case 2:
-                    missing.missing_suite = kOfxParameterSuite;
+                    missing.missingSuite = kOfxParameterSuite;
                     break;
                 case 3:
-                    missing.missing_suite = kOfxMessageSuite;
+                    missing.missingSuite = kOfxMessageSuite;
                     break;
                 case 4:
                     missing.effect.getPropertySet = nullptr;
@@ -352,18 +352,18 @@ int main(int argc, char** argv) try {
             }
             plugin->setHost(missing.binding());
             require(action(plugin, kOfxActionLoad) == kOfxStatErrMissingHostFeature, "missing suite/slot row " + std::to_string(row));
-            require(!missing.callback_error, "unexpected suite call");
-            require(ofx_test::messages.calls.empty() && !ofx_test::messages.callback_error, "pre-suite failure logged");
+            require(!missing.callbackError, "unexpected suite call");
+            require(ofx_test::messages.calls.empty() && !ofx_test::messages.callbackError, "pre-suite failure logged");
             require_native_available();
             require(action(plugin, kOfxActionUnload) == kOfxStatOK, "failed load cleanup");
         }
-        int nested_load = -1;
+        int nestedLoad = -1;
         host.reentry = [&] {
-            nested_load = action(plugin, kOfxActionLoad);
+            nestedLoad = action(plugin, kOfxActionLoad);
         };
         plugin->setHost(host.binding());
         require(action(plugin, kOfxActionLoad) == kOfxStatOK, "load with message suite");
-        require(nested_load == kOfxStatFailed, "reentrant load status");
+        require(nestedLoad == kOfxStatFailed, "reentrant load status");
         check_calls(host, {{"fetch", kOfxPropertySuite, 1, {}, 0, 0}, {"fetch", kOfxImageEffectSuite, 1, {}, 0, 0}, {"fetch", kOfxParameterSuite, 1, {}, 0, 0}, {"fetch", kOfxMessageSuite, 1, {}, 0, 0}}, "suite fetches");
         require(action(plugin, kOfxActionLoad) == kOfxStatFailed, "duplicate load");
     }
@@ -418,7 +418,7 @@ int main(int argc, char** argv) try {
         require(action(plugin, kOfxActionUnload) == kOfxStatOK && action(plugin, kOfxActionUnload) == kOfxStatOK, "empty unload");
         require_native_available();
     }
-    require(ofx_test::messages.calls.empty() && !ofx_test::messages.callback_error, "healthy lifecycle logged");
+    require(ofx_test::messages.calls.empty() && !ofx_test::messages.callbackError, "healthy lifecycle logged");
     std::puts("Module discovery, suite admission, describe and healthy lifecycle passed");
     ofx_test::lifecycle_diagnostics(plugin);
     std::puts("4 module fixture groups passed");

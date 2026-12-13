@@ -411,14 +411,14 @@ namespace {
         int stbnHeightMask = -1;
 
         __device__ GrainRngDevice(
-            const JuicerCuda::GrainPayload* grain_,
+            const JuicerCuda::GrainPayload* grainPayload,
             GrainRngInitializationDevice initialization)
             : rng(
                   initialization.seed,
                   initialization.counterX,
                   openrand::DEFAULT_GLOBAL_SEED,
                   initialization.counterY),
-              grain(grain_),
+              grain(grainPayload),
               absX(initialization.absoluteX),
               absY(initialization.absoluteY),
               seed(initialization.seed),
@@ -596,7 +596,7 @@ namespace {
             return y[0];
         }
         const float query = positiveFilm ? -density : density;
-        const auto axis_at = [x, positiveFilm](int index) {
+        const auto axisAt = [x, positiveFilm](int index) {
             const float axisValue = ldg_f(x + index);
             return positiveFilm ? -axisValue : axisValue;
         };
@@ -607,20 +607,20 @@ namespace {
         int domainEnd = n - 1;
         if (!useBoundedSearch) {
             while (domainBegin < n &&
-                   !device_isfinite(axis_at(domainBegin))) {
+                   !device_isfinite(axisAt(domainBegin))) {
                 ++domainBegin;
             }
             if (domainBegin >= n) {
                 return density;
             }
             while (domainEnd > domainBegin &&
-                   !device_isfinite(axis_at(domainEnd))) {
+                   !device_isfinite(axisAt(domainEnd))) {
                 --domainEnd;
             }
         }
 
-        const float xmin = axis_at(domainBegin);
-        const float xmax = axis_at(domainEnd);
+        const float xmin = axisAt(domainBegin);
+        const float xmax = axisAt(domainEnd);
         if (!device_isfinite(xmin) || !device_isfinite(xmax) || !(xmax >= xmin)) {
             return ldg_f(y + domainBegin);
         }
@@ -649,11 +649,11 @@ namespace {
             i1 = max(1, blockBegin * 16);
             const int searchEnd =
                 min(domainEnd, (blockBegin + 1) * 16 - 1);
-            while (i1 <= searchEnd && axis_at(i1) < query) {
+            while (i1 <= searchEnd && axisAt(i1) < query) {
                 ++i1;
             }
         } else {
-            while (i1 <= domainEnd && axis_at(i1) < query) {
+            while (i1 <= domainEnd && axisAt(i1) < query) {
                 ++i1;
             }
         }
@@ -662,8 +662,8 @@ namespace {
         }
 
         const int i0 = i1 - 1;
-        const float x0 = axis_at(i0);
-        const float x1 = axis_at(i1);
+        const float x0 = axisAt(i0);
+        const float x1 = axisAt(i1);
         const float y0 = ldg_f(y + i0);
         const float y1 = ldg_f(y + i1);
 
@@ -1719,9 +1719,9 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
         (width + threads2D.x - 1) / threads2D.x,
         (height + threads2D.y - 1) / threads2D.y);
 
-    auto launch_grain_blur_horizontal = [&](float* plane,
-                                            const float* kernel,
-                                            int radius) -> cudaError_t {
+    auto launchGrainBlurHorizontal = [&](float* plane,
+                                         const float* kernel,
+                                         int radius) -> cudaError_t {
         if (!plane || !kernel) {
             return cudaErrorInvalidValue;
         }
@@ -1731,16 +1731,16 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             JuicerCuda::BlurPrecision::Float);
     };
 
-    auto generate_scale = [&](const JuicerCuda::GrainPayload& base,
-                              const float* density,
-                              int channel,
-                              std::uint64_t salt,
-                              float particleFactor,
-                              const float* correlationKernel,
-                              int correlationRadius,
-                              bool applyCorrelation,
-                              float weight,
-                              bool initializeDeltaAccum) -> cudaError_t {
+    auto generateScale = [&](const JuicerCuda::GrainPayload& base,
+                             const float* density,
+                             int channel,
+                             std::uint64_t salt,
+                             float particleFactor,
+                             const float* correlationKernel,
+                             int correlationRadius,
+                             bool applyCorrelation,
+                             float weight,
+                             bool initializeDeltaAccum) -> cudaError_t {
         JuicerCuda::GrainPayload pass = base;
         pass.seedBase ^= salt;
         pass.seedBaseNext ^= salt;
@@ -1800,7 +1800,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                     return error;
                 }
                 if (dyeRadius0 > 0) {
-                    error = launch_grain_blur_horizontal(
+                    error = launchGrainBlurHorizontal(
                         layerWork,
                         dyeKernel0,
                         dyeRadius0);
@@ -1861,7 +1861,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                     const float* dyeKernel = kernels->dyeKernel[layer][channel];
                     const int dyeRadius = kernels->dyeRadius[layer][channel];
                     if (dyeRadius > 0) {
-                        error = launch_grain_blur_horizontal(
+                        error = launchGrainBlurHorizontal(
                             layerWork,
                             dyeKernel,
                             dyeRadius);
@@ -1945,7 +1945,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             }
         }
         if (applyCorrelation && correlationRadius > 0) {
-            error = launch_grain_blur_horizontal(
+            error = launchGrainBlurHorizontal(
                 scaleWork,
                 correlationKernel,
                 correlationRadius);
@@ -1988,13 +1988,13 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
     };
 
     const float midFactor = std::sqrt(sizeMixScale);
-    auto generate_mix = [&](const JuicerCuda::GrainPayload& base,
-                            const float* density,
-                            int channel) -> cudaError_t {
+    auto generateMix = [&](const JuicerCuda::GrainPayload& base,
+                           const float* density,
+                           int channel) -> cudaError_t {
         cudaError_t error = cudaSuccess;
         bool initializeDeltaAccum = true;
         if (wFine > 0.0f) {
-            error = generate_scale(
+            error = generateScale(
                 base,
                 density,
                 channel,
@@ -2011,7 +2011,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             initializeDeltaAccum = false;
         }
         if (wMid > 0.0f) {
-            error = generate_scale(
+            error = generateScale(
                 base,
                 density,
                 channel,
@@ -2028,7 +2028,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             initializeDeltaAccum = false;
         }
         if (wCoarse > 0.0f) {
-            error = generate_scale(
+            error = generateScale(
                 base,
                 density,
                 channel,
@@ -2080,7 +2080,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
         const bool raw = grain->debugView == 4 || grain->debugView == 5;
         for (int channel = 0; channel < 3; ++channel) {
             if (!coarse || wCoarse > 0.0f) {
-                error = generate_scale(
+                error = generateScale(
                     *grain,
                     density[channel],
                     channel,
@@ -2123,7 +2123,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             JuicerCuda::GrainPayload shared = *grain;
             shared.seedBase ^= kSeedSaltShared;
             shared.seedBaseNext ^= kSeedSaltShared;
-            error = generate_mix(shared, densityM, 1);
+            error = generateMix(shared, densityM, 1);
             if (error != cudaSuccess) {
                 return error;
             }
@@ -2139,7 +2139,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
         }
         for (int channel = 0; channel < 3; ++channel) {
             if (grain->chromaIndWeight > 0.0f || !sharedChroma) {
-                error = generate_mix(*grain, density[channel], channel);
+                error = generateMix(*grain, density[channel], channel);
                 if (error != cudaSuccess) {
                     return error;
                 }

@@ -30,9 +30,9 @@ namespace Scanner {
         std::span<const float> epsC;
         std::span<const float> epsM;
         std::span<const float> epsY;
-        std::span<const float> Ax;
-        std::span<const float> Ay;
-        std::span<const float> Az;
+        std::span<const float> A_x;
+        std::span<const float> A_y;
+        std::span<const float> A_z;
         std::span<const float> baseDensityMin;
         float invYn = 1.0f;
     };

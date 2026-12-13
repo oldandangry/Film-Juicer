@@ -516,7 +516,7 @@ namespace JuicerCuda {
 
         // The existing deferred owner links already allocated Resources; queue
         // transfer and exceptional restoration must not allocate storage.
-        Resources* deferredDestroyNext = nullptr;
+        Resources* _deferredDestroyNext = nullptr;
     };
 
     Resources* create(
