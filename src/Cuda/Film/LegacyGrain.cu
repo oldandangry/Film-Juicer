@@ -43,7 +43,15 @@ namespace {
         float y = 0.0f;
     };
 
+    constexpr unsigned kSharedStbnDraws = 32;
+
+    struct StbnDrawOffsets {
+        std::uint32_t current[kSharedStbnDraws];
+        std::uint32_t next[kSharedStbnDraws];
+    };
+
     struct GrainRngInitializationDevice {
+        const StbnDrawOffsets* offsets = nullptr;
         std::uint64_t seed = 0;
         std::uint32_t counterX = 0;
         std::uint32_t counterY = 0;
@@ -56,6 +64,7 @@ namespace {
     };
 
     struct LayerParticleModelSampleDevice {
+        const StbnDrawOffsets* offsets = nullptr;
         float density = 0.0f;
         float densityMaximum = 0.0f;
         float particleCount = 0.0f;
@@ -98,6 +107,49 @@ namespace {
         v = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9ULL;
         v = (v ^ (v >> 27)) * 0x94D049BB133111EBULL;
         return v ^ (v >> 31);
+    }
+
+    struct GrainLayer {
+        int channel;
+        int sublayer;
+
+        __device__ __forceinline__ std::uint64_t seed(std::uint64_t passSeed) const {
+            return passSeed ^ (static_cast<std::uint64_t>(channel) + 10ULL * static_cast<std::uint64_t>(sublayer));
+        }
+    };
+
+    __device__ __forceinline__ bool uses_next_grain_frame_device(float timeAlpha) {
+        return timeAlpha > 1e-6f && timeAlpha < 0.999999f;
+    }
+
+    __device__ __forceinline__ std::uint32_t stbn_draw_offset_device(std::uint64_t seed, unsigned draw) {
+        return static_cast<std::uint32_t>(splitmix64_device(seed + static_cast<std::uint64_t>(draw) * 0x9E3779B97F4A7C15ULL));
+    }
+
+    // Only the draw hash is common to the block. Each pixel still advances
+    // independently and applies its own Wang offsets and coordinate wrapping.
+    template <unsigned Layers>
+    __device__ __forceinline__ void prepare_stbn_draw_offsets_device(
+        StbnDrawOffsets (&offsets)[Layers],
+        const JuicerCuda::GrainPayload& grain,
+        GrainLayer firstLayer,
+        bool useRetime) {
+        if (!grain.stbn) {
+            return;
+        }
+        const unsigned thread = threadIdx.y * blockDim.x + threadIdx.x;
+        const unsigned stride = blockDim.x * blockDim.y;
+        for (unsigned index = thread; index < Layers * kSharedStbnDraws; index += stride) {
+            const unsigned layer = index / kSharedStbnDraws;
+            const unsigned draw = index % kSharedStbnDraws;
+            const GrainLayer identity{firstLayer.channel, firstLayer.sublayer + static_cast<int>(layer)};
+            offsets[layer].current[draw] = stbn_draw_offset_device(identity.seed(grain.seedBase), draw);
+            if (useRetime) {
+                offsets[layer].next[draw] = stbn_draw_offset_device(identity.seed(grain.seedBaseNext), draw);
+            }
+        }
+        // Edge threads participate before the kernels reject out-of-image pixels.
+        __syncthreads();
     }
 
     __device__ __forceinline__ int wrap_stbn_coordinate_device(
@@ -397,6 +449,7 @@ namespace {
 
     struct GrainRngDevice {
         openrand::Philox rng;
+        const std::uint32_t* drawOffsets = nullptr;
         const JuicerCuda::GrainPayload* grain = nullptr;
         std::uint64_t absX = 0;
         std::uint64_t absY = 0;
@@ -429,16 +482,26 @@ namespace {
                 useStbn = 0;
                 return;
             }
+            if (initialization.offsets) {
+                drawOffsets = initialization.frameOffset == 0 ? initialization.offsets->current : initialization.offsets->next;
+            }
             if ((grain->stbnWidth & (grain->stbnWidth - 1)) == 0 &&
                 (grain->stbnHeight & (grain->stbnHeight - 1)) == 0) {
                 stbnWidthMask = grain->stbnWidth - 1;
                 stbnHeightMask = grain->stbnHeight - 1;
             }
             if (grain->pitchPx > 0) {
-                stbnPitchFrameOffset =
-                    static_cast<std::int64_t>(grain->pitchPx) *
-                    (static_cast<std::int64_t>(grain->frameIndex) +
-                     static_cast<std::int64_t>(initialization.frameOffset));
+                // Only the row modulo STBN height survives. The full pitch
+                // times frame index need not fit in a signed 64-bit integer.
+                if (stbnHeightMask >= 0) {
+                    const auto frame = static_cast<unsigned>(grain->frameIndex) + static_cast<unsigned>(initialization.frameOffset);
+                    stbnPitchFrameOffset = (frame * static_cast<unsigned>(grain->pitchPx)) & static_cast<unsigned>(stbnHeightMask);
+                } else {
+                    // Offset is 0 or 1, so the reduced factor is bounded by
+                    // height. The product and the remaining Y terms fit in int64.
+                    const auto phase = grain->frameIndex % grain->stbnHeight;
+                    stbnPitchFrameOffset = (phase + initialization.frameOffset) * grain->pitchPx;
+                }
             }
             const int wrappedFrame = wrap_stbn_coordinate_device(
                 static_cast<std::int64_t>(grain->stbnFrame) +
@@ -452,7 +515,7 @@ namespace {
         __device__ __forceinline__ float uniform() {
             if (useStbn) {
                 const std::uint32_t draw = drawIndex++;
-                const std::uint64_t h = splitmix64_device(seed + static_cast<std::uint64_t>(draw) * 0x9E3779B97F4A7C15ULL);
+                const std::uint32_t h = stbn_draw_offset_device(seed, draw);
                 const int offsetX = static_cast<int>(h & 0xFFFFu) + wangOffsetX;
                 const int offsetY = static_cast<int>((h >> 16) & 0xFFFFu) + wangOffsetY;
                 const std::int64_t xCoordinate =
@@ -511,6 +574,30 @@ namespace {
             const float L = expf(-lambda);
             float p = 1.0f;
             int k = 0;
+            if (rng.drawOffsets && rng.stbnWidthMask >= 0) {
+                // For power-of-two extents only the low coordinate bits survive wrapping.
+                const auto& grain = *rng.grain;
+                const auto baseX = static_cast<unsigned>(rng.absX) + static_cast<unsigned>(rng.wangOffsetX) + static_cast<unsigned>(grain.stbnOffsetX);
+                const auto baseY = static_cast<unsigned>(rng.absY) + static_cast<unsigned>(rng.wangOffsetY) + static_cast<unsigned>(grain.stbnOffsetY) + static_cast<unsigned>(rng.stbnPitchFrameOffset);
+                const auto drawAt = [&](int index) {
+                    const unsigned offset = rng.drawOffsets[index];
+                    const int x = static_cast<int>((baseX + (offset & 0xFFFFu)) & static_cast<unsigned>(rng.stbnWidthMask));
+                    const int y = static_cast<int>((baseY + (offset >> 16)) & static_cast<unsigned>(rng.stbnHeightMask));
+                    return stbn_lookup_active_device(grain, x, y, rng.stbnFrameRowBase);
+                };
+                // Issue independent reads together, stopping the product on the original draw.
+                while (p > L && k < static_cast<int>(kSharedStbnDraws)) {
+                    const float first = drawAt(k);
+                    const float second = drawAt(k + 1);
+                    p *= fminf(fmaxf(first, 1e-7f), 1.0f);
+                    ++k;
+                    if (p > L) {
+                        p *= fminf(fmaxf(second, 1e-7f), 1.0f);
+                        ++k;
+                    }
+                }
+                rng.drawIndex = static_cast<unsigned>(k);
+            }
             while (p > L && k < 1024) {
                 ++k;
                 const float u = rng.uniform();
@@ -559,6 +646,7 @@ namespace {
         }
 
         GrainRngInitializationDevice initialization{};
+        initialization.offsets = sample.offsets;
         initialization.seed = sample.seed;
         initialization.counterX = static_cast<std::uint32_t>(sample.absoluteX);
         initialization.counterY = static_cast<std::uint32_t>(sample.absoluteY);
@@ -581,19 +669,36 @@ namespace {
         return grainValue;
     }
 
-    __device__ __forceinline__ float interp_density_layer_device(
+    struct LayerDensityPosition {
+        int lower = -1;
+        int upper = -1;
+        float fraction = 0.0f;
+
+        __device__ __forceinline__ float sample(const float* layerCurve, float inputDensity) const {
+            if (!layerCurve || lower < 0) {
+                return inputDensity;
+            }
+            const float y0 = ldg_f(layerCurve + lower);
+            if (lower == upper) {
+                return y0;
+            }
+            const float y1 = ldg_f(layerCurve + upper);
+            return y0 + fraction * (y1 - y0);
+        }
+    };
+
+    __device__ __forceinline__ LayerDensityPosition locate_layer_density_device(
         float density,
         const float* JUICER_RESTRICT x,
-        const float* JUICER_RESTRICT y,
         int n,
         bool positiveFilm,
         bool axisFinite,
         const float* JUICER_RESTRICT axisBlockPrefixMax) {
-        if (!x || !y || n <= 0) {
-            return density;
+        if (!x || n <= 0) {
+            return {};
         }
         if (!device_isfinite(density)) {
-            return y[0];
+            return {0, 0};
         }
         const float query = positiveFilm ? -density : density;
         const auto axisAt = [x, positiveFilm](int index) {
@@ -611,7 +716,7 @@ namespace {
                 ++domainBegin;
             }
             if (domainBegin >= n) {
-                return density;
+                return {};
             }
             while (domainEnd > domainBegin &&
                    !device_isfinite(axisAt(domainEnd))) {
@@ -621,15 +726,11 @@ namespace {
 
         const float xmin = axisAt(domainBegin);
         const float xmax = axisAt(domainEnd);
-        if (!device_isfinite(xmin) || !device_isfinite(xmax) || !(xmax >= xmin)) {
-            return ldg_f(y + domainBegin);
-        }
-
-        if (query <= xmin) {
-            return ldg_f(y + domainBegin);
+        if (!device_isfinite(xmin) || !device_isfinite(xmax) || !(xmax >= xmin) || query <= xmin) {
+            return {domainBegin, domainBegin};
         }
         if (query >= xmax) {
-            return ldg_f(y + domainEnd);
+            return {domainEnd, domainEnd};
         }
 
         int i1 = domainBegin + 1;
@@ -646,11 +747,16 @@ namespace {
                     blockEnd = midpoint;
                 }
             }
-            i1 = max(1, blockBegin * 16);
-            const int searchEnd =
-                min(domainEnd, (blockBegin + 1) * 16 - 1);
-            while (i1 <= searchEnd && axisAt(i1) < query) {
-                ++i1;
+            // The 256-entry axis has 16 complete blocks. Take the first match
+            // even on a nonmonotone axis, with independent reads within the block.
+            const int blockStart = blockBegin * 16;
+            i1 = blockStart + 16;
+#pragma unroll
+            for (int offset = 0; offset < 16; ++offset) {
+                const int index = blockStart + offset;
+                if (!(axisAt(index) < query)) {
+                    i1 = min(i1, index);
+                }
             }
         } else {
             while (i1 <= domainEnd && axisAt(i1) < query) {
@@ -658,22 +764,20 @@ namespace {
             }
         }
         if (i1 > domainEnd) {
-            return ldg_f(y + domainEnd);
+            return {domainEnd, domainEnd};
         }
 
         const int i0 = i1 - 1;
         const float x0 = axisAt(i0);
         const float x1 = axisAt(i1);
-        const float y0 = ldg_f(y + i0);
-        const float y1 = ldg_f(y + i1);
 
         const float denom = x1 - x0;
         if (!(denom > 0.0f) || !device_isfinite(denom)) {
-            return y0;
+            return {i0, i0};
         }
 
         const float t = (query - x0) / denom;
-        return y0 + t * (y1 - y0);
+        return {i0, i1, t};
     }
 
 } // namespace
@@ -1016,8 +1120,7 @@ __global__ void grain_apply_simple_kernel(
     const float mixWeight = grain.sizeMixWeight;
     const float mixScale = grain.sizeMixScale;
     const float timeAlpha = grain.timeAlpha;
-    const bool useRetime = (timeAlpha > 1e-6f && timeAlpha < 0.999999f);
-    const bool wantNext = useRetime;
+    const bool useRetime = uses_next_grain_frame_device(timeAlpha);
 
     const std::int64_t absXSigned = static_cast<std::int64_t>(grain.originX) + static_cast<std::int64_t>(x);
     const std::int64_t absYSigned = static_cast<std::int64_t>(grain.originY) + static_cast<std::int64_t>(y);
@@ -1040,8 +1143,9 @@ __global__ void grain_apply_simple_kernel(
     float acc = 0.0f;
     float accNext = 0.0f;
     for (int sl = 0; sl < nSubLayers; ++sl) {
-        const std::uint64_t seed = grain.seedBase ^ (static_cast<std::uint64_t>(channelIndex) + static_cast<std::uint64_t>(sl) * 10ULL);
-        const std::uint64_t seedNext = grain.seedBaseNext ^ (static_cast<std::uint64_t>(channelIndex) + static_cast<std::uint64_t>(sl) * 10ULL);
+        const GrainLayer layer{channelIndex, sl};
+        const std::uint64_t seed = layer.seed(grain.seedBase);
+        const std::uint64_t seedNext = layer.seed(grain.seedBaseNext);
         LayerParticleModelSampleDevice sample{};
         sample.density = density;
         sample.densityMaximum = densityMax;
@@ -1058,7 +1162,7 @@ __global__ void grain_apply_simple_kernel(
             sample.seed = seed;
             sample.frameOffset = 0;
             acc += layer_particle_model_device(sample);
-            if (wantNext) {
+            if (useRetime) {
                 sample.seed = seedNext;
                 sample.frameOffset = 1;
                 accNext += layer_particle_model_device(sample);
@@ -1070,7 +1174,7 @@ __global__ void grain_apply_simple_kernel(
                 sample.seed = seed;
                 sample.frameOffset = 0;
                 acc += layer_particle_model_device(sample);
-                if (wantNext) {
+                if (useRetime) {
                     sample.seed = seedNext;
                     sample.frameOffset = 1;
                     accNext += layer_particle_model_device(sample);
@@ -1083,7 +1187,7 @@ __global__ void grain_apply_simple_kernel(
                 sample.seed = seed;
                 sample.frameOffset = 0;
                 acc += layer_particle_model_device(sample);
-                if (wantNext) {
+                if (useRetime) {
                     sample.seed = seedNext;
                     sample.frameOffset = 1;
                     accNext += layer_particle_model_device(sample);
@@ -1092,15 +1196,13 @@ __global__ void grain_apply_simple_kernel(
         }
     }
     acc /= static_cast<float>(nSubLayers);
-    if (wantNext) {
+    if (useRetime) {
         accNext /= static_cast<float>(nSubLayers);
     }
     const float breathingFactor = grain_breathing_factor_device(grain, absX, absY);
     acc = density + (acc - density) * breathingFactor * clumpFactor;
-    if (wantNext) {
-        accNext = density + (accNext - density) * breathingFactor * clumpFactor;
-    }
     if (useRetime) {
+        accNext = density + (accNext - density) * breathingFactor * clumpFactor;
         const float delta0 = acc - density;
         const float delta1 = accNext - density;
         const float blend = delta0 + (delta1 - delta0) * timeAlpha;
@@ -1124,6 +1226,11 @@ __global__ void __maxnreg__(79) grain_layer_kernel(
     if (width <= 0 || height <= 0) {
         return;
     }
+    const float timeAlpha = grain.timeAlpha;
+    const bool useRetime = uses_next_grain_frame_device(timeAlpha);
+    __shared__ StbnDrawOffsets offsets[1];
+    const GrainLayer layer{channelIndex, sublayerIndex};
+    prepare_stbn_draw_offsets_device(offsets, grain, layer, useRetime);
     const std::size_t x = static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x) + static_cast<std::size_t>(threadIdx.x);
     const std::size_t y = static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
     if (x >= static_cast<std::size_t>(width) || y >= static_cast<std::size_t>(height)) {
@@ -1149,9 +1256,6 @@ __global__ void __maxnreg__(79) grain_layer_kernel(
     const float uniformity = grain.uniformity[channelIndex];
     const float mixWeight = grain.sizeMixWeight;
     const float mixScale = grain.sizeMixScale;
-    const float timeAlpha = grain.timeAlpha;
-    const bool useRetime = (timeAlpha > 1e-6f && timeAlpha < 0.999999f);
-    const bool wantNext = useRetime;
 
     const std::int64_t absXSigned = static_cast<std::int64_t>(grain.originX) + static_cast<std::int64_t>(x);
     const std::int64_t absYSigned = static_cast<std::int64_t>(grain.originY) + static_cast<std::int64_t>(y);
@@ -1160,17 +1264,20 @@ __global__ void __maxnreg__(79) grain_layer_kernel(
 
     const JuicerCuda::DeviceCurveView curve = grain.densityCurveCmy[channelIndex];
     const float* layerCurve = grain.densityCurvesLayers[sublayerIndex][channelIndex];
-    density = interp_density_layer_device(
-        density,
-        curve.y,
-        layerCurve,
-        curve.n,
-        grain.positiveFilm != 0,
-        grain.densityLayerAxisFinite[channelIndex] != 0,
-        grain.densityLayerAxisBlockPrefixMax[channelIndex]);
+    if (layerCurve) {
+        const auto position = locate_layer_density_device(
+            density,
+            curve.y,
+            curve.n,
+            grain.positiveFilm != 0,
+            grain.densityLayerAxisFinite[channelIndex] != 0,
+            grain.densityLayerAxisBlockPrefixMax[channelIndex]);
+        density = position.sample(layerCurve, density);
+    }
     density += densityMin;
 
-    const std::uint64_t seed = grain.seedBase ^ (static_cast<std::uint64_t>(channelIndex) + static_cast<std::uint64_t>(sublayerIndex) * 10ULL);
+    const std::uint64_t seed = layer.seed(grain.seedBase);
+    const std::uint64_t seedNext = layer.seed(grain.seedBaseNext);
     const int useStbn = (grain.stbn && grain.stbnWidth > 0 && grain.stbnHeight > 0 && grain.stbnFrames > 0) ? 1 : 0;
     const float clumpFactor = grain_clump_factor_device(grain, absX, absY);
     const float wCoarse = fminf(fmaxf(mixWeight, 0.0f), 1.0f);
@@ -1185,6 +1292,7 @@ __global__ void __maxnreg__(79) grain_layer_kernel(
     float grainSample = 0.0f;
     float grainSampleNext = 0.0f;
     LayerParticleModelSampleDevice sample{};
+    sample.offsets = &offsets[0];
     sample.density = density;
     sample.densityMaximum = densityMax;
     sample.uniformity = uniformity;
@@ -1200,8 +1308,7 @@ __global__ void __maxnreg__(79) grain_layer_kernel(
         sample.seed = seed;
         sample.frameOffset = 0;
         grainSample = layer_particle_model_device(sample);
-        if (wantNext) {
-            const std::uint64_t seedNext = grain.seedBaseNext ^ (static_cast<std::uint64_t>(channelIndex) + static_cast<std::uint64_t>(sublayerIndex) * 10ULL);
+        if (useRetime) {
             sample.seed = seedNext;
             sample.frameOffset = 1;
             grainSampleNext = layer_particle_model_device(sample);
@@ -1213,8 +1320,7 @@ __global__ void __maxnreg__(79) grain_layer_kernel(
             sample.seed = seed;
             sample.frameOffset = 0;
             grainSample += layer_particle_model_device(sample);
-            if (wantNext) {
-                const std::uint64_t seedNext = grain.seedBaseNext ^ (static_cast<std::uint64_t>(channelIndex) + static_cast<std::uint64_t>(sublayerIndex) * 10ULL);
+            if (useRetime) {
                 sample.seed = seedNext;
                 sample.frameOffset = 1;
                 grainSampleNext += layer_particle_model_device(sample);
@@ -1227,8 +1333,7 @@ __global__ void __maxnreg__(79) grain_layer_kernel(
             sample.seed = seed;
             sample.frameOffset = 0;
             grainSample += layer_particle_model_device(sample);
-            if (wantNext) {
-                const std::uint64_t seedNext = grain.seedBaseNext ^ (static_cast<std::uint64_t>(channelIndex) + static_cast<std::uint64_t>(sublayerIndex) * 10ULL);
+            if (useRetime) {
                 sample.seed = seedNext;
                 sample.frameOffset = 1;
                 grainSampleNext += layer_particle_model_device(sample);
@@ -1237,10 +1342,8 @@ __global__ void __maxnreg__(79) grain_layer_kernel(
     }
     const float breathingFactor = grain_breathing_factor_device(grain, absX, absY);
     grainSample = density + (grainSample - density) * breathingFactor * clumpFactor;
-    if (wantNext) {
-        grainSampleNext = density + (grainSampleNext - density) * breathingFactor * clumpFactor;
-    }
     if (useRetime) {
+        grainSampleNext = density + (grainSampleNext - density) * breathingFactor * clumpFactor;
         const float delta0 = grainSample - density;
         const float delta1 = grainSampleNext - density;
         const float blend = delta0 + (delta1 - delta0) * timeAlpha;
@@ -1263,6 +1366,10 @@ __global__ void __maxnreg__(79) grain_layer_triplet_kernel(
     if (width <= 0 || height <= 0) {
         return;
     }
+    const float timeAlpha = grain.timeAlpha;
+    const bool useRetime = uses_next_grain_frame_device(timeAlpha);
+    __shared__ StbnDrawOffsets offsets[3];
+    prepare_stbn_draw_offsets_device(offsets, grain, {channelIndex, 0}, useRetime);
     const std::size_t x = static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x) + static_cast<std::size_t>(threadIdx.x);
     const std::size_t y = static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
     if (x >= static_cast<std::size_t>(width) || y >= static_cast<std::size_t>(height)) {
@@ -1280,9 +1387,6 @@ __global__ void __maxnreg__(79) grain_layer_triplet_kernel(
     const float uniformity = grain.uniformity[channelIndex];
     const float mixWeight = grain.sizeMixWeight;
     const float mixScale = grain.sizeMixScale;
-    const float timeAlpha = grain.timeAlpha;
-    const bool useRetime = (timeAlpha > 1e-6f && timeAlpha < 0.999999f);
-    const bool wantNext = useRetime;
 
     const std::int64_t absXSigned = static_cast<std::int64_t>(grain.originX) + static_cast<std::int64_t>(x);
     const std::int64_t absYSigned = static_cast<std::int64_t>(grain.originY) + static_cast<std::int64_t>(y);
@@ -1290,6 +1394,21 @@ __global__ void __maxnreg__(79) grain_layer_triplet_kernel(
     const std::uint64_t absY = static_cast<std::uint64_t>(absYSigned);
 
     const JuicerCuda::DeviceCurveView curve = grain.densityCurveCmy[channelIndex];
+    // All three layers use the same axis. Finish the search before the mix
+    // decision so its temporaries don't compete with the sampler for registers.
+    const auto position = locate_layer_density_device(
+        inputDensity,
+        curve.y,
+        curve.n,
+        grain.positiveFilm != 0,
+        grain.densityLayerAxisFinite[channelIndex] != 0,
+        grain.densityLayerAxisBlockPrefixMax[channelIndex]);
+    const auto layerDensity = [&](int sublayerIndex) {
+        const float* layerCurve = grain.densityCurvesLayers[sublayerIndex][channelIndex];
+        const float density = position.sample(layerCurve, inputDensity);
+        return density + grain.densityMinLayers[sublayerIndex][channelIndex];
+    };
+    float3 densities{layerDensity(0), layerDensity(1), layerDensity(2)};
     const int useStbn = (grain.stbn && grain.stbnWidth > 0 && grain.stbnHeight > 0 && grain.stbnFrames > 0) ? 1 : 0;
     const float clumpFactor = grain_clump_factor_device(grain, absX, absY);
     const float breathingFactor = grain_breathing_factor_device(grain, absX, absY);
@@ -1304,25 +1423,21 @@ __global__ void __maxnreg__(79) grain_layer_triplet_kernel(
 
     float layerSum = 0.0f;
     for (int sublayerIndex = 0; sublayerIndex < 3; ++sublayerIndex) {
-        const float densityMin = grain.densityMinLayers[sublayerIndex][channelIndex];
         const float densityMax = grain.densityMaxLayers[sublayerIndex][channelIndex];
         const float nParticles = grain.nParticlesLayers[sublayerIndex][channelIndex];
         const float odParticle = grain.odParticleLayers[sublayerIndex][channelIndex];
-        const float* layerCurve = grain.densityCurvesLayers[sublayerIndex][channelIndex];
-        float density = interp_density_layer_device(
-            inputDensity,
-            curve.y,
-            layerCurve,
-            curve.n,
-            grain.positiveFilm != 0,
-            grain.densityLayerAxisFinite[channelIndex] != 0,
-            grain.densityLayerAxisBlockPrefixMax[channelIndex]);
-        density += densityMin;
+        // Consume in layer order without a dynamically indexed local array.
+        const float density = densities.x;
+        densities.x = densities.y;
+        densities.y = densities.z;
 
-        const std::uint64_t seed = grain.seedBase ^ (static_cast<std::uint64_t>(channelIndex) + static_cast<std::uint64_t>(sublayerIndex) * 10ULL);
+        const GrainLayer layer{channelIndex, sublayerIndex};
+        const std::uint64_t seed = layer.seed(grain.seedBase);
+        const std::uint64_t seedNext = layer.seed(grain.seedBaseNext);
         float grainSample = 0.0f;
         float grainSampleNext = 0.0f;
         LayerParticleModelSampleDevice sample{};
+        sample.offsets = &offsets[sublayerIndex];
         sample.density = density;
         sample.densityMaximum = densityMax;
         sample.uniformity = uniformity;
@@ -1338,8 +1453,7 @@ __global__ void __maxnreg__(79) grain_layer_triplet_kernel(
             sample.seed = seed;
             sample.frameOffset = 0;
             grainSample = layer_particle_model_device(sample);
-            if (wantNext) {
-                const std::uint64_t seedNext = grain.seedBaseNext ^ (static_cast<std::uint64_t>(channelIndex) + static_cast<std::uint64_t>(sublayerIndex) * 10ULL);
+            if (useRetime) {
                 sample.seed = seedNext;
                 sample.frameOffset = 1;
                 grainSampleNext = layer_particle_model_device(sample);
@@ -1351,8 +1465,7 @@ __global__ void __maxnreg__(79) grain_layer_triplet_kernel(
                 sample.seed = seed;
                 sample.frameOffset = 0;
                 grainSample += layer_particle_model_device(sample);
-                if (wantNext) {
-                    const std::uint64_t seedNext = grain.seedBaseNext ^ (static_cast<std::uint64_t>(channelIndex) + static_cast<std::uint64_t>(sublayerIndex) * 10ULL);
+                if (useRetime) {
                     sample.seed = seedNext;
                     sample.frameOffset = 1;
                     grainSampleNext += layer_particle_model_device(sample);
@@ -1365,8 +1478,7 @@ __global__ void __maxnreg__(79) grain_layer_triplet_kernel(
                 sample.seed = seed;
                 sample.frameOffset = 0;
                 grainSample += layer_particle_model_device(sample);
-                if (wantNext) {
-                    const std::uint64_t seedNext = grain.seedBaseNext ^ (static_cast<std::uint64_t>(channelIndex) + static_cast<std::uint64_t>(sublayerIndex) * 10ULL);
+                if (useRetime) {
                     sample.seed = seedNext;
                     sample.frameOffset = 1;
                     grainSampleNext += layer_particle_model_device(sample);
@@ -1374,10 +1486,8 @@ __global__ void __maxnreg__(79) grain_layer_triplet_kernel(
             }
         }
         grainSample = density + (grainSample - density) * breathingFactor * clumpFactor;
-        if (wantNext) {
-            grainSampleNext = density + (grainSampleNext - density) * breathingFactor * clumpFactor;
-        }
         if (useRetime) {
+            grainSampleNext = density + (grainSampleNext - density) * breathingFactor * clumpFactor;
             const float delta0 = grainSample - density;
             const float delta1 = grainSampleNext - density;
             const float blend = delta0 + (delta1 - delta0) * timeAlpha;

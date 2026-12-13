@@ -145,6 +145,278 @@ namespace {
         return ids;
     }
 
+    // At density 1 and zero uniformity the two sizes have Poisson means
+    // 4 and 1. A byte of 50 after at most 32 high bytes stops only the
+    // coarse draw. A following zero stops the fine draw. Each contributes
+    // (draw number - 1) times its optical density (2 and 0.5 respectively).
+    // Two consecutive 50s still exceed exp(-4), so repeating draw 32
+    // instead of reading zero on draw 33 changes the fine count.
+    // Only the final Float32 retime needs device rsqrt and contraction.
+    __global__ void expected_stbn_samples(float* expected, float alpha, bool retime) {
+        const auto blend = [=](float current, float next) {
+            if (!retime) {
+                return current;
+            }
+            const float weight = 1.0f - alpha;
+            const float norm = rsqrtf(weight * weight + alpha * alpha + 1e-6f);
+            return 1.0f + ((current - 1.0f) + (next - current) * alpha) * norm;
+        };
+        expected[0] = blend(75.5f, 78.0f);
+        expected[1] = blend(78.0f, 0.5f);
+        expected[2] = blend(80.5f, 73.0f);
+        expected[3] = expected[0] + expected[1] + expected[2];
+        expected[4] = blend(78.0f, 50.5f); // Simple averages before retiming.
+    }
+
+    struct StbnPitchCase {
+        std::int64_t frame;
+        int pitch;
+        int height;
+        int currentRow;
+        int nextRow;
+    };
+
+    void check_stbn_sampling() {
+        constexpr int width = 33;
+        constexpr int height = 9;
+        constexpr std::size_t pixels = static_cast<std::size_t>(width) * height;
+        constexpr int channel = 2;
+        constexpr std::size_t tileWidth = 512;
+        const DeviceBuffer tile(2 * tileWidth * 512 / sizeof(float));
+        const DeviceBuffer input(pixels);
+        const DeviceBuffer output(5 * pixels);
+        const DeviceBuffer expected(5);
+        std::array<float, pixels> density{};
+        density.fill(1.0f);
+        require_cuda(cudaMemcpy(input.data, density.data(), sizeof(density), cudaMemcpyHostToDevice));
+
+        // Launch sampling directly without the independent temporal effects.
+        // The last pixel in the partial block is at (-41, -83).
+        JuicerCuda::GrainPayload grain{};
+        grain.originX = -73;
+        grain.originY = -91;
+        grain.seedBase = 0xfedcb98765412345ULL;
+        grain.seedBaseNext = 0x187bac0991ULL;
+        grain.stbn = reinterpret_cast<const std::uint8_t*>(tile.data);
+        grain.stbnWidth = tileWidth;
+        grain.stbnFrames = 2;
+        grain.stbnFrame = 1;
+        grain.stbnOffsetX = 5;
+        grain.stbnOffsetY = 7;
+        grain.nSubLayers = 3;
+        grain.densityMax[channel] = 2.0f;
+        grain.nParticles[channel] = 8.0f;
+        grain.odParticle[channel] = 1.0f;
+        grain.sizeMixWeight = 0.5f;
+        grain.sizeMixScale = 4.0f;
+        for (int layer = 0; layer < 3; ++layer) {
+            grain.densityMaxLayers[layer][channel] = 2.0f;
+            grain.nParticlesLayers[layer][channel] = 8.0f;
+            grain.odParticleLayers[layer][channel] = 1.0f;
+        }
+
+        // Exact integer residues of pitch * (frame + {0, 1}) modulo height,
+        // evaluated before narrowing. Include products beyond 64 bits.
+        constexpr auto large = std::int64_t{1} << 52;
+        constexpr auto first = std::numeric_limits<std::int64_t>::min();
+        constexpr auto last = std::numeric_limits<std::int64_t>::max();
+        constexpr auto maxPitch = std::numeric_limits<int>::max();
+        constexpr StbnPitchCase cases[]{
+            {17, 4032, 512, 448, 384},
+            {-17, 4097, 509, 84, 109},
+            {large, 4096, 512, 0, 0},
+            {-large, 4096, 512, 0, 0},
+            {large, 4096, 509, 302, 326},
+            {-large, 4096, 509, 207, 231},
+            {first, maxPitch, 512, 0, 511},
+            {last, maxPitch, 512, 1, 0},
+            {first, maxPitch, 509, 71, 502},
+            {last, maxPitch, 509, 7, 438}};
+        constexpr float lower = 1e-6f;
+        constexpr float upper = 0.999999f;
+        const std::pair<float, bool> times[]{
+            {std::nextafter(lower, 0.0f), false}, {lower, false}, {std::nextafter(lower, 1.0f), true}, {0.375f, true}, {std::nextafter(upper, 0.0f), true}, {upper, false}, {std::nextafter(upper, 1.0f), false}};
+        const dim3 blocks(2, 2);
+        const dim3 threads(32, 8);
+        for (const auto& test : cases) {
+            grain.frameIndex = test.frame;
+            grain.pitchPx = test.pitch;
+            grain.stbnHeight = test.height;
+            std::vector<std::uint8_t> noise(2 * tileWidth * test.height, 255);
+            // Independent low/high 16-bit SplitMix64 offsets for the two
+            // seeds XOR {2, 12, 22}. The current plane is 1, next wraps to 0.
+            // Apply the absolute pixel and session offsets (-36, -76).
+            struct DrawStops {
+                int2 coarse;
+                int2 fine;
+            };
+            const auto stops = [&](int plane, DrawStops draws) {
+                const int row = plane == 1 ? test.currentRow : test.nextRow;
+                const auto index = [&](int2 offset) {
+                    return (plane * test.height + (offset.y - 76 + row) % test.height) * tileWidth + (offset.x - 36) % tileWidth;
+                };
+                noise.at(index(draws.coarse)) = 50;
+                noise.at(index(draws.fine)) = 0;
+            };
+            stops(1, {{9587, 62224}, {56841, 55456}});  // Draws 31, 32
+            stops(1, {{36223, 25150}, {52112, 20975}}); // Draws 32, 33
+            stops(1, {{57231, 48756}, {55293, 10081}}); // Draws 33, 34
+            stops(0, {{6680, 43116}, {34773, 58048}});  // Draws 32, 33
+            stops(0, {{48729, 1373}, {58887, 21558}});  // Draws 1, 2
+            stops(0, {{54238, 26537}, {54754, 5762}});  // Draws 30, 31
+            require_cuda(cudaMemcpy(tile.data, noise.data(), noise.size(), cudaMemcpyHostToDevice));
+            for (const auto& [alpha, retime] : times) {
+                grain.timeAlpha = alpha;
+                require_cuda(cudaMemset(output.data, 0xff, 5 * pixels * sizeof(float)));
+                for (int layer = 0; layer < 3; ++layer) {
+                    grain_layer_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + layer * pixels, channel, layer);
+                    require_cuda(cudaGetLastError());
+                }
+                grain_layer_triplet_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + 3 * pixels, channel);
+                require_cuda(cudaGetLastError());
+                grain_apply_simple_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + 4 * pixels, channel);
+                require_cuda(cudaGetLastError());
+                expected_stbn_samples<<<1, 1>>>(expected.data, alpha, retime);
+                require_cuda(cudaGetLastError());
+                std::array<float, 5> reference{};
+                std::array<float, 5 * pixels> actual{};
+                require_cuda(cudaMemcpy(reference.data(), expected.data, sizeof(reference), cudaMemcpyDeviceToHost));
+                require_cuda(cudaMemcpy(actual.data(), output.data, sizeof(actual), cudaMemcpyDeviceToHost));
+                for (std::size_t i = 0; i < reference.size(); ++i) {
+                    const float observed = actual[(i + 1) * pixels - 1];
+                    if (std::bit_cast<std::uint32_t>(observed) != std::bit_cast<std::uint32_t>(reference[i])) {
+                        std::cerr << "frame=" << test.frame << " pitch=" << test.pitch << " height=" << test.height
+                                  << " alpha bits=" << float_word(alpha) << " sample=" << i
+                                  << " observed=" << observed << " expected=" << reference[i] << '\n';
+                        throw std::runtime_error("Legacy STBN particle sampling differs");
+                    }
+                }
+            }
+        }
+
+        // High bytes keep the product above exp(-4) through the 1024 cap.
+        grain.stbnHeight = 512;
+        grain.sizeMixWeight = 0.0f;
+        grain.timeAlpha = 0.0f;
+        require_cuda(cudaMemset(tile.data, 255, 2 * tileWidth * grain.stbnHeight));
+        grain_layer_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data, channel, 1);
+        require_cuda(cudaGetLastError());
+        float capped = 0.0f;
+        require_cuda(cudaMemcpy(&capped, output.data + pixels - 1, sizeof(capped), cudaMemcpyDeviceToHost));
+        require(capped == 1023.0f, "Legacy STBN Poisson draw cap");
+        std::cout << "PASS: Legacy STBN sampling, " << std::size(cases) << " pitch cases x "
+                  << std::size(times) << " times x 5 outputs and draw cap\n";
+    }
+
+    void check_layer_density_lookup() {
+        constexpr int channel = 1;
+        constexpr std::size_t samples = 256;
+        const DeviceBuffer exposure(samples);
+        const DeviceBuffer axis(samples);
+        const DeviceBuffer layers(3 * samples);
+        const DeviceBuffer input(1);
+        const DeviceBuffer output(4);
+        const DeviceBuffer tile(1);
+        require_cuda(cudaMemset(tile.data, 127, sizeof(float)));
+
+        JuicerCuda::GrainPayload grain{};
+        grain.seedBase = 0xfedcb98765412345ULL;
+        grain.seedBaseNext = 0x187bac0991ULL;
+        grain.stbn = reinterpret_cast<const std::uint8_t*>(tile.data);
+        grain.stbnWidth = 2;
+        grain.stbnHeight = 2;
+        grain.stbnFrames = 1;
+        grain.nSubLayers = 3;
+        grain.densityCurveCmy[channel] = {exposure.data, axis.data, samples, 0, samples - 1};
+        grain.densityLayerAxisFinite[channel] = 1;
+        // Signed prefix maxima stay the same when the dip moves to 16.
+        auto& prefix = grain.densityLayerAxisBlockPrefixMax[channel];
+        std::fill_n(prefix, 16, 2.0f);
+        prefix[0] = 1.0f;
+        prefix[15] = 4.0f;
+
+        std::array<float, samples> logExposure{};
+        for (std::size_t i = 0; i < samples; ++i) {
+            logExposure[i] = static_cast<float>(i);
+        }
+        require_cuda(cudaMemcpy(exposure.data, logExposure.data(), sizeof(logExposure), cudaMemcpyHostToDevice));
+        struct Layer {
+            float at15;
+            float at16;
+            float minimum;
+            float opticalDensity;
+        };
+        constexpr Layer values[]{
+            {0.75f, 2.25f, 0.25f, 1.0f},
+            {1.25f, 2.75f, 1.25f, 8.0f},
+            {2.25f, 0.75f, 2.25f, 64.0f}};
+        for (std::size_t layer = 0; layer < std::size(values); ++layer) {
+            std::array<float, samples> ordinates{};
+            ordinates[15] = values[layer].at15;
+            ordinates[16] = values[layer].at16;
+            float* curve = layers.data + layer * samples;
+            require_cuda(cudaMemcpy(curve, ordinates.data(), sizeof(ordinates), cudaMemcpyHostToDevice));
+            grain.densityCurvesLayers[layer][channel] = curve;
+            grain.densityMinLayers[layer][channel] = values[layer].minimum;
+            grain.densityMaxLayers[layer][channel] = 8.0f;
+            grain.nParticlesLayers[layer][channel] = 8.0f;
+            grain.odParticleLayers[layer][channel] = values[layer].opticalDensity;
+        }
+
+        // With zero uniformity the mean is the interpolated ordinate plus
+        // its layer minimum. Constant draws give floor(mean / -ln(127.5/256))
+        // particles here. Keep the three weighted counts and their sum literal.
+        // At 0.75 omitting the first minimum would drop its count from 1 to 0.
+        struct LookupCase {
+            float query;
+            float axisAt16;
+            std::array<float, 4> expected;
+        };
+        constexpr LookupCase cases[]{
+            {0.75f, 2.0f, {1, 24, 320, 345}},
+            {1.0f, 2.0f, {1, 24, 384, 409}},
+            {1.5f, 2.0f, {2, 32, 320, 354}},
+            {2.0f, 2.0f, {3, 40, 256, 299}},
+            {1.0f, 0.5f, {1, 24, 384, 409}}};
+        const dim3 threads(32, 8);
+        for (const bool positive : {false, true}) {
+            grain.positiveFilm = positive;
+            const float sign = positive ? -1.0f : 1.0f;
+            std::array<float, samples> total{};
+            total.fill(sign * 0.0f);
+            total[15] = sign;
+            total[17] = sign * 0.5f;
+            total[18] = sign;
+            total[19] = sign * 2.0f;
+            total[255] = sign * 4.0f;
+            for (const auto& test : cases) {
+                total[16] = sign * test.axisAt16;
+                const float density = sign * test.query;
+                require_cuda(cudaMemcpy(axis.data, total.data(), sizeof(total), cudaMemcpyHostToDevice));
+                require_cuda(cudaMemcpy(input.data, &density, sizeof(density), cudaMemcpyHostToDevice));
+                std::array<float, 4> actual{};
+                require_cuda(cudaMemset(output.data, 0xff, sizeof(actual)));
+                for (int layer = 0; layer < 3; ++layer) {
+                    grain_layer_kernel<<<1, threads>>>(grain, 1, 1, input.data, output.data + layer, channel, layer);
+                    require_cuda(cudaGetLastError());
+                }
+                grain_layer_triplet_kernel<<<1, threads>>>(grain, 1, 1, input.data, output.data + 3, channel);
+                require_cuda(cudaGetLastError());
+                require_cuda(cudaMemcpy(actual.data(), output.data, sizeof(actual), cudaMemcpyDeviceToHost));
+                for (std::size_t i = 0; i < actual.size(); ++i) {
+                    if (std::bit_cast<std::uint32_t>(actual[i]) != std::bit_cast<std::uint32_t>(test.expected[i])) {
+                        std::cerr << "positiveFilm=" << positive << " query=" << test.query << " axisAt16=" << test.axisAt16
+                                  << (i == 3 ? " triplet" : " layer=" + std::to_string(i))
+                                  << " observed=" << actual[i] << " expected=" << test.expected[i] << '\n';
+                        throw std::runtime_error("Legacy 256-entry layer density lookup differs");
+                    }
+                }
+            }
+        }
+        std::cout << "PASS: Legacy 256-entry layer density lookup, " << std::size(cases)
+                  << " cases x 2 film signs x 4 outputs\n";
+    }
+
     void check_case(Shape shape, int width, int height, float densityMinimum, const std::array<float, 3>& weights, float timeAlpha) {
         const std::size_t count = static_cast<std::size_t>(width) * height;
         const std::size_t bytes = count * sizeof(float);
@@ -256,6 +528,8 @@ int main() try {
     const auto ids = numerical_case_ids();
     require(ids.size() == 154 && std::set<std::string>(ids.begin(), ids.end()).size() == ids.size(), "grain numerical case membership");
     require_cuda(cudaSetDevice(0));
+    check_stbn_sampling();
+    check_layer_density_lookup();
     std::size_t caseIndex = 0;
     for (const Shape shape : {Shape::Triplet, Shape::SeparateLayers, Shape::FinalLayerUnblurred, Shape::Unblurred, Shape::Simple}) {
         for (const auto extent : {std::array{1, 1}, std::array{1, 11}, std::array{33, 9}}) {
