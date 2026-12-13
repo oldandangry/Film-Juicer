@@ -1502,8 +1502,8 @@ __global__ void __maxnreg__(79) grain_layer_triplet_kernel(
 }
 
 namespace {
-    struct GrainBlurVerticalAccumulateInput {
-        const float* horizontalBlur = nullptr;
+    struct GrainBlurAccumulateInput {
+        const float* source = nullptr;
         float* output = nullptr;
         int width = 0;
         int height = 0;
@@ -1517,18 +1517,87 @@ namespace {
 } // namespace
 
 template <bool Weighted>
+static __device__ __forceinline__ void store_blurred_grain_device(
+    std::size_t index, const GrainBlurAccumulateInput& input, float acc) {
+    const float blurred =
+        (isfinite(acc) && !isnan(acc)) ? acc : 0.0f;
+    const float previous = input.initialize != 0 ? 0.0f : input.output[index];
+    float value = previous + blurred;
+    if constexpr (Weighted) {
+        const float finiteWeight = device_isfinite(input.weight) ? input.weight : 0.0f;
+        value = previous + finiteWeight * blurred;
+    }
+    value = device_isfinite(value) ? value : 0.0f;
+    if constexpr (!Weighted) {
+        if (input.densityToSubtract) {
+            // Preserve the separate accumulation/bias/subtraction
+            // sanitation boundaries when the last layer forms delta.
+            if (input.densityBias != 0.0f) {
+                const float biased = value + input.densityBias;
+                value = device_isfinite(biased) ? biased : 0.0f;
+            }
+            const float delta = value - input.densityToSubtract[index];
+            value = device_isfinite(delta) ? delta : 0.0f;
+        }
+    }
+    input.output[index] = value;
+}
+
+template <int Radius>
+static __device__ __forceinline__ int grain_tile_index_device(std::int64_t coordinate, int extent) {
+    if constexpr (Radius == 1) {
+        // The one-sample half-reflected halo repeats the edge, including size one.
+        if (coordinate < 0) {
+            return 0;
+        }
+        return coordinate < extent ? static_cast<int>(coordinate) : extent - 1;
+    }
+    return reflect_index_half_sample_wide_device(coordinate, extent);
+}
+
+template <int Radius, bool Weighted>
+static __global__ void grain_blur_tiled_kernel(GrainBlurAccumulateInput input) {
+    extern __shared__ float horizontal[];
+    const unsigned width = input.width;
+    const unsigned height = input.height;
+    const unsigned x = blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned top = blockIdx.y * blockDim.y;
+    const unsigned y = top + threadIdx.y;
+    if (x < width) {
+        for (unsigned row = threadIdx.y; row < blockDim.y + 2 * Radius; row += blockDim.y) {
+            const int sourceY = grain_tile_index_device<Radius>(static_cast<std::int64_t>(top) + row - Radius, input.height);
+            const float* line = input.source + static_cast<std::size_t>(sourceY) * width;
+            float acc = 0.0f;
+            for (int tap = 0; tap <= 2 * Radius; ++tap) {
+                const int sourceX = grain_tile_index_device<Radius>(static_cast<std::int64_t>(x) + tap - Radius, input.width);
+                acc += line[sourceX] * input.kernel[tap];
+            }
+            // Round and sanitize at the same boundary as the horizontal plane.
+            horizontal[row * blockDim.x + threadIdx.x] = device_isfinite(acc) ? acc : 0.0f;
+        }
+    }
+    __syncthreads();
+
+    if (x < width && y < height) {
+        float acc = 0.0f;
+        for (int tap = 0; tap <= 2 * Radius; ++tap) {
+            const unsigned offset = (threadIdx.y + tap) * blockDim.x + threadIdx.x;
+            acc += horizontal[offset] * input.kernel[tap];
+        }
+        store_blurred_grain_device<Weighted>(y * width + x, input, acc);
+    }
+}
+
+template <bool Weighted>
 static __device__ __forceinline__ void grain_blur_vertical_accumulate_device(
-    GrainBlurVerticalAccumulateInput input,
+    GrainBlurAccumulateInput input,
     float* verticalShared) {
-    const float* JUICER_RESTRICT in = input.horizontalBlur;
-    float* dst = input.output;
+    const float* JUICER_RESTRICT in = input.source;
     const int width = input.width;
     const int height = input.height;
     const float* JUICER_RESTRICT k = input.kernel;
     const int radius = input.radius;
-    const float weight = input.weight;
-    const int initialize = input.initialize;
-    if (!in || !dst || !k || radius <= 0 || width <= 0 || height <= 0) {
+    if (!in || !input.output || !k || radius <= 0 || width <= 0 || height <= 0) {
         return;
     }
 
@@ -1553,7 +1622,6 @@ static __device__ __forceinline__ void grain_blur_vertical_accumulate_device(
     const std::size_t heightCount = static_cast<std::size_t>(height);
     const std::size_t blockYStep = static_cast<std::size_t>(blockDim.y) * static_cast<std::size_t>(gridDim.y);
     const std::size_t blockXStep = static_cast<std::size_t>(blockDim.x) * static_cast<std::size_t>(gridDim.x);
-    const float finiteWeight = device_isfinite(weight) ? weight : 0.0f;
     for (std::size_t blockY = static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y); blockY < heightCount; blockY += blockYStep) {
         for (std::size_t blockX = static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x); blockX < widthCount; blockX += blockXStep) {
             const std::size_t x = blockX + static_cast<std::size_t>(threadIdx.x);
@@ -1580,28 +1648,7 @@ static __device__ __forceinline__ void grain_blur_vertical_accumulate_device(
                     acc += v * w;
                 }
 
-                const float blurred =
-                    (isfinite(acc) && !isnan(acc)) ? acc : 0.0f;
-                const std::size_t index = y * widthCount + x;
-                const float previous = initialize != 0 ? 0.0f : dst[index];
-                float value = previous + blurred;
-                if constexpr (Weighted) {
-                    value = previous + finiteWeight * blurred;
-                }
-                value = device_isfinite(value) ? value : 0.0f;
-                if constexpr (!Weighted) {
-                    if (input.densityToSubtract) {
-                        // Preserve the separate accumulation/bias/subtraction
-                        // sanitation boundaries when the last layer forms delta.
-                        if (input.densityBias != 0.0f) {
-                            const float biased = value + input.densityBias;
-                            value = device_isfinite(biased) ? biased : 0.0f;
-                        }
-                        const float delta = value - input.densityToSubtract[index];
-                        value = device_isfinite(delta) ? delta : 0.0f;
-                    }
-                }
-                dst[index] = value;
+                store_blurred_grain_device<Weighted>(y * widthCount + x, input, acc);
             }
 
             __syncthreads();
@@ -1610,7 +1657,7 @@ static __device__ __forceinline__ void grain_blur_vertical_accumulate_device(
 }
 
 static __global__ void grain_blur_vertical_accumulate_kernel(
-    GrainBlurVerticalAccumulateInput input) {
+    GrainBlurAccumulateInput input) {
     extern __shared__ float grainLayerVerticalShared[];
     grain_blur_vertical_accumulate_device<false>(
         input,
@@ -1618,7 +1665,7 @@ static __global__ void grain_blur_vertical_accumulate_kernel(
 }
 
 static __global__ void grain_blur_vertical_accumulate_weighted_kernel(
-    GrainBlurVerticalAccumulateInput input) {
+    GrainBlurAccumulateInput input) {
     extern __shared__ float grainWeightedVerticalShared[];
     grain_blur_vertical_accumulate_device<true>(
         input,
@@ -1841,6 +1888,34 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             JuicerCuda::BlurPrecision::Float);
     };
 
+    auto blurDye = [&](const float* kernel, int radius, bool initialize, const float* densityToSubtract, float densityBias) -> cudaError_t {
+        GrainBlurAccumulateInput input{};
+        input.output = scaleWork;
+        input.width = width;
+        input.height = height;
+        input.kernel = kernel;
+        input.radius = radius;
+        input.initialize = initialize ? 1 : 0;
+        input.densityToSubtract = densityToSubtract;
+        input.densityBias = densityBias;
+        const std::size_t halo = 2 * static_cast<std::size_t>(radius);
+        const std::size_t tileElements = threads2D.x * (threads2D.y + halo);
+        if (radius == 1) {
+            input.source = layerWork;
+            grain_blur_tiled_kernel<1, false><<<blocks2D, threads2D, tileElements * sizeof(float), stream>>>(input);
+            return cudaGetLastError();
+        }
+
+        const auto status = launchGrainBlurHorizontal(layerWork, kernel, radius);
+        if (status != cudaSuccess) {
+            return status;
+        }
+        input.source = filterTemp;
+        const std::size_t sharedBytes = (tileElements + halo + 1) * sizeof(float);
+        grain_blur_vertical_accumulate_kernel<<<blocks2D, threads2D, sharedBytes, stream>>>(input);
+        return cudaGetLastError();
+    };
+
     auto generateScale = [&](const JuicerCuda::GrainPayload& base,
                              const float* density,
                              int channel,
@@ -1910,35 +1985,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                     return error;
                 }
                 if (dyeRadius0 > 0) {
-                    error = launchGrainBlurHorizontal(
-                        layerWork,
-                        dyeKernel0,
-                        dyeRadius0);
-                    if (error != cudaSuccess) {
-                        return error;
-                    }
-                    const int kernelLength = 2 * dyeRadius0 + 1;
-                    const size_t verticalSharedBytes =
-                        (static_cast<size_t>(kernelLength) +
-                         static_cast<size_t>(threads2D.x) *
-                             static_cast<size_t>(threads2D.y + 2 * dyeRadius0)) *
-                        sizeof(float);
-                    GrainBlurVerticalAccumulateInput finishInput{};
-                    finishInput.horizontalBlur = filterTemp;
-                    finishInput.output = scaleWork;
-                    finishInput.width = width;
-                    finishInput.height = height;
-                    finishInput.kernel = dyeKernel0;
-                    finishInput.radius = dyeRadius0;
-                    finishInput.initialize = 1;
-                    finishInput.densityToSubtract = density;
-                    finishInput.densityBias = densityBias;
-                    grain_blur_vertical_accumulate_kernel<<<
-                        blocks2D,
-                        threads2D,
-                        verticalSharedBytes,
-                        stream>>>(finishInput);
-                    error = cudaGetLastError();
+                    error = blurDye(dyeKernel0, dyeRadius0, true, density, densityBias);
                     if (error != cudaSuccess) {
                         return error;
                     }
@@ -1971,37 +2018,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                     const float* dyeKernel = kernels->dyeKernel[layer][channel];
                     const int dyeRadius = kernels->dyeRadius[layer][channel];
                     if (dyeRadius > 0) {
-                        error = launchGrainBlurHorizontal(
-                            layerWork,
-                            dyeKernel,
-                            dyeRadius);
-                        if (error != cudaSuccess) {
-                            return error;
-                        }
-                        const int kernelLength = 2 * dyeRadius + 1;
-                        const size_t verticalSharedBytes =
-                            (static_cast<size_t>(kernelLength) +
-                             static_cast<size_t>(threads2D.x) *
-                                 static_cast<size_t>(threads2D.y + 2 * dyeRadius)) *
-                            sizeof(float);
-                        GrainBlurVerticalAccumulateInput finishInput{};
-                        finishInput.horizontalBlur = filterTemp;
-                        finishInput.output = scaleWork;
-                        finishInput.width = width;
-                        finishInput.height = height;
-                        finishInput.kernel = dyeKernel;
-                        finishInput.radius = dyeRadius;
-                        finishInput.initialize = layer == 0 ? 1 : 0;
-                        if (layer == 2) {
-                            finishInput.densityToSubtract = density;
-                            finishInput.densityBias = densityBias;
-                        }
-                        grain_blur_vertical_accumulate_kernel<<<
-                            blocks2D,
-                            threads2D,
-                            verticalSharedBytes,
-                            stream>>>(finishInput);
-                        error = cudaGetLastError();
+                        error = blurDye(dyeKernel, dyeRadius, layer == 0, layer == 2 ? density : nullptr, densityBias);
                         if (error != cudaSuccess) {
                             return error;
                         }
@@ -2055,21 +2072,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             }
         }
         if (applyCorrelation && correlationRadius > 0) {
-            error = launchGrainBlurHorizontal(
-                scaleWork,
-                correlationKernel,
-                correlationRadius);
-            if (error != cudaSuccess) {
-                return error;
-            }
-            const int kernelLength = 2 * correlationRadius + 1;
-            const size_t verticalSharedBytes =
-                (static_cast<size_t>(kernelLength) +
-                 static_cast<size_t>(threads2D.x) *
-                     static_cast<size_t>(threads2D.y + 2 * correlationRadius)) *
-                sizeof(float);
-            GrainBlurVerticalAccumulateInput finishInput{};
-            finishInput.horizontalBlur = filterTemp;
+            GrainBlurAccumulateInput finishInput{};
             finishInput.output = deltaAccum;
             finishInput.width = width;
             finishInput.height = height;
@@ -2077,6 +2080,20 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             finishInput.radius = correlationRadius;
             finishInput.weight = weight;
             finishInput.initialize = initializeDeltaAccum ? 1 : 0;
+            const std::size_t halo = 2 * static_cast<std::size_t>(correlationRadius);
+            const std::size_t tileElements = threads2D.x * (threads2D.y + halo);
+            if (correlationRadius == 2 && correlationKernel) {
+                finishInput.source = scaleWork;
+                grain_blur_tiled_kernel<2, true><<<blocks2D, threads2D, tileElements * sizeof(float), stream>>>(finishInput);
+                return cudaGetLastError();
+            }
+
+            error = launchGrainBlurHorizontal(scaleWork, correlationKernel, correlationRadius);
+            if (error != cudaSuccess) {
+                return error;
+            }
+            finishInput.source = filterTemp;
+            const std::size_t verticalSharedBytes = (tileElements + halo + 1) * sizeof(float);
             grain_blur_vertical_accumulate_weighted_kernel<<<
                 blocks2D,
                 threads2D,

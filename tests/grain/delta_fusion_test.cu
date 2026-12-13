@@ -7,6 +7,7 @@
 #include <iostream>
 #include <limits>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <stdexcept>
@@ -58,13 +59,14 @@ namespace {
 
     // Independent scalar FIR oracle. Explicit fma matches the grain FP32
     // convolution contract; no production blur or fused-store helper is used.
-    std::vector<float> blur(const std::vector<float>& source, int width, int height, const std::array<float, 3>& weights) {
+    std::vector<float> blur(const std::vector<float>& source, int width, int height, std::span<const float> weights) {
+        const int radius = static_cast<int>(weights.size() / 2);
         std::vector<float> horizontal(source.size()), result(source.size());
         for (int y = 0; y < height; ++y) {
             for (int x = 0; x < width; ++x) {
                 float sum = 0.0f;
-                for (int k = 0; k < 3; ++k) {
-                    sum = std::fma(source[y * width + reflect(x + k - 1, width)], weights[k], sum);
+                for (int k = 0; k <= 2 * radius; ++k) {
+                    sum = std::fma(source[y * width + reflect(x + k - radius, width)], weights[k], sum);
                 }
                 horizontal[y * width + x] = finite_or_zero(sum);
             }
@@ -72,8 +74,8 @@ namespace {
         for (int y = 0; y < height; ++y) {
             for (int x = 0; x < width; ++x) {
                 float sum = 0.0f;
-                for (int k = 0; k < 3; ++k) {
-                    sum = std::fma(horizontal[reflect(y + k - 1, height) * width + x], weights[k], sum);
+                for (int k = 0; k <= 2 * radius; ++k) {
+                    sum = std::fma(horizontal[reflect(y + k - radius, height) * width + x], weights[k], sum);
                 }
                 result[y * width + x] = finite_or_zero(sum);
             }
@@ -417,17 +419,27 @@ namespace {
                   << " cases x 2 film signs x 4 outputs\n";
     }
 
-    void check_case(Shape shape, int width, int height, float densityMinimum, const std::array<float, 3>& weights, float timeAlpha) {
+    enum class Correlation : std::uint8_t {
+        None,
+        SharedFilter,
+        DistinctFilters
+    };
+
+    void check_case(Shape shape, int width, int height, float densityMinimum, std::span<const float> weights, float timeAlpha, Correlation correlation = Correlation::None) {
+        const bool correlate = correlation != Correlation::None;
+        const bool distinctFilters = correlation == Correlation::DistinctFilters;
+        constexpr std::array coarseTaps{0.07f, 0.21f, 0.33f, 0.28f, 0.11f};
         const std::size_t count = static_cast<std::size_t>(width) * height;
         const std::size_t bytes = count * sizeof(float);
         const DeviceBuffer storage(count * 9);
         const DeviceBuffer curves(12);
-        const DeviceBuffer kernels(9);
+        const std::size_t dyeElements = 3 * weights.size();
+        const DeviceBuffer kernels(dyeElements + (distinctFilters ? coarseTaps.size() : 0));
         const DeviceBuffer uniforms((sizeof(JuicerCuda::GrainFrameUniforms) + sizeof(float) - 1) / sizeof(float));
         const std::array<float, 12> curveValues{0.0f, 1.0f, 2.0f, 0.0f, 0.2f, 0.7f, 0.0f, 0.3f, 0.6f, 0.0f, 0.5f, 0.7f};
         require_cuda(cudaMemcpy(curves.data, curveValues.data(), sizeof(curveValues), cudaMemcpyHostToDevice));
         for (int layer = 0; layer < 3; ++layer) {
-            require_cuda(cudaMemcpy(kernels.data + 3u * static_cast<std::size_t>(layer), weights.data(), sizeof(weights), cudaMemcpyHostToDevice));
+            require_cuda(cudaMemcpy(kernels.data + weights.size() * layer, weights.data(), weights.size_bytes(), cudaMemcpyHostToDevice));
         }
         JuicerCuda::GrainPayload grain;
         JuicerCuda::GrainKernelPayload prepared;
@@ -452,8 +464,22 @@ namespace {
                 grain.odParticleLayers[layer][channel] = 0.04f;
                 const bool unblurred = shape == Shape::Unblurred ||
                                        (shape == Shape::FinalLayerUnblurred && layer == 2);
-                prepared.dyeRadius[layer][channel] = unblurred ? 0 : 1;
-                prepared.dyeKernel[layer][channel] = unblurred ? nullptr : kernels.data + (shape == Shape::Triplet ? 0 : 3 * layer);
+                prepared.dyeRadius[layer][channel] = unblurred ? 0 : static_cast<int>(weights.size() / 2);
+                prepared.dyeKernel[layer][channel] = unblurred ? nullptr : kernels.data + (shape == Shape::Triplet ? 0 : weights.size() * layer);
+            }
+        }
+        if (correlate) {
+            grain.sizeMixWeightFine = 0.63f;
+            grain.sizeMixWeight = 0.37f;
+            prepared.blurRadius = static_cast<int>(weights.size() / 2);
+            prepared.blurRadiusCoarse = prepared.blurRadius;
+            prepared.blurKernel = kernels.data;
+            prepared.blurKernelCoarse = kernels.data;
+            if (distinctFilters) {
+                require(weights.size() == coarseTaps.size(), "distinct correlation filters must both have radius two");
+                float* coarseKernel = kernels.data + dyeElements;
+                require_cuda(cudaMemcpy(coarseKernel, coarseTaps.data(), sizeof(coarseTaps), cudaMemcpyHostToDevice));
+                prepared.blurKernelCoarse = coarseKernel;
             }
         }
         std::vector<float> source(count), sampled(count), expected(count), actual(count);
@@ -469,9 +495,6 @@ namespace {
 
         // Generate identical particles, then evaluate the original separate
         // blur/accumulate/bias/subtract sequence on the host, one channel at a time.
-        JuicerCuda::GrainPayload pass = grain;
-        pass.seedBase ^= 0xA24BAED4963EE407ULL;
-        pass.seedBaseNext ^= 0xA24BAED4963EE407ULL;
         const dim3 threads(32, 8);
         const dim3 blocks((width + 31) / 32, (height + 7) / 8);
         float* input = storage.data + 7 * count;
@@ -479,47 +502,92 @@ namespace {
         require_cuda(cudaMemcpy(input, source.data(), bytes, cudaMemcpyHostToDevice));
         grain_prepare_frame_uniforms_kernel<<<1, 1>>>(grain);
         require_cuda(cudaGetLastError());
+        std::size_t differingWords = 0;
         for (int channel = 0; channel < 3; ++channel) {
-            std::fill(expected.begin(), expected.end(), 0.0f);
-            const bool batched = shape == Shape::Triplet || shape == Shape::Unblurred;
-            const int layers = batched || shape == Shape::Simple ? 1 : 3;
-            for (int layer = 0; layer < layers; ++layer) {
-                if (shape == Shape::Simple) {
-                    grain_apply_simple_kernel<<<blocks, threads>>>(pass, width, height, input, output, channel);
-                } else if (batched) {
-                    grain_layer_triplet_kernel<<<blocks, threads>>>(pass, width, height, input, output, channel);
-                } else {
-                    grain_layer_kernel<<<blocks, threads>>>(pass, width, height, input, output, channel, layer);
-                }
-                require_cuda(cudaGetLastError());
-                require_cuda(cudaMemcpy(sampled.data(), output, bytes, cudaMemcpyDeviceToHost));
-                if (shape != Shape::Simple && prepared.dyeRadius[layer][channel] > 0) {
-                    sampled = blur(sampled, width, height, weights);
+            std::vector<float> accumulated(count, 0.0f);
+            const auto sampleDelta = [&](std::uint64_t salt) {
+                JuicerCuda::GrainPayload pass = grain;
+                pass.seedBase ^= salt;
+                pass.seedBaseNext ^= salt;
+                pass.sizeMixWeightFine = 1.0f;
+                pass.sizeMixWeight = 0.0f;
+                std::fill(expected.begin(), expected.end(), 0.0f);
+                const bool batched = shape == Shape::Triplet || shape == Shape::Unblurred;
+                const int layers = batched || shape == Shape::Simple ? 1 : 3;
+                for (int layer = 0; layer < layers; ++layer) {
+                    if (shape == Shape::Simple) {
+                        grain_apply_simple_kernel<<<blocks, threads>>>(pass, width, height, input, output, channel);
+                    } else if (batched) {
+                        grain_layer_triplet_kernel<<<blocks, threads>>>(pass, width, height, input, output, channel);
+                    } else {
+                        grain_layer_kernel<<<blocks, threads>>>(pass, width, height, input, output, channel, layer);
+                    }
+                    require_cuda(cudaGetLastError());
+                    require_cuda(cudaMemcpy(sampled.data(), output, bytes, cudaMemcpyDeviceToHost));
+                    if (shape != Shape::Simple && prepared.dyeRadius[layer][channel] > 0) {
+                        sampled = blur(sampled, width, height, weights);
+                    }
+                    for (std::size_t i = 0; i < count; ++i) {
+                        expected[i] = shape == Shape::Simple ? sampled[i] : finite_or_zero(expected[i] + sampled[i]);
+                    }
                 }
                 for (std::size_t i = 0; i < count; ++i) {
-                    expected[i] = shape == Shape::Simple ? sampled[i] : finite_or_zero(expected[i] + sampled[i]);
+                    float value = expected[i];
+                    if (densityMinimum != 0.0f) {
+                        value = finite_or_zero(value - densityMinimum);
+                    }
+                    expected[i] = finite_or_zero(value - source[i]);
+                }
+            };
+            const auto accumulateScale = [&](std::vector<float>& sums, float weight, std::span<const float> correlationTaps) {
+                if (correlate) {
+                    sampled = blur(expected, width, height, correlationTaps);
+                }
+                const auto& delta = correlate ? sampled : expected;
+                for (std::size_t i = 0; i < count; ++i) {
+                    sums[i] = finite_or_zero(std::fma(weight, delta[i], sums[i]));
+                }
+            };
+            sampleDelta(0xA24BAED4963EE407ULL);
+            accumulateScale(accumulated, grain.sizeMixWeightFine, weights);
+            std::vector<float> reusedFine;
+            if (correlate) {
+                sampleDelta(0x3C79AC492BA7B653ULL);
+                if (distinctFilters) {
+                    // Hold the fine sum and sampled coarse delta fixed. Change only the coarse filter.
+                    reusedFine = accumulated;
+                    accumulateScale(reusedFine, grain.sizeMixWeight, weights);
+                    accumulateScale(accumulated, grain.sizeMixWeight, coarseTaps);
+                } else {
+                    accumulateScale(accumulated, grain.sizeMixWeight, weights);
                 }
             }
             for (std::size_t i = 0; i < count; ++i) {
-                float value = expected[i];
-                if (densityMinimum != 0.0f) {
-                    value = finite_or_zero(value - densityMinimum);
+                expected[i] = finite_or_zero(std::fma(1.0f, accumulated[i], source[i]));
+                if (distinctFilters) {
+                    const float wrong = finite_or_zero(std::fma(1.0f, reusedFine[i], source[i]));
+                    if (std::bit_cast<std::uint32_t>(wrong) != std::bit_cast<std::uint32_t>(expected[i])) {
+                        ++differingWords;
+                    }
                 }
-                const float delta = finite_or_zero(value - source[i]);
-                const float accumulated = finite_or_zero(std::fma(1.0f, delta, 0.0f));
-                expected[i] = finite_or_zero(std::fma(1.0f, accumulated, source[i]));
             }
             require_cuda(cudaMemcpy(actual.data(), storage.data + channel * count, bytes, cudaMemcpyDeviceToHost));
             for (std::size_t i = 0; i < count; ++i) {
                 if (!std::isfinite(actual[i]) ||
                     std::bit_cast<std::uint32_t>(actual[i]) != std::bit_cast<std::uint32_t>(expected[i])) {
-                    std::cerr << "shape=" << static_cast<int>(shape) << " extent=" << width << 'x' << height
+                    std::cerr << "shape=" << shape_name(shape) << " extent=" << width << 'x' << height
+                              << " distinctFilters=" << distinctFilters
                               << " minimum=" << densityMinimum << " time=" << timeAlpha
                               << " channel=" << channel << " pixel=" << i << " actual=" << actual[i]
                               << " expected=" << expected[i] << '\n';
                     throw std::runtime_error("Grain differs from the unfused numerical oracle");
                 }
             }
+        }
+        if (distinctFilters) {
+            require(differingWords > 0, "reusing the fine filter for coarse must change final Float32 words");
+            std::cout << "PASS: Legacy distinct radius-two filters, " << shape_name(shape) << ' ' << width << 'x' << height
+                      << ", fine reuse for coarse changes " << differingWords << '/' << 3 * count << " final Float32 words\n";
         }
     }
 } // namespace
@@ -537,7 +605,7 @@ int main() try {
                 for (const float time : {0.0f, 0.375f}) {
                     const auto id = numerical_case_id(shape, extent[0], extent[1], minimum, time);
                     require(ids.at(caseIndex++) == id, "grain numerical case dimensions match intended membership");
-                    check_case(shape, extent[0], extent[1], minimum, {0.25f, 0.5f, 0.25f}, time);
+                    check_case(shape, extent[0], extent[1], minimum, std::array{0.25f, 0.5f, 0.25f}, time);
                 }
             }
         }
@@ -548,11 +616,21 @@ int main() try {
                  std::pair{std::numeric_limits<float>::quiet_NaN(), "nan"}}) {
             const auto id = numerical_case_id(shape, 33, 9, 0.08f, 0.0f, weight_name);
             require(ids.at(caseIndex++) == id, "grain numerical case dimensions match intended membership");
-            check_case(shape, 33, 9, 0.08f, {weight, weight, weight}, 0.0f);
+            check_case(shape, 33, 9, 0.08f, std::array{weight, weight, weight}, 0.0f);
         }
     }
     require(caseIndex == ids.size(), "grain numerical case membership exhausted");
     std::cout << "PASS: " << caseIndex << " unfused grain numerical cases\n";
+    // Asymmetric, non-dyadic taps expose reversal and rounding across tile seams.
+    constexpr std::array fineTaps{0.03f, 0.1f, 0.59f, 0.2f, 0.08f};
+    for (const Shape shape : {Shape::Triplet, Shape::SeparateLayers}) {
+        for (const auto extent : {std::array{1, 1}, std::array{2, 1}, std::array{31, 7}, std::array{32, 8}, std::array{65, 17}}) {
+            check_case(shape, extent[0], extent[1], -0.07f, std::array{0.13f, 0.59f, 0.28f}, 0.375f);
+            check_case(shape, extent[0], extent[1], -0.07f, fineTaps, 0.375f, Correlation::SharedFilter);
+        }
+    }
+    std::cout << "PASS: Legacy radius-one and radius-two dye blur with weighted correlation, 2 shapes x 5 extents x 2 kernels\n";
+    check_case(Shape::Triplet, 65, 17, -0.07f, fineTaps, 0.375f, Correlation::DistinctFilters);
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());
