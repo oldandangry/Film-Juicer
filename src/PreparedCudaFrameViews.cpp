@@ -373,7 +373,6 @@ namespace JuicerProcess {
                         request.grain_uses_shared();
                 break;
             case Spektrafilm::LegacyGrainScratchShape::None:
-            default:
                 ready = false;
                 break;
         }

@@ -94,14 +94,17 @@ class CompileDatabaseTests(unittest.TestCase):
         for host_fails in (False, True):
 
             def analyze(command, host_fails=host_fails, **_):
-                return SimpleNamespace(returncode=int(("--cuda-host-only" in command) == host_fails))
+                return SimpleNamespace(returncode=int(("--cuda-host-only" in command) == host_fails), stdout=b"")
 
             globals_ = {
                 "pinned": lambda tool, *_: tool,
                 "run": lambda *_, **__: str(self.source),
-                "subprocess": SimpleNamespace(run=analyze),
             }
-            with self.subTest(host_fails=host_fails), patch.dict(check_tidy.__globals__, globals_):
+            with (
+                self.subTest(host_fails=host_fails),
+                patch.dict(check_tidy.__globals__, globals_),
+                patch("subprocess.run", analyze),
+            ):
                 with self.assertRaisesRegex(ValueError, "failed for 1 of 2 compile invocations"):
                     check_tidy(args)
 

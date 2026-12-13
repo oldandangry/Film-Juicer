@@ -107,7 +107,10 @@ namespace {
                     host.statuses[key(baseline[index])] = status;
                     const int result = action(plugin, kOfxActionDescribe, host.effect_handle());
                     const bool stop = !accepted(status) && !is_optional;
-                    const int expected_result = stop ? (is_acquisition ? status : property_result(status)) : kOfxStatOK;
+                    int expected_result = kOfxStatOK;
+                    if (stop) {
+                        expected_result = is_acquisition ? status : property_result(status);
+                    }
                     require(result == expected_result, id + ": status");
                     auto calls = baseline;
                     if (stop) {
@@ -344,6 +347,8 @@ int main(int argc, char** argv) try {
                 case 27:
                     missing.effect.abort = nullptr;
                     break;
+                default:
+                    throw std::runtime_error("unknown missing suite/slot row " + std::to_string(row));
             }
             plugin->setHost(missing.binding());
             require(action(plugin, kOfxActionLoad) == kOfxStatErrMissingHostFeature, "missing suite/slot row " + std::to_string(row));

@@ -22,7 +22,7 @@ namespace JuicerLogging {
     void write(const char* tag, const std::string& msg, bool flush = false);
 
     template <typename MakeMessage>
-    void trace_best_effort(int minLevel, const char* tag, MakeMessage&& makeMessage) noexcept {
+    void trace_best_effort(int minLevel, const char* tag, const MakeMessage& makeMessage) noexcept {
         try {
             if (enabled(minLevel)) {
                 write(tag, makeMessage());

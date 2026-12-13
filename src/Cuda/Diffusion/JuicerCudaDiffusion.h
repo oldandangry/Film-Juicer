@@ -62,6 +62,7 @@ namespace JuicerCuda::Diffusion {
 
     struct LaunchResult {
         LaunchResult() noexcept = default;
+        ~LaunchResult() = default;
         LaunchResult(const LaunchResult&) = delete;
         LaunchResult& operator=(const LaunchResult&) = delete;
         LaunchResult(LaunchResult&&) noexcept = default;

@@ -27,16 +27,16 @@ namespace JuicerCuda::Diffusion {
         constexpr std::size_t kRetainedSpectrumSlots = 2;
         constexpr std::size_t kRetainedWorkspaceSlots = 1;
 
-    } // namespace
 
-    // Diffusion selects the Runtime's CUDA 4.0 entry point after checking
-    // the runtime device. Driver inspection also runs before Runtime setup.
-    struct CurrentContextDispatch {
-        PFN_cuCtxGetCurrent_v4000 function = nullptr;
-        cudaError_t lookupResult = cudaSuccess;
-        cudaDriverEntryPointQueryResult queryResult =
-            cudaDriverEntryPointSymbolNotFound;
-    };
+        // Diffusion selects the Runtime's CUDA 4.0 entry point after checking
+        // the runtime device. Driver inspection also runs before Runtime setup.
+        struct CurrentContextDispatch {
+            PFN_cuCtxGetCurrent_v4000 function = nullptr;
+            cudaError_t lookupResult = cudaSuccess;
+            cudaDriverEntryPointQueryResult queryResult =
+                cudaDriverEntryPointSymbolNotFound;
+        };
+    } // namespace
 
     static CurrentContextDispatch lookup_current_context(decltype(&cudaGetDriverEntryPointByVersion) lookup) {
         CurrentContextDispatch result{};

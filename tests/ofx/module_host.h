@@ -40,6 +40,7 @@ namespace ofx_test {
     class Host {
     public:
         Host();
+        ~Host() = default;
         Host(const Host&) = delete;
         Host& operator=(const Host&) = delete;
         OfxHost* binding() {

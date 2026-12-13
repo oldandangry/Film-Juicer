@@ -20,7 +20,7 @@ namespace JuicerTest {
 
 namespace JuicerCuda {
 
-    bool same_diffusion_spectrum_key(
+    static bool same_diffusion_spectrum_key(
         const Spektrafilm::DiffusionSpectrumKey& left,
         const Spektrafilm::DiffusionSpectrumKey& right) noexcept {
         return left.sampleHash == right.sampleHash &&
@@ -28,14 +28,14 @@ namespace JuicerCuda {
                left.hash == right.hash;
     }
 
-    bool same_diffusion_plan_key(
+    static bool same_diffusion_plan_key(
         const Spektrafilm::DiffusionPlanKey& left,
         const Spektrafilm::DiffusionPlanKey& right) noexcept {
         return left.extent == right.extent &&
                left.hash == right.hash;
     }
 
-    bool bind_diffusion_stage(
+    static bool bind_diffusion_stage(
         const Spektrafilm::DiffusionFrameSetDescriptor& frameSet,
         Spektrafilm::DiffusionLinearStage expectedStage,
         const JuicerCuda::Diffusion::DiffusionPreparedView& prepared,
@@ -114,7 +114,7 @@ namespace JuicerCuda {
         return true;
     }
 
-    JuicerCuda::CameraFilmLinearExposurePlanes camera_film_linear_planes(
+    static JuicerCuda::CameraFilmLinearExposurePlanes camera_film_linear_planes(
         const JuicerCuda::Diffusion::StagePlaneSet& planes) noexcept {
         return {
             planes.redSensitive,
@@ -130,7 +130,7 @@ namespace JuicerCuda {
         }
     }
 
-    bool launch_scatter_halation_for_route(
+    static bool launch_scatter_halation_for_route(
         JuicerCuda::ScatterHalationPreparedView view,
         JuicerCuda::CameraFilmLinearExposurePlanes cameraDiffusionCarrier,
         bool cameraDiffusionLeaseActive,
@@ -291,7 +291,7 @@ namespace JuicerCuda {
         return false;
     }
 
-    bool spatial_dir_source_build_retains_cached_log_raw(
+    static bool spatial_dir_source_build_retains_cached_log_raw(
         const Spektrafilm::DirScratchPlaneRoles& roles,
         const Spektrafilm::DirScratchPlaneRoles& targetRoles) noexcept {
         // The three-channel source pass already computes log exposure. Populate
@@ -301,7 +301,7 @@ namespace JuicerCuda {
                roles.cachedLogRawPlanes == targetRoles.cachedLogRawPlanes;
     }
 
-    bool spatial_dir_required_cached_log_raw_present(
+    static bool spatial_dir_required_cached_log_raw_present(
         const JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView& scratch,
         int cachedLogRawPlanes) noexcept {
         if (cachedLogRawPlanes <= 0) {
@@ -319,12 +319,12 @@ namespace JuicerCuda {
         return true;
     }
 
-    bool spatial_dir_filtered_planes_present(
+    static bool spatial_dir_filtered_planes_present(
         const JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView& scratch) noexcept {
         return scratch.filteredCorrectionY && scratch.filteredCorrectionM && scratch.filteredCorrectionC;
     }
 
-    const Spektrafilm::DirGaussianComponentPlan& spatial_dir_component_or_empty(
+    static const Spektrafilm::DirGaussianComponentPlan& spatial_dir_component_or_empty(
         const Spektrafilm::SpatialDirDescriptor& descriptor,
         int index) {
         static const Spektrafilm::DirGaussianComponentPlan kEmpty{};
@@ -334,7 +334,7 @@ namespace JuicerCuda {
         return descriptor.filterPlan.components[static_cast<std::size_t>(index)];
     }
 
-    JuicerCuda::SpatialDirFilterOperator cuda_dir_filter_operator(
+    static JuicerCuda::SpatialDirFilterOperator cuda_dir_filter_operator(
         Spektrafilm::DirReferenceOperator referenceOperator) noexcept {
         switch (referenceOperator) {
             case Spektrafilm::DirReferenceOperator::Identity:
@@ -344,12 +344,12 @@ namespace JuicerCuda {
             case Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect:
                 return JuicerCuda::SpatialDirFilterOperator::YvvReflect;
             case Spektrafilm::DirReferenceOperator::None:
-            default:
-                return JuicerCuda::SpatialDirFilterOperator::None;
+                break;
         }
+        return JuicerCuda::SpatialDirFilterOperator::None;
     }
 
-    void bind_spatial_dir_iir(
+    static void bind_spatial_dir_iir(
         JuicerCuda::SpatialDirFilterSpec& destination,
         const Spektrafilm::DirGaussianComponentPlan& component,
         const JuicerProcess::Root::PreparedCudaFrame::SpatialDirPreparedView::BoundaryView&
@@ -376,7 +376,7 @@ namespace JuicerCuda {
             std::begin(destination.verticalBoundary.terminalMatrix));
     }
 
-    void bind_spatial_dir_final_develop_to_payload(
+    static void bind_spatial_dir_final_develop_to_payload(
         JuicerCuda::FilmDevelopPayload& payload,
         const JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView& scratch) {
         payload.spatialDir.active = 1;
@@ -393,10 +393,12 @@ namespace JuicerCuda {
         payload.spatialDir = JuicerCuda::SpatialDirPayload{};
     }
 
-    struct CudaFailureTrace {
-        const char* prefix = "CUDA operation failed";
-        const char* detail = nullptr;
-    };
+    namespace {
+        struct CudaFailureTrace {
+            const char* prefix = "CUDA operation failed";
+            const char* detail = nullptr;
+        };
+    } // namespace
 
     CaptureExecution select_capture_execution(
         bool spatialOpticsActive,
@@ -513,7 +515,7 @@ namespace JuicerCuda {
             buffers.deviceState.exposureScale;
     }
 
-    std::string halation_completion_diagnostic(
+    static std::string halation_completion_diagnostic(
         const JuicerProcess::Root::PreparationIdentity& identity,
         const JuicerCuda::ScatterHalationPreparedView& halation,
         const JuicerCuda::ResourceManager::SubmissionSnapshot& snapshot,
@@ -604,9 +606,9 @@ namespace JuicerCuda {
     }
 
 
-    void append_highlight_identity(JuicerCuda::Failure& failure,
-                                   const JuicerProcess::Root::PreparationIdentity& identity,
-                                   std::uint64_t contextEpoch) {
+    static void append_highlight_identity(JuicerCuda::Failure& failure,
+                                          const JuicerProcess::Root::PreparationIdentity& identity,
+                                          std::uint64_t contextEpoch) {
         failure.diagnostic += " route=";
         failure.diagnostic += Spektrafilm::scan_route_key(identity.scanRoute);
         failure.diagnostic += " stock=";
@@ -616,7 +618,7 @@ namespace JuicerCuda {
         failure.diagnostic += " context_epoch=" + std::to_string(contextEpoch);
     }
 
-    void enqueue_highlight_reconstruction(
+    static void enqueue_highlight_reconstruction(
         JuicerProcess::Root::PreparedCudaFrame& preparedFrame,
         JuicerCuda::CameraFilmLinearExposurePlanes carrier,
         const JuicerProcess::Root::PreparationIdentity& identity,
@@ -823,9 +825,9 @@ namespace JuicerCuda {
                               const ExecutionErrors& errors) {
         grain.grainV2Bank = preparedFrame.grain_v2_bank();
         const bool direct = route == CaptureRoute::Direct;
-        const char* stage = direct ? (route == CaptureRoute::Print ? "print_grain_v2_binding" : "direct_grain_v2_binding") : "print_grain_v2_binding";
+        const char* stage = direct ? "direct_grain_v2_binding" : "print_grain_v2_binding";
         if (!grain.grainV2Bank) {
-            errors.fail_grain_stage({stage, direct ? (route == CaptureRoute::Print ? "print Grain v2 binding failed: missing frame bank" : "direct Grain v2 binding failed: missing frame bank") : "print Grain v2 binding failed: missing frame bank"}, cudaErrorInvalidValue);
+            errors.fail_grain_stage({stage, direct ? "direct Grain v2 binding failed: missing frame bank" : "print Grain v2 binding failed: missing frame bank"}, cudaErrorInvalidValue);
         }
         JuicerCuda::GrainV2::bind_grain_v2(
             input, capturePolarity, {window.x1, window.y1, window.x2 - window.x1, window.y2 - window.y1}, input.sample_step[0] > 0.0 ? preparedFrame.grain_v2_proxy_workspace() : nullptr, grain.grainV2Tables, grain.grainV2Frame);
@@ -1038,14 +1040,13 @@ namespace JuicerCuda {
 #endif
         bind_spatial_dir_final_develop_to_payload(run.filmDevelop, finalScratch);
 
-        return {dirUsesSourceBuildCachedLogRaw
-                    ? (dirAdmittedRoles.cachedLogRawPlanes == 2 ? DirCache::SourceBg : DirCache::SourceBgr)
-                : dirRequiresCachedLogRaw ? DirCache::StagedBgr
-                                          : DirCache::Absent,
-                scratch.filteredStorage};
+        if (dirUsesSourceBuildCachedLogRaw) {
+            return {dirAdmittedRoles.cachedLogRawPlanes == 2 ? DirCache::SourceBg : DirCache::SourceBgr, scratch.filteredStorage};
+        }
+        return {dirRequiresCachedLogRaw ? DirCache::StagedBgr : DirCache::Absent, scratch.filteredStorage};
     }
 
-    void apply_developed_grain(
+    static void apply_developed_grain(
         CaptureRoute route,
         GrainModel model,
         const GrainBinding& grain,
@@ -1065,8 +1066,8 @@ namespace JuicerCuda {
                 grain.grainV2Bank, grain.grainV2Tables, grain.grainV2Frame, planes, static_cast<cudaStream_t>(stream));
             if (result.status != cudaSuccess) {
                 const JuicerCuda::GrainFailureSite launch{
-                    direct ? (route == CaptureRoute::Print ? "print_grain_v2_launch" : "direct_grain_v2_launch") : "print_grain_v2_launch",
-                    direct ? (route == CaptureRoute::Print ? "print Grain v2 launch failed" : "direct Grain v2 launch failed") : "print Grain v2 launch failed"};
+                    direct ? "direct_grain_v2_launch" : "print_grain_v2_launch",
+                    direct ? "direct Grain v2 launch failed" : "print Grain v2 launch failed"};
                 errors.fail_grain_stage(result.failure ? *result.failure : launch, result.status);
             }
             return;
@@ -1092,8 +1093,8 @@ namespace JuicerCuda {
             stream);
         if (status != cudaSuccess) {
             errors.fail_grain_stage(
-                {direct ? (route == CaptureRoute::Print ? "print_legacy_grain_launch" : "direct_legacy_grain_launch") : "print_legacy_grain_launch",
-                 direct ? (route == CaptureRoute::Print ? "print Legacy grain launch failed" : "direct Legacy grain launch failed") : "print Legacy grain launch failed"},
+                {direct ? "direct_legacy_grain_launch" : "print_legacy_grain_launch",
+                 direct ? "direct Legacy grain launch failed" : "print Legacy grain launch failed"},
                 status);
         }
     }

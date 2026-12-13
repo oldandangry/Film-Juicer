@@ -239,8 +239,12 @@ namespace GrainPrototype {
                         result.crossesTexel |= std::floor(horizontal.low) + 1 < horizontal.high ||
                                                std::floor(vertical.low) + 1 < vertical.high;
                     }
-                    const auto mode = periodic ? Integration::Periodic : subtexel ? Integration::Subtexel
-                                                                                  : Integration::FloatPrefix;
+                    auto mode = Integration::FloatPrefix;
+                    if (periodic) {
+                        mode = Integration::Periodic;
+                    } else if (subtexel) {
+                        mode = Integration::Subtexel;
+                    }
                     const auto a = integrate_level(bank, probe.record, blend.level, swap ? vertical : horizontal, swap ? horizontal : vertical, area, mode);
                     const auto b = integrate_level(bank, probe.record, blend.level + 1, swap ? vertical : horizontal, swap ? horizontal : vertical, area, mode);
                     result.delta += weight * std::lerp(a.delta, b.delta, blend.fraction);

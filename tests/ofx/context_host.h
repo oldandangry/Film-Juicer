@@ -26,10 +26,12 @@ namespace ofx_test {
     };
     struct Definition {
         Definition() = default;
+        ~Definition() = default;
         Definition(const Definition&) = default;
         Definition& operator=(const Definition&) = default;
         // MSVC's map move can allocate its sentinel.
         Definition(Definition&&) noexcept(false) = default;
+        Definition& operator=(Definition&&) = default;
         std::string name, type;
         std::map<std::string, std::vector<Value>> properties;
         bool operator==(const Definition&) const = default;
@@ -37,6 +39,7 @@ namespace ofx_test {
     class ContextHost {
     public:
         ContextHost();
+        ~ContextHost() = default;
         ContextHost(const ContextHost&) = delete;
         ContextHost& operator=(const ContextHost&) = delete;
         OfxHost* binding() {

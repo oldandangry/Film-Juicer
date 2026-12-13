@@ -185,40 +185,42 @@ namespace JuicerCuda {
         return queue;
     }
 
-    // Only queue links are protected. Nonthrowing acquisition allows an extracted
-    // batch to restore ownership even during allocation or mutex-exception unwind.
-    class DeferredDestroyLock final {
-    public:
-        DeferredDestroyLock() noexcept {
-            while (_held.test_and_set(std::memory_order_acquire)) {
-                _held.wait(true, std::memory_order_relaxed);
+    namespace {
+        // Only queue links are protected. Nonthrowing acquisition allows an extracted
+        // batch to restore ownership even during allocation or mutex-exception unwind.
+        class DeferredDestroyLock final {
+        public:
+            DeferredDestroyLock() noexcept {
+                while (_held.test_and_set(std::memory_order_acquire)) {
+                    _held.wait(true, std::memory_order_relaxed);
+                }
             }
-        }
-        ~DeferredDestroyLock() {
-            _held.clear(std::memory_order_release);
-            _held.notify_one();
-        }
-        DeferredDestroyLock(const DeferredDestroyLock&) = delete;
-        DeferredDestroyLock& operator=(const DeferredDestroyLock&) = delete;
-
-    private:
-        static inline std::atomic_flag _held = ATOMIC_FLAG_INIT;
-    };
-
-    struct DeferredDestroyBatch {
-        DeferredDestroyBatch() = default;
-        DeferredDestroyBatch(const DeferredDestroyBatch&) = delete;
-        DeferredDestroyBatch& operator=(const DeferredDestroyBatch&) = delete;
-
-        DeferredDestroyQueue entries;
-
-        ~DeferredDestroyBatch() {
-            const DeferredDestroyLock lock;
-            while (entries.head) {
-                deferred_destroy_queue().push(entries.pop());
+            ~DeferredDestroyLock() {
+                _held.clear(std::memory_order_release);
+                _held.notify_one();
             }
-        }
-    };
+            DeferredDestroyLock(const DeferredDestroyLock&) = delete;
+            DeferredDestroyLock& operator=(const DeferredDestroyLock&) = delete;
+
+        private:
+            static inline std::atomic_flag _held = ATOMIC_FLAG_INIT;
+        };
+
+        struct DeferredDestroyBatch {
+            DeferredDestroyBatch() = default;
+            DeferredDestroyBatch(const DeferredDestroyBatch&) = delete;
+            DeferredDestroyBatch& operator=(const DeferredDestroyBatch&) = delete;
+
+            DeferredDestroyQueue entries;
+
+            ~DeferredDestroyBatch() {
+                const DeferredDestroyLock lock;
+                while (entries.head) {
+                    deferred_destroy_queue().push(entries.pop());
+                }
+            }
+        };
+    } // namespace
 
     static void defer_destroy(Resources* resources) noexcept {
         const DeferredDestroyLock lock;
@@ -1024,14 +1026,16 @@ namespace JuicerCuda {
         return true;
     }
 
-    struct RetireFenceRecord {
-        cudaEvent_t event = nullptr;
-        void* cudaStreamOpaque = nullptr;
-        const char* label = nullptr;
+    namespace {
+        struct RetireFenceRecord {
+            cudaEvent_t event = nullptr;
+            void* cudaStreamOpaque = nullptr;
+            const char* label = nullptr;
 #if defined(JUICER_TEST_SEAMS)
-        TrackedDeviceBuffer* frameAllocation = nullptr;
+            TrackedDeviceBuffer* frameAllocation = nullptr;
 #endif
-    };
+        };
+    } // namespace
 
     static bool record_retire_fence_locked(
         Resources& resources,

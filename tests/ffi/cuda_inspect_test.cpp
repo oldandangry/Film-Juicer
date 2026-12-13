@@ -63,8 +63,12 @@ namespace {
         void closed_error(bool consuming, bool ordinary = false) {
             ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
             ASSERT_TRUE(JuicerCuda::registered_owner_closed(owner));
-            const auto point = ordinary ? JuicerTest::FailurePoint::ClosedShutdownResult : consuming ? JuicerTest::FailurePoint::DestroyAdmission
-                                                                                                     : JuicerTest::FailurePoint::ShutdownAdmission;
+            const auto point = [=] {
+                if (ordinary) {
+                    return JuicerTest::FailurePoint::ClosedShutdownResult;
+                }
+                return consuming ? JuicerTest::FailurePoint::DestroyAdmission : JuicerTest::FailurePoint::ShutdownAdmission;
+            }();
             JuicerTest::failureHook = [point, ordinary](JuicerTest::FailurePoint selected, JuicerCuda::Failure* failure) {
                 if (selected == point) {
                     if (ordinary) {
@@ -280,6 +284,8 @@ namespace {
                     case 13:
                         image.bounds.y1 = frame.render_window.y1 + 1;
                         break;
+                    default:
+                        FAIL() << "Unknown image fault " << fault;
                 }
                 reject(frame);
             }

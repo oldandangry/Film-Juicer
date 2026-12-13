@@ -67,6 +67,8 @@ namespace {
         explicit ObserveGaussianUpload(GaussianUploadProbe& probe) {
             gaussianProbe = &probe;
         }
+        ObserveGaussianUpload(const ObserveGaussianUpload&) = delete;
+        ObserveGaussianUpload& operator=(const ObserveGaussianUpload&) = delete;
         ~ObserveGaussianUpload() {
             gaussianProbe = nullptr;
         }
@@ -260,6 +262,9 @@ namespace {
             static_cast<PendingWork*>(data)->completed.store(true);
         }
 
+        PendingWork() = default;
+        PendingWork(const PendingWork&) = delete;
+        PendingWork& operator=(const PendingWork&) = delete;
         ~PendingWork() {
             release();
             (void)cudaStreamSynchronize(stream);

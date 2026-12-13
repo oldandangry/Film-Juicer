@@ -101,7 +101,6 @@ namespace JuicerProcess::detail {
 
 namespace JuicerProcess {
 
-    using JuicerCuda::ResourceManager::WorkspaceLayout;
 
     namespace {
 
@@ -633,7 +632,6 @@ namespace JuicerProcess {
                         "The same submission selected conflicting legacy grain resources.";
                     return false;
                 case detail::GrainStaticMembershipResult::InvalidInput:
-                default:
                     outError.diagnostic =
                         "Film-Juicer could not record the selected legacy grain resources.";
                     return false;

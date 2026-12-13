@@ -376,6 +376,9 @@ namespace JuicerCuda {
         // Declare before both locks so the observation runs after their release.
         struct NoiseUploadObservation {
             bool required = false;
+            NoiseUploadObservation() = default;
+            NoiseUploadObservation(const NoiseUploadObservation&) = delete;
+            NoiseUploadObservation& operator=(const NoiseUploadObservation&) = delete;
             ~NoiseUploadObservation() {
                 if (required) {
                     JuicerLogging::trace_best_effort(3, "GRAINLIFE", [] {

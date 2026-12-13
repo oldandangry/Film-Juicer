@@ -936,8 +936,13 @@ namespace JuicerCuda {
             Resources& owner;
             std::array<RetiredEvent, 2>& events;
             Failure& failure;
-            bool* outCanRetry = nullptr;
+            bool* outCanRetry;
             void* pointers[2]{};
+
+            PendingAttachments(Resources& resources, std::array<RetiredEvent, 2>& retirementEvents, Failure& error, bool* canRetry) noexcept
+                : owner(resources), events(retirementEvents), failure(error), outCanRetry(canRetry) {}
+            PendingAttachments(const PendingAttachments&) = delete;
+            PendingAttachments& operator=(const PendingAttachments&) = delete;
             ~PendingAttachments() {
                 for (int i = 0; i < 2; ++i) {
                     if (pointers[i]) {

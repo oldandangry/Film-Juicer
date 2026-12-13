@@ -18,7 +18,7 @@ import tarfile
 import tomllib
 import unittest
 import zlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -555,11 +555,19 @@ def check_tidy(args):
         print(f"Analyzing {len(commands)} compile invocations", flush=True)
         with ThreadPoolExecutor(max_workers=args.jobs) as workers:
 
-            def analyze(entry):
-                command, directory = entry
-                return subprocess.run([str(argument) for argument in command], cwd=directory, check=False).returncode
+            def analyze(command, directory):
+                arguments = [str(argument) for argument in command]
+                return subprocess.run(
+                    arguments, cwd=directory, check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+                )
 
-            failures = sum(code != 0 for code in workers.map(analyze, commands))
+            failures = 0
+            # Parallel runs would mix their lines if they wrote to the terminal themselves.
+            for analysis in as_completed([workers.submit(analyze, *command) for command in commands]):
+                result = analysis.result()
+                sys.stdout.buffer.write(result.stdout)
+                sys.stdout.flush()
+                failures += result.returncode != 0
         if failures:
             raise ValueError(f"clang-tidy failed for {failures} of {len(commands)} compile invocations")
 

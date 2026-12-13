@@ -1,7 +1,16 @@
+#include <utility>
+
 #include "Cuda/Executor/Stages.h"
 
 
 namespace JuicerCuda {
+
+    ExecutionFailure::ExecutionFailure(Failure detail, bool deferred) noexcept
+        : failure(std::move(detail)), deferredDirError(deferred) {}
+
+    const char* ExecutionFailure::what() const noexcept {
+        return failure.diagnostic.c_str();
+    }
 
     const char* nonempty_cstr_or(const char* value, const char* fallback) {
         return (value && value[0] != '\0') ? value : fallback;
@@ -11,17 +20,20 @@ namespace JuicerCuda {
         return nonempty_cstr_or(detail, "(unknown)");
     }
 
-    inline const char* cstr_or_null_if_empty(const std::string& value) {
+    static const char* cstr_or_null_if_empty(const std::string& value) {
         return value.empty() ? nullptr : value.c_str();
     }
 
-    inline int bool_to_i32(bool value) {
+    static int bool_to_i32(bool value) {
         return value ? 1 : 0;
     }
-    struct CudaFailureTrace {
-        const char* prefix = "CUDA operation failed";
-        const char* detail = nullptr;
-    };
+
+    namespace {
+        struct CudaFailureTrace {
+            const char* prefix = "CUDA operation failed";
+            const char* detail = nullptr;
+        };
+    } // namespace
 
     static void copy_float3(float dst[3], const float src[3]) {
         std::memcpy(dst, src, 3u * sizeof(float));
@@ -59,7 +71,7 @@ namespace JuicerCuda {
         set_failure(failure, status, length < 0 ? operation : message.data());
     }
 
-    bool legacy_grain_full_frame_preflight(
+    static bool legacy_grain_full_frame_preflight(
         const std::optional<Spektrafilm::LegacyGrainFrameDescriptor>& descriptor,
         const JuicerCuda::FrameRect& renderWindow,
         const JuicerCuda::FrameRect& sourceBounds,
@@ -82,7 +94,7 @@ namespace JuicerCuda {
                matches(fullFrameBounds);
     }
 
-    bool film_juicer_effects_full_frame_preflight(
+    static bool film_juicer_effects_full_frame_preflight(
         const std::optional<Spektrafilm::FilmJuicerEffectsFrameDescriptor>& descriptor,
         const JuicerCuda::FrameRect& renderWindow,
         const JuicerCuda::FrameRect& sourceBounds,

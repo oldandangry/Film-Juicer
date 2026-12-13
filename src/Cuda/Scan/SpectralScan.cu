@@ -395,14 +395,16 @@ extern "C" cudaError_t juicer_cuda_negative_direct_pipeline(
     return launch_scan_pipeline(params, spectra, carrier, blocks, threads, stream);
 }
 
-struct FocusedRgbPlanes {
-    float* r = nullptr;
-    float* g = nullptr;
-    float* b = nullptr;
-};
+namespace {
+    struct FocusedRgbPlanes {
+        float* r = nullptr;
+        float* g = nullptr;
+        float* b = nullptr;
+    };
+} // namespace
 
 template <typename Params>
-cudaError_t launch_focused_scan_linear_rgb(
+static cudaError_t launch_focused_scan_linear_rgb(
     const Params* hParams,
     const JuicerCuda::ScannerSpectra& spectra,
     FocusedRgbPlanes rgb,
@@ -445,7 +447,7 @@ cudaError_t launch_focused_scan_linear_rgb(
 }
 
 template <typename Params>
-cudaError_t launch_focused_scan_linear_density_rgb(
+static cudaError_t launch_focused_scan_linear_density_rgb(
     const Params* hParams,
     const JuicerCuda::ScannerSpectra& spectra,
     const float* dDensityC,

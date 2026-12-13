@@ -4,6 +4,7 @@
 
 #include "Cuda/JuicerCudaResources.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceCore.h"
+#include "Cuda/Resources/ResourceInternals.h"
 #include "Logging.h"
 
 #include <cctype>
@@ -12,32 +13,6 @@
 #include <string>
 
 namespace JuicerCuda {
-
-    // Scratch acquire helpers remain consumed only by live command wrappers.
-    bool ensure_optics_scratch(
-        Resources& resources,
-        const ResourceManager::ScratchRequestDescriptor& request,
-        std::uint64_t expectedLease,
-        void* cudaStreamOpaque,
-        bool& outCanRetry,
-        Failure& outError);
-    bool prepare_spatial_dir_raw_pair(
-        Resources& resources,
-        const ResourceManager::ScratchRequestDescriptor& request,
-        std::uint64_t expectedLease,
-        void* cudaStreamOpaque,
-        SpatialDirRawPair& out,
-        bool& outCanRetry,
-        Failure& outError);
-    bool ensure_spatial_dir_scratch(
-        Resources& resources,
-        const ResourceManager::ScratchRequestDescriptor& request,
-        std::uint64_t expectedLease,
-        void* cudaStreamOpaque,
-        SpatialDirRawPair borrowedRaw,
-        bool& outCanRetry,
-        Failure& outError);
-    bool validate_resource_owner_locked(Resources& resources, Failure& outError, bool bindIfUnset);
 
     namespace ResourceManager {
 
@@ -97,7 +72,7 @@ namespace JuicerCuda {
 
         } // namespace
 
-        void trace_large_scratch_transition_checkpoint(
+        static void trace_large_scratch_transition_checkpoint(
             const SubmissionTransaction& transaction,
             const char* commandName,
             const ScratchRequestDescriptor& scratchRequest,
@@ -157,7 +132,7 @@ namespace JuicerCuda {
             (void)error;
 #endif
         }
-        void trace_allocation_retry(
+        static void trace_allocation_retry(
             const SubmissionTransaction& transaction,
             const char* commandName,
             std::size_t reclaimedBytes,
@@ -188,7 +163,7 @@ namespace JuicerCuda {
 #endif
         }
 
-        void trace_reap_pass(
+        static void trace_reap_pass(
             const SubmissionTransaction& transaction,
             const char* commandName,
             std::size_t reclaimedBytes,
@@ -243,7 +218,7 @@ namespace JuicerCuda {
             return state;
         }
 
-        void trace_module_boundary_violation(
+        static void trace_module_boundary_violation(
             const SubmissionTransaction& transaction,
             const char* reason) noexcept {
 #if JUICER_DIAGNOSTICS_COMPILED
@@ -268,14 +243,14 @@ namespace JuicerCuda {
 #endif
         }
 
-        void finalize_submission_transaction(
+        static void finalize_submission_transaction(
             SubmissionTransaction& transaction,
             bool committed) noexcept {
             transaction.committed = committed;
             transaction.active = false;
         }
 
-        bool ensure_submission_active(
+        static bool ensure_submission_active(
             const SubmissionTransaction& transaction,
             std::string& outError) {
             if (transaction.active) {
@@ -285,7 +260,7 @@ namespace JuicerCuda {
             return false;
         }
 
-        bool finalize_submission_end_or_trace(
+        static bool finalize_submission_end_or_trace(
             const SubmissionTransaction& transaction,
             const char* stage,
             std::string* outError = nullptr) {
@@ -301,7 +276,7 @@ namespace JuicerCuda {
             return false;
         }
 
-        bool validate_resolved_memory_budget(
+        static bool validate_resolved_memory_budget(
             const ResolvedMemoryBudget& budget,
             std::string& outError) {
             outError.clear();
@@ -324,7 +299,7 @@ namespace JuicerCuda {
             return true;
         }
 
-        bool resolve_submission_memory_budget(
+        static bool resolve_submission_memory_budget(
             const SubmissionSnapshot& snapshot,
             std::uint64_t deviceBudgetBytes,
             ResolvedMemoryBudget& outBudget,
@@ -420,7 +395,7 @@ namespace JuicerCuda {
             }
         }
 
-        bool ensure_active_for_command(
+        static bool ensure_active_for_command(
             const SubmissionTransaction& transaction,
             std::string& outError,
             const char* commandName) {
@@ -433,14 +408,14 @@ namespace JuicerCuda {
             return true;
         }
 
-        const char* commands_error_or_cstr(const std::string& error, const char* fallback) noexcept {
+        static const char* commands_error_or_cstr(const std::string& error, const char* fallback) noexcept {
             if (error.empty()) {
                 return fallback;
             }
             return error.c_str();
         }
 
-        bool validate_scratch_request_descriptor_for_manager(
+        static bool validate_scratch_request_descriptor_for_manager(
             const ScratchRequestDescriptor& descriptor,
             const char* commandName,
             std::string& outError) noexcept {
@@ -457,7 +432,7 @@ namespace JuicerCuda {
             return true;
         }
 
-        bool run_large_scratch_transition_checkpoint(
+        static bool run_large_scratch_transition_checkpoint(
             const SubmissionTransaction& transaction,
             JuicerCuda::Resources& resources,
             const char* commandName,
@@ -483,7 +458,7 @@ namespace JuicerCuda {
             return ok;
         }
 
-        bool resolve_optional_active_scratch_request(
+        static bool resolve_optional_active_scratch_request(
             const ScratchRequestDescriptor& scratchRequest,
             const char* commandName,
             const ScratchRequestDescriptor*& outActiveScratchRequest,
@@ -508,7 +483,7 @@ namespace JuicerCuda {
             return true;
         }
 
-        bool validate_optics_scratch_request(
+        static bool validate_optics_scratch_request(
             const ScratchRequestDescriptor& scratchRequest,
             const char* commandName,
             std::string& outError) {
@@ -526,7 +501,7 @@ namespace JuicerCuda {
             return true;
         }
 
-        bool validate_spatial_dir_scratch_request(
+        static bool validate_spatial_dir_scratch_request(
             const ScratchRequestDescriptor& scratchRequest,
             const char* commandName,
             std::string& outError) {
@@ -544,15 +519,15 @@ namespace JuicerCuda {
             return true;
         }
 
-        template <typename Action, typename Reclaim = decltype(&JuicerCuda::reap_retired_allocations), typename CanRetry = decltype(&JuicerCuda::allocation_capacity_exhausted)>
-        bool execute_allocation_with_reclaim_retry(
+        template <typename Action, typename Reclaim, typename CanRetry>
+        static bool execute_allocation_with_reclaim_retry(
             SubmissionTransaction& transaction,
             JuicerCuda::Resources& resources,
             const char* commandName,
-            Action&& action,
+            const Action& action,
             Failure& outError,
-            Reclaim reclaim = JuicerCuda::reap_retired_allocations,
-            CanRetry canRetry = JuicerCuda::allocation_capacity_exhausted) {
+            Reclaim reclaim,
+            CanRetry canRetry) {
             outError = {};
             if (action(outError)) {
                 return true;
@@ -627,11 +602,11 @@ namespace JuicerCuda {
         }
 
         template <typename Action>
-        bool execute_dir_allocation_with_reclaim_retry(
+        static bool execute_dir_allocation_with_reclaim_retry(
             SubmissionTransaction& transaction,
             Resources& resources,
             const char* commandName,
-            Action&& action,
+            const Action& action,
             bool& canRetry,
             Failure& outError) {
             return execute_allocation_with_reclaim_retry(
@@ -742,7 +717,7 @@ namespace JuicerCuda {
             return ok;
         }
 
-        void trace_post_frame_scratch_shed(
+        static void trace_post_frame_scratch_shed(
             const SubmissionTransaction& transaction,
             const char* commandName,
             const ScratchRequestDescriptor& scratchRequest,

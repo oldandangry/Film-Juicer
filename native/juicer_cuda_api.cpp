@@ -76,9 +76,6 @@ struct FjCuda final {
         Retained
     };
 
-    ~FjCuda() {
-    }
-
     FjStatus save_failure(FjStatus result, std::string_view diagnostic) noexcept {
         terminalStatus = result;
         FjErrorBuffer error{terminalDiagnostic.data(), terminalDiagnostic.size(), 0};

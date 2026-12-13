@@ -211,9 +211,8 @@ namespace Spektrafilm {
                 return "Tier2";
             case DirScratchTier::Unsupported:
                 return "unsupported";
-            default:
-                return "unknown";
         }
+        return "unknown";
     }
 
 } // namespace Spektrafilm

@@ -41,6 +41,31 @@ namespace JuicerCuda {
 
     bool validate_resource_owner_locked(Resources& resources, Failure& outError);
 
+    // Only the resource manager commands call these.
+    bool ensure_optics_scratch(
+        Resources& resources,
+        const ResourceManager::ScratchRequestDescriptor& request,
+        std::uint64_t expectedLease,
+        void* cudaStreamOpaque,
+        bool& outCanRetry,
+        Failure& outError);
+    bool prepare_spatial_dir_raw_pair(
+        Resources& resources,
+        const ResourceManager::ScratchRequestDescriptor& request,
+        std::uint64_t expectedLease,
+        void* cudaStreamOpaque,
+        SpatialDirRawPair& out,
+        bool& outCanRetry,
+        Failure& outError);
+    bool ensure_spatial_dir_scratch(
+        Resources& resources,
+        const ResourceManager::ScratchRequestDescriptor& request,
+        std::uint64_t expectedLease,
+        void* cudaStreamOpaque,
+        SpatialDirRawPair borrowedRaw,
+        bool& outCanRetry,
+        Failure& outError);
+
     bool allocate_tracked_device_buffer(
         Resources& resources,
         std::size_t bytes,

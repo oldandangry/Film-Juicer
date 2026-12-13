@@ -57,16 +57,15 @@ namespace JuicerProcess {
         return true;
     }
 
-    const char* scatter_halation_carrier_source_label(
+    static const char* scatter_halation_carrier_source_label(
         JuicerCuda::ScatterHalationCarrierSource source) noexcept {
         switch (source) {
             case JuicerCuda::ScatterHalationCarrierSource::DedicatedPreparedPlanes:
                 return "DedicatedPreparedPlanes";
             case JuicerCuda::ScatterHalationCarrierSource::CameraDiffusionStagePlanes:
                 return "CameraDiffusionStagePlanes";
-            default:
-                return "Unknown";
         }
+        return "Unknown";
     }
 
     bool derive_scatter_halation_allocation_shape(

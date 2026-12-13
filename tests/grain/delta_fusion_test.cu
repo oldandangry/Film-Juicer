@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <set>
 #include <string>
 #include <string_view>
 #include <stdexcept>
@@ -14,15 +15,8 @@
 
 #include <cuda_runtime.h>
 
-#include "Cuda/JuicerCudaPayloads.h"
-#include <set>
-
-extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
-    const JuicerCuda::GrainPayload*, const JuicerCuda::GrainKernelPayload*, int, int, float*, float*, float*, float*, float*, float*, float*, float*, void*);
-__global__ void grain_prepare_frame_uniforms_kernel(JuicerCuda::GrainPayload);
-__global__ void grain_layer_triplet_kernel(JuicerCuda::GrainPayload, int, int, const float*, float*, int);
-__global__ void grain_layer_kernel(JuicerCuda::GrainPayload, int, int, const float*, float*, int, int);
-__global__ void grain_apply_simple_kernel(JuicerCuda::GrainPayload, int, int, const float*, float*, int);
+#include "Cuda/Film/FilmLaunchers.h"
+#include "Cuda/Film/LegacyGrainKernels.cuh"
 
 namespace {
     void require(bool condition, const char* message) {

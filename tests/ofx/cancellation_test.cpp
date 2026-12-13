@@ -375,9 +375,12 @@ namespace {
             SCOPED_TRACE(static_cast<int>(property));
             const bool absent = property == Property::Absent;
             const bool rejected = property == Property::ErrUnknown || property == Property::ReplyDefault;
-            const auto expected = property == Property::ErrUnknown     ? kOfxStatErrUnknown
-                                  : property == Property::ReplyDefault ? kOfxStatReplyDefault
-                                                                       : kOfxStatOK;
+            int expected = kOfxStatOK;
+            if (property == Property::ErrUnknown) {
+                expected = kOfxStatErrUnknown;
+            } else if (property == Property::ReplyDefault) {
+                expected = kOfxStatReplyDefault;
+            }
             auto* const selected = property == Property::Nonblocking || rejected ? nonblocking : nullptr;
             host.set_property(host.action_args(), kOfxImageEffectPropCudaStream, absent ? std::vector<ofx_test::InstanceValue>{} : std::vector<ofx_test::InstanceValue>{static_cast<void*>(selected)});
             if (rejected) {

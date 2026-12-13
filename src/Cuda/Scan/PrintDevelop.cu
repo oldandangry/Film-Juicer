@@ -18,7 +18,7 @@ namespace JuicerTest {
 } // namespace JuicerTest
 #endif
 
-__global__ void develop_print_density_kernel(
+static __global__ void develop_print_density_kernel(
     int width,
     int height,
     JuicerCuda::PrintExposePayload printExpose,
@@ -54,7 +54,7 @@ __global__ void develop_print_density_kernel(
 
 // Dimensions are positional in the focused Print launches.
 // NOLINTBEGIN(bugprone-easily-swappable-parameters)
-__global__ void build_enlarger_print_linear_exposure_kernel(
+static __global__ void build_enlarger_print_linear_exposure_kernel(
     int width,
     int height,
     JuicerCuda::PrintExposePayload printExpose,
@@ -124,7 +124,7 @@ __global__ void build_enlarger_print_linear_exposure_kernel(
     }
 }
 
-__global__ void develop_print_density_from_enlarger_linear_kernel(
+static __global__ void develop_print_density_from_enlarger_linear_kernel(
     int width,
     int height,
     JuicerCuda::PrintDevelopPayload printDevelop,
@@ -174,7 +174,7 @@ __global__ void develop_print_density_from_enlarger_linear_kernel(
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
-cudaError_t launch_focused_print_continuation_from_capture_density(
+static cudaError_t launch_focused_print_continuation_from_capture_density(
     const JuicerCuda::PrintPipelineRunParams* hParams,
     float* dDensityC,
     float* dDensityM,
@@ -209,7 +209,7 @@ cudaError_t launch_focused_print_continuation_from_capture_density(
     return cudaGetLastError();
 }
 
-bool valid_enlarger_print_linear_planes(
+static bool valid_enlarger_print_linear_planes(
     const JuicerCuda::EnlargerPrintLinearExposurePlanes& planes,
     int width,
     int height) noexcept {
@@ -231,7 +231,7 @@ bool valid_enlarger_print_linear_planes(
                    lastRow;
 }
 
-cudaError_t launch_focused_enlarger_print_linear_exposure(
+static cudaError_t launch_focused_enlarger_print_linear_exposure(
     const JuicerCuda::PrintPipelineRunParams* hParams,
     const float* dDensityC,
     const float* dDensityM,
@@ -276,7 +276,7 @@ cudaError_t launch_focused_enlarger_print_linear_exposure(
     return cudaGetLastError();
 }
 
-cudaError_t launch_focused_print_develop_from_enlarger_linear(
+static cudaError_t launch_focused_print_develop_from_enlarger_linear(
     const JuicerCuda::PrintPipelineRunParams* hParams,
     JuicerCuda::EnlargerPrintLinearExposurePlanes planes,
     float* dDensityC,

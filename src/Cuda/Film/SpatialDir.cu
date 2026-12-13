@@ -403,7 +403,10 @@ namespace {
         const float* p1,
         const float* p2,
         int channel) {
-        return channel == 0 ? p0 : (channel == 1 ? p1 : p2);
+        if (channel == 0) {
+            return p0;
+        }
+        return channel == 1 ? p1 : p2;
     }
 
     __device__ __forceinline__ float* spatial_dir_select_output_channel_device(
@@ -411,7 +414,10 @@ namespace {
         float* p1,
         float* p2,
         int channel) {
-        return channel == 0 ? p0 : (channel == 1 ? p1 : p2);
+        if (channel == 0) {
+            return p0;
+        }
+        return channel == 1 ? p1 : p2;
     }
 
     // A full 4 × 2 tile occupies eight contiguous floats and fits in one 32-byte
@@ -890,10 +896,57 @@ namespace {
         return cudaGetLastError();
     }
 
+    bool valid_spatial_dir_filter(const JuicerCuda::SpatialDirFilterSpec& component, int width, int height) {
+        if (!std::isfinite(component.sigma) || component.sigma < 0.0f) {
+            return false;
+        }
+        // The raw decoder admits half-grid eligibility. The resamplers need
+        // even axes and at least one sample on each reduced axis.
+        if (component.halfGrid &&
+            (component.filterOperator != JuicerCuda::SpatialDirFilterOperator::YvvReflect ||
+             width < 2 || width % 2 != 0 ||
+             height < 2 || height % 2 != 0)) {
+            return false;
+        }
+        switch (component.filterOperator) {
+            case JuicerCuda::SpatialDirFilterOperator::Identity:
+                return component.radius == 0 && !component.kernel;
+            case JuicerCuda::SpatialDirFilterOperator::FirReflect:
+                return component.sigma > 0.0f && component.sigma < 3.0f &&
+                       component.radius > 0 && component.kernel;
+            case JuicerCuda::SpatialDirFilterOperator::YvvReflect: {
+                // Raw fj_cuda_render callers can bypass Rust coefficient admission.
+                const double dc = component.iir.feedforward +
+                                  component.iir.feedback[0] +
+                                  component.iir.feedback[1] +
+                                  component.iir.feedback[2];
+                const auto validBoundary = [](const JuicerCuda::SpatialDirBoundarySpec& boundary,
+                                              int length) {
+                    return boundary.initialWeights &&
+                           boundary.initialWeightLength > 0 &&
+                           boundary.initialWeightLength <= length &&
+                           boundary.terminalSize == (length < 3 ? length : 3);
+                };
+                return component.sigma >= 3.0f && !component.kernel &&
+                       std::isfinite(component.iir.feedforward) &&
+                       component.iir.feedforward > 0.0 &&
+                       std::isfinite(component.iir.feedback[0]) &&
+                       std::isfinite(component.iir.feedback[1]) &&
+                       std::isfinite(component.iir.feedback[2]) &&
+                       std::isfinite(dc) && std::abs(dc - 1.0) <= 1.0e-12 &&
+                       validBoundary(component.horizontalBoundary, width / (component.halfGrid ? 2 : 1)) &&
+                       validBoundary(component.verticalBoundary, height / (component.halfGrid ? 2 : 1));
+            }
+            case JuicerCuda::SpatialDirFilterOperator::None:
+                break;
+        }
+        return false;
+    }
+
 } // namespace
 
 template <typename Params>
-cudaError_t build_spatial_dir_impl(
+static cudaError_t build_spatial_dir_impl(
     const Params& params,
     JuicerCuda::SpatialDirBuildRequest request) {
     float* rawCorrectionY = request.planes.rawCorrectionY;
@@ -960,58 +1013,8 @@ cudaError_t build_spatial_dir_impl(
             continue;
         }
         componentSpecs[activeCount++] = spec;
-        if (!std::isfinite(component.sigma) || component.sigma < 0.0f) {
+        if (!valid_spatial_dir_filter(component, params.width, params.height)) {
             return cudaErrorInvalidValue;
-        }
-        // The raw decoder admits half-grid eligibility. The resamplers need
-        // even axes and at least one sample on each reduced axis.
-        if (component.halfGrid &&
-            (component.filterOperator != JuicerCuda::SpatialDirFilterOperator::YvvReflect ||
-             params.width < 2 || params.width % 2 != 0 ||
-             params.height < 2 || params.height % 2 != 0)) {
-            return cudaErrorInvalidValue;
-        }
-        switch (component.filterOperator) {
-            case JuicerCuda::SpatialDirFilterOperator::Identity:
-                if (component.radius != 0 || component.kernel) {
-                    return cudaErrorInvalidValue;
-                }
-                break;
-            case JuicerCuda::SpatialDirFilterOperator::FirReflect:
-                if (!(component.sigma > 0.0f && component.sigma < 3.0f) ||
-                    component.radius <= 0 || !component.kernel) {
-                    return cudaErrorInvalidValue;
-                }
-                break;
-            case JuicerCuda::SpatialDirFilterOperator::YvvReflect: {
-                // Raw fj_cuda_render callers can bypass Rust coefficient admission.
-                const double dc = component.iir.feedforward +
-                                  component.iir.feedback[0] +
-                                  component.iir.feedback[1] +
-                                  component.iir.feedback[2];
-                const auto validBoundary = [](const JuicerCuda::SpatialDirBoundarySpec& boundary,
-                                              int length) {
-                    return boundary.initialWeights &&
-                           boundary.initialWeightLength > 0 &&
-                           boundary.initialWeightLength <= length &&
-                           boundary.terminalSize == (length < 3 ? length : 3);
-                };
-                if (!(component.sigma >= 3.0f) || component.kernel ||
-                    !std::isfinite(component.iir.feedforward) ||
-                    !(component.iir.feedforward > 0.0) ||
-                    !std::isfinite(component.iir.feedback[0]) ||
-                    !std::isfinite(component.iir.feedback[1]) ||
-                    !std::isfinite(component.iir.feedback[2]) ||
-                    !std::isfinite(dc) || std::abs(dc - 1.0) > 1.0e-12 ||
-                    !validBoundary(component.horizontalBoundary, params.width / (component.halfGrid ? 2 : 1)) ||
-                    !validBoundary(component.verticalBoundary, params.height / (component.halfGrid ? 2 : 1))) {
-                    return cudaErrorInvalidValue;
-                }
-                break;
-            }
-            case JuicerCuda::SpatialDirFilterOperator::None:
-            default:
-                return cudaErrorInvalidValue;
         }
     }
     if (activeCount == 0) {
@@ -1326,10 +1329,11 @@ cudaError_t build_spatial_dir_impl(
         const auto& component = *components.front();
         if (component.halfGrid) {
 #if defined(JUICER_TEST_SEAMS)
-            JuicerTest::observe_yvv_layout(
-                haveAliasedForwardYvvScratch   ? JuicerTest::YvvLayout::ThreeTemp
-                : haveLowScratchPairYvvScratch ? JuicerTest::YvvLayout::TwoTempPair
-                                               : JuicerTest::YvvLayout::Sequential);
+            if (haveAliasedForwardYvvScratch) {
+                JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::ThreeTemp);
+            } else {
+                JuicerTest::observe_yvv_layout(haveLowScratchPairYvvScratch ? JuicerTest::YvvLayout::TwoTempPair : JuicerTest::YvvLayout::Sequential);
+            }
 #endif
             if (haveAliasedForwardYvvScratch) {
                 return accumulate_half_grid_tails(
@@ -1514,7 +1518,7 @@ cudaError_t build_spatial_dir_impl(
 }
 
 template <typename Params>
-cudaError_t build_spatial_dir_cached_log_raw_impl(
+static cudaError_t build_spatial_dir_cached_log_raw_impl(
     const Params& params,
     JuicerCuda::CameraFilmLinearExposurePlanes cameraFilmLinear,
     float* logRawB,

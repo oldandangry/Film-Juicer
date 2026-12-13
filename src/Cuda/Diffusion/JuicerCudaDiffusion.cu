@@ -17,7 +17,7 @@ namespace JuicerTest {
 } // namespace JuicerTest
 #endif
 
-namespace JuicerCuda::Diffusion::Detail {
+namespace {
 
     constexpr int kThreadsPerBlock = 256;
     constexpr double kTwoPi =
@@ -88,9 +88,8 @@ namespace JuicerCuda::Diffusion::Detail {
             case SemanticRgbChannel::Green:
             case SemanticRgbChannel::Blue:
                 return true;
-            default:
-                return false;
         }
+        return false;
     }
 
     const std::array<double, Spektrafilm::DiffusionPsfComponents::kCount>&
@@ -636,26 +635,9 @@ namespace JuicerCuda::Diffusion::Detail {
         return success();
     }
 
-} // namespace JuicerCuda::Diffusion::Detail
+} // namespace
 
 namespace JuicerCuda::Diffusion {
-
-    using Detail::build_wrapped_psf_kernel;
-    using Detail::check_kernel_launch;
-    using Detail::clear_psf_padding_kernel;
-    using Detail::cuda_failure;
-    using Detail::cufft_failure;
-    using Detail::kernel_components;
-    using Detail::kThreadsPerBlock;
-    using Detail::launch_all_tiles;
-    using Detail::normalize_wrapped_psf_kernel;
-    using Detail::PsfKernelLayout;
-    using Detail::reduce_psf_sum_kernel;
-    using Detail::success;
-    using Detail::validate_package_request;
-    using Detail::validate_plane_request;
-    using Detail::validate_stage_request;
-    using Detail::validation_failure;
 
     LaunchResult build_psf_plane(
         const SpectrumBuildRequest& request,

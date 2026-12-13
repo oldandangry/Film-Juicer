@@ -41,6 +41,7 @@ namespace JuicerCuda::Diffusion {
     class CufftPlan final {
     public:
         CufftPlan() noexcept = default;
+        ~CufftPlan() = default;
         CufftPlan(const CufftPlan&) = delete;
         CufftPlan& operator=(const CufftPlan&) = delete;
         CufftPlan(CufftPlan&& other) noexcept : _handle(std::exchange(other._handle, 0)) {}
@@ -99,6 +100,7 @@ namespace JuicerCuda::Diffusion {
         bool hostLeaseActive = false;
 
         DiffusionContextResources() noexcept = default;
+        ~DiffusionContextResources() = default;
         DiffusionContextResources(const DiffusionContextResources&) = delete;
         DiffusionContextResources& operator=(const DiffusionContextResources&) = delete;
     };

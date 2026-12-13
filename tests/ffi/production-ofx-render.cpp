@@ -351,6 +351,8 @@ namespace {
         CUcontext original = nullptr;
         bool restored = false;
         ContextRestore(const CudaDriver& cudaDriver, CUcontext value) noexcept : driver(cudaDriver), original(value) {}
+        ContextRestore(const ContextRestore&) = delete;
+        ContextRestore& operator=(const ContextRestore&) = delete;
         ~ContextRestore() {
             if (!restored) {
                 (void)driver.set_current(original);
@@ -365,6 +367,9 @@ namespace {
         }
     };
     struct DeviceBuffers final : ofx_test::ImageBuffers {
+        DeviceBuffers() = default;
+        DeviceBuffers(const DeviceBuffers&) = delete;
+        DeviceBuffers& operator=(const DeviceBuffers&) = delete;
         ~DeviceBuffers() {
             if (stream) {
                 (void)cudaStreamSynchronize(stream);
@@ -394,6 +399,8 @@ namespace {
     class Lifecycle final {
     public:
         Lifecycle(OfxPlugin* plugin, InstanceHost& host) : plugin_(plugin), host_(host) {}
+        Lifecycle(const Lifecycle&) = delete;
+        Lifecycle& operator=(const Lifecycle&) = delete;
         ~Lifecycle() {
             for (auto* effect : effects_) {
                 if (effect) {
@@ -537,6 +544,8 @@ namespace {
             require_cuda(cudaLaunchHostFunc(stream, &wait, this), "gate supplied render stream");
         }
 
+        StreamGate(const StreamGate&) = delete;
+        StreamGate& operator=(const StreamGate&) = delete;
         ~StreamGate() {
             open();
             (void)cudaStreamSynchronize(stream_);
@@ -681,6 +690,8 @@ namespace {
             require(std::filesystem::create_directory(directory_), "create isolated fixture bundle");
         }
 
+        ScratchBundle(const ScratchBundle&) = delete;
+        ScratchBundle& operator=(const ScratchBundle&) = delete;
         ~ScratchBundle() noexcept {
             try {
                 std::error_code error;
@@ -1353,7 +1364,10 @@ namespace {
                     "describe grain bank failure fixture");
             for (const bool print : {false, true}) {
                 const Case test{"grain-bank-failure", print ? "negative-print" : "negative-direct", print ? "NegativePrintScan" : "NegativeDirectScan", 0, 4, 1920, 96};
-                const auto* failingRoute = input.positive ? (print ? "PositivePrintScan" : "PositiveDirectScan") : test.route;
+                const auto* failingRoute = test.route;
+                if (input.positive) {
+                    failingRoute = print ? "PositivePrintScan" : "PositiveDirectScan";
+                }
                 auto* effect = host.create_effect();
                 author_parameters(host, effect, test);
                 host.set_value(effect, "GrainActive", {1});
@@ -2211,9 +2225,15 @@ namespace {
                 constexpr double time = 37.375;
                 constexpr auto* proviaKey = "fujifilm_provia_100f";
                 constexpr auto* ektachromeKey = "kodak_ektachrome_100";
-                const auto* key = velvia ? kVelvia100Key : kodachrome ? "kodak_kodachrome_64"
-                                                       : ektachrome   ? ektachromeKey
-                                                                      : proviaKey;
+                const auto* key = [&] {
+                    if (velvia) {
+                        return kVelvia100Key;
+                    }
+                    if (kodachrome) {
+                        return "kodak_kodachrome_64";
+                    }
+                    return ektachrome ? ektachromeKey : proviaKey;
+                }();
                 const auto complete_positive_case = [&](Json row, const char* destroyError) {
                     routes.push_back(std::move(row));
                     require(lifecycle.destroy(effect) == kOfxStatOK, destroyError);
@@ -2240,9 +2260,15 @@ namespace {
                     if (kodachrome || velvia) {
                         constexpr auto* spectralGuard = "Grain v2 exceeds the scanner and enlarger transmission range";
                         constexpr auto* projectionGuard = "Grain v2 projection requires a finite CMY span within 64 D";
-                        const auto nearestPass = eightMmProxy            ? (velvia ? std::array{2.20, 2.25, 2.35} : std::array{2.55, 2.55, 2.70})
-                                                 : unitFootprintHighGain ? (velvia ? std::array{2.20, 2.20, 2.35} : std::array{2.50, 2.55, 2.65})
-                                                                         : (velvia ? std::array{2.30, 2.30, 2.45} : std::array{2.65, 2.65, 2.75});
+                        const auto nearestPass = [&] {
+                            if (eightMmProxy) {
+                                return velvia ? std::array{2.20, 2.25, 2.35} : std::array{2.55, 2.55, 2.70};
+                            }
+                            if (unitFootprintHighGain) {
+                                return velvia ? std::array{2.20, 2.20, 2.35} : std::array{2.50, 2.55, 2.65};
+                            }
+                            return velvia ? std::array{2.30, 2.30, 2.45} : std::array{2.65, 2.65, 2.75};
+                        }();
                         const auto fullWidth = eightMmProxy ? static_cast<int>(kEightMmProxy.canonical.x2 - kEightMmProxy.canonical.x1) : test.width;
                         const float sampleFootprint = static_cast<float>(formatMm * 1000.0 / (fullWidth * sizeUm));
                         const float renderedFootprint = static_cast<float>(formatMm * 1000.0 / (test.width * sizeUm));
@@ -3404,7 +3430,12 @@ namespace {
             thumbnailRows->push_back(std::move(routes.front()));
             return allPassed ? 0 : 1;
         } else {
-            const std::size_t expectedCases = (veritaAndVision3 || vision3Trial || portraTrial) ? 6U : (xtraAndUltraMax || portra800Pushes ? 4U : 21U);
+            std::size_t expectedCases = 21U;
+            if (veritaAndVision3 || vision3Trial || portraTrial) {
+                expectedCases = 6U;
+            } else if (xtraAndUltraMax || portra800Pushes) {
+                expectedCases = 4U;
+            }
             require(compared.size() == expectedCases, "incomplete Grain v2 witness cases");
         }
         std::cout << "CTEST_FULL_OUTPUT\n";
@@ -3418,12 +3449,18 @@ namespace {
 int main(int argc, char** argv) {
     try {
         const std::string_view mode = argc > 1 ? argv[1] : "";
-        if (argc == 7 && (mode == "--gold-look" || mode == "--provia-look" || mode == "--ektachrome-look" || mode == "--kodachrome-look" || mode == "--velvia-look")) {
-            const auto* profile = mode == "--gold-look" ? "kodak_gold_200" : mode == "--provia-look"   ? "fujifilm_provia_100f"
-                                                                         : mode == "--ektachrome-look" ? "kodak_ektachrome_100"
-                                                                         : mode == "--velvia-look"     ? kVelvia100Key
-                                                                                                       : "kodak_kodachrome_64";
-            return grain_look({.module = argv[2], .source = argv[3], .destination = argv[4], .width = std::stoi(argv[5]), .height = std::stoi(argv[6]), .profile = profile, .positive = mode != "--gold-look"});
+        if (argc == 7) {
+            constexpr std::array profiles{
+                std::pair{"--gold-look", "kodak_gold_200"},
+                std::pair{"--provia-look", "fujifilm_provia_100f"},
+                std::pair{"--ektachrome-look", "kodak_ektachrome_100"},
+                std::pair{"--kodachrome-look", "kodak_kodachrome_64"},
+                std::pair{"--velvia-look", kVelvia100Key}};
+            for (const auto& [option, profile] : profiles) {
+                if (mode == option) {
+                    return grain_look({.module = argv[2], .source = argv[3], .destination = argv[4], .width = std::stoi(argv[5]), .height = std::stoi(argv[6]), .profile = profile, .positive = mode != "--gold-look"});
+                }
+            }
         }
         if (argc == 7 && std::string_view(argv[1]) == "--frame-and-print-edits") {
             return frame_and_print_edits({argv[2], argv[3], argv[4], argv[5], argv[6]});

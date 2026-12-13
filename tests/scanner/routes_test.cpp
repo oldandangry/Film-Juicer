@@ -673,6 +673,9 @@ namespace {
             wake.notify_all();
         }
 
+        StreamWork() = default;
+        StreamWork(const StreamWork&) = delete;
+        StreamWork& operator=(const StreamWork&) = delete;
         ~StreamWork() {
             release();
             (void)cudaStreamSynchronize(stream);
@@ -767,6 +770,8 @@ namespace {
             JuicerTest::calls.afterGaussianCopy = GaussianObservations::copied;
             JuicerTest::calls.gaussianCopyUser = &probe;
         }
+        ObserveGaussians(const ObserveGaussians&) = delete;
+        ObserveGaussians& operator=(const ObserveGaussians&) = delete;
         ~ObserveGaussians() {
             gaussianObservations = nullptr;
             JuicerTest::calls.afterDeviceFree = nullptr;
@@ -827,6 +832,8 @@ namespace {
         explicit ObserveAllocations(AllocationRetirement& retirement) {
             observedAllocations = &retirement;
         }
+        ObserveAllocations(const ObserveAllocations&) = delete;
+        ObserveAllocations& operator=(const ObserveAllocations&) = delete;
         ~ObserveAllocations() {
             observedAllocations = nullptr;
         }
@@ -1101,10 +1108,12 @@ namespace {
             return {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         }
         *failure = {};
-        const auto& taps = gaussianObservations && gaussianObservations->observeOverlap
-                               ? (input->sigma_px == 0.75F ? kGaussianB : kGaussianA)
-                           : JuicerTest::dirObservation && !JuicerTest::dirObservation->useNonIdentityGaussian ? identity
-                                                                                                               : weights;
+        const auto& taps = [&]() -> const auto& {
+            if (gaussianObservations && gaussianObservations->observeOverlap) {
+                return input->sigma_px == 0.75F ? kGaussianB : kGaussianA;
+            }
+            return JuicerTest::dirObservation && !JuicerTest::dirObservation->useNonIdentityGaussian ? identity : weights;
+        }();
         *output = {input->radius, input->sigma_px, span(taps)};
         return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
     }
@@ -2949,7 +2958,12 @@ namespace {
                     const float between = (a + full) + b;
                     const float trailing = (a + b) + full;
                     distinguishesOrder = distinguishesOrder || between != trailing;
-                    const float ordered = identitySlot == 0 ? a + b : (identitySlot == 2 ? between : trailing);
+                    float ordered = trailing;
+                    if (identitySlot == 0) {
+                        ordered = a + b;
+                    } else if (identitySlot == 2) {
+                        ordered = between;
+                    }
                     for (const auto* result : {&sequential, &shared}) {
                         ASSERT_EQ(std::bit_cast<std::uint32_t>(result->planes[channel][i]), std::bit_cast<std::uint32_t>(ordered)) << channel << " at " << i;
                     }
@@ -5965,6 +5979,9 @@ namespace {
         struct Destinations {
             std::array<cudaStream_t, 2> streams{};
             std::array<float*, 3> outputs{};
+            Destinations() = default;
+            Destinations(const Destinations&) = delete;
+            Destinations& operator=(const Destinations&) = delete;
             ~Destinations() noexcept {
                 for (auto* selected : streams) {
                     if (selected) {
@@ -6012,6 +6029,9 @@ namespace {
         // stream with a dependency on the other one, even on assertion failure.
         const struct ReleaseHolds {
             std::array<StreamWork, 2>& holds;
+            explicit ReleaseHolds(std::array<StreamWork, 2>& work) noexcept : holds(work) {}
+            ReleaseHolds(const ReleaseHolds&) = delete;
+            ReleaseHolds& operator=(const ReleaseHolds&) = delete;
             ~ReleaseHolds() {
                 for (auto& hold : holds) {
                     hold.release();
