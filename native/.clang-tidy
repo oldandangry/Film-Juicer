@@ -1,0 +1,5 @@
+# The C interface names its fields and parameters in snake_case. The C++ code beside it follows the root rules.
+InheritParentConfig: true
+CheckOptions:
+  readability-identifier-naming.MemberIgnoredRegexp: '[a-z0-9]+(_[a-z0-9]+)*'
+  readability-identifier-naming.ParameterIgnoredRegexp: '[a-z0-9]+(_[a-z0-9]+)*'

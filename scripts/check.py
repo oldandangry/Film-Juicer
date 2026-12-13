@@ -543,7 +543,6 @@ def check_tidy(args):
                         [
                             tidy,
                             "--warnings-as-errors=*",
-                            f"--config-file={ROOT / '.clang-tidy'}",
                             ROOT / entry.path,
                             "--",
                             *flags,

@@ -85,8 +85,25 @@ CheckOptions:
   readability-identifier-naming.TypedefCase: CamelCase
   # ABI tests name a field's type after the OFX struct and field.
   readability-identifier-naming.TypedefIgnoredRegexp: 'FjOfxType_[A-Za-z0-9]+_[A-Za-z0-9]+'
+  readability-identifier-naming.TemplateParameterCase: CamelCase
+  readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
+  readability-identifier-naming.EnumConstantCase: CamelCase
+  # Published names of colour standards.
+  readability-identifier-naming.EnumConstantIgnoredRegexp: 'ACES2065_1|DCI_P3|ITU_R_BT2020|sRGB'
   readability-identifier-naming.GlobalConstantCase: CamelCase
   readability-identifier-naming.GlobalConstantPrefix: k
+  readability-identifier-naming.GlobalVariableCase: camelBack
+  readability-identifier-naming.ClassMemberCase: camelBack
+  readability-identifier-naming.ClassMemberPrefix: _
+  readability-identifier-naming.PrivateMemberCase: camelBack
+  readability-identifier-naming.PrivateMemberPrefix: _
+  readability-identifier-naming.MemberCase: camelBack
+  readability-identifier-naming.ParameterCase: camelBack
+  readability-identifier-naming.VariableCase: camelBack
+  # A scientific symbol keeps its case and may take a suffix, as in K, B1, XYZ, D_cmy and logE_raw.
+  readability-identifier-naming.MemberIgnoredRegexp: '([A-Z][0-9]?|XYZ|logE)(_[A-Za-z]+)?'
+  readability-identifier-naming.ParameterIgnoredRegexp: '([A-Z][0-9]?|XYZ|logE)(_[A-Za-z]+)?'
+  readability-identifier-naming.VariableIgnoredRegexp: '([A-Z][0-9]?|XYZ|logE)(_[A-Za-z]+)?'
   readability-identifier-naming.FunctionCase: lower_case
   # Established colour and photographic spellings keep their case inside a snake_case name.
   readability-identifier-naming.FunctionIgnoredRegexp: '([a-z0-9]+|Y|XYZ|CAT02|BT2020|sRGB|logE|ProPhoto|DaVinciIntermediate)(_([a-z0-9]+|Y|XYZ|CAT02|BT2020|sRGB|logE|ProPhoto|DaVinciIntermediate))*'

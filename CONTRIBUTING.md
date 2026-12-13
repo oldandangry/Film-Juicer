@@ -182,9 +182,13 @@ migration baseline and its
 - `scripts/check.py format`: native `if`, `else` and loop bodies always have braces.
   The formatter does not add them inside macro definitions, so review those.
 - `scripts/check.py tidy`:
-  - Native types, aliases and typedefs use `PascalCase`, functions and methods
-    `snake_case`, and global constants `kPascalCase`. The `IgnoredRegexp` entries in
-    `.clang-tidy` list the accepted colour, photographic and OFX spellings, such as `logE`.
+  - Native types, aliases, enumerators and template parameters use `PascalCase`,
+    functions and methods `snake_case`, macros `UPPER_CASE` and global constants
+    `kPascalCase`. Variables, parameters and members use `camelCase`, and private or
+    static members `_camelCase`. A lambda stored in a variable is named like a variable.
+  - The C interface in `native/` uses `snake_case` fields and parameters. The
+    `IgnoredRegexp` entries in `.clang-tidy` list the accepted scientific, colour and
+    OFX spellings, such as `K`, `D_cmy` and `logE`.
   - A local variable that never changes is `const`. Pointers are exempt because the
     check misjudges them. It does not see variables declared with `auto`.
   - A `const` member function that only returns a value is `[[nodiscard]]`. The check
