@@ -660,6 +660,29 @@ namespace {
         return __fmaf_rn(0.75f, first, 0.25f * second);
     }
 
+    __device__ float reconstruct_bounce_sum(
+        const float* first,
+        const float* second,
+        int width,
+        int height,
+        int x,
+        int y,
+        float firstWeight,
+        float secondWeight,
+        float prior) {
+        float sum = __fmaf_rn(firstWeight, bounce_sample(first, width / 2, height / 2, x, y), prior);
+        if (second) {
+            sum = __fmaf_rn(secondWeight, bounce_sample(second, width / 2, height / 2, x, y), sum);
+        }
+        return sum;
+    }
+
+    __device__ float finalize_back_reflection_value(
+        float source, float sum, float totalStrength, bool renormalize) {
+        const float added = source + totalStrength * sum;
+        return renormalize ? added / (1.0f + totalStrength) : added;
+    }
+
     __global__ void bounce_reconstruct_kernel(
         const float* first, const float* second, float* accumulation, int width, int height, float firstWeight, float secondWeight) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
@@ -668,11 +691,32 @@ namespace {
             return;
         }
         const auto i = static_cast<std::size_t>(y) * width + x;
-        float sum = __fmaf_rn(firstWeight, bounce_sample(first, width / 2, height / 2, x, y), accumulation[i]);
-        if (second) {
-            sum = __fmaf_rn(secondWeight, bounce_sample(second, width / 2, height / 2, x, y), sum);
+        accumulation[i] = reconstruct_bounce_sum(first, second, width, height, x, y, firstWeight, secondWeight, accumulation[i]);
+    }
+
+    __global__ void bounce_reconstruct_finalize_kernel(
+        const float* first,
+        const float* second,
+        const float* accumulation,
+        float* sourceAndDestination,
+        std::size_t sourceStride,
+        int width,
+        int height,
+        float firstWeight,
+        float secondWeight,
+        float totalStrength,
+        bool renormalize) {
+        const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        if (x >= width || y >= height) {
+            return;
         }
-        accumulation[i] = sum;
+        const auto accumulationIndex = static_cast<std::size_t>(y) * width + x;
+        // The last explicit RN FMA supplies the same Float32 sum as the packed store.
+        const float sum = reconstruct_bounce_sum(first, second, width, height, x, y, firstWeight, secondWeight, accumulation[accumulationIndex]);
+        const auto sourceIndex = static_cast<std::size_t>(y) * sourceStride + x;
+        sourceAndDestination[sourceIndex] = finalize_back_reflection_value(
+            sourceAndDestination[sourceIndex], sum, totalStrength, renormalize);
     }
 
     __global__ void back_reflection_finalize_kernel(
@@ -692,9 +736,8 @@ namespace {
             static_cast<std::size_t>(y) * sourceStride + x;
         const std::size_t accumulationIndex =
             static_cast<std::size_t>(y) * width + x;
-        const float source = sourceAndDestination[sourceIndex];
-        const float added = source + totalStrength * accumulation[accumulationIndex];
-        sourceAndDestination[sourceIndex] = renormalize ? added / (1.0f + totalStrength) : added;
+        sourceAndDestination[sourceIndex] = finalize_back_reflection_value(
+            sourceAndDestination[sourceIndex], accumulation[accumulationIndex], totalStrength, renormalize);
     }
 
     // NOLINTEND(bugprone-easily-swappable-parameters)
@@ -1074,6 +1117,7 @@ namespace JuicerCuda {
                     ScatterHalationLaunchStage::BackReflectionAccumulatorClear,
                     channel);
             }
+            bool finalizedByReconstruction = false;
             for (std::size_t gaussianIndex = 0;
                  gaussianIndex < descriptor.bounceCount;
                  ++gaussianIndex) {
@@ -1103,8 +1147,18 @@ namespace JuicerCuda {
                             return failure(status, ScatterHalationLaunchStage::BackReflectionBounce, channel, static_cast<int>(index));
                         }
                     }
-                    bounce_reconstruct_kernel<<<image_grid(view.fullFrameWidth, view.fullFrameHeight), block, 0, stream>>>(
-                        first, second, view.weightedAccumulation, view.fullFrameWidth, view.fullFrameHeight, descriptor.bounceWeights[gaussianIndex], descriptor.bounceWeights[last]);
+                    const dim3 grid = image_grid(view.fullFrameWidth, view.fullFrameHeight);
+                    const float firstWeight = descriptor.bounceWeights[gaussianIndex];
+                    const float secondWeight = descriptor.bounceWeights[last];
+                    finalizedByReconstruction = last + 1 == descriptor.bounceCount;
+                    if (finalizedByReconstruction) {
+                        // The sweeps have consumed the carrier. Reconstruction reads distinct reduced planes.
+                        bounce_reconstruct_finalize_kernel<<<grid, block, 0, stream>>>(
+                            first, second, view.weightedAccumulation, plane, carrier.rowStrideFloats, view.fullFrameWidth, view.fullFrameHeight, firstWeight, secondWeight, schedule.totalStrength, descriptor.renormalize);
+                    } else {
+                        bounce_reconstruct_kernel<<<grid, block, 0, stream>>>(
+                            first, second, view.weightedAccumulation, view.fullFrameWidth, view.fullFrameHeight, firstWeight, secondWeight);
+                    }
                     status = cudaGetLastError();
                     if (status != cudaSuccess) {
                         return failure(status, ScatterHalationLaunchStage::BackReflectionReconstruct, channel, static_cast<int>(gaussianIndex));
@@ -1131,6 +1185,10 @@ namespace JuicerCuda {
                         channel,
                         static_cast<int>(gaussianIndex));
                 }
+            }
+
+            if (finalizedByReconstruction) {
+                continue;
             }
 
             back_reflection_finalize_kernel<<<
