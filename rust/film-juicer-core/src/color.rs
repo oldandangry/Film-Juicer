@@ -44,8 +44,8 @@ const CAT16: [f32; 9] = [
     0.401288, 0.650173, -0.051461, -0.250268, 1.204414, 0.045854, -0.002079, 0.048952, 0.953127,
 ];
 
-// The accepted native initializer uses this f32 cofactor sequence. Keep every
-// rounding point, including the reciprocal before multiplying each cofactor.
+// Round the reciprocal in f32 before multiplying. Dividing each cofactor by the
+// determinant directly can change the inverse.
 const fn cat16_inverse() -> [f32; 9] {
     let m = CAT16;
     let det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6])

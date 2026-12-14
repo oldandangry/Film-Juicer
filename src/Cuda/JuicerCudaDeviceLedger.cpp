@@ -375,7 +375,7 @@ namespace JuicerCuda {
             if (it != _records.end() && !it->second.abandoned && it->second.state == DeviceReservationState::Retiring &&
                 it->second.contextKey == request.contextKey && it->second.contextEpoch == request.contextEpoch &&
                 it->second.bytes == request.bytes) {
-                // Physical ownership never lapses, even at the allocation cap.
+                // Reclassify the existing charge without reserving the same bytes twice.
                 _retiringBytes -= request.bytes;
                 _committedBytes += request.bytes;
                 it->second.state = DeviceReservationState::Committed;

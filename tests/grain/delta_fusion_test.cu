@@ -192,7 +192,6 @@ namespace {
         density.fill(1.0f);
         require_cuda(cudaMemcpy(input.data, density.data(), sizeof(density), cudaMemcpyHostToDevice));
 
-        // Launch sampling directly without the independent temporal effects.
         // The last pixel in the partial block is at (-41, -83).
         JuicerCuda::GrainPayload grain{};
         grain.originX = -73;
@@ -367,7 +366,7 @@ namespace {
 
         // With zero uniformity the mean is the interpolated ordinate plus
         // its layer minimum. Constant draws give floor(mean / -ln(127.5/256))
-        // particles here. Keep the three weighted counts and their sum literal.
+        // particles. Each row lists the three weighted counts followed by their sum.
         // At 0.75 omitting the first minimum would drop its count from 1 to 0.
         struct LookupCase {
             float query;

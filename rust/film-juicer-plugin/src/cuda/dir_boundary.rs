@@ -333,8 +333,7 @@ mod tests {
 
     #[test]
     fn cold_callback_keeps_first_weights_live_across_later_acquisition() {
-        // Representative words from the tagged literal-9x6 capture. The native
-        // installation witness compares all weights and both matrices.
+        // Representative words from the tagged literal-9x6 capture.
         let expected_key = 11_586_933_080_928_547_342;
         let mut input = FjDirBoundaryInput {
             width: 9,

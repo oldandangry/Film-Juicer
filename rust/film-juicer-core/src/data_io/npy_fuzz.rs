@@ -67,7 +67,7 @@ fn bits(basis: [[f32; 3]; 81]) -> Vec<u32> {
 fn check(bytes: &mut [u8], case: usize, expected: Option<Result<Vec<u32>, ReadErrorKind>>) -> bool {
     let mut basis = read_mallett_basis(&mut Cursor::new(&*bytes));
     if case == 0 && std::env::var("JUICER_NPY_FUZZ_CONTROL").as_deref() == Ok("nonfinite-clamp") {
-        // Qualification deliberately simulates forbidden scientific-content repair.
+        // The bitwise comparison must catch a reader that replaces nonfinite samples with zero.
         for sample in basis.as_mut().unwrap().as_flattened_mut() {
             if !sample.is_finite() {
                 *sample = 0.0;

@@ -2149,7 +2149,7 @@ namespace {
             const auto& component = input.at("component");
             auto& request = boundary.request;
             auto& filter = request.component;
-            // Reuse the certified local grid, without the original full-grid operator or radius.
+            // The fixture's grid becomes the half grid, so its coefficients need no rescaling.
             const auto decode = [](const Json& word) {
                 return std::bit_cast<double>(word.get<std::uint64_t>());
             };
@@ -2358,7 +2358,7 @@ namespace {
             ASSERT_EQ(root.retireQueue.size(), 1U);
             auto* const olderEvent = root.retireQueue.front().completion.get();
             ASSERT_EQ(cudaEventQuery(olderEvent), cudaSuccess);
-            // Hold the real completed record pending at all preceding preparation polls.
+            // Simulate a pending event so earlier preparation polls leave the completed record in the queue.
             JuicerTest::calls.queryFaultEvent = olderEvent;
             JuicerTest::calls.pendingQueriesBeforeFault = std::numeric_limits<std::size_t>::max();
 
@@ -2651,7 +2651,7 @@ namespace {
             }
             EXPECT_TRUE(orderSensitive);
 
-            // Use the same two recurrences at full size to distinguish a wrong grid from a wrong slot.
+            // Full-size runs of the same recurrences distinguish a grid error from a slot error.
             auto fullSecondFilter = pairedFilters[1];
             auto fullThirdFilter = pairedFilters[2];
             fullSecondFilter.halfGrid = false;
@@ -2827,7 +2827,7 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(128, 96, true));
         ASSERT_NO_FATAL_FAILURE(check_half_grid_tails(boundaries));
 
-        // Change just the filter-to-slot assignment. Keep the two weights fixed.
+        // Fixed weights isolate the effect of binding a filter to the wrong slot.
         Observation reference;
         HalfGridPixels expected;
         for (const auto& slots : {std::array{0U, 1U}, std::array{1U, 0U}, std::array{0U, 0U}, std::array{1U, 1U}}) {
@@ -2895,8 +2895,7 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(128, 96, true));
         ASSERT_NO_FATAL_FAILURE(check_half_grid_tails(boundaries));
 
-        // A shared binding error could substitute a wider filter in both modes.
-        // Change only slot 1's filter, keeping all three weights fixed.
+        // Both modes could bind the same wrong filter. Varying only slot 1 exposes that shared error.
         Observation reference;
         HalfGridPixels expected;
         for (const auto firstFilter : {0U, 1U, 2U}) {
@@ -2957,8 +2956,7 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(isolate(second, 3));
         ASSERT_NO_FATAL_FAILURE(isolate(identity, 0));
         bool distinguishesOrder = false;
-        // Move the pair to slots 1 and 3, or 1 and 2. A nonzero identity
-        // between the tails must split the group. One after it must run.
+        // An intervening identity contribution must split the group. A trailing one must still run.
         for (const auto identitySlot : {0U, 2U, 3U}) {
             SCOPED_TRACE(identitySlot);
             Observation sequential;
@@ -3617,8 +3615,7 @@ namespace {
                 ASSERT_NE(probe.resources, nullptr);
                 auto& root = *probe.resources;
                 const auto ledger = root.deviceLedger;
-                // This small layout normally retires only the packed carrier.
-                // Append a real scratch sibling while the first event is busy.
+                // Simulate a busy carrier during sibling retirement so both records reach the next checkpoint.
                 ASSERT_EQ(root.retireQueue.size(), 1U);
                 ASSERT_EQ(root.retireQueue.front().deviceBuffer.get(), first.halationCarrier);
                 void* plane = nullptr;
@@ -3660,8 +3657,7 @@ namespace {
                 ASSERT_EQ(cudaEventQuery(siblingEvent), cudaSuccess);
                 probe.candidates = {first.halationCarrier, sibling->deviceBuffer.get(), nullptr};
 
-                // The reaper replaces a removed head with the last entry.
-                // Keep the real producer records intact and choose both orders.
+                // Removing the head promotes the last entry, so these positions control which query runs first.
                 std::vector<Resources::RetireEntry> ordered;
                 ordered.reserve(queue.size());
                 ordered.emplace_back(std::move(*(siblingFirst ? sibling : carrier)));
@@ -3743,7 +3739,7 @@ namespace {
                     return entry.deviceBuffer.get() == first.halationCarrier;
                 }));
 
-                // A reservation exercises strict cap equality without allocating device memory.
+                // A lingering carrier charge would bring this reservation exactly to the exclusive cap.
                 ASSERT_LT(other + carrierBytes, before.capBytes);
                 const auto requestBytes = before.capBytes - other - carrierBytes;
                 {
@@ -3987,7 +3983,7 @@ namespace {
         HalationCarrierHandoff handoff{transaction, entry.halationCarrier, next, carrier};
         std::size_t reclaimed = 0;
         Failure failure;
-        // Force pool growth regardless of the previous frame's event inventory.
+        // With no spare capacity, pool growth is the next allocation after the frame node.
         std::vector<RetiredEvent> saved;
         saved.swap(root.completionEventPool);
         for (const auto offset : {0U, 1U}) {
@@ -4061,8 +4057,7 @@ namespace {
         input.film_grain = &grain;
         input.optics = halation_dir_input(backing).optics;
         input.optics.full_frame = input.spatial_dir.full_frame_extent;
-        // Hold the frame-use event until Gaussian cleanup after the tagged
-        // retirement. Only that query fails, before submission commit.
+        // The frame-use query must fail after the carrier is tagged but before submission commits.
         auto& calls = JuicerTest::calls;
         calls.queryUser = &probe;
         calls.deferQuery = [](cudaEvent_t event, void* user) noexcept {
@@ -4164,7 +4159,7 @@ namespace {
             successor.useNonIdentityGaussian = true;
             successor.boundary = first.boundary;
             if (!cancel) {
-                // Force the opening reap to miss. Only the post-wait pass can transfer.
+                // A simulated miss at the first poll isolates reuse after the wait.
                 JuicerTest::calls.queryFaultEvent = event;
                 JuicerTest::calls.nextQuery = cudaErrorNotReady;
             }
@@ -4337,8 +4332,7 @@ namespace {
             auto& root = *probe.resources;
             ASSERT_FALSE(root.spatialDirScratch.has_owned_filtered_plane());
 
-            // This rollback witness sets its producer gate at a fresh carrier
-            // allocation. Complete the primer's retirement before arming it.
+            // Reusing the primer's carrier would bypass the allocation hook that blocks the producer.
             std::size_t reaped = 0;
             Failure retirement;
             ASSERT_TRUE(reap_retired_allocations(root, reaped, retirement)) << retirement.diagnostic;

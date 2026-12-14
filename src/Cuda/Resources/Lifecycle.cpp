@@ -780,7 +780,7 @@ namespace JuicerCuda {
     }
 
     namespace {
-        // Storage only. No queue identity survives preparation outside resources.m.
+        // Reserve storage outside resources.m. Select the queue entry only after reacquiring the lock.
         struct CarrierDestination {
             HalationCarrierHandoff& handoff;
             decltype(FrameDeviceAllocations::records)::node_type slot;
@@ -807,8 +807,7 @@ namespace JuicerCuda {
                     continue;
                 }
             }
-            // The producer event has completed. Reuse its exact charge once,
-            // including when the ordinary scratch wait made it ready.
+            // Reuse requires a recorded producer event whose query succeeded on this pass.
             if (destination && destination->bytes == 0 && !destination->duplicate &&
                 entry.completionRecorded && entry.completion &&
                 entry.halationCarrier.requestedWidth > 0 && entry.halationCarrier.requestedHeight > 0 &&
@@ -820,10 +819,8 @@ namespace JuicerCuda {
                     ++index;
                     continue;
                 }
-                // One winner. Both destinations already have storage. Nothing
-                // can poll or rerecord the producer event between query and move.
-                // The spare capacity was established outside exclusion. Use
-                // the ordinary event disposal boundary before moving the buffer.
+                // Hold resources.m from the query through removal so another reaper cannot recycle the event.
+                // The event pool and frame node already have space for the transfer.
                 if (const auto status = recycle_completion_event_locked(resources, entry.completion); status != cudaSuccess) {
                     retain_event_failure(failure, status, "carrier completion event disposal failed");
                     ++index;
@@ -926,9 +923,8 @@ namespace JuicerCuda {
             retain_first_failure(failure, std::move(duplicate));
         }
         if (destination && destination->bytes != 0) {
-            // The active submission pins the owner and epoch. Install the
-            // preallocated node before the ledger call so abort owns every
-            // failure, including a sibling error or a rejected recommit.
+            // The active submission pins the owner and epoch. Install the node before recommitting
+            // so abort can free the buffer even if a sibling query or the ledger fails.
             auto record = handoff->frame.records.insert(std::move(destination->slot));
             auto& buffer = record->second;
             buffer.frameCompletion = FrameAllocationCompletion::Proven;

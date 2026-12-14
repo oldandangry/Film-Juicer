@@ -234,19 +234,19 @@ typedef struct FjFilmExposure {
     float input_xyz_adapt[9];
     float xyz_to_linear_srgb[9];
     /* float[81*3], wavelength-major RGB, relative linear sensitivity.
-     * PreparedState exposure sensitivities -> prepare_focused_route_resources (B/G/R
+     * RenderState exposure sensitivities -> prepare_focused_route_resources (B/G/R
      * curve split); expires at native-call return. */
     FjFloatSpan sensitivity_rgb;
     /* float[192*192*4] or empty, FilmTcLut::samples() C-order [tc0][tc1][R,G,B,padding].
-     * PreparedState reconstruction -> film TC-LUT upload; integrated reconstruction
+     * RenderState reconstruction -> film TC-LUT upload; integrated reconstruction
      * values, no physical units; expires at native-call return. */
     FjFloatSpan tc_lut_rgba;
     /* float[81] or empty, ascending 380..780 nm in 5 nm steps, relative SPD.
-     * PreparedState exposure illuminant -> Mallett upload;
+     * RenderState exposure illuminant -> Mallett upload;
      * expires at native-call return. */
     FjFloatSpan mallett_illuminant;
     /* float[81*3] or empty, [wavelength][basis R/G/B], relative basis weights.
-     * PreparedState reconstruction basis -> Mallett upload;
+     * RenderState reconstruction basis -> Mallett upload;
      * expires at native-call return. */
     FjFloatSpan mallett_basis;
     uint64_t sensitivity_hash;
@@ -255,15 +255,16 @@ typedef struct FjFilmExposure {
 } FjFilmExposure;
 
 typedef struct FjFilmDevelopment {
-    /* float[N], ascending log10 exposure; PreparedState development ->
+    /* float[N], ascending log10 exposure; RenderState development ->
      * focused density-curve upload; expires at native-call return. */
     FjFloatSpan log_exposure;
-    /* float[N*3], [sample][RGB] optical density; normalizedDensityCurves ->
-     * focused density-curve B/G/R split; expires at native-call return. */
+    /* float[N*3], [sample][RGB] optical density. RenderState supplies C/M/Y curves
+     * in R/G/B channel order. The upload splits them into B/G/R planes.
+     * Expires at native-call return. */
     FjFloatSpan density_rgb;
     /* Nine separate float[N] spans, [layer 0..2][channel 0..2], optical density.
      * Channel indices are unchanged: R/G/B sensitivity, C/M/Y at grain consumption.
-     * PreparedState development layers -> grain layer upload, without
+     * RenderState development layers -> grain layer upload, without
      * flattening the nine owners; empty when unused; expires at native-call return. */
     FjFloatSpan density_layers[3][3];
     float gamma_rgb[3];
@@ -392,16 +393,16 @@ typedef struct FjPrint {
     FjFloatSpan film_density_cmy;
     FjFloatSpan film_base_density;
     /* float[81*3], [wavelength][CMY], relative linear sensitivity.
-     * PreparedState print-medium sensitivity -> print sensitivity upload;
+     * RenderState print-medium sensitivity -> print sensitivity upload;
      * expires at native-call return. */
     FjFloatSpan sensitivity_cmy;
     /* float[N], ascending log10 exposure, and float[N*3], [sample][CMY] density.
-     * PreparedState print-medium exposure axis and developed curves ->
+     * RenderState print-medium exposure axis and developed curves ->
      * print development upload; expires at native-call return. */
     FjFloatSpan log_exposure;
     FjFloatSpan density_cmy;
     /* Each float[81], canonical wavelength order, relative filtered SPD.
-     * PreparedState print illuminants -> print illuminant
+     * RenderState print illuminants -> print illuminant
      * upload. Preflash is empty when disabled; expires at native-call return. */
     FjFloatSpan main_illuminant;
     FjFloatSpan preflash_illuminant;

@@ -55,7 +55,7 @@ impl std::error::Error for Error {}
 #[derive(Debug)]
 pub struct Stbn {
     bytes: Vec<u8>,
-    // Unit tests observe this hold only through Weak, after the bytes are dropped.
+    // Field order ensures the weak observer sees this hold expire only after the bytes drop.
     #[cfg(test)]
     drop_hold: Option<std::sync::Arc<()>>,
 }

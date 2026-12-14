@@ -854,7 +854,6 @@ mod tests {
         Capturing,
     }
     impl Publication {
-        // Existing twelve acceptance cases now complete real capture operations.
         fn stage(&self, input: TestInput) -> Result<(), Error> {
             let CaptureStart::Started { capture } = self.begin_capture(CaptureMode::Change)? else {
                 unreachable!()
@@ -903,8 +902,7 @@ mod tests {
         static REBUILD_WAITER: Cell<Option<mpsc::SyncSender<()>>> = const { Cell::new(None) };
     }
 
-    // One-shot observation inside admission: the second caller must encounter
-    // the real gate while the first builder is still paused, before its release.
+    // The second caller must reach the rebuild lock while the first builder still holds it.
     pub(super) fn observe_rebuild_contention(rebuild: &Mutex<()>) {
         if let Some(waiting) = REBUILD_WAITER.take() {
             assert!(matches!(
@@ -938,7 +936,7 @@ mod tests {
         );
     }
 
-    // Small exact reads observe real retained arrays without copying prepared tables.
+    // Sample the retained arrays without cloning the tables.
     fn backing_words(state: &RenderState) -> [u32; 4] {
         [
             state.development().normalized_curves_cmy()[0][0].to_bits(),

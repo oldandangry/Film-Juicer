@@ -543,7 +543,7 @@ namespace JuicerProcess {
                     continue;
                 }
                 if (alreadyComplete) {
-                    // No failed retirement preceded this direct cleanup.
+                    // This buffer skipped retirement, so the free is its first failure.
                     retireError = std::move(releaseError);
                 } else if (completionProven) {
                     retain_first_failure(retireError, std::move(releaseError));
@@ -720,7 +720,7 @@ namespace JuicerProcess {
             const auto& request = workspace->allocation();
             if (request.needSpatialDir && request.spatialDirPlaneRoles.rawCorrectionPlanes == 3 &&
                 request.requestedWidth == requestedWidth && request.requestedHeight == requestedHeight) {
-                // Only the dedicated packed planes are fully overwritten by camera exposure.
+                // Camera exposure overwrites all three dedicated planes before halation reads them.
                 const bool reuseCarrier = !cameraCarrier && !JuicerCuda::ResourceManager::should_shed_spatial_dir_scratch(request);
                 JuicerCuda::HalationCarrierHandoff handoff{transaction, {requestedWidth, requestedHeight}, allocations, carrierBlock};
                 // Reclaim before taking the lease. Its prior-frame fence orders the
@@ -2759,8 +2759,7 @@ namespace JuicerProcess {
             frame.abort();
             return frame;
         }
-        // A map node stays stable until finish or abort. Never dereference
-        // this borrow on a preparation failure.
+        // The map keeps this node stable through preparation. Abort can release it on any failed step.
         JuicerCuda::TrackedDeviceBuffer* donatedCarrier = nullptr;
         if (!frame._state->prepare_scatter_halation_resources(
                 deviceContextKey,
@@ -2907,8 +2906,7 @@ namespace JuicerProcess {
                    " slots=" + slots;
         });
 #endif
-        // No consumer can use the planes until publication. Cancellation
-        // after this point must fence the successor's own stream.
+        // Once the frame is published, even cancellation must fence work on the successor's stream.
         if (donatedCarrier) {
             donatedCarrier->frameCompletion = JuicerCuda::FrameAllocationCompletion::Pending;
         }

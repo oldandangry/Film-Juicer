@@ -11,9 +11,8 @@
 #include "ScatterHalation.h"
 
 
-// Production photographic policy and profile ownership live in Rust PreparedState.
-// Native descriptors and coefficients bind CUDA execution. Frame resources, scratch,
-// and asynchronous retirement remain Root/context owned.
+// Rust's RenderState supplies photographic policy. Native descriptors bind it to CUDA.
+// The native Root owns frame resources, scratch and retirement for its context and epoch.
 namespace Spektrafilm {
 
     inline constexpr const char kUnsupportedDirectMedian[] =

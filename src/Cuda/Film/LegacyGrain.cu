@@ -585,7 +585,7 @@ namespace {
                     const int y = static_cast<int>((baseY + (offset >> 16)) & static_cast<unsigned>(rng.stbnHeightMask));
                     return stbn_lookup_active_device(grain, x, y, rng.stbnFrameRowBase);
                 };
-                // Issue independent reads together, stopping the product on the original draw.
+                // Read both draws together, but count the second only if the first leaves the product above L.
                 while (p > L && k < static_cast<int>(kSharedStbnDraws)) {
                     const float first = drawAt(k);
                     const float second = drawAt(k + 1);
@@ -1214,7 +1214,7 @@ __global__ void grain_apply_simple_kernel(
     outGrain[idx] = device_isfinite(acc) ? acc : 0.0f;
 }
 
-// Hoisted per-pixel address state must retain the accepted three-block occupancy.
+// Limit register use so per-pixel address calculations leave room for other resident blocks.
 __global__ void __maxnreg__(79) grain_layer_kernel(
     JuicerCuda::GrainPayload grain,
     int width,
@@ -1530,8 +1530,7 @@ static __device__ __forceinline__ void store_blurred_grain_device(
     value = device_isfinite(value) ? value : 0.0f;
     if constexpr (!Weighted) {
         if (input.densityToSubtract) {
-            // Preserve the separate accumulation/bias/subtraction
-            // sanitation boundaries when the last layer forms delta.
+            // Each step replaces nonfinite results with zero before the next operation uses them.
             if (input.densityBias != 0.0f) {
                 const float biased = value + input.densityBias;
                 value = device_isfinite(biased) ? biased : 0.0f;
