@@ -167,8 +167,7 @@ pub(crate) fn resource_directory() -> PathBuf {
     reason = "The shared clock interface must represent a failed Windows performance counter query."
 )]
 pub(crate) fn clock_nanoseconds() -> Option<u64> {
-    // libstdc++ high_resolution_clock aliases system_clock on the qualified
-    // Linux target. Preserve its nanosecond epoch count and unsigned cast.
+    // Match libstdc++ high_resolution_clock on Linux, including unsigned wrap before the Unix epoch.
     match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
         Ok(duration) => Some(duration.as_nanos() as u64),
         Err(error) => Some(0u64.wrapping_sub(error.duration().as_nanos() as u64)),
@@ -180,8 +179,7 @@ pub(crate) fn qpc_nanoseconds(counter: i64, frequency: i64) -> Option<u64> {
     if frequency <= 0 {
         return None;
     }
-    // Preserve the three qualified MSVC steady_clock integer paths, including
-    // truncation before the final unsigned representation of signed nanoseconds.
+    // Match MSVC steady_clock by truncating signed nanoseconds before the unsigned cast.
     let ns = match frequency {
         10_000_000 => counter.wrapping_mul(100),
         24_000_000 => counter

@@ -65,6 +65,14 @@ namespace JuicerCuda {
         bool active = true;
     };
 
+    // Borrowed only for the two reap passes of one scratch checkpoint.
+    struct HalationCarrierHandoff {
+        const ResourceManager::SubmissionTransaction& transaction;
+        ResourceManager::ScratchRequestExtent extent;
+        FrameDeviceAllocations& frame;
+        void*& carrier;
+    };
+
     struct FocusedRouteResourceInput;
     struct PrintResourceInput;
     struct StaticNoiseInput;
@@ -218,6 +226,7 @@ namespace JuicerCuda {
             bool requiresContextDrain = false;
             bool completionRecorded = false;
             bool stagingActive = false;
+            ResourceManager::ScratchRequestExtent halationCarrier{};
             TrackedDeviceBuffer deviceBuffer;
 
             RetireEntry() noexcept = default;
@@ -497,7 +506,8 @@ namespace JuicerCuda {
                                                      const ResourceManager::ScratchRequestDescriptor& request,
                                                      void* streamOpaque,
                                                      LargeScratchTransitionReclaimStats& stats,
-                                                     Failure& outError);
+                                                     Failure& outError,
+                                                     HalationCarrierHandoff* handoff);
         friend bool shed_retained_scratch_after_frame(Resources& resources,
                                                       void* streamOpaque,
                                                       PostFrameScratchShedStats& stats,
@@ -664,7 +674,8 @@ namespace JuicerCuda {
         const ResourceManager::ScratchRequestDescriptor& scratchRequest,
         void* cudaStreamOpaque,
         LargeScratchTransitionReclaimStats& outStats,
-        Failure& outError);
+        Failure& outError,
+        HalationCarrierHandoff* handoff = nullptr);
     bool shed_retained_scratch_after_frame(
         Resources& resources,
         void* cudaStreamOpaque,
@@ -676,7 +687,7 @@ namespace JuicerCuda {
         std::size_t bytes,
         TrackedDeviceBuffer& allocation,
         void* cudaStreamOpaque,
-        const char* label,
+        ResourceManager::ScratchRequestExtent halationCarrier,
         Failure& outError);
     bool adopt_failed_frame_allocation_record(
         Resources& resources,

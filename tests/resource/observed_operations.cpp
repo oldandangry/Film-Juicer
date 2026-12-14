@@ -108,6 +108,9 @@ namespace JuicerCuda::ResourceOperations {
     }
 
     cudaError_t query_event(cudaEvent_t event) noexcept {
+        if (calls.deferQuery && calls.deferQuery(event, calls.queryUser)) {
+            return cudaErrorNotReady;
+        }
         if (event == calls.queryFaultEvent) {
             if (calls.pendingQueriesBeforeFault != 0) {
                 --calls.pendingQueriesBeforeFault;

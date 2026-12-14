@@ -86,9 +86,8 @@ pub struct HalationGaussian {
     yvv: [f32; 4],
 }
 
-// Factor the normalized third-order recurrence into a real pole and a
-// second-order section. The bisection and reconstruction checks match the
-// measured precision witness; only the final execution factors are narrowed.
+// Factor the normalized recurrence into a real pole and a second-order section.
+// Check reconstruction in f64 before rounding the factors to f32.
 fn factored_coefficients([b, a1, a2, a3]: [f64; 4]) -> Option<[f32; 4]> {
     if ![b, a1, a2, a3].iter().all(|value| value.is_finite()) || b <= 0.0 || a3 <= 0.0 {
         return None;
@@ -484,7 +483,7 @@ impl HalationFrame {
                             input.legacy_reflection,
                         )
                     };
-                    // Admit the physical width first, including the advanced radius limit.
+                    // The advanced radius limit applies at full resolution even for a half-grid bounce.
                     *bounce = filter(sigma)?;
                     if even_grid
                         && output.total_strength > 0.0
@@ -820,7 +819,7 @@ mod tests {
         let result = HalationFrame::new(
             input(&row["input"]),
             f32::from_bits(row["input"]["pixel_size_um"].as_u64().unwrap() as u32),
-            [0, 0], // This capture certifies the original full-grid coefficients.
+            [0, 0], // Zero extent keeps this fixture on the full grid.
         );
         if let Err(error) = result {
             let expected = &checked["cases"][name];

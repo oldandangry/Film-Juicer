@@ -82,7 +82,8 @@ namespace JuicerCuda {
     void free_owned_device_noexcept(Resources& resources, void* ptr, Failure* firstFailure) noexcept;
     bool free_owned_device(Resources& resources, void* ptr, Failure& outError) noexcept;
     bool free_unpublished_scratch_plane(Resources& resources, std::unique_lock<std::mutex>& lock, void* plane, Failure& outError);
-    void reap_retire_queue_locked(Resources& resources, Failure& failure) noexcept;
+    bool reap_transition_allocations(Resources& resources, std::size_t& reclaimedBytes, Failure& outError, HalationCarrierHandoff* handoff);
+    bool reap_scratch_queue(Resources& resources, HalationCarrierHandoff* handoff, std::size_t& reclaimedBytes, Failure& outError);
     bool reap_retire_queue_checked_locked(Resources& resources, Failure& outError) noexcept;
     void reap_frame_use_events_locked(Resources& resources, Failure& failure) noexcept;
     bool wait_for_frame_use_events_locked(

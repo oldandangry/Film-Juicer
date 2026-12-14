@@ -166,7 +166,7 @@ struct CatalogSnapshot {
     prints: HashMap<String, Mutex<Option<Arc<PrintProfile>>>>,
 }
 
-// The accepted reader's wavelength-major RGB representation, without a wrapper.
+// One RGB triplet per wavelength.
 type MallettBasis = [[f32; 3]; 81];
 type CalibrationSnapshot = Result<Arc<NeutralCalibration>, Arc<calibration::Error>>;
 type NoiseSnapshot = Result<Arc<NoiseBundle>, Arc<noise::Error>>;
@@ -455,8 +455,8 @@ impl Assets {
             .map_err(|source| AssetError::Reconstruction(Arc::clone(source)))
     }
 
-    // Private synchronous preparation seams also let unit tests order cold
-    // attempts without installing callbacks or fault controls in the owner.
+    // Film and print profiles load outside the slot lock. A concurrent success wins
+    // even if this load fails.
     fn film_with(
         &self,
         key: &str,
@@ -1656,8 +1656,7 @@ mod tests {
             let assets = &assets;
             let attempt = scope.spawn(move || {
                 assets.print_with(PRINT, |_| {
-                    // Bounded local capacity failure; the accepted completion module
-                    // separately exercises its real fallible reservation path.
+                    // Delay the error until the competing load publishes the same profile.
                     let failed = Err(AssetError::ProfileCompletion(ProfileCompletionError {
                         role: Role::Print,
                         stock: PRINT.to_owned(),

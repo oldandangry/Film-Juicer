@@ -65,8 +65,7 @@ pub struct InputHull {
     hull: Vec<gamut::Hull>,
 }
 
-/// Asset cache hold around the accepted mathematical boundary. Its Cmax buffer
-/// remains the leaf producer's allocation; acquisition never clones that buffer.
+/// The cache shares the producer's Cmax buffer without copying it.
 pub struct OutputBoundary {
     boundary: gamut::OutputBoundary,
 }

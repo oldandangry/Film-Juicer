@@ -1,9 +1,3 @@
-// Cuda/JuicerCudaAutoExposure.cu
-//
-// CUDA camera auto-exposure metering (center-weighted Gaussian mask).
-//
-// This is a parity-oriented port of the CPU meter in JuicerEffect.cpp, adapted for device pointers.
-//
 #include "Cuda/JuicerCudaResources.h"
 
 #include <cuda_runtime.h>

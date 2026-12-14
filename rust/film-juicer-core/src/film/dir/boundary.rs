@@ -252,7 +252,7 @@ impl Dd {
     }
     fn multiply(self, rhs: Self) -> Self {
         let product = self.hi * rhs.hi;
-        // This is the original explicit fused product residual, not contraction.
+        // A fused multiply-add recovers the rounding error in the high product.
         let error = libm::fma(self.hi, rhs.hi, -product)
             + self.hi * rhs.lo
             + self.lo * rhs.hi

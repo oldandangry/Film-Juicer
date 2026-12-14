@@ -2,7 +2,6 @@
 
 #include "Cuda/JuicerCudaPayloads.h"
 
-// The delta fusion test launches these kernels directly. The other grain kernels are private.
 __global__ void grain_prepare_frame_uniforms_kernel(JuicerCuda::GrainPayload grain);
 
 __global__ void grain_apply_simple_kernel(

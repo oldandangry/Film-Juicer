@@ -301,6 +301,7 @@ fn cutoff(callback: &Callback<'_>, owner: &super::instance::Owner) -> Result<(),
     let access = callback.parameter_access(&owner.handles);
     let film = access.profile_key(ParamId::FilmProfileKey, b"kodak_portra_400")?;
     let print = access.profile_key(ParamId::PrintProfileKey, b"kodak_portra_endura")?;
+    // Diagnostic allocation can return MEMORY even when tracing is disabled.
     let capacity = 192usize
         .checked_add(film.len())
         .and_then(|size| size.checked_add(print.len()))
@@ -313,7 +314,6 @@ fn cutoff(callback: &Callback<'_>, owner: &super::instance::Owner) -> Result<(),
     diagnostic.extend_from_slice(&film);
     diagnostic.extend_from_slice(b" printProfileKey=");
     diagnostic.extend_from_slice(&print);
-    // The historical cutoff constructs its diagnostic even when logging is off.
     cuda::edge::trace_cutoff(&diagnostic);
     // Claim delivery before calling the host, which may reenter this instance.
     if !owner

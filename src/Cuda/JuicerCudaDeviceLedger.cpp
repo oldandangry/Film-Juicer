@@ -125,6 +125,14 @@ namespace JuicerCuda {
         return _ledger->mark_records_retiring(_recordId, companion ? companion->_recordId : 0, outError);
     }
 
+    bool DeviceByteReservation::recommit_after_completion(const DeviceAllocationLedger& owner, const DeviceReservationRequest& request, Failure& failure) {
+        if (_ledger.get() != &owner) {
+            set_failure(failure, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "completed allocation has a different ledger");
+            return false;
+        }
+        return _ledger->recommit_record(_recordId, request, failure);
+    }
+
     bool DeviceByteReservation::release_after_physical_free(
         bool physicalFreeSucceeded,
         std::string& outError) {
@@ -358,6 +366,24 @@ namespace JuicerCuda {
             retire(*companion);
         }
         return true;
+    }
+
+    bool DeviceAllocationLedger::recommit_record(std::uint64_t recordId, const DeviceReservationRequest& request, Failure& failure) {
+        {
+            const std::scoped_lock lock(_mutex);
+            const auto it = _records.find(recordId);
+            if (it != _records.end() && !it->second.abandoned && it->second.state == DeviceReservationState::Retiring &&
+                it->second.contextKey == request.contextKey && it->second.contextEpoch == request.contextEpoch &&
+                it->second.bytes == request.bytes) {
+                // Reclassify the existing charge without reserving the same bytes twice.
+                _retiringBytes -= request.bytes;
+                _committedBytes += request.bytes;
+                it->second.state = DeviceReservationState::Committed;
+                return true;
+            }
+        }
+        set_failure(failure, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "completed allocation retirement identity mismatch");
+        return false;
     }
 
     bool DeviceAllocationLedger::release_record_after_free(

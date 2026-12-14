@@ -46,6 +46,8 @@ namespace JuicerTest {
         cudaError_t nextQuery = cudaSuccess;
         cudaEvent_t failedRecordEvent = nullptr;
         cudaEvent_t queryFaultEvent = nullptr;
+        bool (*deferQuery)(cudaEvent_t, void*) noexcept = nullptr;
+        void* queryUser = nullptr;
         std::size_t pendingQueriesBeforeFault = 0;
         const char* lossStage = nullptr;
         cudaError_t nextSynchronization = cudaSuccess;

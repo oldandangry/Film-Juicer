@@ -94,7 +94,7 @@ namespace {
             weights[localX] = input.kernel[localX];
         }
         if (x < width) {
-            // Blocks dispatch one tile each. The first four warps also load the final four rows.
+            // The first four warps load the extra rows needed for the two-row halo on each side.
             const auto stageRow = [&](int tileY, std::int64_t sourceY) {
                 const int reflected = reflect_index_half_sample_wide_device(sourceY, input.height);
                 tile[tileY][localX] =
@@ -117,8 +117,8 @@ namespace {
             const auto idx = static_cast<std::size_t>(y) * width + x;
             float* const pixel = input.output + idx;
 
-            // Five finite FP32 tap roundings and a finite control blur store differ by less than 2^106.
-            // Leave room for that error and the sharpening gain before either Float32 narrowing.
+            // For finite results, the five FP32 FMAs differ from the FP64 sum rounded to FP32 by less than 2^106.
+            // Allow for that error and the sharpening gain before narrowing the blur and the output.
             constexpr float blurErrorBound = 0x1p106f;
             const float magnitude = fmaxf(blurErrorBound, fmaxf(fabsf(acc), fabsf(*pixel)));
             double sum = static_cast<double>(acc);

@@ -212,7 +212,7 @@ namespace {
 
         const int baseX = static_cast<int>(blockIdx.x) * kTailPairTileWidth;
         const int baseY = static_cast<int>(blockIdx.y) * kTailPairTileHeight;
-        // The fixed launch uses these exact tile dimensions.
+        // Each warp covers one tile row in two 32-pixel passes.
         const auto threadColumn = threadIdx.x;
         const auto threadRow = threadIdx.y;
         const int lane = threadColumn < kTailPairBlockWidth ? static_cast<int>(threadColumn) : 0;
@@ -275,7 +275,7 @@ namespace {
                     }
                 }
 
-                // Preserve both rounded component products before the Add.
+                // Round both weighted terms separately to prevent contraction with the sum.
                 const float firstWeighted = __fmul_rn(firstWeight, firstSum);
                 const float secondWeighted = __fmul_rn(secondWeight, secondSum);
                 accumulation[static_cast<std::size_t>(y) * width + x] =
@@ -985,8 +985,7 @@ namespace JuicerCuda {
                         (second.radius == 7 || second.radius == 8);
                     std::size_t gaussianIndex = 0;
                     if (fusedPair) {
-                        // Each output is initialized by the pair before the
-                        // third tail component consumes the accumulator.
+                        // The pair initializes the accumulator for the third tail component.
                         status = launch_fir_scatter_tail_pair(
                             plane,
                             carrier.rowStrideFloats,
@@ -1082,8 +1081,8 @@ namespace JuicerCuda {
                     const bool paired = gaussianIndex == 1 && descriptor.bounceCount >= 3 && schedule.bounce[2].halfGrid;
                     const int width = view.fullFrameWidth / 2;
                     const int height = view.fullFrameHeight / 2;
-                    // Four disjoint quarters of the old full-frame temporary.
-                    // Each vertical sweep finishes before the next reuses sweep.
+                    // The reduced input, sweep scratch and up to two results each occupy a quarter of filterTemp.
+                    // Stream order lets both bounces share the sweep scratch.
                     const auto area = static_cast<std::size_t>(width) * height;
                     float* const reduced = view.filterTemp;
                     float* const sweep = reduced + area;

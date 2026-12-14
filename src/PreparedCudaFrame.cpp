@@ -481,7 +481,8 @@ namespace JuicerProcess {
     }
 
     bool Root::PreparedCudaFrame::State::transfer_remaining_device_allocations(
-        JuicerCuda::Failure& outError) noexcept {
+        JuicerCuda::Failure& outError,
+        JuicerCuda::ResourceManager::ScratchRequestExtent halationCarrier) noexcept {
         using namespace JuicerCuda;
         outError = {{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
         if (!deviceAllocations) {
@@ -501,10 +502,12 @@ namespace JuicerProcess {
                 const auto record = it++;
                 auto& allocation = record->second;
                 Failure retireError;
+                const bool alreadyComplete = allocation.frameCompletion == FrameAllocationCompletion::Proven;
                 if (allocation.frameCompletion == FrameAllocationCompletion::Pending) {
+                    const auto extent = record->first == scatterHalationCarrierBlock ? halationCarrier : ResourceManager::ScratchRequestExtent{};
                     if (producerMatches &&
                         retire_frame_scratch_allocation(
-                            *resources, record->first, static_cast<std::size_t>(allocation.bytes()), allocation, producerStream, "frame allocation", retireError)) {
+                            *resources, record->first, static_cast<std::size_t>(allocation.bytes()), allocation, producerStream, extent, retireError)) {
                         records.erase(record);
                         continue;
                     }
@@ -539,7 +542,10 @@ namespace JuicerProcess {
                     }
                     continue;
                 }
-                if (completionProven) {
+                if (alreadyComplete) {
+                    // This buffer skipped retirement, so the free is its first failure.
+                    retireError = std::move(releaseError);
+                } else if (completionProven) {
                     retain_first_failure(retireError, std::move(releaseError));
                 }
                 if (retireError.diagnostic.empty()) {
@@ -685,12 +691,13 @@ namespace JuicerProcess {
         int requestedWidth,
         int requestedHeight,
         void* cudaStreamOpaque,
+        JuicerCuda::TrackedDeviceBuffer*& donatedCarrier,
         JuicerCuda::Failure& outError) {
         outError = {};
         if (!descriptor && !boost) {
             return true;
         }
-        if (!resources || !transaction.active || transaction.committed ||
+        if (!resources || !deviceAllocations || !transaction.active || transaction.committed ||
             scatterHalationDescriptor || scatterHalationFilterBlock ||
             scatterHalationCarrierBlock) {
             outError.diagnostic =
@@ -698,6 +705,7 @@ namespace JuicerProcess {
             return false;
         }
 
+        auto& allocations = **deviceAllocations;
         const bool cameraCarrier = frameSet && frameSet->camera.has_value();
         const JuicerCuda::ScatterHalationCarrierSource carrierSource =
             cameraCarrier
@@ -706,15 +714,19 @@ namespace JuicerProcess {
                 : JuicerCuda::ScatterHalationCarrierSource::
                       DedicatedPreparedPlanes;
         JuicerCuda::SpatialDirRawPair rawPair;
+        void* carrierBlock = nullptr;
         const auto* workspace = std::get_if<WorkspaceLayout>(&requestedWorkspace);
         if (descriptor && workspace) {
             const auto& request = workspace->allocation();
             if (request.needSpatialDir && request.spatialDirPlaneRoles.rawCorrectionPlanes == 3 &&
                 request.requestedWidth == requestedWidth && request.requestedHeight == requestedHeight) {
+                // Camera exposure overwrites all three dedicated planes before halation reads them.
+                const bool reuseCarrier = !cameraCarrier && !JuicerCuda::ResourceManager::should_shed_spatial_dir_scratch(request);
+                JuicerCuda::HalationCarrierHandoff handoff{transaction, {requestedWidth, requestedHeight}, allocations, carrierBlock};
                 // Reclaim before taking the lease. Its prior-frame fence orders the
                 // first halation write on this producer stream.
                 if (!JuicerCuda::ResourceManager::command_checkpoint_large_scratch_transition(
-                        transaction, *resources, request, cudaStreamOpaque, "halation_large_scratch_transition", outError) ||
+                        transaction, *resources, request, cudaStreamOpaque, "halation_large_scratch_transition", outError, reuseCarrier ? &handoff : nullptr) ||
                     !ensure_scratch_workspace(*workspace, cudaStreamOpaque, outError)) {
                     return false;
                 }
@@ -782,10 +794,15 @@ namespace JuicerProcess {
             return failAdmission("filter_allocation_block", 0, allocationError);
         }
 
-        void* carrierBlock = nullptr;
-        if (carrierSource ==
-                JuicerCuda::ScatterHalationCarrierSource::
-                    DedicatedPreparedPlanes &&
+        if (carrierBlock) {
+            const auto record = allocations.records.find(carrierBlock);
+            if (record == allocations.records.end() || record->second.bytes() != shape.carrierBytes) {
+                JuicerCuda::set_failure(outError, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "halation carrier handoff size mismatch");
+                return false;
+            }
+            donatedCarrier = &record->second;
+        }
+        if (!carrierBlock && carrierSource == JuicerCuda::ScatterHalationCarrierSource::DedicatedPreparedPlanes &&
             !allocate_device_bytes(
                 &carrierBlock,
                 shape.carrierBytes,
@@ -1296,7 +1313,12 @@ namespace JuicerProcess {
             }
             return false;
         }
-        if (!_state->transfer_remaining_device_allocations(releaseError)) {
+        JuicerCuda::ResourceManager::ScratchRequestExtent halationCarrier{};
+        if (_state->scatterHalationDescriptor && postFrameScratchRequest.needSpatialDir &&
+            !JuicerCuda::ResourceManager::should_shed_spatial_dir_scratch(postFrameScratchRequest)) {
+            halationCarrier = {_state->scatterHalationFrameWidth, _state->scatterHalationFrameHeight};
+        }
+        if (!_state->transfer_remaining_device_allocations(releaseError, halationCarrier)) {
             outError = std::move(releaseError);
             if (outError.diagnostic.empty()) {
                 JuicerCuda::set_failure(outError, outError.status, "remaining frame allocation transfer failed");
@@ -2737,6 +2759,8 @@ namespace JuicerProcess {
             frame.abort();
             return frame;
         }
+        // The map keeps this node stable through preparation. Abort can release it on any failed step.
+        JuicerCuda::TrackedDeviceBuffer* donatedCarrier = nullptr;
         if (!frame._state->prepare_scatter_halation_resources(
                 deviceContextKey,
                 request.identity,
@@ -2746,6 +2770,7 @@ namespace JuicerProcess {
                 request.requestedWidth,
                 request.requestedHeight,
                 cudaStreamOpaque,
+                donatedCarrier,
                 outError)) {
             recordFailure(
                 "prepare_scatter_halation_resources",
@@ -2881,6 +2906,10 @@ namespace JuicerProcess {
                    " slots=" + slots;
         });
 #endif
+        // Once the frame is published, even cancellation must fence work on the successor's stream.
+        if (donatedCarrier) {
+            donatedCarrier->frameCompletion = JuicerCuda::FrameAllocationCompletion::Pending;
+        }
         return frame;
     }
 
