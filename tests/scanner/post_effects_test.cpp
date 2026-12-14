@@ -50,10 +50,10 @@ namespace {
 
         // Row zero's reflected taps read rows 1, 0, 0, 1, 1. Its vertical blur
         // is 3 * 2^-103 and the FP64 combine is -3 * 2^-163 before conversion.
-        std::array<float, 3 * plane.size()> actual{};
-        ASSERT_EQ(cudaMemcpy(actual.data(), device, sizeof(actual), cudaMemcpyDeviceToHost), cudaSuccess);
-        for (std::size_t rowZero = 0; rowZero < actual.size(); rowZero += plane.size()) {
-            EXPECT_EQ(std::bit_cast<std::uint32_t>(actual[rowZero]), 0x80000000U);
+        for (const float* destination : {scratch, rgb.r, rgb.g}) {
+            std::uint32_t rowZero = 0;
+            ASSERT_EQ(cudaMemcpy(&rowZero, destination, sizeof(rowZero), cudaMemcpyDeviceToHost), cudaSuccess);
+            EXPECT_EQ(rowZero, 0x80000000U);
         }
     }
 
@@ -105,22 +105,23 @@ namespace {
                           &params, rgb, scratch, nullptr, 0, weights, 2, 0.5F, nullptr, nullptr, nullptr, 0, 0, nullptr),
                       cudaSuccess);
 
-            std::array<std::uint32_t, 3> actual{};
-            ASSERT_EQ(cudaMemcpy(actual.data(), device, sizeof(actual), cudaMemcpyDeviceToHost), cudaSuccess);
+            const std::array destinations{scratch, rgb.r, rgb.g};
+            std::array<std::uint32_t, destinations.size()> actual{};
+            for (std::size_t channel = 0; channel < destinations.size(); ++channel) {
+                ASSERT_EQ(cudaMemcpy(&actual[channel], destinations[channel], sizeof(actual[channel]), cudaMemcpyDeviceToHost), cudaSuccess);
+            }
             EXPECT_EQ(actual, test.expected);
         }
     }
 
-    TEST(ScannerPostEffects, RadiusTwoUnsharpRangeGuardUsesAmount) {
+    using GuardPlane = std::array<std::uint32_t, 5>;
+
+    void check_unsharp_guard_centers(const std::array<GuardPlane, 3>& planes, float amount, const std::array<std::uint32_t, 3>& expected) {
         // Float32 GaussianKernel taps for sigma 0.7f (0x3f333333), radius two.
         constexpr std::array taps{0x3c1d9d71U, 0x3e525a96U, 0x3f11e5c9U, 0x3e525a96U, 0x3c1d9d71U};
-        constexpr std::array plane{0xff0d9bb1U, 0xff0d9babU, 0x7e000000U, 0xff0d9babU, 0xff0d9babU};
-        constexpr std::size_t pixels = plane.size();
+        constexpr std::size_t pixels = GuardPlane{}.size();
         constexpr std::size_t rgbaWords = 4 * pixels;
         constexpr std::array<float, rgbaWords> source{};
-        // At 0.375, FP64 taps would store 0x7e700000. At 3.0, omitting the
-        // amount from the guard would use FP32 taps and store 0x7f7fffff.
-        constexpr std::array cases{std::pair{0.375F, 0x7e6fffffU}, std::pair{3.0F, 0x7f800000U}};
 
         float* device = nullptr;
         ASSERT_EQ(cudaMalloc(&device, (3 * rgbaWords + taps.size()) * sizeof(float)), cudaSuccess);
@@ -130,6 +131,10 @@ namespace {
         float* const deviceSource = device + rgbaWords;
         float* const deviceOutput = device + 2 * rgbaWords;
         float* const weights = device + 3 * rgbaWords;
+        const std::array channels{rgb.r, rgb.g, rgb.b};
+        for (std::size_t i = 0; i < channels.size(); ++i) {
+            ASSERT_EQ(cudaMemcpy(channels[i], planes[i].data(), sizeof(planes[i]), cudaMemcpyHostToDevice), cudaSuccess);
+        }
         ASSERT_EQ(cudaMemcpy(deviceSource, source.data(), sizeof(source), cudaMemcpyHostToDevice), cudaSuccess);
         ASSERT_EQ(cudaMemcpy(weights, taps.data(), sizeof(taps), cudaMemcpyHostToDevice), cudaSuccess);
 
@@ -140,29 +145,50 @@ namespace {
         params.width = 1;
         params.height = static_cast<int>(pixels);
         params.nComponents = 4;
+        ASSERT_EQ(juicer_cuda_focused_scanner_post_output(
+                      &params, rgb, scratch, nullptr, 0, weights, 2, amount, nullptr, nullptr, nullptr, 0, 0, nullptr),
+                  cudaSuccess);
 
+        const std::array destinations{scratch, rgb.r, rgb.g};
+        for (std::size_t i = 0; i < destinations.size(); ++i) {
+            std::uint32_t center = 0;
+            ASSERT_EQ(cudaMemcpy(&center, destinations[i] + pixels / 2, sizeof(center), cudaMemcpyDeviceToHost), cudaSuccess);
+            EXPECT_EQ(center, expected[i]) << "channel " << i;
+        }
+    }
+
+    TEST(ScannerPostEffects, RadiusTwoUnsharpRangeGuardUsesAmount) {
+        constexpr GuardPlane plane{0xff0d9bb1U, 0xff0d9babU, 0x7e000000U, 0xff0d9babU, 0xff0d9babU};
+        // At 0.375, FP64 taps would store 0x7e700000. At 3.0, omitting the
+        // amount from the guard would use FP32 taps and store 0x7f7fffff.
+        constexpr std::array cases{std::pair{0.375F, 0x7e6fffffU}, std::pair{3.0F, 0x7f800000U}};
         for (const auto& [amount, expected] : cases) {
             SCOPED_TRACE(::testing::Message() << "amount " << amount);
-            for (auto* channel : {rgb.r, rgb.g, rgb.b}) {
-                ASSERT_EQ(cudaMemcpy(channel, plane.data(), sizeof(plane), cudaMemcpyHostToDevice), cudaSuccess);
-            }
-            ASSERT_EQ(juicer_cuda_focused_scanner_post_output(
-                          &params, rgb, scratch, nullptr, 0, weights, 2, amount, nullptr, nullptr, nullptr, 0, 0, nullptr),
-                      cudaSuccess);
-
-            std::array<std::uint32_t, 3 * pixels> actual{};
-            ASSERT_EQ(cudaMemcpy(actual.data(), device, sizeof(actual), cudaMemcpyDeviceToHost), cudaSuccess);
-            for (std::size_t center = pixels / 2; center < actual.size(); center += pixels) {
-                EXPECT_EQ(actual[center], expected);
-            }
+            check_unsharp_guard_centers({plane, plane, plane}, amount, {expected, expected, expected});
         }
+    }
+
+    TEST(ScannerPostEffects, RadiusTwoUnsharpRangeGuardUsesOriginalCenter) {
+        constexpr GuardPlane red{};
+        constexpr GuardPlane green{0xfd55fe3dU, 0x7d4b39d8U, 0x7e5fe046U, 0xfd059075U, 0xfe17e034U};
+        constexpr auto quarter = std::bit_cast<std::uint32_t>(0.25F);
+        constexpr GuardPlane blue{quarter, quarter, quarter, quarter, quarter};
+        // Only the original green center triggers the FP64 vertical sum. Using
+        // its zero red destination for the guard gives 0x7e879bf2 instead.
+        // Check the pre-encode word because both results clamp to white.
+        check_unsharp_guard_centers({red, green, blue}, 0.5F, {0U, 0x7e879bf1U, quarter});
     }
 
     TEST(ScannerPostEffects, UnsharpPreservesFloat32WordsAtTileEdges) {
         constexpr std::array extents{
-            std::pair{1, 1}, std::pair{2, 3}, std::pair{31, 7}, std::pair{32, 8}, std::pair{35, 17}};
+            std::pair{1, 1}, std::pair{2, 3}, std::pair{31, 7}, std::pair{32, 8}, std::pair{32, 16}, std::pair{35, 17}, std::pair{32, 32}, std::pair{35, 33}};
+        struct SharpeningCase {
+            int radius = 0;
+            float amount = 0.0F;
+            int lensRadius = 0;
+        };
         constexpr std::array cases{
-            std::pair{0, 0.7F}, std::pair{1, 0.7F}, std::pair{2, 0.7F}, std::pair{3, 0.7F}, std::pair{2, 0.0F}};
+            SharpeningCase{0, 0.7F}, SharpeningCase{1, 0.7F}, SharpeningCase{2, 0.7F}, SharpeningCase{3, 0.7F}, SharpeningCase{2, 0.0F}, SharpeningCase{2, 0.7F, 1}};
         constexpr std::array kernel{0.011123F, 0.107691F, 0.244349F, 0.428579F, 0.133531F, 0.051935F, 0.022792F};
         const auto reflect = [](int coordinate, int extent) {
             const int period = 2 * extent;
@@ -182,6 +208,7 @@ namespace {
             const std::size_t rgbaWords = 4 * pixels;
             std::vector<float> source(rgbaWords);
             std::vector<float> planes(3 * pixels);
+            std::vector<float> lensPlanes(planes.size());
             std::vector<float> actualPlanes(planes.size());
             std::vector<float> actual(rgbaWords);
             std::vector<float> horizontal(pixels);
@@ -200,7 +227,12 @@ namespace {
             float* device = nullptr;
             ASSERT_EQ(cudaMalloc(&device, (3 * rgbaWords + kernel.size()) * sizeof(float)), cudaSuccess);
             const std::unique_ptr<float, decltype(&cudaFree)> allocation(device, cudaFree);
-            float* const scratch = device + 3 * pixels;
+            float* detachedScratch = nullptr;
+            if (width > 32) {
+                ASSERT_EQ(cudaMalloc(&detachedScratch, pixels * sizeof(float)), cudaSuccess);
+            }
+            const std::unique_ptr<float, decltype(&cudaFree)> scratchAllocation(detachedScratch, cudaFree);
+            float* const scratch = detachedScratch ? detachedScratch : device + 3 * pixels;
             float* const deviceSource = device + rgbaWords;
             float* const deviceOutput = device + 2 * rgbaWords;
             float* const weights = device + 3 * rgbaWords;
@@ -213,10 +245,12 @@ namespace {
             params.width = width;
             params.height = height;
             params.nComponents = 4;
+            params.scanStage.scanColor.encoding.inputIsOutputSpace = 1;
             params.scanStage.scanColor.encoding.applyCctfEncoding = 0;
 
-            for (const auto& [radius, amount] : cases) {
-                SCOPED_TRACE(::testing::Message() << width << "x" << height << ", radius " << radius << ", amount " << amount);
+            const JuicerCuda::FocusedRgbPlanes rgb{device, device + pixels, device + 2 * pixels};
+            for (const auto& [radius, amount, lensRadius] : cases) {
+                SCOPED_TRACE(::testing::Message() << width << "x" << height << ", radius " << radius << ", amount " << amount << ", lens radius " << lensRadius);
                 const bool enabled = radius > 0 && amount > 0.0F;
                 const auto blur = [&](const auto& sample, auto sum) {
                     using Accumulator = decltype(sum);
@@ -227,15 +261,26 @@ namespace {
                     }
                     return floatResult(sum);
                 };
+                if (lensRadius > 0) {
+                    ASSERT_EQ(cudaMemcpy(device, planes.data(), planes.size() * sizeof(float), cudaMemcpyHostToDevice), cudaSuccess);
+                    ASSERT_EQ(juicer_cuda_focused_scanner_post_output(
+                                  &params, rgb, scratch, weights, lensRadius, nullptr, 0, 0.0F, nullptr, nullptr, nullptr, 0, 0, nullptr),
+                              cudaSuccess);
+                    ASSERT_EQ(cudaMemcpy(lensPlanes.data(), device, lensPlanes.size() * sizeof(float), cudaMemcpyDeviceToHost), cudaSuccess);
+                }
                 ASSERT_EQ(cudaMemcpy(device, planes.data(), planes.size() * sizeof(float), cudaMemcpyHostToDevice), cudaSuccess);
                 ASSERT_EQ(juicer_cuda_focused_scanner_post_output(
-                              &params, {device, device + pixels, device + 2 * pixels}, enabled ? scratch : nullptr, nullptr, 0, weights, radius, amount, nullptr, nullptr, nullptr, 0, 0, nullptr),
+                              &params, rgb, enabled ? scratch : nullptr, weights, lensRadius, weights, radius, amount, nullptr, nullptr, nullptr, 0, 0, nullptr),
                           cudaSuccess);
-                ASSERT_EQ(cudaMemcpy(actualPlanes.data(), device, actualPlanes.size() * sizeof(float), cudaMemcpyDeviceToHost), cudaSuccess);
+                // The expected layout comes from the workspace contract, independently of the encode pointers.
+                const auto destinations = enabled && radius == 2 ? std::array{scratch, device, device + pixels} : std::array{device, device + pixels, device + 2 * pixels};
+                for (std::size_t channel = 0; channel < destinations.size(); ++channel) {
+                    ASSERT_EQ(cudaMemcpy(actualPlanes.data() + channel * pixels, destinations[channel], pixels * sizeof(float), cudaMemcpyDeviceToHost), cudaSuccess);
+                }
                 ASSERT_EQ(cudaMemcpy(actual.data(), deviceOutput, rgbaWords * sizeof(float), cudaMemcpyDeviceToHost), cudaSuccess);
 
                 for (std::size_t channel = 0; channel < 3; ++channel) {
-                    const float* original = planes.data() + channel * pixels;
+                    const float* original = (lensRadius > 0 ? lensPlanes.data() : planes.data()) + channel * pixels;
                     if (enabled) {
                         for (int y = 0; y < height; ++y) {
                             for (int x = 0; x < width; ++x) {
@@ -263,6 +308,11 @@ namespace {
                             }
                             ASSERT_EQ(std::bit_cast<std::uint32_t>(actualPlanes[channel * pixels + pixel]),
                                       std::bit_cast<std::uint32_t>(value))
+                                << channel << " " << pixel;
+                            // Unencoded RGB still goes through the encoder's output clamp.
+                            const float encoded = value <= 0.0F ? 0.0F : std::min(value, 1.0F);
+                            ASSERT_EQ(std::bit_cast<std::uint32_t>(actual[4 * pixel + channel]),
+                                      std::bit_cast<std::uint32_t>(encoded))
                                 << channel << " " << pixel;
                         }
                     }

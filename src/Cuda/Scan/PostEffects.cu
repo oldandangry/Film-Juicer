@@ -64,72 +64,108 @@ namespace {
         float amount = 0.0f;
     };
 
-    __device__ __forceinline__ void store_unsharp(const VerticalUnsharpInput& input, double acc, float* pixel) {
-        const float blurred = (isfinite(acc) && !isnan(acc)) ? static_cast<float>(acc) : 0.0f;
-        const double v0 = static_cast<double>(*pixel);
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) The operands name the pixel, blur sum and sharpening amount at both call sites.
+    __device__ __forceinline__ float unsharp_value(float source, double blurredSum, float amount) {
+        const float blurred = (isfinite(blurredSum) && !isnan(blurredSum)) ? static_cast<float>(blurredSum) : 0.0f;
+        const double v0 = static_cast<double>(source);
         const double vb = static_cast<double>(blurred);
-        const double a = static_cast<double>(input.amount);
+        const double a = static_cast<double>(amount);
         const double outV = v0 + a * (v0 - vb);
-        *pixel = (isfinite(outV) && !isnan(outV)) ? static_cast<float>(outV) : 0.0f;
+        return (isfinite(outV) && !isnan(outV)) ? static_cast<float>(outV) : 0.0f;
     }
 
     constexpr int kUnsharpBlockWidth = 32;
     constexpr int kUnsharpBlockHeight = 8;
     constexpr int kUnsharpFiveTapRadius = 2;
+    constexpr int kUnsharpRowsPerThread = 4;
+    constexpr int kUnsharpOutputRows = kUnsharpRowsPerThread * kUnsharpBlockHeight;
 
-    __global__ void optics_unsharp_vertical_combine_five_tap_kernel(VerticalUnsharpInput input) {
+    struct FiveTapUnsharpInput {
+        const float* source = nullptr;
+        float* output = nullptr;
+        const float* kernel = nullptr;
+        int width = 0;
+        int height = 0;
+        float amount = 0.0f;
+    };
+
+    __global__ void optics_unsharp_five_tap_kernel(FiveTapUnsharpInput input) {
         constexpr int radius = kUnsharpFiveTapRadius;
         constexpr int tapCount = 2 * radius + 1;
-        constexpr int tileHeight = kUnsharpBlockHeight + 2 * radius;
+        constexpr int tileHeight = kUnsharpOutputRows + 2 * radius;
         __shared__ float weights[tapCount];
-        __shared__ float tile[tileHeight][kUnsharpBlockWidth];
+        __shared__ double sourceTile[tileHeight][kUnsharpBlockWidth + 2 * radius];
+        __shared__ double horizontalWeights[tapCount];
+        __shared__ float horizontal[tileHeight][kUnsharpBlockWidth];
 
         const int localX = static_cast<int>(threadIdx.x);
         const int localY = static_cast<int>(threadIdx.y);
-        const auto x = blockIdx.x * kUnsharpBlockWidth + threadIdx.x;
-        const auto y = blockIdx.y * kUnsharpBlockHeight + threadIdx.y;
-        const auto width = static_cast<unsigned int>(input.width);
-        const auto height = static_cast<unsigned int>(input.height);
+        const auto left = static_cast<std::int64_t>(blockIdx.x) * kUnsharpBlockWidth;
+        const auto top = static_cast<std::int64_t>(blockIdx.y) * kUnsharpOutputRows;
+        const auto x = left + localX;
         if (localY == 0 && localX < tapCount) {
             weights[localX] = input.kernel[localX];
+            horizontalWeights[localX] = static_cast<double>(weights[localX]);
         }
-        if (x < width) {
-            // The first four warps load the extra rows needed for the two-row halo on each side.
-            const auto stageRow = [&](int tileY, std::int64_t sourceY) {
-                const int reflected = reflect_index_half_sample_wide_device(sourceY, input.height);
-                tile[tileY][localX] =
-                    input.horizontalBlur[static_cast<std::size_t>(reflected) * width + x];
-            };
-            const auto firstY = static_cast<std::int64_t>(y) - radius;
-            stageRow(localY, firstY);
-            if (localY < 2 * radius) {
-                stageRow(localY + kUnsharpBlockHeight, firstY + kUnsharpBlockHeight);
+        const int centerX = x < input.width ? static_cast<int>(x) : reflect_index_half_sample_wide_device(x, input.width);
+        for (int tileY = localY; tileY < tileHeight; tileY += kUnsharpBlockHeight) {
+            const auto y = top + tileY - radius;
+            const int sourceY = y >= 0 && y < input.height ? static_cast<int>(y) : reflect_index_half_sample_wide_device(y, input.height);
+            const auto* row = input.source + static_cast<std::size_t>(sourceY) * input.width;
+            sourceTile[tileY][localX + radius] = static_cast<double>(row[centerX]);
+            if (localX < radius) {
+                const auto haloX = left + localX - radius;
+                const int sourceX = haloX >= 0 ? static_cast<int>(haloX) : reflect_index_half_sample_wide_device(haloX, input.width);
+                sourceTile[tileY][localX] = static_cast<double>(row[sourceX]);
+            }
+            if (localX >= kUnsharpBlockWidth - radius) {
+                const auto haloX = x + radius;
+                const int sourceX = haloX < input.width ? static_cast<int>(haloX) : reflect_index_half_sample_wide_device(haloX, input.width);
+                sourceTile[tileY][localX + 2 * radius] = static_cast<double>(row[sourceX]);
             }
         }
         __syncthreads();
 
-        if (x < width && y < height) {
+        for (int tileY = localY; tileY < tileHeight; tileY += kUnsharpBlockHeight) {
+            double acc = 0.0;
+#pragma unroll
+            for (int tap = 0; tap < tapCount; ++tap) {
+                acc = __fma_rn(sourceTile[tileY][localX + tap], horizontalWeights[tap], acc);
+            }
+            // Round to Float32 before either vertical accumulation to preserve the intermediate precision.
+            horizontal[tileY][localX] = (isfinite(acc) && !isnan(acc)) ? static_cast<float>(acc) : 0.0f;
+        }
+        __syncthreads();
+
+#pragma unroll
+        for (int row = 0; row < kUnsharpRowsPerThread; ++row) {
+            const int tileY = localY * kUnsharpRowsPerThread + row;
+            const auto y = top + tileY;
+            if (x >= input.width || y >= input.height) {
+                continue;
+            }
             float acc = 0.0f;
 #pragma unroll
             for (int tap = 0; tap < tapCount; ++tap) {
-                acc = __fmaf_rn(tile[localY + tap][localX], weights[tap], acc);
+                acc = __fmaf_rn(horizontal[tileY + tap][localX], weights[tap], acc); // NOLINT(clang-analyzer-security.ArrayBound) The fixed 8-row block gives tileY <= 31 and tap <= 4.
             }
-            const auto idx = static_cast<std::size_t>(y) * width + x;
-            float* const pixel = input.output + idx;
+            const auto idx = static_cast<std::size_t>(y) * input.width + static_cast<std::size_t>(x);
+            // Staging widened this centre sample exactly. The guard uses its original Float32 value.
+            const float source = static_cast<float>(sourceTile[tileY + radius][localX + radius]);
 
             // For finite results, the five FP32 FMAs differ from the FP64 sum rounded to FP32 by less than 2^106.
             // Allow for that error and the sharpening gain before narrowing the blur and the output.
             constexpr float blurErrorBound = 0x1p106f;
-            const float magnitude = fmaxf(blurErrorBound, fmaxf(fabsf(acc), fabsf(*pixel)));
+            const float magnitude = fmaxf(blurErrorBound, fmaxf(fabsf(acc), fabsf(source)));
             double sum = static_cast<double>(acc);
             if (__fmaf_rn(magnitude, input.amount, magnitude) >= 0x1p126f) {
                 sum = 0.0;
 #pragma unroll
                 for (int tap = 0; tap < tapCount; ++tap) {
-                    sum = __fma_rn(static_cast<double>(tile[localY + tap][localX]), static_cast<double>(weights[tap]), sum);
+                    sum = __fma_rn(static_cast<double>(horizontal[tileY + tap][localX]), static_cast<double>(weights[tap]), sum);
                 }
             }
-            store_unsharp(input, sum, pixel);
+            input.output[idx] = unsharp_value(source, sum, input.amount);
         }
     }
 
@@ -192,7 +228,7 @@ namespace {
                         acc += static_cast<double>(v) * static_cast<double>(w);
                     }
                     const std::size_t idx = y * widthCount + x;
-                    store_unsharp(input, acc, inOut + idx);
+                    inOut[idx] = unsharp_value(inOut[idx], acc, input.amount);
                 }
 
                 __syncthreads();
@@ -438,7 +474,23 @@ extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
         unsharpRadius > 0 && dUnsharpKernel &&
         std::isfinite(static_cast<double>(unsharpAmount)) &&
         unsharpAmount > 0.0f;
-    if (doUnsharp) {
+    if (doUnsharp && unsharpRadius == kUnsharpFiveTapRadius) {
+        const dim3 unsharpBlocks(blocks.x, (static_cast<unsigned int>(params.height) + kUnsharpOutputRows - 1) / kUnsharpOutputRows);
+        // Scratch and RGB occupy four disjoint planes. The stream orders each
+        // source plane's last read before the next channel overwrites it.
+        const float* sources[] = {rgb.r, rgb.g, rgb.b};
+        const JuicerCuda::FocusedRgbPlanes sharpened{dTmp, rgb.r, rgb.g};
+        float* destinations[] = {sharpened.r, sharpened.g, sharpened.b};
+        for (int channel = 0; channel < 3; ++channel) {
+            optics_unsharp_five_tap_kernel<<<unsharpBlocks, threads, 0, stream>>>(
+                FiveTapUnsharpInput{sources[channel], destinations[channel], dUnsharpKernel, params.width, params.height, unsharpAmount});
+            error = cudaGetLastError();
+            if (error != cudaSuccess) {
+                return error;
+            }
+        }
+        rgb = sharpened;
+    } else if (doUnsharp) {
         auto unsharpPlaneInPlace = [&](float* plane) {
             const int kernelLength = 2 * unsharpRadius + 1;
             const size_t verticalShared =
@@ -461,11 +513,7 @@ extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
             unsharpInput.kernel = dUnsharpKernel;
             unsharpInput.radius = unsharpRadius;
             unsharpInput.amount = unsharpAmount;
-            if (unsharpRadius == kUnsharpFiveTapRadius) {
-                optics_unsharp_vertical_combine_five_tap_kernel<<<blocks, threads, 0, stream>>>(unsharpInput);
-            } else {
-                optics_unsharp_vertical_combine_kernel<<<blocks, threads, verticalShared, stream>>>(unsharpInput);
-            }
+            optics_unsharp_vertical_combine_kernel<<<blocks, threads, verticalShared, stream>>>(unsharpInput);
             return cudaGetLastError();
         };
         error = unsharpPlaneInPlace(rgb.r);
