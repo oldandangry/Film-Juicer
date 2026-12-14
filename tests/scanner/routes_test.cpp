@@ -54,6 +54,17 @@
 #include "juicer_cuda_owner.h"
 #include "juicer_cuda_prepared.h"
 
+namespace JuicerCuda {
+    struct CarrierAccounting {
+        static std::uint64_t id(const TrackedDeviceBuffer& buffer) {
+            return buffer._reservation._recordId;
+        }
+        static DeviceReservationState state(const DeviceAllocationLedger& ledger, std::uint64_t id) {
+            return ledger.record_state(id);
+        }
+    };
+} // namespace JuicerCuda
+
 #if JUICER_DIAGNOSTICS_COMPILED
 namespace JuicerScannerTrace {
     bool enabled(int minLevel);
@@ -136,6 +147,7 @@ namespace JuicerTest {
         unsigned retiredGlareFrees = 0;
         unsigned retirementRejections = 0;
         unsigned reclaimsAfterFault = 0;
+        unsigned transitionReaps = 0;
         unsigned blurRetireAttempts = 0;
         void (*beforeBlurRetirement)(JuicerCuda::Resources&, void*) = nullptr;
         void* blurRetirementUser = nullptr;
@@ -314,6 +326,9 @@ namespace JuicerTest {
     }
 
     void observe_dir_reclaim() noexcept {
+        if (dirObservation) {
+            ++dirObservation->transitionReaps;
+        }
         if (dirObservation && (dirObservation->retirementRejections != 0 ||
                                (dirObservation->beforeBlurRetirement && dirObservation->blurRetireAttempts != 0) ||
                                ((dirObservation->trackedAllocation.pointer || dirObservation->dirRollbackHold) &&
@@ -322,6 +337,26 @@ namespace JuicerTest {
                                 dirObservation->failedAllocations != 0 &&
                                 (dirObservation->failAllocationOnce || dirObservation->rejectCLedgerRelease)))) {
             ++dirObservation->reclaimsAfterFault;
+        }
+    }
+
+    struct CarrierRace {
+        bool detachFirst = false;
+        std::promise<void> start;
+        std::future<bool> reaper;
+        bool completed = false;
+    };
+    static thread_local CarrierRace* carrierRace = nullptr;
+
+    void observe_carrier_transfer(bool detached) noexcept {
+        if (carrierRace && carrierRace->detachFirst == detached) {
+            auto& race = *std::exchange(carrierRace, nullptr);
+            try {
+                race.start.set_value();
+                race.completed = race.reaper.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+            } catch (...) {
+                race.completed = false;
+            }
         }
     }
 
@@ -3549,6 +3584,619 @@ namespace {
         EXPECT_EQ(unblurred.cameraDevelops, 1U);
     }
 
+    TEST_F(DirLayouts, SiblingQueryFailureReleasesUnusedCarrierBeforeNextAdmission) {
+        using namespace JuicerCuda;
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        frame.session_seed = 0x984f2b76;
+        const auto grain = test_grain_v2();
+        for (const bool afterWait : {false, true}) {
+            for (const bool siblingFirst : {false, true}) {
+                SCOPED_TRACE(::testing::Message() << "post-wait=" << afterWait << " sibling-first=" << siblingFirst);
+                ASSERT_NO_FATAL_FAILURE(new_owner());
+                GaussianObservations probe;
+                const ObserveGaussians watch(probe);
+                StreamWork hold;
+                hold.stream = stream;
+                Observation first;
+                first.useNonIdentityGaussian = true;
+                first.scannerLaunchUser = &hold;
+                first.beforeScannerLaunch = [](void* user) {
+                    auto& work = *static_cast<StreamWork*>(user);
+                    work.queued = cudaLaunchHostFunc(work.stream, StreamWork::finish, &work) == cudaSuccess;
+                };
+                auto input = blurred_print(reference, first, FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir);
+                input.film_grain = &grain;
+                input.optics = halation_dir_input(backing).optics;
+                input.optics.full_frame = input.spatial_dir.full_frame_extent;
+                ASSERT_EQ(observe(input, first).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                ASSERT_TRUE(hold.queued && hold.wait_until_entered());
+                hold.release();
+                ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                ASSERT_FALSE(hold.timedOut.load());
+                ASSERT_NE(probe.resources, nullptr);
+                auto& root = *probe.resources;
+                const auto ledger = root.deviceLedger;
+                // This small layout normally retires only the packed carrier.
+                // Append a real scratch sibling while the first event is busy.
+                ASSERT_EQ(root.retireQueue.size(), 1U);
+                ASSERT_EQ(root.retireQueue.front().deviceBuffer.get(), first.halationCarrier);
+                void* plane = nullptr;
+                Failure retirement;
+                ASSERT_TRUE(allocate_owned_device(root, &plane, sizeof(float), "sibling plane", retirement));
+                JuicerTest::calls.queryFaultEvent = root.retireQueue.front().completion.get();
+                JuicerTest::calls.nextQuery = cudaErrorNotReady;
+                bool queued = false;
+                {
+                    const std::lock_guard lock(root.m);
+                    queued = retire_ptr_locked(root, plane, sizeof(float), Resources::RetireKind::DeviceFree, stream, "sibling plane", retirement, true);
+                }
+                JuicerTest::calls.queryFaultEvent = nullptr;
+                EXPECT_EQ(std::exchange(JuicerTest::calls.nextQuery, cudaSuccess), cudaSuccess);
+                ASSERT_TRUE(queued) << retirement.diagnostic;
+                ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                const auto before = ledger->snapshot();
+                const auto carrierBytes = first.halationCarrierBytes;
+                ASSERT_GT(carrierBytes, 0U);
+                const auto other = before.chargedBytes - before.retiringBytes;
+                auto& queue = root.retireQueue;
+                const auto carrier = std::ranges::find_if(queue, [&](const auto& entry) {
+                    return entry.deviceBuffer.get() == first.halationCarrier;
+                });
+                ASSERT_NE(carrier, queue.end());
+                ASSERT_GT(carrier->halationCarrier.requestedWidth, 0);
+                const auto sibling = std::ranges::find_if(queue, [&](const auto& entry) {
+                    return entry.deviceBuffer.get() && entry.deviceBuffer.get() != first.halationCarrier && entry.completionRecorded;
+                });
+                ASSERT_NE(sibling, queue.end());
+                auto* const producerEvent = carrier->completion.get();
+                auto* const siblingEvent = sibling->completion.get();
+                const auto carrierId = CarrierAccounting::id(carrier->deviceBuffer);
+                const auto siblingId = CarrierAccounting::id(sibling->deviceBuffer);
+                ASSERT_NE(carrierId, siblingId);
+                ASSERT_EQ(CarrierAccounting::state(*ledger, carrierId), DeviceReservationState::Retiring);
+                ASSERT_NE(producerEvent, siblingEvent);
+                ASSERT_EQ(cudaEventQuery(producerEvent), cudaSuccess);
+                ASSERT_EQ(cudaEventQuery(siblingEvent), cudaSuccess);
+                probe.candidates = {first.halationCarrier, sibling->deviceBuffer.get(), nullptr};
+
+                // The reaper replaces a removed head with the last entry.
+                // Keep the real producer records intact and choose both orders.
+                std::vector<Resources::RetireEntry> ordered;
+                ordered.reserve(queue.size());
+                ordered.emplace_back(std::move(*(siblingFirst ? sibling : carrier)));
+                for (auto it = queue.begin(); it != queue.end(); ++it) {
+                    if (it != sibling && it != carrier) {
+                        ordered.emplace_back(std::move(*it));
+                    }
+                }
+                ordered.emplace_back(std::move(*(siblingFirst ? carrier : sibling)));
+                queue.swap(ordered);
+
+                Observation successor;
+                successor.useNonIdentityGaussian = true;
+                successor.boundary = first.boundary;
+                struct Queries {
+                    cudaEvent_t carrier = nullptr;
+                    cudaEvent_t sibling = nullptr;
+                    const Observation& frame;
+                    bool afterWait;
+                    unsigned carrierQueries = 0;
+                    unsigned siblingQueries = 0;
+                    bool siblingFirst = false;
+                    unsigned faultPass = 0;
+                    Queries(const Observation& successor, bool wait) : frame(successor), afterWait(wait) {}
+                    Queries(const Queries&) = delete;
+                    Queries& operator=(const Queries&) = delete;
+                    Queries(Queries&&) = delete;
+                    Queries& operator=(Queries&&) = delete;
+                    ~Queries() {
+                        auto& calls = JuicerTest::calls;
+                        calls.queryUser = nullptr;
+                        calls.deferQuery = nullptr;
+                        calls.queryFaultEvent = nullptr;
+                        calls.nextQuery = cudaSuccess;
+                    }
+                } queries{successor, afterWait};
+                queries.carrier = producerEvent;
+                queries.sibling = siblingEvent;
+                auto& calls = JuicerTest::calls;
+                calls.queryUser = &queries;
+                calls.queryFaultEvent = siblingEvent;
+                calls.nextQuery = cudaErrorInvalidValue;
+                calls.deferQuery = [](cudaEvent_t event, void* user) noexcept {
+                    auto& state = *static_cast<Queries*>(user);
+                    if (event == state.carrier) {
+                        ++state.carrierQueries;
+                        return state.afterWait && state.carrierQueries == 1;
+                    }
+                    if (event == state.sibling && JuicerTest::calls.nextQuery != cudaSuccess) {
+                        if (++state.siblingQueries == 1 && state.afterWait) {
+                            return true;
+                        }
+                        state.faultPass = state.frame.transitionReaps;
+                        state.siblingFirst = state.carrierQueries < state.siblingQueries;
+                    }
+                    return false;
+                };
+                const auto outcome = observe(input, successor);
+                EXPECT_EQ(calls.nextQuery, cudaSuccess);
+                calls.deferQuery = nullptr;
+                calls.queryFaultEvent = nullptr;
+                ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                const auto drained = ledger->snapshot();
+                EXPECT_EQ(outcome.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+                EXPECT_EQ(outcome.status.api, FJ_API_CUDA_RUNTIME);
+                EXPECT_EQ(outcome.status.native_code, cudaErrorInvalidValue);
+                EXPECT_EQ(queries.siblingFirst, siblingFirst);
+                EXPECT_EQ(queries.faultPass, afterWait ? 1U : 0U);
+                EXPECT_EQ(queries.carrierQueries, afterWait ? 2U : 1U);
+                EXPECT_EQ(queries.siblingQueries, queries.carrierQueries);
+                EXPECT_EQ(successor.halationCarrier, nullptr);
+                EXPECT_EQ(successor.finalScratch.filteredCorrectionC, nullptr);
+                EXPECT_EQ(probe.frees[0], 1U);
+                EXPECT_EQ(probe.frees[1], 1U);
+                EXPECT_EQ(drained.chargedBytes, other);
+                EXPECT_EQ(CarrierAccounting::state(*ledger, carrierId), DeviceReservationState::Released);
+                EXPECT_EQ(CarrierAccounting::state(*ledger, siblingId), DeviceReservationState::Released);
+                EXPECT_FALSE(std::ranges::any_of(queue, [&](const auto& entry) {
+                    return entry.deviceBuffer.get() == first.halationCarrier;
+                }));
+
+                // A reservation exercises strict cap equality without allocating device memory.
+                ASSERT_LT(other + carrierBytes, before.capBytes);
+                const auto requestBytes = before.capBytes - other - carrierBytes;
+                {
+                    DeviceByteReservation bank;
+                    Failure failure;
+                    const bool admitted = ledger->reserve({root.ownerContextKey, root.contextEpoch, requestBytes}, bank, failure);
+                    std::printf("postWait=%d siblingFirst=%d carrierId=%llu event=%p siblingId=%llu event=%p H=%llu C=%llu B=%llu cap=%llu drained=%llu frees=%u admitted=%d\n",
+                                afterWait,
+                                siblingFirst,
+                                static_cast<unsigned long long>(carrierId),
+                                static_cast<void*>(producerEvent),
+                                static_cast<unsigned long long>(siblingId),
+                                static_cast<void*>(siblingEvent),
+                                static_cast<unsigned long long>(other),
+                                static_cast<unsigned long long>(carrierBytes),
+                                static_cast<unsigned long long>(requestBytes),
+                                static_cast<unsigned long long>(before.capBytes),
+                                static_cast<unsigned long long>(drained.chargedBytes),
+                                probe.frees[0],
+                                admitted);
+                    EXPECT_TRUE(admitted) << failure.diagnostic;
+                }
+                ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+                EXPECT_EQ(probe.frees[0], 1U);
+                EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
+            }
+        }
+    }
+
+    TEST_F(DirLayouts, DonatedCarrierIsReleasedOnLaterScanPreparationFailure) {
+        using namespace JuicerCuda;
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        const auto grain = test_grain_v2();
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation first;
+        first.useNonIdentityGaussian = true;
+        auto input = blurred_print(reference, first, FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir);
+        input.film_grain = &grain;
+        input.optics = halation_dir_input(backing).optics;
+        input.optics.full_frame = input.spatial_dir.full_frame_extent;
+        ASSERT_EQ(observe(input, first).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        ASSERT_NE(probe.resources, nullptr);
+        auto& root = *probe.resources;
+        const auto ledger = root.deviceLedger;
+        ASSERT_EQ(root.retireQueue.size(), 1U);
+        const auto id = CarrierAccounting::id(root.retireQueue.front().deviceBuffer);
+        probe.candidates[0] = first.halationCarrier;
+        Failure failure;
+        ScanErrorReadbackResult readbacks;
+        ASSERT_TRUE(poll_scan_error_readbacks(root, readbacks, failure));
+        std::array<ScanErrorBuffer, 2> leases{};
+        for (auto& lease : leases) {
+            ASSERT_TRUE(acquire_scan_error_buffer(root, lease, failure));
+        }
+        const auto before = ledger->snapshot();
+        Observation successor;
+        successor.boundary = first.boundary;
+        successor.useNonIdentityGaussian = true;
+        successor.trackedAllocation = {
+            .label = "frame scan error flag", .user = &probe, .beforeAllocate = [](Resources& resources, void* user) {
+                EXPECT_EQ(static_cast<GaussianObservations*>(user)->frees[0], 0U);
+                EXPECT_TRUE(resources.retireQueue.empty());
+                EXPECT_EQ(resources.deviceLedger->snapshot().retiringBytes, 0U);
+            }};
+        JuicerTest::calls.nextScanErrorHostAllocation = cudaErrorInvalidValue;
+        const auto outcome = observe(input, successor);
+        EXPECT_EQ(std::exchange(JuicerTest::calls.nextScanErrorHostAllocation, cudaSuccess), cudaSuccess);
+        EXPECT_EQ(outcome.status.native_code, cudaErrorInvalidValue) << diagnostic;
+        EXPECT_EQ(successor.trackedAllocation.count, 1U);
+        EXPECT_EQ(successor.halationCarrier, nullptr);
+        EXPECT_EQ(successor.builds, 0U);
+        EXPECT_EQ(probe.frees[0], 1U);
+        EXPECT_EQ(CarrierAccounting::state(*ledger, id), DeviceReservationState::Released);
+        EXPECT_EQ(ledger->snapshot().chargedBytes, before.chargedBytes - first.halationCarrierBytes);
+        for (const auto& lease : leases) {
+            EXPECT_TRUE(release_scan_error_buffer(root, lease.host, failure));
+        }
+        ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(probe.frees[0], 1U);
+        EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
+    }
+
+    TEST_F(DirLayouts, CompetingReaperAndCarrierTransferHaveOneWinner) {
+        using namespace JuicerCuda;
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        const auto grain = test_grain_v2();
+        for (const bool detachFirst : {false, true}) {
+            SCOPED_TRACE(detachFirst);
+            ASSERT_NO_FATAL_FAILURE(new_owner());
+            GaussianObservations probe;
+            const ObserveGaussians watch(probe);
+            Observation first;
+            first.useNonIdentityGaussian = true;
+            auto input = blurred_print(reference, first, FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir);
+            input.film_grain = &grain;
+            input.optics = halation_dir_input(backing).optics;
+            input.optics.full_frame = input.spatial_dir.full_frame_extent;
+            ASSERT_EQ(observe(input, first).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            ASSERT_NE(probe.resources, nullptr);
+            auto& root = *probe.resources;
+            const auto ledger = root.deviceLedger;
+            ASSERT_EQ(root.retireQueue.size(), 1U);
+            const auto extent = root.retireQueue.front().halationCarrier;
+            const auto id = CarrierAccounting::id(root.retireQueue.front().deviceBuffer);
+            const auto bytes = first.halationCarrierBytes;
+            Failure failure;
+            TrackedDeviceAllocations::node_type second;
+            ASSERT_TRUE(allocate_tracked_device_buffer(root, bytes, "second carrier", second, failure));
+            probe.candidates = {first.halationCarrier, second.key(), nullptr};
+            const auto secondId = CarrierAccounting::id(second.mapped());
+            auto& calls = JuicerTest::calls;
+            calls.queryFaultEvent = root.retireQueue.front().completion.get();
+            calls.nextQuery = cudaErrorNotReady;
+            const bool queued = retire_frame_scratch_allocation(root, second.key(), bytes, second.mapped(), stream, extent, failure);
+            calls.queryFaultEvent = nullptr;
+            EXPECT_EQ(std::exchange(calls.nextQuery, cudaSuccess), cudaSuccess);
+            ASSERT_TRUE(queued);
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            ASSERT_EQ(root.retireQueue.size(), 2U);
+            auto* const event = root.retireQueue.front().completion.get();
+            auto* const otherEvent = root.retireQueue.back().completion.get();
+            ASSERT_NE(event, otherEvent);
+            const auto before = ledger->snapshot();
+            ResourceManager::SubmissionTransaction transaction;
+            transaction.active = true;
+            transaction.snapshot.deviceContextKey = root.ownerContextKey;
+            transaction.contextEpoch = root.contextEpoch;
+            FrameDeviceAllocations next;
+            void* carrier = nullptr;
+            HalationCarrierHandoff handoff{transaction, extent, next, carrier};
+            std::size_t ordinaryBytes = 0;
+            std::size_t checkpointBytes = 0;
+            // Both producer queries fail. A secondary loss must not replace
+            // the first CUDA error or move either record.
+            calls.queryFaultEvent = event;
+            calls.nextQuery = cudaErrorInvalidValue;
+            calls.queryUser = otherEvent;
+            calls.deferQuery = [](cudaEvent_t current, void* user) noexcept {
+                if (current == user) {
+                    JuicerTest::calls.queryFaultEvent = current;
+                    JuicerTest::calls.nextQuery = cudaErrorContextIsDestroyed;
+                }
+                return false;
+            };
+            const bool polled = reap_scratch_queue(root, &handoff, checkpointBytes, failure);
+            calls.deferQuery = nullptr;
+            calls.queryUser = nullptr;
+            calls.queryFaultEvent = nullptr;
+            EXPECT_EQ(std::exchange(calls.nextQuery, cudaSuccess), cudaSuccess);
+            EXPECT_FALSE(polled);
+            EXPECT_EQ(failure.status.native_code, cudaErrorInvalidValue);
+            ASSERT_TRUE(failure.cleanupContextLoss);
+            EXPECT_EQ(failure.cleanupContextLoss->native_code, cudaErrorContextIsDestroyed);
+            EXPECT_EQ(checkpointBytes, 0U);
+            EXPECT_EQ(carrier, nullptr);
+            EXPECT_TRUE(next.records.empty());
+            EXPECT_EQ(ledger->snapshot().chargedBytes, before.chargedBytes);
+            JuicerTest::CarrierRace race;
+            race.detachFirst = detachFirst;
+            const int device = root.deviceId;
+            race.reaper = std::async(std::launch::async, [&, start = race.start.get_future()] {
+                if (start.wait_for(std::chrono::seconds(5)) != std::future_status::ready || cudaSetDevice(device) != cudaSuccess) {
+                    return false;
+                }
+                const ObserveGaussians count(probe);
+                Failure error;
+                return reap_retired_allocations(root, ordinaryBytes, error);
+            });
+            JuicerTest::carrierRace = &race;
+            const bool success = reap_transition_allocations(root, checkpointBytes, failure, &handoff);
+            JuicerTest::carrierRace = nullptr;
+            EXPECT_TRUE(race.completed);
+            ASSERT_TRUE(race.reaper.get());
+            ASSERT_TRUE(success) << failure.diagnostic;
+            EXPECT_TRUE(root.retireQueue.empty());
+            EXPECT_EQ(root.retireBytes, 0U);
+            EXPECT_EQ(root.retireScratchBytes, 0U);
+            EXPECT_EQ(ordinaryBytes, detachFirst ? 0U : 2 * bytes);
+            EXPECT_EQ(checkpointBytes, detachFirst ? bytes : 0U);
+            EXPECT_EQ(ledger->snapshot().chargedBytes, before.chargedBytes - ordinaryBytes - checkpointBytes);
+            for (auto* handle : {event, otherEvent}) {
+                EXPECT_EQ(std::ranges::count(root.completionEventPool, handle, &RetiredEvent::get), 1);
+            }
+            EXPECT_EQ(probe.frees[1], 1U);
+            EXPECT_EQ(CarrierAccounting::state(*ledger, secondId), DeviceReservationState::Released);
+            EXPECT_EQ(probe.frees[0], detachFirst ? 0U : 1U);
+            if (detachFirst) {
+                ASSERT_EQ(carrier, first.halationCarrier);
+                ASSERT_EQ(next.records.size(), 1U);
+                auto& buffer = next.records.begin()->second;
+                EXPECT_EQ(CarrierAccounting::id(buffer), id);
+                EXPECT_EQ(buffer.state(), DeviceReservationState::Committed);
+                EXPECT_EQ(buffer.frameCompletion, FrameAllocationCompletion::Proven);
+                ASSERT_TRUE(buffer.free_after_completion(failure));
+            } else {
+                EXPECT_EQ(carrier, nullptr);
+                EXPECT_TRUE(next.records.empty());
+            }
+            EXPECT_EQ(CarrierAccounting::state(*ledger, id), DeviceReservationState::Released);
+            ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+            EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
+            EXPECT_EQ(probe.frees, (std::array<unsigned, 3>{1, 1, 0}));
+        }
+    }
+
+    TEST_F(DirLayouts, CarrierRejectionAndFreeRetryPreserveOneCharge) {
+        using namespace JuicerCuda;
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        const auto grain = test_grain_v2();
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation first;
+        first.useNonIdentityGaussian = true;
+        auto input = blurred_print(reference, first, FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir);
+        input.film_grain = &grain;
+        input.optics = halation_dir_input(backing).optics;
+        input.optics.full_frame = input.spatial_dir.full_frame_extent;
+        ASSERT_EQ(observe(input, first).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        ASSERT_NE(probe.resources, nullptr);
+        auto& root = *probe.resources;
+        const auto ledger = root.deviceLedger;
+        ASSERT_EQ(root.retireQueue.size(), 1U);
+        auto& entry = root.retireQueue.front();
+        auto* const event = entry.completion.get();
+        const auto id = CarrierAccounting::id(entry.deviceBuffer);
+        probe.candidates[0] = first.halationCarrier;
+        const auto before = ledger->snapshot();
+        ResourceManager::SubmissionTransaction transaction;
+        transaction.active = true;
+        transaction.snapshot.deviceContextKey = root.ownerContextKey;
+        transaction.contextEpoch = root.contextEpoch;
+        FrameDeviceAllocations next;
+        void* carrier = nullptr;
+        HalationCarrierHandoff handoff{transaction, entry.halationCarrier, next, carrier};
+        std::size_t reclaimed = 0;
+        Failure failure;
+        // Force pool growth regardless of the previous frame's event inventory.
+        std::vector<RetiredEvent> saved;
+        saved.swap(root.completionEventPool);
+        for (const auto offset : {0U, 1U}) {
+            JuicerTest::fail_allocation_after(offset);
+            const bool success = reap_scratch_queue(root, &handoff, reclaimed, failure);
+            EXPECT_TRUE(JuicerTest::take_allocation_fault());
+            EXPECT_FALSE(success);
+            EXPECT_EQ(failure.status.category, FJ_STATUS_ALLOCATION_FAILURE);
+            EXPECT_EQ(carrier, nullptr);
+            EXPECT_TRUE(next.records.empty());
+            ASSERT_EQ(root.retireQueue.size(), 1U);
+            EXPECT_EQ(entry.completion.get(), event);
+            EXPECT_EQ(ledger->snapshot().chargedBytes, before.chargedBytes);
+        }
+        saved.swap(root.completionEventPool);
+        next.records.emplace(first.halationCarrier, TrackedDeviceBuffer{});
+        EXPECT_FALSE(reap_scratch_queue(root, &handoff, reclaimed, failure));
+        EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
+        EXPECT_EQ(next.records.size(), 1U);
+        next.records.clear();
+        ASSERT_EQ(root.retireQueue.size(), 1U);
+        EXPECT_EQ(CarrierAccounting::state(*ledger, id), DeviceReservationState::Retiring);
+        EXPECT_EQ(reclaimed, 0U);
+
+        // A rejected recommit must leave the original ID retiring.
+        entry.deviceBuffer.frameCompletion = FrameAllocationCompletion::Proven;
+        EXPECT_FALSE(entry.deviceBuffer.recommit_after_completion(*ledger, {root.ownerContextKey, root.contextEpoch, entry.bytes + 1}, failure));
+        entry.deviceBuffer.frameCompletion = FrameAllocationCompletion::Pending;
+        EXPECT_EQ(failure.status.category, FJ_STATUS_INTERNAL_FAILURE);
+        EXPECT_EQ(CarrierAccounting::state(*ledger, id), DeviceReservationState::Retiring);
+        auto& calls = JuicerTest::calls;
+        calls.deviceFreeFaultPointer = first.halationCarrier;
+        calls.targetedDeviceFreeFault = cudaErrorInvalidValue;
+        EXPECT_FALSE(reap_retired_allocations(root, reclaimed, failure));
+        calls.deviceFreeFaultPointer = nullptr;
+        EXPECT_EQ(std::exchange(calls.targetedDeviceFreeFault, cudaSuccess), cudaSuccess);
+        ASSERT_EQ(root.retireQueue.size(), 1U);
+        EXPECT_EQ(entry.halationCarrier.requestedWidth, 0);
+        EXPECT_EQ(probe.frees[0], 0U);
+        EXPECT_EQ(ledger->snapshot().chargedBytes, before.chargedBytes);
+        Observation retry;
+        retry.cLedgerReleasePending = true;
+        JuicerTest::dirObservation = &retry;
+        const bool released = reap_scratch_queue(root, &handoff, reclaimed, failure);
+        JuicerTest::dirObservation = nullptr;
+        EXPECT_FALSE(released);
+        EXPECT_FALSE(retry.cLedgerReleasePending);
+        EXPECT_EQ(probe.frees[0], 1U);
+        EXPECT_EQ(reclaimed, 0U);
+        EXPECT_EQ(ledger->snapshot().chargedBytes, before.chargedBytes);
+        ASSERT_TRUE(reap_scratch_queue(root, &handoff, reclaimed, failure));
+        EXPECT_EQ(reclaimed, first.halationCarrierBytes);
+        EXPECT_EQ(carrier, nullptr);
+        EXPECT_TRUE(next.records.empty());
+        EXPECT_EQ(CarrierAccounting::state(*ledger, id), DeviceReservationState::Released);
+        ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(probe.frees[0], 1U);
+        EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
+    }
+
+    TEST_F(DirLayouts, FailureAfterCarrierTagKeepsOneOwnerUntilShutdown) {
+        using namespace JuicerCuda;
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        const auto grain = test_grain_v2();
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation first;
+        first.useNonIdentityGaussian = true;
+        auto input = blurred_print(reference, first, FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir);
+        input.film_grain = &grain;
+        input.optics = halation_dir_input(backing).optics;
+        input.optics.full_frame = input.spatial_dir.full_frame_extent;
+        // Hold the frame-use event until Gaussian cleanup after the tagged
+        // retirement. Only that query fails, before submission commit.
+        auto& calls = JuicerTest::calls;
+        calls.queryUser = &probe;
+        calls.deferQuery = [](cudaEvent_t event, void* user) noexcept {
+            auto& observed = *static_cast<GaussianObservations*>(user);
+            const auto* root = observed.resources;
+            if (!root || observed.candidates[0] || !std::ranges::any_of(root->pendingFrameUseEvents, [event](const auto& use) {
+                    return use.event.get() == event;
+                })) {
+                return false;
+            }
+            for (const auto& entry : root->retireQueue) {
+                if (entry.halationCarrier.requestedWidth > 0) {
+                    observed.candidates[0] = entry.deviceBuffer.get();
+                    JuicerTest::calls.queryFaultEvent = event;
+                    JuicerTest::calls.nextQuery = cudaErrorInvalidValue;
+                    return false;
+                }
+            }
+            return true;
+        };
+        const auto outcome = observe(input, first);
+        calls.deferQuery = nullptr;
+        calls.queryUser = nullptr;
+        calls.queryFaultEvent = nullptr;
+        EXPECT_EQ(std::exchange(calls.nextQuery, cudaSuccess), cudaSuccess);
+        ASSERT_NE(first.halationCarrier, nullptr);
+        ASSERT_EQ(probe.candidates[0], first.halationCarrier);
+        EXPECT_EQ(outcome.status.native_code, cudaErrorInvalidValue) << diagnostic;
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+        const auto ledger = probe.resources->deviceLedger;
+        EXPECT_TRUE(probe.resources->frameDeviceAllocations.empty());
+        EXPECT_EQ(probe.frees[0] + probe.resources->retireQueue.size(), 1U);
+        ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(probe.frees[0], 1U);
+        EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
+    }
+
+    TEST_F(DirLayouts, CompletedHalationCarrierMovesOnceAndSurvivesSuccessorAbort) {
+        using namespace JuicerCuda;
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        frame.session_seed = 0x984f2b76;
+        const auto grain = test_grain_v2();
+        GaussianObservations probe;
+        const ObserveGaussians watch(probe);
+        Observation first;
+        first.useNonIdentityGaussian = true;
+        auto input = blurred_print(reference, first, FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir);
+        input.film_grain = &grain;
+        input.optics = halation_dir_input(backing).optics;
+        input.optics.full_frame = input.spatial_dir.full_frame_extent;
+        ASSERT_EQ(observe(input, first).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_NE(first.halationCarrier, nullptr);
+        ASSERT_NE(probe.resources, nullptr);
+        auto& root = *probe.resources;
+        const auto ledger = root.deviceLedger;
+        probe.candidates[0] = first.halationCarrier;
+        Words baseline{};
+        ASSERT_NO_FATAL_FAILURE(read_pixels(baseline));
+        const auto retired = std::ranges::find_if(root.retireQueue, [&](const auto& entry) {
+            return entry.deviceBuffer.get() == first.halationCarrier;
+        });
+        ASSERT_NE(retired, root.retireQueue.end());
+        const auto extent = retired->halationCarrier;
+        ASSERT_GT(extent.requestedWidth, 0);
+        auto* const event = retired->completion.get();
+        ResourceManager::SubmissionTransaction transaction;
+        transaction.active = true;
+        transaction.snapshot.deviceContextKey = root.ownerContextKey;
+        transaction.contextEpoch = root.contextEpoch;
+        FrameDeviceAllocations unused;
+        void* pointer = nullptr;
+        Failure failure;
+        HalationCarrierHandoff handoff{transaction, extent, unused, pointer};
+        std::size_t reclaimed = 0;
+        ++transaction.contextEpoch;
+        EXPECT_FALSE(reap_transition_allocations(root, reclaimed, failure, &handoff));
+        --transaction.contextEpoch;
+        const auto charge = ledger->snapshot();
+        JuicerTest::calls.queryFaultEvent = event;
+        JuicerTest::calls.nextQuery = cudaErrorInvalidValue;
+        EXPECT_FALSE(reap_transition_allocations(root, reclaimed, failure, &handoff));
+        EXPECT_EQ(reclaimed, 0U);
+        EXPECT_EQ(pointer, nullptr);
+        JuicerTest::calls.queryFaultEvent = nullptr;
+        EXPECT_EQ(JuicerTest::calls.nextQuery, cudaSuccess);
+        EXPECT_EQ(failure.status.native_code, cudaErrorInvalidValue);
+        EXPECT_TRUE(unused.records.empty());
+        EXPECT_EQ(ledger->snapshot().retiringBytes, charge.retiringBytes);
+        EXPECT_EQ(ledger->snapshot().chargedBytes, charge.chargedBytes);
+
+        cudaStream_t other = nullptr;
+        ASSERT_EQ(cudaStreamCreateWithFlags(&other, cudaStreamNonBlocking), cudaSuccess);
+        const std::unique_ptr<std::remove_pointer_t<cudaStream_t>, decltype(&cudaStreamDestroy)> next(other, cudaStreamDestroy);
+        frame.stream = reinterpret_cast<std::uintptr_t>(other);
+        for (const bool cancel : {false, true}) {
+            ASSERT_NO_FATAL_FAILURE(reset());
+            Observation successor;
+            successor.useNonIdentityGaussian = true;
+            successor.boundary = first.boundary;
+            if (!cancel) {
+                // Force the opening reap to miss. Only the post-wait pass can transfer.
+                JuicerTest::calls.queryFaultEvent = event;
+                JuicerTest::calls.nextQuery = cudaErrorNotReady;
+            }
+            unsigned queries = 0;
+            const auto outcome = observe(input, successor, cancel ? FjAbortCallback{[](void* data) -> std::uint32_t {
+                                                                                        return ++*static_cast<unsigned*>(data) == 3 ? FJ_ABORT_REQUESTED : FJ_ABORT_CONTINUE;
+                                                                                    },
+                                                                                    &queries}
+                                                                  : FjAbortCallback{});
+            JuicerTest::calls.queryFaultEvent = nullptr;
+            EXPECT_EQ(JuicerTest::calls.nextQuery, cudaSuccess);
+            ASSERT_EQ(outcome.status.category, cancel ? FJ_STATUS_CANCELLED : FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_EQ(cudaStreamSynchronize(other), cudaSuccess);
+            EXPECT_EQ(successor.halationCarrier, nullptr);
+            EXPECT_EQ(successor.finalScratch.filteredCorrectionC, first.halationCarrier);
+            EXPECT_EQ(probe.frees[0], 0U);
+            EXPECT_EQ(std::ranges::count_if(root.retireQueue, [&](const auto& entry) {
+                          return entry.deviceBuffer.get() == first.halationCarrier && entry.deviceBuffer.state() == DeviceReservationState::Retiring &&
+                                 entry.completionRecorded && entry.halationCarrier.requestedWidth == (cancel ? 0 : extent.requestedWidth);
+                      }),
+                      1);
+            if (!cancel) {
+                Words repeated{};
+                ASSERT_NO_FATAL_FAILURE(read_pixels(repeated));
+                EXPECT_EQ(repeated, baseline);
+            }
+        }
+        ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(probe.frees[0], 1U);
+        EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
+    }
+
     TEST_F(DirLayouts, HalationCarrierStaysRetiringThroughTheSuccessorWait) {
         using namespace JuicerCuda;
         const auto& reference = fixture.at("cases").at(0);
@@ -3612,6 +4260,19 @@ namespace {
             };
             ASSERT_NO_FATAL_FAILURE(checkCarrier());
             Failure failure;
+            ResourceManager::SubmissionTransaction transaction;
+            transaction.active = true;
+            transaction.snapshot.deviceContextKey = key;
+            transaction.contextEpoch = epoch;
+            FrameDeviceAllocations nextFrame;
+            void* carrier = nullptr;
+            const ResourceManager::ScratchRequestExtent extent{reference.at("width").get<int>(), reference.at("height").get<int>()};
+            HalationCarrierHandoff handoff{transaction, extent, nextFrame, carrier};
+            std::size_t reclaimed = 0;
+            ASSERT_TRUE(reap_transition_allocations(root, reclaimed, failure, &handoff)) << failure.diagnostic;
+            EXPECT_EQ(carrier, nullptr);
+            EXPECT_TRUE(nextFrame.records.empty());
+            ASSERT_NO_FATAL_FAILURE(checkCarrier());
             constexpr std::uint64_t nextLease = 91;
             ASSERT_EQ(cudaStreamQuery(next.get()), cudaSuccess);
             ASSERT_TRUE(acquire_retained_frame_scratch_lease(root, nextLease, next.get(), failure)) << failure.diagnostic;
@@ -3632,6 +4293,15 @@ namespace {
             std::uint32_t guard = 0;
             ASSERT_EQ(cudaMemcpy(&guard, static_cast<std::byte*>(observation.halationCarrier) + observation.halationCarrierBytes, sizeof(guard), cudaMemcpyDeviceToHost), cudaSuccess);
             EXPECT_EQ(guard, 0x7b7b7b7bU);
+            // Neither a different extent nor an aborted producer can donate.
+            if (!cancel) {
+                ++handoff.extent.requestedWidth;
+            }
+            ASSERT_TRUE(reap_transition_allocations(root, reclaimed, failure, &handoff)) << failure.diagnostic;
+            EXPECT_GE(reclaimed, observation.halationCarrierBytes);
+            EXPECT_EQ(carrier, nullptr);
+            EXPECT_TRUE(nextFrame.records.empty());
+            EXPECT_EQ(probe.frees[0], 1U);
             ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
             EXPECT_EQ(probe.frees, (std::array<unsigned, 3>{1, 0, 0}));
             EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
@@ -3666,6 +4336,12 @@ namespace {
             ASSERT_NE(probe.resources, nullptr);
             auto& root = *probe.resources;
             ASSERT_FALSE(root.spatialDirScratch.has_owned_filtered_plane());
+
+            // This rollback witness sets its producer gate at a fresh carrier
+            // allocation. Complete the primer's retirement before arming it.
+            std::size_t reaped = 0;
+            Failure retirement;
+            ASSERT_TRUE(reap_retired_allocations(root, reaped, retirement)) << retirement.diagnostic;
 
             std::vector<std::unique_ptr<float, decltype(&cudaFree)>> sparePlanes;
             // Dedicated filtered C/M/Y, raw C, temp M/C and cached log B/G

@@ -140,7 +140,8 @@ namespace JuicerProcess {
             JuicerCuda::Failure& outError);
         void detach_device_allocations() noexcept;
         bool transfer_remaining_device_allocations(
-            JuicerCuda::Failure& outError) noexcept;
+            JuicerCuda::Failure& outError,
+            JuicerCuda::ResourceManager::ScratchRequestExtent halationCarrier = {}) noexcept;
         bool prepare_diffusion_resources(
             const JuicerCuda::ResourceManager::DeviceContextKey& contextKey,
             const Root::PreparationIdentity& identity,
@@ -158,6 +159,7 @@ namespace JuicerProcess {
             int requestedWidth,
             int requestedHeight,
             void* cudaStreamOpaque,
+            JuicerCuda::TrackedDeviceBuffer*& donatedCarrier,
             JuicerCuda::Failure& outError);
         bool prepare_highlight_boost(
             const JuicerCuda::HighlightBoostDescriptor& descriptor,

@@ -438,7 +438,8 @@ namespace JuicerCuda {
             const char* commandName,
             const ScratchRequestDescriptor& scratchRequest,
             void* cudaStreamOpaque,
-            Failure& outError) {
+            Failure& outError,
+            HalationCarrierHandoff* handoff) {
             outError = {};
 
             JuicerCuda::LargeScratchTransitionReclaimStats reclaimStats{};
@@ -447,7 +448,8 @@ namespace JuicerCuda {
                 scratchRequest,
                 cudaStreamOpaque,
                 reclaimStats,
-                outError);
+                outError,
+                handoff);
             trace_large_scratch_transition_checkpoint(
                 transaction,
                 commandName,
@@ -628,7 +630,8 @@ namespace JuicerCuda {
             const ScratchRequestDescriptor& scratchRequest,
             void* cudaStreamOpaque,
             const char* commandName,
-            Failure& outError) {
+            Failure& outError,
+            HalationCarrierHandoff* handoff) {
             outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
             const char* stageName =
                 trace_or_non_empty(commandName, "command_checkpoint_large_scratch_transition");
@@ -648,7 +651,8 @@ namespace JuicerCuda {
                 stageName,
                 scratchRequest,
                 cudaStreamOpaque,
-                outError);
+                outError,
+                handoff);
         }
 
 
@@ -762,6 +766,10 @@ namespace JuicerCuda {
 #endif
         }
 
+        bool should_shed_spatial_dir_scratch(const ScratchRequestDescriptor& request) noexcept {
+            return request.needSpatialDir && is_large_frame_extent(request.requestedWidth, request.requestedHeight);
+        }
+
         bool command_shed_post_frame_scratch(
             SubmissionTransaction& transaction,
             JuicerCuda::Resources& resources,
@@ -785,12 +793,7 @@ namespace JuicerCuda {
             }
             (void)activeScratchRequest;
 
-            const bool shedLargeSpatialDir =
-                scratchRequest.needSpatialDir &&
-                is_large_frame_extent(
-                    scratchRequest.requestedWidth,
-                    scratchRequest.requestedHeight);
-            if (!shedLargeSpatialDir) {
+            if (!should_shed_spatial_dir_scratch(scratchRequest)) {
                 return true;
             }
 

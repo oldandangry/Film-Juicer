@@ -31,6 +31,7 @@
 #include <memory>
 #include <new>
 #include <numeric>
+#include <optional>
 #include <atomic>
 #include <span>
 #include <sstream>
@@ -48,6 +49,7 @@ namespace JuicerTest {
     cudaError_t peek_tracked_allocation_error(const char* label);
     cudaError_t consume_tracked_allocation_error(const char* label);
     void observe_dir_reclaim() noexcept;
+    void observe_carrier_transfer(bool detached) noexcept;
     void before_owned_retire_poll(JuicerCuda::Resources& resources, const void* pointer, const char* label) noexcept;
     cudaError_t frame_retire_record_fault(void* pointer, const JuicerCuda::TrackedDeviceBuffer& allocation);
     bool reject_frame_adoption() noexcept;
@@ -433,6 +435,14 @@ namespace JuicerCuda {
         return false;
     }
 
+    bool TrackedDeviceBuffer::recommit_after_completion(const DeviceAllocationLedger& owner, const DeviceReservationRequest& request, Failure& failure) {
+        if (!_pointer || frameCompletion != FrameAllocationCompletion::Proven) {
+            set_failure(failure, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "invalid retired frame allocation");
+            return false;
+        }
+        return _reservation.recommit_after_completion(owner, request, failure);
+    }
+
     bool TrackedDeviceBuffer::free_after_completion(Failure& failure) noexcept {
         return free_after_completion(failure, ResourceOperations::free_device);
     }
@@ -745,6 +755,8 @@ namespace JuicerCuda {
 
     static bool release_retired_resource(Resources::RetireEntry& entry, Failure& failure) noexcept {
         if (entry.kind == Resources::RetireKind::DeviceFree) {
+            // A failed physical free must only be retried or drained.
+            entry.halationCarrier = {};
             return entry.deviceBuffer.free_after_completion(failure);
         }
         if (const auto result = entry.pinnedBuffer.free_after_completion(); result != cudaSuccess) {
@@ -767,7 +779,18 @@ namespace JuicerCuda {
         resources.retireQueue.pop_back();
     }
 
-    void reap_retire_queue_locked(Resources& resources, Failure& failure) noexcept {
+    namespace {
+        // Storage only. No queue identity survives preparation outside resources.m.
+        struct CarrierDestination {
+            HalationCarrierHandoff& handoff;
+            decltype(FrameDeviceAllocations::records)::node_type slot;
+            std::size_t bytes = 0;
+            bool duplicate = false;
+        };
+    } // namespace
+
+    static std::size_t reap_retire_queue_locked(Resources& resources, Failure& failure, CarrierDestination* destination = nullptr) noexcept {
+        std::size_t reclaimedBytes = 0;
         for (std::size_t index = 0; index < resources.retireQueue.size();) {
             auto& entry = resources.retireQueue[index];
             if (entry.stagingActive || entry.requiresContextDrain) {
@@ -784,6 +807,36 @@ namespace JuicerCuda {
                     continue;
                 }
             }
+            // The producer event has completed. Reuse its exact charge once,
+            // including when the ordinary scratch wait made it ready.
+            if (destination && destination->bytes == 0 && !destination->duplicate &&
+                entry.completionRecorded && entry.completion &&
+                entry.halationCarrier.requestedWidth > 0 && entry.halationCarrier.requestedHeight > 0 &&
+                entry.halationCarrier.requestedWidth == destination->handoff.extent.requestedWidth &&
+                entry.halationCarrier.requestedHeight == destination->handoff.extent.requestedHeight) {
+                auto* const pointer = entry.deviceBuffer.get();
+                if (destination->handoff.frame.records.contains(pointer)) {
+                    destination->duplicate = true;
+                    ++index;
+                    continue;
+                }
+                // One winner. Both destinations already have storage. Nothing
+                // can poll or rerecord the producer event between query and move.
+                // The spare capacity was established outside exclusion. Use
+                // the ordinary event disposal boundary before moving the buffer.
+                if (const auto status = recycle_completion_event_locked(resources, entry.completion); status != cudaSuccess) {
+                    retain_event_failure(failure, status, "carrier completion event disposal failed");
+                    ++index;
+                    continue;
+                }
+                auto& slot = destination->slot;
+                slot.key() = pointer;
+                destination->bytes = entry.bytes;
+                std::destroy_at(&slot.mapped());
+                std::construct_at(&slot.mapped(), std::move(entry.deviceBuffer));
+                erase_retire_entry(resources, index);
+                continue;
+            }
             Failure release;
             if (!release_retired_resource(entry, release)) {
                 retain_first_failure(failure, std::move(release));
@@ -798,8 +851,10 @@ namespace JuicerCuda {
                 ++index;
                 continue;
             }
+            reclaimedBytes += entry.bytes;
             erase_retire_entry(resources, index);
         }
+        return reclaimedBytes;
     }
 
     bool reap_retire_queue_checked_locked(Resources& resources, Failure& outError) noexcept {
@@ -810,6 +865,86 @@ namespace JuicerCuda {
         }
         outError = std::move(retirementFailure);
         return false;
+    }
+
+    bool reap_scratch_queue(Resources& resources, HalationCarrierHandoff* handoff, std::size_t& reclaimedBytes, Failure& outError) {
+        Failure failure{{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
+        std::optional<CarrierDestination> destination;
+        // A replaced pool and an unused node must be destroyed after unlock.
+        std::optional<std::vector<RetiredEvent>> spare;
+        std::unique_lock lock(resources.m);
+        if (handoff && !handoff->carrier && !resources.retireQueue.empty()) {
+            auto& pool = resources.completionEventPool;
+            // Each entry can return at most one event. Recompute the bound
+            // after every unlock, before inspecting any candidate or recording.
+            while (!destination || pool.capacity() - pool.size() < resources.retireQueue.size()) {
+                const auto capacity = pool.size() + resources.retireQueue.size();
+                if (spare && spare->capacity() >= capacity) {
+                    for (auto& event : pool) {
+                        spare->emplace_back(std::move(event));
+                    }
+                    spare->swap(pool);
+                    break;
+                }
+                const bool grow = pool.capacity() < capacity;
+                lock.unlock();
+                try {
+                    if (!destination) {
+#if defined(JUICER_TEST_SEAMS)
+                        JuicerTest::observe_carrier_transfer(false);
+#endif
+                        auto& records = handoff->frame.records;
+                        destination.emplace(*handoff, records.extract(records.emplace(nullptr, TrackedDeviceBuffer{})));
+                    }
+                    if (grow) {
+                        spare.emplace().reserve(capacity);
+                    }
+                } catch (...) {
+                    set_failure(outError, {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, "failed to reserve halation carrier handoff");
+                    return false;
+                }
+                lock.lock();
+            }
+        }
+        if (!validate_resource_owner_locked(resources, outError)) {
+            return false;
+        }
+        if (destination) {
+            const auto& transaction = handoff->transaction;
+            if (!transaction.active || transaction.committed || !handoff->frame.active ||
+                resources.ownerContextKey != transaction.snapshot.deviceContextKey || resources.contextEpoch != transaction.contextEpoch) {
+                lock.unlock();
+                set_failure(outError, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "invalid halation carrier handoff");
+                return false;
+            }
+        }
+        reclaimedBytes += reap_retire_queue_locked(resources, failure, destination ? &*destination : nullptr);
+        lock.unlock();
+        if (destination && destination->duplicate) {
+            Failure duplicate;
+            set_failure(duplicate, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "duplicate halation carrier pointer");
+            retain_first_failure(failure, std::move(duplicate));
+        }
+        if (destination && destination->bytes != 0) {
+            // The active submission pins the owner and epoch. Install the
+            // preallocated node before the ledger call so abort owns every
+            // failure, including a sibling error or a rejected recommit.
+            auto record = handoff->frame.records.insert(std::move(destination->slot));
+            auto& buffer = record->second;
+            buffer.frameCompletion = FrameAllocationCompletion::Proven;
+#if defined(JUICER_TEST_SEAMS)
+            JuicerTest::observe_carrier_transfer(true);
+#endif
+            if (failure.status.category == FJ_STATUS_SUCCESS) {
+                const DeviceReservationRequest request{resources.ownerContextKey, resources.contextEpoch, destination->bytes};
+                if (!buffer.recommit_after_completion(*resources.deviceLedger, request, outError)) {
+                    return false;
+                }
+                handoff->carrier = record->first;
+            }
+        }
+        outError = std::move(failure);
+        return outError.status.category == FJ_STATUS_SUCCESS;
     }
 
     static bool drain_retire_queue_blocking(Resources& resources, Failure& outError) noexcept {
@@ -1860,6 +1995,10 @@ namespace JuicerCuda {
     }
 
     bool reap_retired_allocations(Resources& resources, std::size_t& reclaimedBytes, Failure& outError) {
+        return reap_transition_allocations(resources, reclaimedBytes, outError, nullptr);
+    }
+
+    bool reap_transition_allocations(Resources& resources, std::size_t& reclaimedBytes, Failure& outError, HalationCarrierHandoff* handoff) {
 #if defined(JUICER_TEST_SEAMS)
         JuicerTest::observe_dir_reclaim();
 #endif
@@ -1867,16 +2006,9 @@ namespace JuicerCuda {
         if (!reap_gaussian_allocations(resources, reclaimedBytes, outError)) {
             retain_first_failure(failure, std::move(outError));
         }
-        const std::lock_guard<std::mutex> lock(resources.m);
-        if (!validate_resource_owner_locked(resources, outError)) {
+        if (!reap_scratch_queue(resources, handoff, reclaimedBytes, outError)) {
             retain_first_failure(failure, std::move(outError));
-            outError = std::move(failure);
-            return false;
         }
-        const std::size_t beforeBytes = resources.retireBytes;
-        reap_retire_queue_locked(resources, failure);
-        const std::size_t afterBytes = resources.retireBytes;
-        reclaimedBytes += (beforeBytes >= afterBytes) ? (beforeBytes - afterBytes) : 0;
         outError = std::move(failure);
         return outError.status.category == FJ_STATUS_SUCCESS;
     }
@@ -2179,7 +2311,7 @@ namespace JuicerCuda {
         std::size_t bytes,
         TrackedDeviceBuffer& allocation,
         void* cudaStreamOpaque,
-        const char* label,
+        ResourceManager::ScratchRequestExtent halationCarrier,
         Failure& outError) {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         if (!ptr) {
@@ -2190,16 +2322,20 @@ namespace JuicerCuda {
         if (!validate_resource_owner_locked(resources, outError)) {
             return false;
         }
-        return retire_ptr_locked(
-            resources,
-            ptr,
-            bytes,
-            Resources::RetireKind::DeviceFree,
-            cudaStreamOpaque,
-            label ? label : "frame scratch",
-            outError,
-            true,
-            &allocation);
+        if (!retire_ptr_locked(
+                resources,
+                ptr,
+                bytes,
+                Resources::RetireKind::DeviceFree,
+                cudaStreamOpaque,
+                "frame allocation",
+                outError,
+                true,
+                &allocation)) {
+            return false;
+        }
+        resources.retireQueue.back().halationCarrier = halationCarrier;
+        return true;
     }
 
     bool adopt_failed_frame_allocation_record(

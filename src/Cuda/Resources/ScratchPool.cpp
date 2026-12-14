@@ -584,7 +584,8 @@ namespace JuicerCuda {
         const ResourceManager::ScratchRequestDescriptor& scratchRequest,
         void* cudaStreamOpaque,
         LargeScratchTransitionReclaimStats& outStats,
-        Failure& outError) {
+        Failure& outError,
+        HalationCarrierHandoff* handoff) {
         outStats = LargeScratchTransitionReclaimStats{};
         outError = {};
         if (!ResourceManager::scratch_request_descriptor_is_valid(scratchRequest)) {
@@ -614,13 +615,15 @@ namespace JuicerCuda {
             outStats.opticsRetiredBytes = *retired;
         }
 
+        std::size_t openingReclaimed = 0;
+        if (handoff && !reap_scratch_queue(resources, handoff, openingReclaimed, outError)) {
+            return false;
+        }
         bool syncBeforeReap = false;
         {
             const std::lock_guard<std::mutex> lock(resources.m);
-            if (!validate_resource_owner_locked(resources, outError)) {
-                return false;
-            }
-            if (!reap_retire_queue_checked_locked(resources, outError)) {
+            if (!handoff && (!validate_resource_owner_locked(resources, outError) ||
+                             !reap_retire_queue_checked_locked(resources, outError))) {
                 return false;
             }
             outStats.pendingScratchBytesBefore = resources.retireScratchBytes;
@@ -709,7 +712,7 @@ namespace JuicerCuda {
                                   (cudaGetErrorString(syncErr) ? cudaGetErrorString(syncErr) : "(unknown)");
             return false;
         }
-        return reap_retired_allocations(resources, outStats.reclaimedBytes, outError);
+        return reap_transition_allocations(resources, outStats.reclaimedBytes, outError, handoff);
     }
 
 

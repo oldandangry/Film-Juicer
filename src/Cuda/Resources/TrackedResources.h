@@ -47,12 +47,14 @@ namespace JuicerCuda {
         }
         void forget_after_context_loss() noexcept;
         bool mark_retiring(Failure& failure, const TrackedDeviceBuffer* companion = nullptr) noexcept;
+        bool recommit_after_completion(const DeviceAllocationLedger& owner, const DeviceReservationRequest& request, Failure& failure);
         bool free_after_completion(Failure& failure) noexcept;
         bool free_after_completion(Failure& failure, cudaError_t (*freeDevice)(void*)) noexcept;
 
         FrameAllocationCompletion frameCompletion = FrameAllocationCompletion::Pending;
 
     private:
+        friend struct CarrierAccounting;
         void* _pointer = nullptr;
         DeviceByteReservation _reservation;
     };

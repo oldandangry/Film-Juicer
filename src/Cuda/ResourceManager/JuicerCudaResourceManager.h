@@ -54,7 +54,8 @@ namespace JuicerCuda {
             const ScratchRequestDescriptor& scratchRequest,
             void* cudaStreamOpaque,
             const char* commandName,
-            Failure& outError);
+            Failure& outError,
+            HalationCarrierHandoff* handoff = nullptr);
 
         bool command_ensure_spatial_dir_cached_log_raw_stage(
             SubmissionTransaction& transaction,
@@ -64,6 +65,7 @@ namespace JuicerCuda {
             JuicerCuda::SpatialDirCachedLogRawStageStats& outStats,
             Failure& outError);
 
+        bool should_shed_spatial_dir_scratch(const ScratchRequestDescriptor& request) noexcept;
         bool command_shed_post_frame_scratch(
             SubmissionTransaction& transaction,
             JuicerCuda::Resources& resources,
