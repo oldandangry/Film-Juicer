@@ -2572,6 +2572,7 @@ namespace {
         ASSERT_TRUE(descriptors.halation);
         auto& schedule = *descriptors.halation;
         auto& red = schedule.channels[0];
+        red.totalStrength = 0.317F;
         JuicerCuda::ScatterHalationPreparedView view{};
         view.descriptor = &schedule;
         view.fullFrameWidth = width;
@@ -2581,19 +2582,57 @@ namespace {
         view.weightedAccumulation = view.filterTemp + area;
         std::vector<float> raster(count, kCanary);
         std::vector<float> result(count);
-        const auto run = [&](std::vector<float>& accumulation) {
+        std::vector<float> reference(count);
+        const auto launch = [&](const JuicerCuda::ScatterHalationPreparedView& preparedView, std::vector<float>& output) {
             ASSERT_EQ(cudaMemcpyAsync(memory, raster.data(), count * sizeof(float), cudaMemcpyHostToDevice, stream), cudaSuccess);
-            ASSERT_EQ(JuicerCuda::launch_scatter_halation(view, stream).status, cudaSuccess);
-            ASSERT_EQ(cudaMemcpyAsync(result.data(), memory, count * sizeof(float), cudaMemcpyDeviceToHost, stream), cudaSuccess);
+            ASSERT_EQ(JuicerCuda::launch_scatter_halation(preparedView, stream).status, cudaSuccess);
+            ASSERT_EQ(cudaMemcpyAsync(output.data(), memory, count * sizeof(float), cudaMemcpyDeviceToHost, stream), cudaSuccess);
             ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
-            EXPECT_EQ(result.back(), kCanary);
-            EXPECT_TRUE(std::equal(result.begin() + plane, result.begin() + 3 * plane, raster.begin() + plane));
+            EXPECT_EQ(output.back(), kCanary);
+            EXPECT_TRUE(std::equal(output.begin() + plane, output.begin() + 3 * plane, raster.begin() + plane));
             for (std::size_t y = 0; y < height; ++y) {
                 for (std::size_t x = width; x < stride; ++x) {
-                    EXPECT_EQ(result[y * stride + x], kCanary);
+                    EXPECT_EQ(output[y * stride + x], kCanary);
                 }
             }
-            accumulation.assign(result.begin() + 3 * plane + area, result.end() - 1);
+        };
+        const auto bits = [](float value) {
+            return std::bit_cast<std::uint32_t>(value);
+        };
+        const auto run = [&](std::vector<float>& accumulation) {
+            const auto bounceCount = schedule.bounceCount;
+            const bool reducedLast = red.bounce[bounceCount - 1].halfGrid;
+            for (const bool renormalize : {false, true}) {
+                SCOPED_TRACE(renormalize);
+                schedule.renormalize = renormalize;
+                ASSERT_NO_FATAL_FAILURE(launch(view, result));
+                const auto* sum = result.data() + 3 * plane + area;
+                if (reducedLast) {
+                    // A zero-weight identity bounce preserves the finite, nonnegative sum
+                    // in this raster and forces the original packed store and separate blend.
+                    ASSERT_LT(bounceCount, red.bounce.size());
+                    auto separate = schedule;
+                    separate.channels[0].bounce[bounceCount] = {};
+                    separate.bounceWeights[bounceCount] = 0.F;
+                    ++separate.bounceCount;
+                    auto referenceView = view;
+                    referenceView.descriptor = &separate;
+                    ASSERT_NO_FATAL_FAILURE(launch(referenceView, reference));
+                    sum = reference.data() + 3 * plane + area;
+                }
+                for (std::size_t y = 0; y < height; ++y) {
+                    for (std::size_t x = 0; x < width; ++x) {
+                        const auto pitchIndex = y * stride + x;
+                        if (reducedLast) {
+                            EXPECT_EQ(bits(result[pitchIndex]), bits(reference[pitchIndex])) << y << ' ' << x;
+                        }
+                        const float added = std::fma(red.totalStrength, sum[y * width + x], raster[pitchIndex]);
+                        const float expected = renormalize ? added / (1.F + red.totalStrength) : added;
+                        EXPECT_EQ(bits(result[pitchIndex]), bits(expected)) << y << ' ' << x;
+                    }
+                }
+                accumulation.assign(sum, sum + area);
+            }
         };
         const auto filters = red.bounce;
         const auto weights = schedule.bounceWeights;
@@ -2675,6 +2714,17 @@ namespace {
                 const float prior = std::fma(weights[1], fullSecond[i], weights[0] * isolated[0][i]);
                 const float expected = std::fma(weights[2], isolated[2][i], prior);
                 EXPECT_EQ(std::bit_cast<std::uint32_t>(thirdOnly[i]), std::bit_cast<std::uint32_t>(expected)) << i;
+            }
+
+            // Bounce 2 reconstructs to the packed sum before the full-grid bounce 3.
+            red.bounce = pairedFilters;
+            red.bounce[2] = fullThirdFilter;
+            std::vector<float> secondThenFull;
+            ASSERT_NO_FATAL_FAILURE(run(secondThenFull));
+            for (std::size_t i = 0; i < area; ++i) {
+                const float prior = std::fma(weights[1], isolated[1][i], weights[0] * isolated[0][i]);
+                const float expected = std::fma(weights[2], fullThird[i], prior);
+                EXPECT_EQ(bits(secondThenFull[i]), bits(expected)) << i;
             }
 
             // Resume on the full grid at bounce 4 after the shared reconstruction.
