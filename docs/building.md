@@ -65,13 +65,21 @@ For example:
 ```sh
 cmake --preset linux-release
 cmake --build --preset linux-release
-cmake --install out/build/linux-release
 cmake --build --preset linux-release --target bundle-archive
 ```
 
-Replace the preset name for Windows. Configure caches live in `out/build`,
-staged bundles and archives in `out/stage/<preset>` (the configured install prefix).
-Install stages locally under the configured prefix. The archive target restages
+Replace the preset name for Windows. Configure caches live in `out/build`.
+`bundle-archive` installs the bundle and writes its archive into one fixed folder
+under `out/stage/<preset>` (the configured install prefix):
+
+| Folder | Build |
+| --- | --- |
+| `shipping/latest/` | Release with testing off: the shipping candidate |
+| `testing/` | Every other build, including any testing-on or Debug build |
+
+Each build replaces the bundle in its folder, so a test build never stands in
+for a shipping build. To copy the bundle elsewhere, run
+`cmake --install out/build/<preset> --prefix <folder>`. The archive target restages
 into a clean bundle tree when an install input or membership changes, or a staged
 file or the archive is missing. An unchanged build skips install and tar. The
 build directory records success after both steps complete. Windows packaging
@@ -162,7 +170,7 @@ render probe.
 ```sh
 cmake --preset linux-debug -DBUILD_TESTING=ON &&
 cmake --build --preset linux-debug &&
-python3.13 scripts/check.py bundle --stage out/stage/linux-debug --build-dir out/build/linux-debug &&
+python3.13 scripts/check.py bundle --stage out/stage/linux-debug/testing --build-dir out/build/linux-debug &&
 ctest --preset linux-debug -L '^host$' --no-tests=error --output-on-failure
 ```
 
@@ -197,9 +205,9 @@ the archive, dependencies, exports, resources and notices.
 ```sh
 cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF
 cmake --build --preset linux-release --target bundle-archive JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
-CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionOfxProbe out/stage/linux-release/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
+CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionOfxProbe out/stage/linux-release/shipping/latest/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
 CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionCudaAbiProbe
-python3.13 scripts/check.py bundle --stage out/stage/linux-release --build-dir out/build/linux-release
+python3.13 scripts/check.py bundle --stage out/stage/linux-release/shipping/latest --build-dir out/build/linux-release
 ```
 
 On Windows use `windows-clang-release`, both `.exe` probes and the staged

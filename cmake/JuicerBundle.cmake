@@ -1,5 +1,13 @@
 set(JUICER_BUNDLE "juicer.ofx.bundle")
-set(JUICER_STAGE_PREFIX "${CMAKE_INSTALL_PREFIX}")
+# Each configuration stages to one fixed folder under the install prefix, so a
+# test build can never be taken for a shipping build. Only a Release build with
+# testing off is a shipping candidate; every other build is a test build.
+if(NOT BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(JUICER_STAGE_PREFIX "${CMAKE_INSTALL_PREFIX}/shipping/latest")
+else()
+    set(JUICER_STAGE_PREFIX "${CMAKE_INSTALL_PREFIX}/testing")
+endif()
+message(STATUS "bundle-archive stages into ${JUICER_STAGE_PREFIX}")
 if(WIN32)
     set(JUICER_ARCH_DIR "Win64")
 else()

@@ -20,7 +20,7 @@ render probe.
 ```sh
 cmake --preset linux-debug -DBUILD_TESTING=ON &&
 cmake --build --preset linux-debug &&
-python3.13 scripts/check.py bundle --stage out/stage/linux-debug --build-dir out/build/linux-debug &&
+python3.13 scripts/check.py bundle --stage out/stage/linux-debug/testing --build-dir out/build/linux-debug &&
 ctest --preset linux-debug -L '^host$' --no-tests=error --output-on-failure
 ```
 
@@ -79,9 +79,9 @@ the archive, dependencies, exports, resources and notices.
 ```sh
 cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF
 cmake --build --preset linux-release --target bundle-archive JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
-CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionOfxProbe out/stage/linux-release/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
+CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionOfxProbe out/stage/linux-release/shipping/latest/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
 CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionCudaAbiProbe
-python3.13 scripts/check.py bundle --stage out/stage/linux-release --build-dir out/build/linux-release
+python3.13 scripts/check.py bundle --stage out/stage/linux-release/shipping/latest --build-dir out/build/linux-release
 ```
 
 On Windows use `windows-clang-release`, both `.exe` probes and the staged

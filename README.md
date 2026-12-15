@@ -362,28 +362,27 @@ From a configured developer environment, run:
 
 ```powershell
 cmake --preset windows-clang-release
-cmake --build --preset windows-clang-release
-cmake --install out/build/windows-clang-release
+cmake --build --preset windows-clang-release --target bundle-archive
 ```
 
-Replace `release` with `debug` for the Debug configuration. CMake stages the
-complete OFX bundle under `out/stage/<preset>`; the binary alone is not the
-installed plug-in.
+This stages the complete OFX bundle and its compressed package in
+`out/stage/<preset>/shipping/latest/`; the binary alone is not the installed
+plug-in. Replace `release` with `debug` for the Debug configuration. Debug
+builds, and any build with tests enabled, stage in `out/stage/<preset>/testing/`
+instead, so they are never mistaken for a shipping build.
 
 On Linux or WSL, use the corresponding Linux preset:
 
 ```sh
 cmake --preset linux-release
-cmake --build --preset linux-release
-cmake --install out/build/linux-release
+cmake --build --preset linux-release --target bundle-archive
 ```
 
 The shared Linux presets use `/usr/bin/g++-13` and leave the CUDA installation
 path machine-independent. See the [building guide](docs/building.md) for CUDA
 13.2 setup, including `CUDACXX` and `CUDAToolkit_ROOT`. WSL and native Linux
-should use separate checkouts or build caches. Build `bundle-archive` in a
-configured tree to produce the complete bundle and matching compressed package
-under `out/stage/<preset>/` (or the configured install prefix).
+should use separate checkouts or build caches. The stage folders sit under the
+configured install prefix, which defaults to `out/stage/<preset>/`.
 
 The maintained public CMake/CTest suite, Python 3.13 setup, host/GPU labels,
 fixture boundaries, and exact test commands are documented in
