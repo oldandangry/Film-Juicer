@@ -1,7 +1,7 @@
 //! Spectral scanner construction and route-dependent correction inputs.
 
 use super::film_stage::FilmStage;
-use super::foundation::{FoundationInput, build_tables, profile_illuminant};
+use super::foundation::{FoundationInput, profile_illuminant, spectral_input};
 use super::{
     ControlError, DirectState, OutputGamut, PrepareError, ScannerOutput, ScannerParams,
     polarity_tag, print_route, route_tag, update_floats,
@@ -235,18 +235,31 @@ pub(super) fn prepare(
         ),
     };
     let scanner_illuminant = profile_illuminant(&acquired.illuminants, viewing, viewing_kind)
+        .map_err(|error| PrepareError::LensIlluminant {
+            operation: if print.is_some() {
+                super::LensOperation::PrintViewing
+            } else {
+                super::LensOperation::FilmViewing
+            },
+            error,
+        })?
         .ok_or(ControlError::ScannerPayload(params.scan_route))?;
     let Ok(scanner_white) =
         spectral::integrate_white(acquired.observer.borrow(), &scanner_illuminant)
     else {
         return Err(ControlError::ScannerPayload(params.scan_route).into());
     };
-    let scanner_tables = build_tables(
+    let scanner_tables = scanner::prepare_spectral_tables(spectral_input(
         scanner_profile,
         &scanner_illuminant,
         &scanner_white,
         &acquired.observer,
-    );
+    ))
+    .map_err(|error| PrepareError::ScannerNormalization {
+        route: params.scan_route,
+        profile_key: scanner_key.to_owned(),
+        error,
+    })?;
     let active_gamut_hash = if params.output_gamut_compression_enabled != 0 {
         gamut_hash
     } else {
@@ -254,7 +267,7 @@ pub(super) fn prepare(
     };
     let scanner_color = scanner::Color::new(scanner::ColorInput {
         medium: u8::from(print.is_some()),
-        output_space: scanner_params.output_space as u8,
+        output_space: scanner_params.output_space,
         apply_cctf: scanner_params.encode_cctf,
         illuminant_xyz: *scanner_white.xyz(),
         illuminant_hash: scanner_white.hash(),

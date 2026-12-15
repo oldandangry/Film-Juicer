@@ -454,11 +454,11 @@ impl ProfileInfo {
 
 #[derive(Debug)]
 pub struct ProfileSamples {
-    wavelengths: [f32; 81],
-    log_sensitivity: [[f32; 3]; 81],
-    channel_density: [[f32; 3]; 81],
+    wavelengths: [f32; 81],          // nm, keyed by sample bin
+    log_sensitivity: [[f32; 3]; 81], // base-10 sensitivity
+    channel_density: [[f32; 3]; 81], // optical density by sample and dye channel
     base_density: [f32; 81],
-    log_exposure: Vec<f64>,
+    log_exposure: Vec<f64>, // base-10 exposure for development interpolation
     hanatos2025_adaptation_window_params: Option<[f32; 4]>,
     hanatos2025_adaptation_surface_params: Option<[[f32; 15]; 3]>,
 }

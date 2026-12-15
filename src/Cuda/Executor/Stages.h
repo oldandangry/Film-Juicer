@@ -117,7 +117,8 @@ namespace JuicerCuda {
     struct CaptureDensityForPrint {
         JuicerProcess::Root::PreparedCudaFrame::CaptureFilmDensityWorkspaceView planes;
     };
-    // MaterializedDensity contains the medium being scanned (film for Direct, paper for Print).
+    // For a scan, MaterializedDensity carries film on Direct and developed paper on Print.
+    // The Print grain-debug path keeps capture film density and bypasses the scan.
     using ScannerInput = std::variant<MonolithicScan, FusedDirScanner, MaterializedDensity, CaptureDensityForPrint>;
 
     enum class DirCache : unsigned char {

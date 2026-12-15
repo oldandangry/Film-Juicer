@@ -10,6 +10,7 @@ use super::{AssetError, Assets, CsvSource};
 #[derive(Debug)]
 pub enum DerivedError {
     Allocation(&'static str),
+    IlluminantCurveAllocation,
     Internal(&'static str),
     Resource(&'static str),
     Unsupported(&'static str),
@@ -27,6 +28,7 @@ impl fmt::Display for DerivedError {
             | Self::Internal(detail)
             | Self::Resource(detail)
             | Self::Unsupported(detail) => f.write_str(detail),
+            Self::IlluminantCurveAllocation => f.write_str("illuminant curve allocation failed"),
             Self::Hull(error) => error.fmt(f),
             Self::Boundary(error) => error.fmt(f),
             Self::Illuminant { label, error } => {
@@ -41,9 +43,11 @@ impl std::error::Error for DerivedError {
             Self::Hull(error) => Some(error),
             Self::Boundary(error) => Some(error),
             Self::Illuminant { error, .. } => Some(error),
-            Self::Allocation(_) | Self::Internal(_) | Self::Resource(_) | Self::Unsupported(_) => {
-                None
-            }
+            Self::Allocation(_)
+            | Self::IlluminantCurveAllocation
+            | Self::Internal(_)
+            | Self::Resource(_)
+            | Self::Unsupported(_) => None,
         }
     }
 }
@@ -56,7 +60,7 @@ impl From<DerivedError> for AssetError {
 /// Seven canonical-position curves, allowing the established partial result.
 /// The substantial allocation is fallible and remains stable in every live hold.
 pub struct Illuminants {
-    curves: Vec<Option<[f32; 81]>>,
+    curves: Vec<Result<Option<[f32; 81]>, illuminant::LensSampleError>>,
 }
 
 /// A fallibly reserved substantial entry, shared without copying its coordinates.
@@ -92,29 +96,35 @@ impl InputHull {
     }
 }
 impl Illuminants {
+    fn curve(&self, index: usize) -> Option<&[f32; 81]> {
+        self.curves[index].as_ref().ok()?.as_ref()
+    }
     pub fn d65(&self) -> Option<&[f32; 81]> {
-        self.curves[0].as_ref()
+        self.curve(0)
     }
     pub fn d55(&self) -> Option<&[f32; 81]> {
-        self.curves[1].as_ref()
+        self.curve(1)
     }
     pub fn d50(&self) -> Option<&[f32; 81]> {
-        self.curves[2].as_ref()
+        self.curve(2)
     }
     pub fn tungsten(&self) -> Option<&[f32; 81]> {
-        self.curves[3].as_ref()
+        self.curve(3)
     }
     pub fn k75p(&self) -> Option<&[f32; 81]> {
-        self.curves[4].as_ref()
+        self.curve(4)
     }
     pub fn tungsten_kg3(&self) -> Option<&[f32; 81]> {
-        self.curves[5].as_ref()
+        self.curve(5)
     }
-    pub fn tungsten_kg3_lens(&self) -> Option<&[f32; 81]> {
-        self.curves[6].as_ref()
+    pub fn tungsten_kg3_lens(&self) -> Result<Option<&[f32; 81]>, illuminant::LensSampleError> {
+        self.curves[6]
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(|error| *error)
     }
     fn complete(&self) -> bool {
-        self.curves.iter().all(Option::is_some)
+        self.curves.iter().all(|slot| matches!(slot, Ok(Some(_))))
     }
 }
 
@@ -154,10 +164,10 @@ fn available_rows(
         Err(error) => Err(error),
     }
 }
-fn available_curve(
-    result: Result<[f32; 81], illuminant::Error>,
+fn available_curve<T>(
+    result: Result<T, illuminant::Error>,
     label: &'static str,
-) -> Result<Option<[f32; 81]>, AssetError> {
+) -> Result<Option<T>, AssetError> {
     match result {
         Ok(curve) => Ok(Some(curve)),
         Err(error) if error.kind() == illuminant::ErrorKind::Preparation => Ok(None),
@@ -171,7 +181,7 @@ impl Assets {
             let mut curves = Vec::new();
             curves
                 .try_reserve_exact(7)
-                .map_err(|_| DerivedError::Allocation("illuminant curve allocation failed"))?;
+                .map_err(|_| DerivedError::IlluminantCurveAllocation)?;
             let mut candidate = Illuminants { curves };
             for (source, label) in [
                 (CsvSource::D65, "D65"),
@@ -180,10 +190,14 @@ impl Assets {
                 (CsvSource::T, "T"),
                 (CsvSource::K75p, "K75P"),
             ] {
-                candidate.curves.push(match available_rows(self, source)? {
-                    Some(rows) => available_curve(illuminant::from_samples(rows.rows()), label)?,
-                    None => None,
-                });
+                candidate
+                    .curves
+                    .push(Ok(match available_rows(self, source)? {
+                        Some(rows) => {
+                            available_curve(illuminant::from_samples(rows.rows()), label)?
+                        }
+                        None => None,
+                    }));
             }
             let mut kg3 = available_rows(self, CsvSource::Kg3)?;
             let filtered = match &kg3 {
@@ -196,16 +210,19 @@ impl Assets {
                     None
                 }
             };
-            candidate.curves.push(filtered);
-            let mut lens_curve = None;
+            candidate.curves.push(Ok(filtered));
+            let mut lens_curve = Ok(None);
             if let Some(rows) = kg3 {
                 match illuminant::prepare_lens(rows.rows()) {
                     Ok((input, _)) => {
                         if let Some(lens) = available_rows(self, CsvSource::Canon24F28Is)? {
-                            lens_curve = available_curve(
-                                illuminant::finish_lens(input, lens.rows()).map(|(curve, _)| curve),
+                            let completed = available_curve(
+                                illuminant::finish_lens(input, lens.rows()),
                                 "Canon 24 F2.8 IS",
                             )?;
+                            if let Some((curve, _)) = completed {
+                                lens_curve = curve.failure.map_or(Ok(Some(curve.samples)), Err);
+                            }
                         }
                     }
                     Err(error) if error.kind() == illuminant::ErrorKind::Preparation => (),
@@ -444,7 +461,7 @@ mod tests {
 
     fn complete() -> Illuminants {
         Illuminants {
-            curves: vec![Some([1.0; 81]); 7],
+            curves: vec![Ok(Some([1.0; 81])); 7],
         }
     }
     fn transform() -> gamut::OutputTransform {
@@ -472,7 +489,7 @@ mod tests {
         let partial = assets
             .illuminants_with(|| {
                 let mut curves = complete();
-                curves.curves[1] = None;
+                curves.curves[1] = Ok(None);
                 Ok(curves)
             })
             .unwrap();

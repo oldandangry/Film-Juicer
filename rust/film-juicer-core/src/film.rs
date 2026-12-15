@@ -24,10 +24,12 @@ pub struct Params {
 
 pub struct Development {
     profile: Arc<FilmProfile>,
+    // Sampled total CMY densities after subtracting each channel's sampled minimum.
     normalized_curves_cmy: Vec<[f32; 3]>,
     route: ScanRoute,
     polarity: Polarity,
     gamma_rgb: [f32; 3],
+    // Extrema of model-sampled total densities at authored log exposures, in optical density units.
     minimum_cmy: [f32; 3],
     maximum_cmy: [f32; 3],
     layers_required: bool,
@@ -201,6 +203,8 @@ impl Development {
     pub fn normalized_curves_cmy(&self) -> &[[f32; 3]] {
         &self.normalized_curves_cmy
     }
+    /// Sampled layer densities in [layer][channel][exposure] order.
+    /// The minimum subtraction applies to the total curves.
     pub fn density_curves_layers(&self) -> Option<&[[Vec<f32>; 3]; 3]> {
         self.layers_required
             .then(|| self.profile.tables().density_curves_layers())

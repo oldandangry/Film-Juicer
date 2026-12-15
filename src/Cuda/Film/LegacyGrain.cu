@@ -975,11 +975,10 @@ static __global__ void grain_clear_kernel(float* out, int n) {
     out[idx] = 0.0f;
 }
 
-// NOLINTBEGIN(bugprone-easily-swappable-parameters) Focused CUDA kernels use fixed launch bindings.
 static __global__ void grain_accumulate_kernel(
     float* dst,
     const float* src,
-    int n,
+    int n, // NOLINT(bugprone-easily-swappable-parameters) The pixel count precedes the write-or-add launch flag.
     int initialize) {
     if (n <= 0) {
         return;
@@ -996,7 +995,7 @@ static __global__ void grain_accumulate_kernel(
     dst[idx] = device_isfinite(v) ? v : 0.0f;
 }
 
-static __device__ __forceinline__ float scale_grain_delta_device(float value, float gain) {
+static __device__ __forceinline__ float scale_grain_delta_device(float value, float gain) { // NOLINT(bugprone-easily-swappable-parameters) Scale the accumulated delta by the final gain.
     const float accumulated = device_isfinite(value) ? value : 0.0f;
     if (gain == 1.0f) {
         return accumulated;
@@ -1009,7 +1008,7 @@ static __device__ __forceinline__ float scale_grain_delta_device(float value, fl
 static __global__ void grain_accumulate_weighted_kernel(
     float* dst,
     const float* src,
-    int n,
+    int n, // NOLINT(bugprone-easily-swappable-parameters) The launch binds pixel count, weight, write-or-add flag and final gain in that order.
     float weight,
     int initialize,
     float gain) {
@@ -1029,7 +1028,7 @@ static __global__ void grain_accumulate_weighted_kernel(
 static __global__ void grain_reconstruct_kernel(
     float* inOutMean,
     const float* delta,
-    int n,
+    int n, // NOLINT(bugprone-easily-swappable-parameters) The reconstruction launch binds pixel count, scale and mean-restoration flag.
     float scale,
     int addMean) {
     if (n <= 0) {
@@ -1048,7 +1047,7 @@ static __global__ void grain_reconstruct_kernel(
 static __global__ void grain_form_delta_kernel(
     float* inOut,
     const float* sub,
-    int n,
+    int n, // NOLINT(bugprone-easily-swappable-parameters) The launch supplies the pixel count before the density bias.
     float bias) {
     if (n <= 0) {
         return;
@@ -1063,7 +1062,7 @@ static __global__ void grain_form_delta_kernel(
     inOut[idx] = device_isfinite(v) ? v : 0.0f;
 }
 
-static __global__ void grain_subtract_kernel(float* inOut, const float* sub, int n, float amplitude) {
+static __global__ void grain_subtract_kernel(float* inOut, const float* sub, int n, float amplitude) { // NOLINT(bugprone-easily-swappable-parameters) The launch supplies the pixel count before the subtraction amplitude.
     if (n <= 0) {
         return;
     }
@@ -1081,7 +1080,6 @@ static __global__ void grain_subtract_kernel(float* inOut, const float* sub, int
     const float v = (inOut[idx] - sub[idx]) * a;
     inOut[idx] = device_isfinite(v) ? v : 0.0f;
 }
-// NOLINTEND(bugprone-easily-swappable-parameters)
 __global__ void grain_apply_simple_kernel(
     JuicerCuda::GrainPayload grain,
     int width,
@@ -1708,6 +1706,11 @@ namespace {
         float densityBias = 0.0f;
         float gain = 1.0f;
     };
+
+    struct GrainBlurSharedBytes {
+        std::size_t tiled;
+        std::size_t vertical;
+    };
 } // namespace
 
 template <bool Weighted>
@@ -1745,6 +1748,15 @@ static __device__ __forceinline__ int grain_tile_index_device(std::int64_t coord
         return coordinate < extent ? static_cast<int>(coordinate) : extent - 1;
     }
     return reflect_index_half_sample_wide_device(coordinate, extent);
+}
+
+static GrainBlurSharedBytes grain_blur_shared_bytes(dim3 block, int radius) noexcept {
+    const std::size_t halo = 2 * static_cast<std::size_t>(radius);
+    const std::size_t tileElements = block.x * (block.y + halo);
+    return {
+        .tiled = tileElements * sizeof(float),
+        .vertical = (tileElements + halo + 1) * sizeof(float),
+    };
 }
 
 template <int Radius, bool Weighted>
@@ -1947,7 +1959,6 @@ static __global__ void grain_debug_encode_avg3_kernel(GrainDebugAverageInput inp
     input.outputB[index] = output;
 }
 
-// NOLINTBEGIN(bugprone-easily-swappable-parameters) The focused CUDA ABI and local schedule use fixed named bindings.
 extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
     const JuicerCuda::GrainPayload* grain,
     const JuicerCuda::GrainKernelPayload* kernels,
@@ -2075,9 +2086,9 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
         (width + threads2D.x - 1) / threads2D.x,
         (height + threads2D.y - 1) / threads2D.y);
 
-    auto launchGrainBlurHorizontal = [&](float* plane,
-                                         const float* kernel,
-                                         int radius) -> cudaError_t {
+    const auto launchGrainBlurHorizontal = [&](float* plane,
+                                               const float* kernel,
+                                               int radius) -> cudaError_t {
         if (!plane || !kernel) {
             return cudaErrorInvalidValue;
         }
@@ -2087,7 +2098,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             JuicerCuda::BlurPrecision::Float);
     };
 
-    auto blurDye = [&](float* source, float* output, const float* kernel, int radius, bool initialize, const float* densityToSubtract, float densityBias) -> cudaError_t {
+    const auto blurDye = [&](float* source, float* output, const float* kernel, int radius, bool initialize, const float* densityToSubtract, float densityBias) -> cudaError_t { // NOLINT(bugprone-easily-swappable-parameters) The source plane is read before the destination is initialized or accumulated.
         GrainBlurAccumulateInput input{};
         input.output = output;
         input.width = width;
@@ -2097,11 +2108,10 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
         input.initialize = initialize ? 1 : 0;
         input.densityToSubtract = densityToSubtract;
         input.densityBias = densityBias;
-        const std::size_t halo = 2 * static_cast<std::size_t>(radius);
-        const std::size_t tileElements = threads2D.x * (threads2D.y + halo);
+        const auto shared = grain_blur_shared_bytes(threads2D, radius);
         if (radius == 1) {
             input.source = source;
-            grain_blur_tiled_kernel<1, false><<<blocks2D, threads2D, tileElements * sizeof(float), stream>>>(input);
+            grain_blur_tiled_kernel<1, false><<<blocks2D, threads2D, shared.tiled, stream>>>(input);
             return cudaGetLastError();
         }
 
@@ -2110,12 +2120,11 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             return status;
         }
         input.source = filterTemp;
-        const std::size_t sharedBytes = (tileElements + halo + 1) * sizeof(float);
-        grain_blur_vertical_accumulate_kernel<<<blocks2D, threads2D, sharedBytes, stream>>>(input);
+        grain_blur_vertical_accumulate_kernel<<<blocks2D, threads2D, shared.vertical, stream>>>(input);
         return cudaGetLastError();
     };
 
-    auto scalePass = [](const JuicerCuda::GrainPayload& base, std::uint64_t salt, float particleFactor) {
+    const auto scalePass = [](const JuicerCuda::GrainPayload& base, std::uint64_t salt, float particleFactor) { // NOLINT(bugprone-easily-swappable-parameters) Derive the pass seed with the salt before applying the particle factor.
         JuicerCuda::GrainPayload pass = base;
         pass.seedBase ^= salt;
         pass.seedBaseNext ^= salt;
@@ -2140,13 +2149,13 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
         return pass;
     };
 
-    auto finishScale = [&](float* plane,
-                           const float* correlationKernel,
-                           int correlationRadius,
-                           float weight,
-                           float* destination,
-                           bool initializeDeltaAccum,
-                           float gain) -> cudaError_t {
+    const auto finishScale = [&](float* plane,
+                                 const float* correlationKernel,
+                                 int correlationRadius, // NOLINT(bugprone-easily-swappable-parameters) The correlation radius selects the filter before the scale weight is applied.
+                                 float weight,
+                                 float* destination,
+                                 bool initializeDeltaAccum,
+                                 float gain) -> cudaError_t {
         if (correlationRadius > 0) {
             GrainBlurAccumulateInput finishInput{};
             finishInput.output = destination;
@@ -2157,11 +2166,10 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             finishInput.weight = weight;
             finishInput.gain = gain;
             finishInput.initialize = initializeDeltaAccum ? 1 : 0;
-            const std::size_t halo = 2 * static_cast<std::size_t>(correlationRadius);
-            const std::size_t tileElements = threads2D.x * (threads2D.y + halo);
+            const auto shared = grain_blur_shared_bytes(threads2D, correlationRadius);
             if (correlationRadius == 2 && correlationKernel) {
                 finishInput.source = plane;
-                grain_blur_tiled_kernel<2, true><<<blocks2D, threads2D, tileElements * sizeof(float), stream>>>(finishInput);
+                grain_blur_tiled_kernel<2, true><<<blocks2D, threads2D, shared.tiled, stream>>>(finishInput);
                 return cudaGetLastError();
             }
 
@@ -2170,11 +2178,10 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                 return error;
             }
             finishInput.source = filterTemp;
-            const std::size_t verticalSharedBytes = (tileElements + halo + 1) * sizeof(float);
             grain_blur_vertical_accumulate_weighted_kernel<<<
                 blocks2D,
                 threads2D,
-                verticalSharedBytes,
+                shared.vertical,
                 stream>>>(finishInput);
             return cudaGetLastError();
         }
@@ -2212,18 +2219,18 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                                    (kernels->dyeKernel[0][0] != kernels->dyeKernel[1][0] ||
                                     kernels->dyeKernel[0][0] != kernels->dyeKernel[2][0]);
 
-    auto generateScale = [&](const JuicerCuda::GrainPayload& base,
-                             const float* density,
-                             int channel,
-                             std::uint64_t salt,
-                             float particleFactor,
-                             const float* correlationKernel,
-                             int correlationRadius,
-                             bool applyCorrelation,
-                             float weight,
-                             float* destination,
-                             bool initializeDeltaAccum,
-                             float gain = 1.0f) -> cudaError_t {
+    const auto generateScale = [&](const JuicerCuda::GrainPayload& base,
+                                   const float* density,
+                                   int channel, // NOLINT(bugprone-easily-swappable-parameters) The density channel selects CMY data. The salt derives the pass seed.
+                                   std::uint64_t salt,
+                                   float particleFactor,
+                                   const float* correlationKernel,
+                                   int correlationRadius,
+                                   bool applyCorrelation,
+                                   float weight,
+                                   float* destination,
+                                   bool initializeDeltaAccum,
+                                   float gain = 1.0f) -> cudaError_t {
         if (!std::isfinite(particleFactor) || !(particleFactor > 0.0f)) {
             return cudaErrorInvalidValue;
         }
@@ -2411,10 +2418,10 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
     };
 
     const float midFactor = std::sqrt(sizeMixScale);
-    auto generateMix = [&](const JuicerCuda::GrainPayload& base,
-                           const float* density,
-                           int channel,
-                           float* destination) -> cudaError_t {
+    const auto generateMix = [&](const JuicerCuda::GrainPayload& base,
+                                 const float* density,
+                                 int channel,
+                                 float* destination) -> cudaError_t {
         cudaError_t error = cudaSuccess;
         bool initializeDeltaAccum = true;
         if (wFine > 0.0f) {
@@ -2477,7 +2484,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                                wFine > 0.0f && wMid == 0.0f && wCoarse > 0.0f &&
                                kernels->blurRadius == 2 && kernels->blurKernel;
 
-    auto generateTripletMix = [&]<int Channel>(const JuicerCuda::GrainPayload& base, const float* input, float* destination) -> cudaError_t {
+    const auto generateTripletMix = [&]<int Channel>(const JuicerCuda::GrainPayload& base, const float* input, float* destination) -> cudaError_t {
         const float* dyeKernel = kernels->dyeKernel[0][Channel];
         if (!canPairScales || kernels->dyeRadius[0][Channel] != 1 || kernels->dyeRadius[1][Channel] != 1 ||
             kernels->dyeRadius[2][Channel] != 1 || !dyeKernel ||
@@ -2668,5 +2675,3 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
     }
     return cudaSuccess;
 }
-
-// NOLINTEND(bugprone-easily-swappable-parameters)

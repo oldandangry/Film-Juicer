@@ -34,7 +34,11 @@ namespace {
             ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
             EXPECT_EQ(actual.success, success);
             for (std::size_t channel = 0; channel < expected.size(); ++channel) {
-                EXPECT_NEAR(actual.xyz[channel], expected[channel], 1e-10 + 0.01 * std::abs(expected[channel]));
+                if (expected[channel] == 0.0 || expected[channel] == 1e-10) {
+                    EXPECT_EQ(actual.xyz[channel], expected[channel]);
+                } else {
+                    EXPECT_NEAR(actual.xyz[channel], expected[channel], 1e-10 + 0.01 * std::abs(expected[channel]));
+                }
             }
         }
 
@@ -63,5 +67,25 @@ namespace {
             compare(spectra, density, true, {0.5 * std::pow(10.0, -static_cast<double>(density[0])) + 1e-10, std::pow(10.0, -static_cast<double>(density[1]) - 0.25) + 1e-10, 1.5 * std::pow(10.0, -static_cast<double>(density[2])) + 1e-10});
         }
         compare(spectra, {std::numeric_limits<float>::quiet_NaN(), 0.0F, 0.0F}, false, {});
+    }
+
+    TEST_F(SpectralScan, CancelledAndSkippedWeightsReachTheFloorButNonfiniteScaledResultsFail) {
+        constexpr float infinity = std::numeric_limits<float>::infinity();
+        constexpr std::array floor{1e-10, 1e-10, 1e-10};
+        JuicerCuda::ScannerSpectra spectra{};
+        spectra.wavelengths[0] = {0.F, 0.F, 0.F, 0.F, 1.F, 1.F, 1.F};
+        spectra.wavelengths[1] = {0.F, 0.F, 0.F, 0.F, -1.F, -1.F, -1.F};
+        spectra.wavelengths[2] = {0.F, 0.F, 0.F, 0.F, infinity, -infinity, std::numeric_limits<float>::quiet_NaN()};
+        spectra.inverseYNormalization = 1.F;
+        compare(spectra, {}, true, floor);
+
+        spectra.wavelengths[2].weightY = 0.5F;
+        compare(spectra, {}, true, {floor[0], 0.5 + floor[1], floor[2]});
+
+        spectra.wavelengths[2].weightY = -infinity;
+        spectra.wavelengths[0].weightY = 0.F;
+        compare(spectra, {}, true, floor);
+        spectra.inverseYNormalization = infinity;
+        compare(spectra, {}, false, {});
     }
 } // namespace

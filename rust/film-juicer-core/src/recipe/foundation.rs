@@ -31,55 +31,57 @@ impl Observer {
     }
 }
 
-pub(super) fn named_illuminant(curves: &Illuminants, label: &str) -> Option<[f32; 81]> {
+type IlluminantSelection = Result<Option<[f32; 81]>, illuminant::LensSampleError>;
+
+pub(super) fn named_illuminant(curves: &Illuminants, label: &str) -> IlluminantSelection {
     let key = illuminant::normalize_label(label);
-    match key.as_str() {
+    Ok(match key.as_str() {
         "D65" => curves.d65().copied(),
         "D55" => curves.d55().copied(),
         "D50" => curves.d50().copied(),
-        "TH-KG3-L" | "THKG3L" | "TH-KG3L" => curves.tungsten_kg3_lens().copied(),
+        "TH-KG3-L" | "THKG3L" | "TH-KG3L" => curves.tungsten_kg3_lens()?.copied(),
         "TH-KG3" | "THKG3" => curves.tungsten_kg3().copied(),
         "T" | "INCANDESCENT" => curves.tungsten().copied(),
         "K75P" | "KINOTON75P" => curves.k75p().copied(),
         "EQUAL" | "EQUALENERGY" | "EQUAL-ENERGY" => Some(illuminant::equal_energy()),
         _ => None,
-    }
+    })
 }
 pub(super) fn profile_illuminant(
     curves: &Illuminants,
     label: &str,
     kind: IlluminantKind,
-) -> Option<[f32; 81]> {
+) -> IlluminantSelection {
     match kind {
         IlluminantKind::Blackbody { temperature_kelvin } => {
-            Some(illuminant::blackbody(temperature_kelvin as f32))
+            Ok(Some(illuminant::blackbody(temperature_kelvin as f32)))
         }
         IlluminantKind::Named => named_illuminant(curves, label),
     }
 }
-fn foundation_reference(curves: &Illuminants, profile: &FilmProfile) -> Option<[f32; 81]> {
+fn foundation_reference(curves: &Illuminants, profile: &FilmProfile) -> IlluminantSelection {
     if let IlluminantKind::Blackbody { temperature_kelvin } =
         profile.info().reference_illuminant_kind()
     {
-        return Some(illuminant::blackbody(temperature_kelvin as f32));
+        return Ok(Some(illuminant::blackbody(temperature_kelvin as f32)));
     }
     let label = illuminant::normalize_label(profile.info().reference_illuminant());
-    match label.as_str() {
+    Ok(match label.as_str() {
         "D65" => curves.d65().copied(),
         "D55" => curves.d55().copied(),
         "D50" => curves.d50().copied(),
         "T" | "TUNGSTEN" => curves.tungsten().copied(),
         // Film sensitivity uses the lens-filtered curve for this profile label.
-        "TH-KG3" | "TUNGSTEN-KG3" => curves.tungsten_kg3_lens().copied(),
+        "TH-KG3" | "TUNGSTEN-KG3" => curves.tungsten_kg3_lens()?.copied(),
         _ => None,
-    }
+    })
 }
 
 pub(super) struct FoundationInput {
     pub(super) illuminants: Arc<Illuminants>,
     pub(super) development: film::Development,
     pub(super) observer: Observer,
-    pub(super) reference_samples: Option<[f32; 81]>,
+    pub(super) reference_samples: IlluminantSelection,
     pub(super) reference_white: Option<[f32; 3]>,
     pub(super) integrated_d65: Option<[f32; 3]>,
     pub(super) reconstructed_white: Option<reconstruction::ReferenceWhite>,
@@ -111,8 +113,10 @@ pub(super) fn acquire_foundation(
         profile.info().reference_illuminant(),
         profile.info().reference_illuminant_kind(),
     );
-    let reference_white =
-        reference_white_samples.and_then(|samples| optional_white(observer.borrow(), &samples));
+    let reference_white = reference_white_samples
+        .ok()
+        .flatten()
+        .and_then(|samples| optional_white(observer.borrow(), &samples));
     let mut integrated_d65 = None;
     let mut reconstructed_white = None;
     let mut tc_source = None;
@@ -174,13 +178,13 @@ pub(super) fn acquire_foundation(
     })
 }
 
-pub(super) fn build_tables(
-    profile: &crate::profile::ProfileTables,
-    samples: &[f32; 81],
+pub(super) fn spectral_input<'a>(
+    profile: &'a crate::profile::ProfileTables,
+    samples: &'a [f32; 81],
     white: &spectral::White,
-    observer: &Observer,
-) -> spectral::Tables {
-    spectral::build_tables(spectral::Input {
+    observer: &'a Observer,
+) -> spectral::Input<'a> {
+    spectral::Input {
         dyes_cmy: profile.channel_density(),
         observer: observer.borrow(),
         illuminant: samples,
@@ -189,7 +193,7 @@ pub(super) fn build_tables(
             midpoint: None,
         }),
         illuminant_hash: white.hash(),
-    })
+    }
 }
 
 fn optional_white(observer: spectral::Observer<'_>, illuminant: &[f32; 81]) -> Option<[f32; 3]> {
@@ -375,7 +379,7 @@ mod tests {
             let source = test_film_source(&document).unwrap();
             assert_eq!(source.info().reference_illuminant(), label);
             assert_eq!(source.info().reference_illuminant_kind(), kind);
-            let selected = profile_illuminant(&curves, label, kind).unwrap();
+            let selected = profile_illuminant(&curves, label, kind).unwrap().unwrap();
             assert_eq!(
                 selected.map(f32::to_bits),
                 white_curve.map(f32::to_bits),
@@ -387,6 +391,7 @@ mod tests {
             assert_eq!(
                 acquired
                     .reference_samples
+                    .unwrap()
                     .map(|curve| curve.map(f32::to_bits)),
                 reference.map(|curve| curve.map(f32::to_bits)),
                 "{label}"
@@ -406,7 +411,11 @@ mod tests {
             ("", None),
             (" _-?! ", None),
         ] {
-            assert_eq!(named_illuminant(&curves, label), expected, "{label}");
+            assert_eq!(
+                named_illuminant(&curves, label).unwrap(),
+                expected,
+                "{label}"
+            );
         }
         document["info"]["viewing_illuminant"] = json!("invalid viewing");
         for label in ["", " _-?! ", "BB_3400", "incandescent", "th-kg3l"] {

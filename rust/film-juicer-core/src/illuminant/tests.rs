@@ -1,6 +1,45 @@
 use super::{self as illuminant, ErrorKind};
 use serde_json::Value;
 
+#[test]
+fn illuminant_lens_reports_nonfinite_product_and_normalization() {
+    let rows = |values: [f32; 81]| {
+        std::array::from_fn::<_, 81, _>(|i| [illuminant::wavelength(i), values[i]])
+    };
+    let input = |kg3| illuminant::LensInput {
+        blackbody: [1.0; 81],
+        kg3,
+    };
+    let mut kg3 = [1.0; 81];
+    kg3[11] = f32::MAX;
+    let product = illuminant::finish_lens(input(kg3), &rows([2.0; 81]))
+        .unwrap()
+        .0;
+    assert_eq!(
+        product.failure,
+        Some(illuminant::LensSampleError {
+            source: illuminant::LensSampleSource::Product,
+            sample: 11,
+        })
+    );
+
+    let mut kg3 = [0.0; 81];
+    kg3[3] = f32::MAX;
+    kg3[4] = -f32::MAX;
+    kg3[5] = f32::from_bits(1);
+    let normalized = illuminant::finish_lens(input(kg3), &rows([1.0; 81]))
+        .unwrap()
+        .0;
+    assert_eq!(
+        normalized.failure,
+        Some(illuminant::LensSampleError {
+            source: illuminant::LensSampleSource::Normalization,
+            sample: 3,
+        })
+    );
+    assert_eq!(normalized.samples[3], f32::INFINITY);
+}
+
 fn words(value: &Value) -> Vec<f32> {
     value
         .as_array()
@@ -206,7 +245,7 @@ fn accepted_native_complete_operations() {
         assert_eq!(lens.is_ok(), row["lens_prepared"].as_bool().unwrap());
         if let Ok((lens, _)) = lens {
             expect(
-                &illuminant::finish_lens(lens, &source).unwrap().0,
+                &illuminant::finish_lens(lens, &source).unwrap().0.samples,
                 &row["lens"]["samples"],
                 "lens",
             );

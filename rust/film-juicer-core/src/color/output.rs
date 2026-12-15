@@ -28,6 +28,7 @@ pub struct Cctf {
 }
 
 pub struct OutputColor {
+    // Matrices are row-major. The nominal white is Y-relative XYZ.
     rgb_to_xyz: [f32; 9],
     xyz_to_rgb: [f32; 9],
     white_xyz: [f32; 3],

@@ -461,6 +461,7 @@ fn sample_tables(
             }
         }
     }
+    // Store linear sensitivity in a separate array on the same grid as the retained log10 samples.
     let linear_sensitivity = samples.log_sensitivity.map(|row| {
         row.map(|authored| {
             let linear = 10.0_f32.powf(authored);

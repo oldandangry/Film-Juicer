@@ -438,7 +438,6 @@ namespace {
     }
 
     // Channel-fused YVV kernels intentionally group Y/M/C plane pointers and YVV coefficients.
-    // NOLINTBEGIN(bugprone-easily-swappable-parameters)
     __global__ void spatial_dir_iir_horizontal_channels_kernel(
         const float* inputY,
         const float* inputM,
@@ -531,7 +530,7 @@ namespace {
         const float* inputC,
         float* forwardTempY,
         float* forwardTempM,
-        float* forwardTempC,
+        float* forwardTempC, // NOLINT(bugprone-easily-swappable-parameters) The final C recursion plane precedes the Y/M/C accumulation planes.
         float* inOutY,
         float* inOutM,
         float* inOutC,
@@ -539,7 +538,7 @@ namespace {
         int height,
         JuicerCuda::SpatialDirIirCoefficients coefficients,
         JuicerCuda::SpatialDirBoundarySpec boundary,
-        float weight,
+        float weight, // NOLINT(bugprone-easily-swappable-parameters) The component weight precedes the write-or-add flag.
         int initialize) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
         const int channel = static_cast<int>(blockIdx.y);
@@ -693,7 +692,7 @@ namespace {
         int height,
         JuicerCuda::SpatialDirIirCoefficients coefficients,
         JuicerCuda::SpatialDirBoundarySpec boundary,
-        float weight,
+        float weight, // NOLINT(bugprone-easily-swappable-parameters) The component weight precedes the write-or-add flag.
         int initialize) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
         if (x >= width || height <= 0 || !input || !forwardTemp || !inOut) {
@@ -762,7 +761,6 @@ namespace {
             state[0] = value;
         }
     }
-    // NOLINTEND(bugprone-easily-swappable-parameters)
 
     template <typename T>
     struct DirPlanes {
@@ -1028,7 +1026,7 @@ static cudaError_t build_spatial_dir_impl(
         static_cast<unsigned int>((params.width + threads2D.x - 1) / threads2D.x),
         static_cast<unsigned int>((params.height + threads2D.y - 1) / threads2D.y));
 
-    auto launchCorrections = [&]() -> cudaError_t {
+    const auto launchCorrections = [&]() -> cudaError_t {
         DirRawCorrectionOutputs outputs{};
         outputs.correctionY = rawCorrectionY;
         outputs.correctionM = rawCorrectionM;
@@ -1043,7 +1041,7 @@ static cudaError_t build_spatial_dir_impl(
         return cudaGetLastError();
     };
 
-    auto launchStreamedChannelCorrections = [&](int channel) -> cudaError_t {
+    const auto launchStreamedChannelCorrections = [&](int channel) -> cudaError_t {
         dir_raw_correction_channel_source_build_kernel<<<blocks2D, threads2D, 0, stream>>>(
             params,
             channel,
@@ -1325,14 +1323,15 @@ static cudaError_t build_spatial_dir_impl(
         return cudaGetLastError();
     };
 
-    auto accumulateComponent = [&](DirComponents components, bool initialize) -> cudaError_t {
+    const auto accumulateComponent = [&](DirComponents components, bool initialize) -> cudaError_t {
         const auto& component = *components.front();
         if (component.halfGrid) {
 #if defined(JUICER_TEST_SEAMS)
             if (haveAliasedForwardYvvScratch) {
-                JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::ThreeTemp);
+                JuicerTest::observe_yvv_group({.rawPlanes = 3, .tempPlanes = 3}, JuicerTest::YvvGrid::Half);
             } else {
-                JuicerTest::observe_yvv_layout(haveLowScratchPairYvvScratch ? JuicerTest::YvvLayout::TwoTempPair : JuicerTest::YvvLayout::Sequential);
+                const int tempPlanes = haveLowScratchPairYvvScratch ? 2 : 1;
+                JuicerTest::observe_yvv_group({.rawPlanes = 3, .tempPlanes = tempPlanes}, JuicerTest::YvvGrid::Half);
             }
 #endif
             if (haveAliasedForwardYvvScratch) {
@@ -1377,7 +1376,7 @@ static cudaError_t build_spatial_dir_impl(
         if (component.filterOperator == JuicerCuda::SpatialDirFilterOperator::YvvReflect) {
             if (haveAliasedForwardYvvScratch) {
 #if defined(JUICER_TEST_SEAMS)
-                JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::ThreeTemp);
+                JuicerTest::observe_yvv_group({.rawPlanes = 3, .tempPlanes = 3}, JuicerTest::YvvGrid::Full);
 #endif
                 return accumulateYvvChannels(
                     rawCorrectionY,
@@ -1391,14 +1390,14 @@ static cudaError_t build_spatial_dir_impl(
             }
             if (haveLowScratchPairYvvScratch) {
 #if defined(JUICER_TEST_SEAMS)
-                JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::TwoTempPair);
+                JuicerTest::observe_yvv_group({.rawPlanes = 3, .tempPlanes = 2}, JuicerTest::YvvGrid::Full);
 #endif
                 return accumulateYvvLowScratchPair(
                     component,
                     initialize);
             }
 #if defined(JUICER_TEST_SEAMS)
-            JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::Sequential);
+            JuicerTest::observe_yvv_group({.rawPlanes = 3, .tempPlanes = 1}, JuicerTest::YvvGrid::Full);
 #endif
             return accumulateYvvSequentialSingleChannel(
                 component,
@@ -1432,7 +1431,7 @@ static cudaError_t build_spatial_dir_impl(
         if (component.halfGrid) {
 #if defined(JUICER_TEST_SEAMS)
             if (channel == 0) {
-                JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::Streamed);
+                JuicerTest::observe_yvv_group({.rawPlanes = 1, .tempPlanes = 1}, JuicerTest::YvvGrid::Half);
             }
 #endif
             return accumulate_half_grid_tails(
@@ -1455,7 +1454,7 @@ static cudaError_t build_spatial_dir_impl(
         if (component.filterOperator == JuicerCuda::SpatialDirFilterOperator::YvvReflect) {
 #if defined(JUICER_TEST_SEAMS)
             if (channel == 0) {
-                JuicerTest::observe_yvv_layout(JuicerTest::YvvLayout::Streamed);
+                JuicerTest::observe_yvv_group({.rawPlanes = 1, .tempPlanes = 1}, JuicerTest::YvvGrid::Full);
             }
 #endif
             return accumulateYvvComponentStreamed(

@@ -1,6 +1,6 @@
 //! Completed scanner correction and host spectral LUTs. Inputs are synchronous borrows.
 
-use crate::hash;
+use crate::{hash, spectral};
 use std::fmt;
 
 mod post_effects;
@@ -11,6 +11,48 @@ pub use post_effects::{
 
 mod color;
 pub use color::{Color, ColorError, ColorInput};
+
+#[derive(Debug)]
+pub enum NormalizationError {
+    InvalidRoundedYSum(f32),
+    InvalidReciprocal { rounded_y_sum: f32, reciprocal: f32 },
+}
+
+impl fmt::Display for NormalizationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::InvalidRoundedYSum(sum) => {
+                write!(f, "rounded Y sum must be finite and positive (got {sum:e})")
+            }
+            Self::InvalidReciprocal {
+                rounded_y_sum,
+                reciprocal,
+            } => write!(
+                f,
+                "f32 reciprocal of rounded Y sum {rounded_y_sum:e} must be finite and positive (got {reciprocal:e})",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for NormalizationError {}
+
+pub(crate) fn prepare_spectral_tables(
+    input: spectral::Input<'_>,
+) -> Result<spectral::Tables, NormalizationError> {
+    let (tables, rounded_y_sum) = spectral::build_tables_with_rounded_y_sum(input);
+    if !(rounded_y_sum.is_finite() && rounded_y_sum > 0.0) {
+        return Err(NormalizationError::InvalidRoundedYSum(rounded_y_sum));
+    }
+    let reciprocal = tables.inv_yn();
+    if !(reciprocal.is_finite() && reciprocal > 0.0) {
+        return Err(NormalizationError::InvalidReciprocal {
+            rounded_y_sum,
+            reciprocal,
+        });
+    }
+    Ok(tables)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
@@ -530,7 +572,8 @@ fn reference_y(
         } else {
             (f64::from(density[c]) + f64::from(range_min)) * f64::from(inverse[c])
         };
-        // Preserve the native round trip, including zero/nonfinite inverse spans.
+        // Match the native range round trip before the optical-density dot
+        // product. The route chooses the offset sign and the intermediate is unclamped.
         denormalized[c] = if medium == 1 {
             normalized / f64::from(inverse[c]) + f64::from(range_min)
         } else {
@@ -661,6 +704,53 @@ fn print_reference_density(input: PrintInput<'_>, film_density: [f32; 3]) -> Opt
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn scanner_normalization_checks_the_rounded_y_and_reciprocal() {
+        let prepare = |first, second| {
+            let mut y = [0.0; 81];
+            y[..2].copy_from_slice(&[first, second]);
+            prepare_spectral_tables(spectral::Input {
+                dyes_cmy: &[[0.0; 3]; 81],
+                observer: spectral::Observer {
+                    x: &y,
+                    y: &y,
+                    z: &y,
+                },
+                illuminant: &[1.0; 81],
+                baseline: None,
+                illuminant_hash: 0,
+            })
+        };
+        for (first, second, expected_sum) in [
+            (1.0, -1.0, 0.0),
+            (-2.0, 0.0, -2.0),
+            (f32::MAX, f32::MAX, f32::INFINITY),
+            (f32::NEG_INFINITY, 0.0, f32::NEG_INFINITY),
+        ] {
+            assert!(matches!(
+                prepare(first, second),
+                Err(NormalizationError::InvalidRoundedYSum(sum)) if sum.to_bits() == expected_sum.to_bits()
+            ));
+        }
+        assert!(matches!(
+            prepare(f32::NAN, 0.0),
+            Err(NormalizationError::InvalidRoundedYSum(sum)) if sum.is_nan()
+        ));
+        assert!(matches!(
+            prepare(f32::from_bits(1), 0.0),
+            Err(NormalizationError::InvalidReciprocal { rounded_y_sum, reciprocal })
+                if rounded_y_sum.to_bits() == 1 && reciprocal == f32::INFINITY
+        ));
+        for (y, inverse_bits) in [
+            (1.0, 0x3f80_0000),
+            (f32::MIN_POSITIVE, 0x7e80_0000),
+            (f32::MAX, 0x0020_0000),
+        ] {
+            let tables = prepare(y, 0.0).unwrap();
+            assert_eq!(tables.inv_yn().to_bits(), inverse_bits);
+        }
+    }
 
     #[cfg(all(not(target_os = "windows"), debug_assertions))]
     const PRESET: &str = "linux-debug";

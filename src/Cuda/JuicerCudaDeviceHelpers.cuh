@@ -286,11 +286,10 @@ static __device__ __forceinline__ void film_tc_cubic_coordinate_device(
     fraction = coordinate - static_cast<float>(base);
 }
 
-// NOLINTBEGIN(bugprone-easily-swappable-parameters) LUT extent and channel precede the C, M coordinate.
 static __device__ __forceinline__ float sample_film_tc_lut_cubic_device(
     const float* JUICER_RESTRICT lut,
     int size,
-    int channel,
+    int channel, // NOLINT(bugprone-easily-swappable-parameters) Select the TC channel before interpolating on the C and M axes.
     float tcC,
     float tcM) {
     int cBase = 0;
@@ -324,7 +323,6 @@ static __device__ __forceinline__ float sample_film_tc_lut_cubic_device(
     }
     return weightSum != 0.0f ? value / weightSum : 0.0f;
 }
-// NOLINTEND(bugprone-easily-swappable-parameters)
 
 static __device__ __forceinline__ void convert_input_to_sRGB_device(
     const JuicerCuda::FilmRawPayload& cfg,

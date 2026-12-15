@@ -40,12 +40,6 @@ namespace Scanner {
     struct ScannerColorCorrectionDescriptor {
         Spektrafilm::ScanRoute route = Spektrafilm::kDefaultScanRoute;
         bool active = false;
-        bool blackCorrection = false;
-        bool whiteCorrection = false;
-        float targetBlackLinear = 0.0f;
-        float targetWhiteLinear = 1.0f;
-        float referenceBlackY = 0.0f;
-        float referenceWhiteY = 1.0f;
         float xyzSlope = 1.0f;
         float xyzOffset = 0.0f;
         float exposureScale = 1.0f;

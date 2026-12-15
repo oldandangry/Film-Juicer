@@ -241,20 +241,35 @@ namespace JuicerCuda {
         return true;
     }
 
-    static bool owner_matches_current(
+    namespace {
+        struct OwnerMatch {
+            bool device = false;
+            bool context = false;
+
+            [[nodiscard]] bool matches() const noexcept {
+                return device && context;
+            }
+        };
+
+        struct TeardownFacts {
+            OwnerMatch ownerMatch;
+            bool switchAttempted = false;
+            bool switchSucceeded = false;
+        };
+    } // namespace
+
+    static OwnerMatch owner_matches_current(
         int ownerDeviceId,
         void* ownerContextOpaque,
         int currentDeviceId,
         bool currentDeviceValid,
         void* currentContextOpaque,
-        bool currentContextValid,
-        bool& outDeviceMatch,
-        bool& outContextMatch) {
-        outDeviceMatch = (ownerDeviceId < 0) ||
-                         (currentDeviceValid && currentDeviceId == ownerDeviceId);
-        outContextMatch = (ownerContextOpaque == nullptr) ||
-                          (currentContextValid && currentContextOpaque == ownerContextOpaque);
-        return outDeviceMatch && outContextMatch;
+        bool currentContextValid) {
+        return {
+            .device = ownerDeviceId < 0 || (currentDeviceValid && currentDeviceId == ownerDeviceId),
+            .context = ownerContextOpaque == nullptr ||
+                       (currentContextValid && currentContextOpaque == ownerContextOpaque),
+        };
     }
 
     static void trace_teardown_event(
@@ -264,12 +279,7 @@ namespace JuicerCuda {
         void* ownerContextOpaque,
         int currentDeviceId,
         void* currentContextOpaque,
-        bool deviceMatch,
-        bool contextMatch,
-        bool switchAttempted,
-        bool switchSucceeded,
-        bool managerRetireAttempted,
-        bool managerRetireAccepted,
+        TeardownFacts facts,
         std::size_t deferredQueueDepth,
         const std::string& detail) noexcept {
         try {
@@ -287,12 +297,11 @@ namespace JuicerCuda {
                 << " current_device=" << currentDeviceId
                 << " owner_context=" << ownerContextBits
                 << " current_context=" << currentContextBits
-                << " device_match=" << (deviceMatch ? 1 : 0)
-                << " context_match=" << (contextMatch ? 1 : 0)
-                << " switch_attempted=" << (switchAttempted ? 1 : 0)
-                << " switch_succeeded=" << (switchSucceeded ? 1 : 0)
-                << " retire_attempted=" << (managerRetireAttempted ? 1 : 0)
-                << " retire_accepted=" << (managerRetireAccepted ? 1 : 0)
+                << " device_match=" << (facts.ownerMatch.device ? 1 : 0)
+                << " context_match=" << (facts.ownerMatch.context ? 1 : 0)
+                << " switch_attempted=" << (facts.switchAttempted ? 1 : 0)
+                << " switch_succeeded=" << (facts.switchSucceeded ? 1 : 0)
+                << " retire_attempted=0 retire_accepted=0"
                 << " deferred_queue_depth=" << static_cast<unsigned long long>(deferredQueueDepth);
             if (!detail.empty()) {
                 oss << " detail=" << detail;
@@ -345,7 +354,7 @@ namespace JuicerCuda {
         }
 
         while (auto* resources = ready.entries.head) {
-            trace_teardown_event(stage, "deferred_reap", resources->ownerContextKey.deviceId, resources->ownerContextKey.contextOpaque, currentDeviceId, currentContextOpaque, true, true, false, false, false, false, remainingDepth, contextError);
+            trace_teardown_event(stage, "deferred_reap", resources->ownerContextKey.deviceId, resources->ownerContextKey.contextOpaque, currentDeviceId, currentContextOpaque, {.ownerMatch = {.device = true, .context = true}}, remainingDepth, contextError);
             Failure drainError;
             if (!drain_for_context_retire(*resources, drainError)) {
                 if (outError) {
@@ -925,7 +934,7 @@ namespace JuicerCuda {
         if (destination && destination->bytes != 0) {
             // The active submission pins the owner and epoch. Install the node before recommitting
             // so abort can free the buffer even if a sibling query or the ledger fails.
-            auto record = handoff->frame.records.insert(std::move(destination->slot));
+            const auto record = handoff->frame.records.insert(std::move(destination->slot));
             auto& buffer = record->second;
             buffer.frameCompletion = FrameAllocationCompletion::Proven;
 #if defined(JUICER_TEST_SEAMS)
@@ -1343,7 +1352,7 @@ namespace JuicerCuda {
             set_failure(outError, outError.status, "leased scratch retirement identity changed");
         } else {
             const std::lock_guard<std::mutex> recordsLock(resources.deviceAllocationRecordsMutex);
-            auto allocation = resources.deviceAllocationRecords.find(plane);
+            const auto allocation = resources.deviceAllocationRecords.find(plane);
             if (allocation == resources.deviceAllocationRecords.end() ||
                 allocation->second.get() != plane || allocation->second.bytes() != bytes) {
                 set_failure(outError, outError.status, "leased scratch retirement allocation mismatch");
@@ -1835,29 +1844,23 @@ namespace JuicerCuda {
             std::string currentContextError;
             const bool currentContextValid = query_current_cuda_context(currentContextOpaque, currentContextError);
 
-            bool deviceMatch = false;
-            bool contextMatch = false;
-            bool ownerMatch = owner_matches_current(
-                ownerDeviceId,
-                ownerContextOpaque,
-                currentDeviceId,
-                currentDeviceValid,
-                currentContextOpaque,
-                currentContextValid,
-                deviceMatch,
-                contextMatch);
+            TeardownFacts facts{.ownerMatch = owner_matches_current(
+                                    ownerDeviceId,
+                                    ownerContextOpaque,
+                                    currentDeviceId,
+                                    currentDeviceValid,
+                                    currentContextOpaque,
+                                    currentContextValid)};
 
-            bool switchAttempted = false;
-            bool switchSucceeded = false;
             const int restoreDeviceId = currentDeviceId;
             bool restoreDevice = false;
 
-            if (!ownerMatch && ownerDeviceId >= 0 &&
+            if (!facts.ownerMatch.matches() && ownerDeviceId >= 0 &&
                 (!currentDeviceValid || currentDeviceId != ownerDeviceId)) {
-                switchAttempted = true;
+                facts.switchAttempted = true;
                 const cudaError_t setErr = cudaSetDevice(ownerDeviceId);
                 if (setErr == cudaSuccess) {
-                    switchSucceeded = true;
+                    facts.switchSucceeded = true;
                     restoreDevice = currentDeviceValid && currentDeviceId != ownerDeviceId;
 
                     int switchedDeviceId = -1;
@@ -1869,15 +1872,13 @@ namespace JuicerCuda {
                     const bool switchedContextValid =
                         query_current_cuda_context(switchedContextOpaque, switchedContextError);
 
-                    ownerMatch = owner_matches_current(
+                    facts.ownerMatch = owner_matches_current(
                         ownerDeviceId,
                         ownerContextOpaque,
                         switchedDeviceId,
                         switchedDeviceValid,
                         switchedContextOpaque,
-                        switchedContextValid,
-                        deviceMatch,
-                        contextMatch);
+                        switchedContextValid);
 
                     if (switchedDeviceValid) {
                         currentDeviceId = switchedDeviceId;
@@ -1896,7 +1897,7 @@ namespace JuicerCuda {
                 }
             }
 
-            if (ownerMatch) {
+            if (facts.ownerMatch.matches()) {
                 std::size_t deferredQueueDepth = 0;
                 {
                     const DeferredDestroyLock lock;
@@ -1919,12 +1920,7 @@ namespace JuicerCuda {
                     ownerContextOpaque,
                     currentDeviceId,
                     currentContextOpaque,
-                    deviceMatch,
-                    contextMatch,
-                    switchAttempted,
-                    switchSucceeded,
-                    false,
-                    false,
+                    facts,
                     deferredQueueDepth,
                     detail);
                 Failure drainError;
@@ -1972,12 +1968,7 @@ namespace JuicerCuda {
                 ownerContextOpaque,
                 currentDeviceId,
                 currentContextOpaque,
-                deviceMatch,
-                contextMatch,
-                switchAttempted,
-                switchSucceeded,
-                false,
-                false,
+                facts,
                 deferredQueueDepth,
                 detail);
         } catch (...) {

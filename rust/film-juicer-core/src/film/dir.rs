@@ -190,6 +190,8 @@ impl Recipe {
                 return Err(Error::LogExposure { sample });
             }
         }
+        // DIR uses the sampled total densities at authored log exposures after
+        // subtracting each channel's sampled minimum.
         result.density_max_rgb = [f32::NEG_INFINITY; 3];
         for row in development.normalized_curves_cmy() {
             for (channel, &value) in row.iter().enumerate() {

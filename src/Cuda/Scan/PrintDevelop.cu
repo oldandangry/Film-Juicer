@@ -52,10 +52,8 @@ static __global__ void develop_print_density_kernel(
     }
 }
 
-// Dimensions are positional in the focused Print launches.
-// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 static __global__ void build_enlarger_print_linear_exposure_kernel(
-    int width,
+    int width, // NOLINT(bugprone-easily-swappable-parameters) The enlarger launch binds width before height.
     int height,
     JuicerCuda::PrintExposePayload printExpose,
     const float* densityC,
@@ -125,7 +123,7 @@ static __global__ void build_enlarger_print_linear_exposure_kernel(
 }
 
 static __global__ void develop_print_density_from_enlarger_linear_kernel(
-    int width,
+    int width, // NOLINT(bugprone-easily-swappable-parameters) The paper-development launch binds width before height.
     int height,
     JuicerCuda::PrintDevelopPayload printDevelop,
     JuicerCuda::EnlargerPrintLinearExposurePlanes planes,
@@ -172,7 +170,6 @@ static __global__ void develop_print_density_from_enlarger_linear_kernel(
         }
     }
 }
-// NOLINTEND(bugprone-easily-swappable-parameters)
 
 static cudaError_t launch_focused_print_continuation_from_capture_density(
     const JuicerCuda::PrintPipelineRunParams* hParams,

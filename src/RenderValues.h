@@ -34,22 +34,6 @@ namespace Spektrafilm {
         HighlightWeighted
     };
 
-    enum class SpatialOpticsDomain : std::uint8_t {
-        FilmLinearExposure,
-        PrintLinearExposure
-    };
-
-} // namespace Spektrafilm
-
-struct DiffusionFilterOpticsRecipe {
-    Spektrafilm::SpatialOpticsDomain domain =
-        Spektrafilm::SpatialOpticsDomain::FilmLinearExposure;
-    Spektrafilm::DiffusionFilterResolvedParameters resolved;
-    std::uint64_t hash = 0;
-};
-
-namespace Spektrafilm {
-
     enum class DiffusionLinearStage : std::uint8_t {
         CameraFilmLinear,
         EnlargerPrintLinear
@@ -129,6 +113,7 @@ namespace Spektrafilm {
             std::array<double, 3> feedbackNumerators{};
         };
 
+        // Executing-grid pixels. Half-grid admission compares full-resolution thresholds before scaling.
         float sigmaPixels = 0.0f;
         float weight = 0.0f;
         int radius = 0;
@@ -288,9 +273,7 @@ struct OutputGamutRecipe {
     float chromaKneeThreshold = 0.95f;
     float chromaKneeLimit = 1.0f;
     float chromaKneePower = 1.6f;
-    int outputColorSpace = 0;
     Gamut::OutputGamutTransform transform;
-    std::uint64_t transformTableVersionHash = 0;
     std::uint64_t hash = 0;
 };
 

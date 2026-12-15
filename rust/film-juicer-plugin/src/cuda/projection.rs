@@ -68,7 +68,7 @@ fn capture_polarity(route: ScanRoute) -> u32 {
 
 fn input_space(space: color::InputSpace) -> u32 {
     match space {
-        color::InputSpace::DavinciWideGamut => sys::FJ_INPUT_DWG,
+        color::InputSpace::DaVinciWideGamut => sys::FJ_INPUT_DWG,
         color::InputSpace::Bt2020 => sys::FJ_INPUT_BT2020,
         color::InputSpace::Aces2065_1 => sys::FJ_INPUT_ACES2065_1,
         color::InputSpace::SrgbRec709 => sys::FJ_INPUT_SRGB_REC709,
@@ -194,6 +194,50 @@ fn scanner_correction(value: &film_juicer_core::scanner::Correction) -> sys::FjS
     }
 }
 
+fn project_output_color(scanner: &recipe::ScannerOutput) -> sys::FjOutputColor {
+    let color_recipe = scanner.color();
+    let cctf = color_recipe.cctf();
+    let transform = scanner.gamut().transform();
+    let mut output_flags = sys::FJ_COLOR_INPUT_IS_OUTPUT_SPACE;
+    if color_recipe.apply_cctf() {
+        output_flags |= sys::FJ_COLOR_ENCODE_CCTF;
+    }
+    if scanner.gamut().enabled() {
+        output_flags |= sys::FJ_COLOR_GAMUT_COMPRESSION;
+    }
+    let (gamut_cmax, gamut_table_hash) = scanner
+        .gamut()
+        .boundary()
+        .map_or((float_span(&[]), 0), |boundary| {
+            (float_span(boundary.cmax()), boundary.hash())
+        });
+    sys::FjOutputColor {
+        cat02: *color_recipe.cat02(),
+        xyz_to_rgb: *color_recipe.xyz_to_rgb(),
+        illuminant_xyz: *color_recipe.illuminant_xyz(),
+        color_space: u32::from(color_recipe.output_space()),
+        flags: output_flags,
+        native_rgb_to_d65_xyz: *transform.native_rgb_to_d65_xyz(),
+        d65_xyz_to_native_rgb: *transform.d65_xyz_to_native_rgb(),
+        lightness_knee: recipe::OutputGamut::KNEE,
+        chroma_knee: recipe::OutputGamut::KNEE,
+        gamut_cmax,
+        gamut_table_hash,
+        gamut_recipe_hash: scanner.gamut().hash(),
+        encoding: sys::FjOutputEncoding {
+            schema: sys::FJ_OUTPUT_ENCODING_SCHEMA,
+            cctf_kind: cctf_kind(cctf.kind),
+            gamma: cctf.gamma,
+            a: cctf.a,
+            b: cctf.b,
+            c: cctf.c,
+            d: cctf.d,
+            linear_cutoff: cctf.linear_cutoff,
+            dwg_to_output: *color_recipe.dwg_to_output(),
+        },
+    }
+}
+
 pub(super) fn host_data(
     state: &recipe::RenderState,
     optics: &sys::FjOptics,
@@ -257,6 +301,7 @@ pub(super) fn host_data(
 
     let mut film_development = empty_development();
     film_development.log_exposure = float_span(development.log_exposure());
+    // ABI density_rgb slots are index-aligned with the core's CMY totals.
     film_development.density_rgb = float_span(development.normalized_curves_cmy().as_flattened());
     film_development.gamma_rgb = *development.gamma_rgb();
     film_development.density_curves_hash = development.normalized_curves_hash();
@@ -334,47 +379,7 @@ pub(super) fn host_data(
         hash: scanner.post_effects().hash(),
     };
 
-    let color_recipe = scanner.color();
-    let cctf = color_recipe.cctf();
-    let transform = scanner.gamut().transform();
-    let mut output_flags = sys::FJ_COLOR_INPUT_IS_OUTPUT_SPACE;
-    if color_recipe.apply_cctf() {
-        output_flags |= sys::FJ_COLOR_ENCODE_CCTF;
-    }
-    if scanner.gamut().enabled() {
-        output_flags |= sys::FJ_COLOR_GAMUT_COMPRESSION;
-    }
-    let (gamut_cmax, gamut_table_hash) = scanner
-        .gamut()
-        .boundary()
-        .map_or((float_span(&[]), 0), |boundary| {
-            (float_span(boundary.cmax()), boundary.hash())
-        });
-    let output_color = sys::FjOutputColor {
-        cat02: *color_recipe.cat02(),
-        xyz_to_rgb: *color_recipe.xyz_to_rgb(),
-        illuminant_xyz: *color_recipe.illuminant_xyz(),
-        color_space: u32::from(color_recipe.output_space()),
-        flags: output_flags,
-        native_rgb_to_d65_xyz: *transform.native_rgb_to_d65_xyz(),
-        d65_xyz_to_native_rgb: *transform.d65_xyz_to_native_rgb(),
-        lightness_knee: recipe::OutputGamut::KNEE,
-        chroma_knee: recipe::OutputGamut::KNEE,
-        gamut_cmax,
-        gamut_table_hash,
-        gamut_recipe_hash: scanner.gamut().hash(),
-        encoding: sys::FjOutputEncoding {
-            schema: sys::FJ_OUTPUT_ENCODING_SCHEMA,
-            cctf_kind: cctf_kind(cctf.kind),
-            gamma: cctf.gamma,
-            a: cctf.a,
-            b: cctf.b,
-            c: cctf.c,
-            d: cctf.d,
-            linear_cutoff: cctf.linear_cutoff,
-            dwg_to_output: *color_recipe.dwg_to_output(),
-        },
-    };
+    let output_color = project_output_color(scanner);
 
     let mut print = empty_print();
     let mut print_profile_key = sys::FjStringView {
@@ -482,4 +487,51 @@ pub(super) fn host_data(
             .and_then(|print| print.enlarger_exposure_abs_bound())
             .unwrap_or(0.0),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use film_juicer_core::{assets::Assets, capture};
+    use std::path::Path;
+
+    #[test]
+    fn scanner_output_space_keeps_the_native_tag() {
+        let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+        let mut params = capture::Params {
+            film_profile_key: "kodak_portra_400".into(),
+            spectral_upsampling_mode: 1,
+            scan_route: ScanRoute::NegativeDirect,
+            output_gamut_compression_enabled: 0,
+            ..capture::defaults()
+        };
+        for tag in [
+            sys::FJ_OUTPUT_SRGB,
+            sys::FJ_OUTPUT_DCI_P3,
+            sys::FJ_OUTPUT_DISPLAY_P3,
+            sys::FJ_OUTPUT_ADOBE_RGB,
+            sys::FJ_OUTPUT_BT2020,
+            sys::FJ_OUTPUT_PROPHOTO_RGB,
+            sys::FJ_OUTPUT_ACES2065_1,
+            sys::FJ_OUTPUT_DWG_INTERMEDIATE,
+            sys::FJ_OUTPUT_REC709,
+        ] {
+            params.output_color_space = i32::try_from(tag).unwrap();
+            let state = recipe::prepare(&assets, &params).unwrap();
+            let projected = project_output_color(state.scanner());
+            let space = color::OutputSpace::try_from(tag).unwrap();
+            assert_eq!(projected.color_space, tag);
+            assert_eq!(
+                projected.xyz_to_rgb,
+                *color::output_color(space).xyz_to_rgb()
+            );
+        }
+        params.output_color_space = 9;
+        assert!(matches!(
+            recipe::prepare(&assets, &params),
+            Err(recipe::PrepareError::Control(
+                recipe::ControlError::OutputColorSpace
+            ))
+        ));
+    }
 }

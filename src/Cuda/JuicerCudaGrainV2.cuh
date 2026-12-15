@@ -351,7 +351,6 @@ namespace JuicerCuda::GrainV2 {
         }
 
         // Coordinates are in the selected raster or Full sampling lattice.
-        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
         __device__ void grain_at(const FilmQuad* sums, const FilmTables& tables, const FilmFrame& frame, float pitch, int x, int y, const float (&input)[kRecords], float (&grained)[kRecords]) {
             bool changed = false;
             grained[0] = grain_quad<0>(sums, tables, pitch, frame.seed, frame.nextSeed, frame.temporalFraction, frame.amounts[0], x, y, input[0], changed);
@@ -381,15 +380,15 @@ namespace JuicerCuda::GrainV2 {
             double start;
             double end;
 
-            __device__ int first_cell() const {
+            [[nodiscard]] __device__ int first_cell() const {
                 return static_cast<int>(start);
             }
 
-            __device__ int end_cell() const {
+            [[nodiscard]] __device__ int end_cell() const {
                 return end > start ? static_cast<int>(ceil(end)) : first_cell();
             }
 
-            __device__ double overlap(int cell) const {
+            [[nodiscard]] __device__ double overlap(int cell) const {
                 return fmin(end, cell + 1.0) - fmax(start, static_cast<double>(cell));
             }
         };
@@ -409,7 +408,6 @@ namespace JuicerCuda::GrainV2 {
 
         // The Rust film bounds enclose the clean and grained density within
         // a 64 D span. Relative light and its area sum fit in Float64.
-        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
         __device__ void add_proxy_cell(const FilmQuad* sums, const FilmTables& tables, const FilmFrame& frame, int column, int row, const float (&input)[kRecords], double area, ApertureSum& integral) {
             float grained[kRecords];
             grain_at(sums, tables, frame, tables.footprint, column, row, input, grained);

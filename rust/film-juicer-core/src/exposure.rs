@@ -5,7 +5,9 @@ use std::fmt;
 use crate::{color, hash};
 
 pub struct BandPass {
+    /// Dimensionless amplitude, center wavelength in nm, transition width in nm.
     pub uv: [f32; 3],
+    /// Same slot order as UV. The filter operation applies the IR width sign.
     pub ir: [f32; 3],
 }
 pub struct Window<'a> {
@@ -346,6 +348,7 @@ fn mallett_raw(
             continue;
         }
         for (channel, out) in accumulated.iter_mut().enumerate() {
+            // RGB sensitivity is accumulated in the film raw BGR order.
             let sensitivity = sensitivity_rgb[i][2 - channel];
             if sensitivity.is_finite() {
                 *out += f64::from(spd) * f64::from(sensitivity);

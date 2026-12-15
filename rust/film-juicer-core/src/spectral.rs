@@ -6,6 +6,7 @@ use crate::hash;
 
 #[derive(Clone, Copy)]
 pub struct Observer<'a> {
+    // Each lane shares the illuminant grid, with 5 nm spacing from 380 nm.
     pub x: &'a [f32; 81],
     pub y: &'a [f32; 81],
     pub z: &'a [f32; 81],
@@ -126,6 +127,10 @@ fn digest(samples: &[f32]) -> u64 {
 }
 
 pub fn build_tables(input: Input<'_>) -> Tables {
+    build_tables_with_rounded_y_sum(input).0
+}
+
+pub(crate) fn build_tables_with_rounded_y_sum(input: Input<'_>) -> (Tables, f32) {
     let lambda_nm = std::array::from_fn(|i| 380.0 + 5.0 * i as f32);
     let observer_xyz = [*input.observer.x, *input.observer.y, *input.observer.z];
     let weighted_xyz: [[f32; 81]; 3] = std::array::from_fn(|channel| {
@@ -141,9 +146,10 @@ pub fn build_tables(input: Input<'_>) -> Tables {
         sums[1] += f64::from(y);
         sums[2] += f64::from(z);
     }
-    // This reciprocal is deliberately rounded to f32 before white scaling.
+    // Narrow the sum before taking the f32 reciprocal used for white scaling.
+    let rounded_y_sum = sums[1] as f32;
     let inv_yn = if sums[1] > 0.0 {
-        1.0_f32 / sums[1] as f32
+        1.0_f32 / rounded_y_sum
     } else {
         1.0
     };
@@ -164,31 +170,31 @@ pub fn build_tables(input: Input<'_>) -> Tables {
     } else {
         input.illuminant_hash
     };
-    Tables {
-        lambda_nm,
-        illuminant: *input.illuminant,
-        observer_xyz,
-        weighted_xyz,
-        dyes_cmy,
-        baseline_min,
-        baseline_mid,
-        inv_yn,
-        white_xyz,
-        has_baseline,
-        illuminant_hash,
-    }
+    (
+        Tables {
+            lambda_nm,
+            illuminant: *input.illuminant,
+            observer_xyz,
+            weighted_xyz,
+            dyes_cmy,
+            baseline_min,
+            baseline_mid,
+            inv_yn,
+            white_xyz,
+            has_baseline,
+            illuminant_hash,
+        },
+        rounded_y_sum,
+    )
 }
 
 pub struct White {
-    normalization: f32,
     xyz: [f32; 3],
     xy: [f32; 2],
     hash: u64,
 }
 impl White {
-    pub fn normalization(&self) -> f32 {
-        self.normalization
-    }
+    /// Integrated XYZ with Y normalized to one.
     pub fn xyz(&self) -> &[f32; 3] {
         &self.xyz
     }
@@ -259,45 +265,5 @@ pub fn integrate_white(
     if hash == 0 {
         return Err(WhiteError::ZeroIdentity);
     }
-    Ok(White {
-        normalization,
-        xyz,
-        xy,
-        hash,
-    })
-}
-
-/// Weighted X/Y/Z planes. Clamp uses the native first-argument max semantics.
-pub fn s_inverse(weights: [&[f32; 81]; 3]) -> [f32; 9] {
-    let mut sums = [0.0_f64; 9];
-    for ((&x, &y), &z) in weights[0].iter().zip(weights[1]).zip(weights[2]) {
-        let components = [x, y, z];
-        for (row, &component) in components.iter().enumerate() {
-            let clamped = if component > 0.0 { component } else { 0.0 };
-            for (col, &original) in components.iter().enumerate() {
-                sums[row * 3 + col] += f64::from(clamped * original);
-            }
-        }
-    }
-    for sum in &mut sums {
-        *sum *= 5.0;
-    }
-    let [xx, xy, xz, yx, yy, yz, zx, zy, zz] = sums;
-    let det = xx * (yy * zz - yz * zy) - xy * (yx * zz - yz * zx) + xz * (yx * zy - yy * zx);
-    if det.abs() < 1e-20 {
-        return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-    }
-    let inv_det = 1.0 / det;
-    [
-        (yy * zz - yz * zy) * inv_det,
-        (xz * zy - xy * zz) * inv_det,
-        (xy * yz - xz * yy) * inv_det,
-        (yz * zx - yx * zz) * inv_det,
-        (xx * zz - xz * zx) * inv_det,
-        (xz * yx - xx * yz) * inv_det,
-        (yx * zy - yy * zx) * inv_det,
-        (xy * zx - xx * zy) * inv_det,
-        (xx * yy - xy * yx) * inv_det,
-    ]
-    .map(|x| x as f32)
+    Ok(White { xyz, xy, hash })
 }

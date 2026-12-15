@@ -239,7 +239,7 @@ pub(super) fn capture(controls: &Controls<'_>) -> Result<capture::Captured, Capt
     p.scan_route = capture::route(polarity, &route);
     p.spectral_upsampling_mode = controls.integer(ParamId::SpectralUpsampling)?;
     let reference_illuminant = controls.integer(ParamId::ReferenceIlluminant)?;
-    p.enl_ill = controls.integer(ParamId::EnlargerIlluminant)?;
+    p.enlarger_illuminant = controls.integer(ParamId::EnlargerIlluminant)?;
     let film_gamma = controls.double(ParamId::FilmGammaFactor)?;
     let print_gamma = controls.double(ParamId::PrintGammaFactor)?;
     p.film_gamma_factor = film::capture_gamma(film_gamma).map_err(invalid_diagnostic)?;

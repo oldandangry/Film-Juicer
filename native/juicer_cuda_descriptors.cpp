@@ -667,7 +667,6 @@ namespace JuicerCuda {
         decoded.color.encoding.inputIsOutputSpace = (color.flags & FJ_COLOR_INPUT_IS_OUTPUT_SPACE) != 0;
         OutputGamutRecipe& gamut = decoded.outputGamut;
         gamut.enabled = (color.flags & FJ_COLOR_GAMUT_COMPRESSION) != 0;
-        gamut.outputColorSpace = static_cast<int>(color.color_space);
         gamut.hash = color.gamut_recipe_hash;
         // The recipe keeps its identity when disabled; the color runtime names active resources.
         decoded.color.outputGamutRecipeHash = gamut.enabled ? gamut.hash : 0;
@@ -679,7 +678,6 @@ namespace JuicerCuda {
         gamut.chromaKneePower = color.chroma_knee[2];
         std::copy_n(color.native_rgb_to_d65_xyz, 9, gamut.transform.nativeRgbToD65Xyz.begin());
         std::copy_n(color.d65_xyz_to_native_rgb, 9, gamut.transform.d65XyzToNativeRgb.begin());
-        gamut.transform.outputColorSpace = decoded.color.encoding.colorSpace;
         if (!decode_optics(source.optics, renderWindow, decoded, diagnostic) ||
             !decode_spatial_dir(source.spatial_dir, pixelSizeUm, decoded, diagnostic) ||
             !decode_grain(source.grain, decoded, diagnostic) ||

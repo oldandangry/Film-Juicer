@@ -538,9 +538,8 @@ namespace {
 } // namespace
 
 namespace {
-    // NOLINTBEGIN(bugprone-easily-swappable-parameters) The launch binds extent, C/M/Y planes and dust output by position.
     __global__ void apply_film_defects_kernel(
-        JuicerCuda::FilmDefectsPayload defects, int width, int height, float* ioC, float* ioM, float* ioY, float* dustTransmittance) {
+        JuicerCuda::FilmDefectsPayload defects, int width, int height, float* ioC, float* ioM, float* ioY, float* dustTransmittance) { // NOLINT(bugprone-easily-swappable-parameters) Bind the C/M/Y destinations in channel order before the optional dust plane.
         __shared__ DefectPrimitive batch[32];
         const int tx = static_cast<int>(blockIdx.x * blockDim.x);
         const int ty = static_cast<int>(blockIdx.y * blockDim.y);
@@ -562,7 +561,6 @@ namespace {
             }
         }
     }
-    // NOLINTEND(bugprone-easily-swappable-parameters)
 
     __global__ void gate_defect_transmittance_kernel(
         JuicerCuda::FilmDefectsPayload defects, float* output, int width, int height) {

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::foundation::{FoundationInput, build_tables, profile_illuminant};
+use super::foundation::{FoundationInput, profile_illuminant, spectral_input};
 use super::{
     ControlError, GrainV2FootprintKind, RenderFrame, FilmReconstruction, PrepareError,
     ReconstructionStorage, RenderState,
@@ -10,11 +10,11 @@ use super::{
 use crate::assets::{Assets, GrainV2Stock, InputHull, SpectraLut};
 use crate::capture::{HalationReflectionSource, Params};
 use crate::film::{density, dir, grain, input, reference};
-use crate::{color, effects, exposure, gamut, optics, reconstruction, spectral};
+use crate::{color, effects, gamut, optics, reconstruction, spectral};
 
 fn input_params(params: &Params) -> Result<input::Params, PrepareError> {
     let input_space = match params.input_color_space {
-        0 => color::InputSpace::DavinciWideGamut,
+        0 => color::InputSpace::DaVinciWideGamut,
         1 => color::InputSpace::Bt2020,
         2 => color::InputSpace::Aces2065_1,
         3 => color::InputSpace::SrgbRec709,
@@ -86,14 +86,7 @@ fn complete_reconstruction(
 ) -> Result<FilmReconstruction, PrepareError> {
     let storage = if matches!(input.method(), input::Method::Mallett2019) {
         let basis = mallett.expect("Mallett source acquired before composition");
-        let midgray = exposure::mallett_midgray(exposure::MallettInput {
-            color: input.color().to_conversion(),
-            xyz_to_linear_srgb: *input.color().xyz_to_linear_srgb(),
-            basis_rgb: &basis,
-            illuminant: tables.illuminant(),
-            sensitivity_rgb: input.sensitivity().values_rgb(),
-        });
-        ReconstructionStorage::Mallett { basis, midgray }
+        ReconstructionStorage::Mallett { basis }
     } else {
         let source = tc_source.expect("TC source acquired before composition");
         let request = tc_input(input, tables, &source, hull);
@@ -124,15 +117,9 @@ fn complete_reconstruction(
             *input.color().rgb_to_xyz(),
             *input.color().xyz_adapt(),
         );
-        let raw_midgray_rgb =
-            reconstruction::sample_tc_lut(lut.samples(), xyz).map_err(PrepareError::Tc)?;
-        let normalization = exposure::tc_midgray(raw_midgray_rgb[1]);
-        ReconstructionStorage::Tc {
-            source,
-            lut,
-            raw_midgray_rgb,
-            normalization,
-        }
+        // Admit the projected midgray coordinate even when the LUT was reused.
+        reconstruction::sample_tc_lut(lut.samples(), xyz).map_err(PrepareError::Tc)?;
+        ReconstructionStorage::Tc { source, lut }
     };
     Ok(FilmReconstruction { storage })
 }
@@ -212,10 +199,10 @@ pub(super) fn prepare(
     thumbnail: bool,
 ) -> Result<FilmStage, PrepareError> {
     let film = acquired.development.profile();
-    let reference_samples = acquired
-        .reference_samples
-        .as_ref()
-        .ok_or(ControlError::ReferenceIlluminant)?;
+    let reference_samples = match &acquired.reference_samples {
+        Ok(samples) => Ok(samples.as_ref().ok_or(ControlError::ReferenceIlluminant)?),
+        Err(error) => Err(*error),
+    };
     let input = input::Recipe::new(
         film,
         input_params(params)?,
@@ -234,7 +221,16 @@ pub(super) fn prepare(
             input_hull_hash: acquired.hull.as_ref().map_or(0, |hull| hull.hull().hash()),
         },
     )
-    .map_err(PrepareError::Input)?;
+    .map_err(|error| {
+        if let input::Error::ReferenceLens(error) = error {
+            PrepareError::LensIlluminant {
+                operation: super::LensOperation::FilmSensitivity,
+                error,
+            }
+        } else {
+            PrepareError::Input(error)
+        }
+    })?;
     let defaults = film.processing_defaults();
     let controls = params.scatter_halation;
     let halation_active = controls.active && !thumbnail;
@@ -319,7 +315,6 @@ pub(super) fn prepare(
 
 pub(super) struct ExposureStage {
     pub(super) tables: spectral::Tables,
-    pub(super) s_inverse: [f32; 9],
     pub(super) reconstruction: FilmReconstruction,
 }
 
@@ -334,25 +329,24 @@ pub(super) fn prepare_exposure(
         film.info().reference_illuminant(),
         film.info().reference_illuminant_kind(),
     )
+    .map_err(|_| ControlError::FilmReferenceIlluminant)?
     .ok_or(ControlError::FilmReferenceIlluminant)?;
     let Ok(film_white) = spectral::integrate_white(acquired.observer.borrow(), &film_illuminant)
     else {
         return Err(ControlError::FilmReferenceIlluminant.into());
     };
-    let exposure_tables = build_tables(
+    let exposure_tables = spectral::build_tables(spectral_input(
         film.tables(),
         &film_illuminant,
         &film_white,
         &acquired.observer,
-    );
+    ));
     if exposure_tables.hash() == 0
         || !exposure_tables.white_xyz().iter().all(|v| v.is_finite())
         || exposure_tables.white_xyz()[1] <= 0.0
     {
         return Err(ControlError::ExposureTables.into());
     }
-    let weights = exposure_tables.weighted_xyz();
-    let s_inverse = spectral::s_inverse([&weights[0], &weights[1], &weights[2]]);
     let reconstruction = complete_reconstruction(
         input,
         &exposure_tables,
@@ -364,7 +358,6 @@ pub(super) fn prepare_exposure(
 
     Ok(ExposureStage {
         tables: exposure_tables,
-        s_inverse,
         reconstruction,
     })
 }

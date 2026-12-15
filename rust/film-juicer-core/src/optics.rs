@@ -14,9 +14,8 @@ pub use halation_frame::{
     HalationGaussian, HalationGaussianKind,
 };
 
-// Matches the frozen native v1 resolved-hash contract. Native authored-control
-// and PSF-sample hashes are distinct identities; their schema is
-// kDiffusionHostBehaviorSchemaVersion in DiffusionHostBehavior.h.
+// Matches the frozen native v1 resolved-hash contract. The authored controls
+// and PSF samples have their own distinct identities.
 const DIFFUSION_RESOLVED_HASH_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug)]
@@ -24,6 +23,7 @@ pub struct DiffusionParams {
     pub active: bool,
     pub family: u32,
     pub strength: f64,
+    /// Dimensionless multiplier on the diffusion profile's decay lengths.
     pub spatial_scale: f64,
     pub halo_warmth: f64,
     pub core_intensity: f64,
@@ -372,6 +372,7 @@ pub struct Diffusion {
     family: Family,
     scatter_fraction: f64,
     group_weights: [f64; 3],
+    // Physical exponential decay lengths for core, halo and bloom in µm.
     group_lambda_um: [f64; 3],
     warmth: f64,
     spatial_scale: f64,

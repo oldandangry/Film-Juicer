@@ -229,13 +229,17 @@ fn frame_position(time: f64) -> Result<(f64, u64), Status> {
 }
 
 fn is_allocation(error: &state::Error) -> bool {
-    use film_juicer_core::assets::{AssetError, GrainV2Error};
-    use film_juicer_core::{film, profile, reconstruction};
+    use film_juicer_core::assets::{AssetError, DerivedError, GrainV2Error};
+    use film_juicer_core::data_io::{ReadError, ReadErrorKind};
+    use film_juicer_core::{film, illuminant, profile, reconstruction};
 
     match error {
         state::Error::CaptureFailed(failure) => {
             failure.kind() == state::CaptureFailureKind::Allocation
         }
+        state::Error::Preparation(PrepareError::Asset(AssetError::Derived(
+            DerivedError::Illuminant { error, .. },
+        ))) => error.kind() == illuminant::ErrorKind::Capacity,
         state::Error::Preparation(error) => matches!(
             error,
             PrepareError::ContentsAllocation(_)
@@ -243,6 +247,14 @@ fn is_allocation(error: &state::Error) -> bool {
                     _,
                     GrainV2Error::Allocation(_) | GrainV2Error::OwnerAllocation,
                 ))
+                | PrepareError::Asset(AssetError::Derived(DerivedError::IlluminantCurveAllocation))
+                | PrepareError::Asset(AssetError::CsvSource {
+                    error: ReadError {
+                        kind: ReadErrorKind::Capacity,
+                        ..
+                    },
+                    ..
+                })
                 | PrepareError::Development(film::Error::Allocation)
                 | PrepareError::ReferenceWhite(reconstruction::Error::AllocationFailure)
                 | PrepareError::Dir {
@@ -527,7 +539,8 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
 mod tests {
     use super::{admission_error, domain, frame_position, state};
     use crate::ofx::sys::{kOfxStatErrFatal, kOfxStatErrMemory, kOfxStatFailed};
-    use film_juicer_core::assets::{AssetError, GrainV2Error, GrainV2Stock};
+    use film_juicer_core::assets::{AssetError, CsvSource, DerivedError, GrainV2Error, GrainV2Stock};
+    use film_juicer_core::data_io::{ReadError, ReadErrorKind};
     use film_juicer_core::recipe::PrepareError;
     use film_juicer_core::{film, profile, reconstruction, route::ScanRoute};
 
@@ -544,6 +557,14 @@ mod tests {
             PrepareError::ContentsAllocation(reserve()),
             bank(GrainV2Error::Allocation(reserve())),
             bank(GrainV2Error::OwnerAllocation),
+            PrepareError::Asset(DerivedError::IlluminantCurveAllocation.into()),
+            PrepareError::Asset(AssetError::CsvSource {
+                source: CsvSource::Canon24F28Is,
+                error: ReadError {
+                    path: "filters/lens_transmission/canon/canon_24_f28_is.csv".into(),
+                    kind: ReadErrorKind::Capacity,
+                },
+            }),
             PrepareError::Development(film::Error::Allocation),
             PrepareError::ReferenceWhite(reconstruction::Error::AllocationFailure),
             dir(film::dir::Error::Allocation),
@@ -601,6 +622,106 @@ mod tests {
                 [(c"FilmJuicerRenderAdmission".to_owned(), expected.to_owned())]
             );
         }
+    }
+
+    #[test]
+    fn render_admission_reports_selected_lens_cause_and_rejects_the_new_frame() {
+        use film_juicer_core::assets::Assets;
+        use film_juicer_core::capture;
+        use film_juicer_core::recipe::{LensOperation, RenderFrame};
+        use std::{
+            fs,
+            path::{Path, PathBuf},
+        };
+
+        struct Directory(PathBuf);
+        impl Drop for Directory {
+            fn drop(&mut self) {
+                fs::remove_dir_all(&self.0).expect("remove render admission test directory");
+            }
+        }
+
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = std::env::var_os("JUICER_TEST_ARTIFACT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repository.join("out/validation/rust-plugin"));
+        let directory =
+            Directory(root.join(format!("render-admission-lens-{}", std::process::id())));
+        for path in [
+            "cie1931_2deg.csv",
+            "profiles/kodak_portra_400.json",
+            "profiles/kodak_portra_endura.json",
+            "luts/spectral_upsampling/mallett2019_basis.npy",
+            "illuminants/D55.csv",
+            "illuminants/D50.csv",
+            "filters/heat_absorbing/schott/KG3.csv",
+        ] {
+            let target = directory.0.join(path);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(repository.join("Resources").join(path), target).unwrap();
+        }
+        let lens = directory
+            .0
+            .join("filters/lens_transmission/canon/canon_24_f28_is.csv");
+        fs::create_dir_all(lens.parent().unwrap()).unwrap();
+        fs::write(lens, "380, 95\n775, 95\n").unwrap();
+        let assets = Assets::new(directory.0.clone());
+        let publication = state::Publication::new();
+        let params = |enlarger_illuminant| capture::Params {
+            film_profile_key: "kodak_portra_400".into(),
+            print_profile_key: "kodak_portra_endura".into(),
+            spectral_upsampling_mode: 1,
+            enlarger_illuminant,
+            ..capture::defaults()
+        };
+        let publish = |params, mode, identity| {
+            let state::CaptureStart::Started { capture } = publication.begin_capture(mode).unwrap()
+            else {
+                panic!("expected a new capture");
+            };
+            let state::SnapshotStart::Ready { write_revision } =
+                publication.begin_snapshot(capture).unwrap()
+            else {
+                panic!("expected to read snapshot");
+            };
+            publication
+                .install_frame(capture, write_revision, params, identity)
+                .unwrap();
+        };
+        let frame = RenderFrame::Ordinary(film::grain::grain_v2::Raster {
+            rendered_long_edge_px: 1920,
+            candidate_full_grid: None,
+        });
+        publish(params(3), state::CaptureMode::Initial, 1);
+        let healthy = publication
+            .admit_render_frame(publication.frame_input().unwrap(), &assets, frame)
+            .unwrap();
+        assert_eq!(healthy.development().route(), ScanRoute::NegativePrint);
+
+        publish(params(4), state::CaptureMode::Change, 2);
+        let Err(
+            error @ state::Error::Preparation(PrepareError::LensIlluminant {
+                operation: LensOperation::PrintEnlarger,
+                ..
+            }),
+        ) = publication.admit_render_frame(publication.frame_input().unwrap(), &assets, frame)
+        else {
+            panic!("expected the new snapshot to fail admission");
+        };
+        let mut messages = Vec::new();
+        let status = admission_error(
+            &error,
+            domain([0, 0, 16, 8]).unwrap(),
+            [1.0; 2],
+            |id, text| {
+                messages.push((id.to_owned(), text.to_owned()));
+            },
+        );
+        assert_eq!(status.code(), kOfxStatErrFatal);
+        assert_eq!(messages, [(c"FilmJuicerRenderAdmission".to_owned(),
+            "Film-Juicer could not prepare the print enlarger illuminant. Canon 24 F2.8 IS lens filter produced a nonfinite value at sample 80 (780 nm).".to_owned(),
+        )]);
+        assert_eq!(healthy.development().route(), ScanRoute::NegativePrint);
     }
 
     #[test]
