@@ -216,7 +216,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $arch = if ($IsWindows) { 'Win64' } else { 'Linux-x86-64' }
           $extension = if ($IsWindows) { '.exe' } else { '' }
-          & "./out/build/$env:PRESET/tests/bin/JuicerProductionOfxProbe$extension" "out/stage/$env:PRESET/juicer.ofx.bundle/Contents/$arch/juicer.ofx"
+          & "./out/build/$env:PRESET/tests/bin/JuicerProductionOfxProbe$extension" "out/stage/$env:PRESET/shipping/latest/juicer.ofx.bundle/Contents/$arch/juicer.ofx"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "./out/build/$env:PRESET/tests/bin/JuicerProductionCudaAbiProbe$extension"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -228,7 +228,7 @@ jobs:
       - name: Check package exports, dependencies, resources and notices
         if: matrix.suite == 'package'
         shell: bash
-        run: python scripts/check.py bundle --stage "out/stage/$PRESET" --build-dir "out/build/$PRESET"
+        run: python scripts/check.py bundle --stage "out/stage/$PRESET/shipping/latest" --build-dir "out/build/$PRESET"
 
       - name: Build default test closure and run host CTest
         if: matrix.suite == 'host'
@@ -239,7 +239,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build --preset $env:PRESET
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $python scripts/check.py bundle --stage "out/stage/$env:PRESET" --build-dir "out/build/$env:PRESET"
+          & $python scripts/check.py bundle --stage "out/stage/$env:PRESET/testing" --build-dir "out/build/$env:PRESET"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ctest --preset $env:PRESET -L '^host$' --no-tests=error --output-on-failure
 
@@ -289,7 +289,7 @@ jobs:
           $arch = if ($IsWindows) { 'Win64' } else { 'Linux-x86-64' }
           $extension = if ($IsWindows) { '.exe' } else { '' }
           $probe = "./out/build/$env:PRESET/tests/bin/JuicerProductionOfxProbe$extension"
-          $module = "out/stage/$env:PRESET/juicer.ofx.bundle/Contents/$arch/juicer.ofx"
+          $module = "out/stage/$env:PRESET/shipping/latest/juicer.ofx.bundle/Contents/$arch/juicer.ofx"
           try {
             [IO.File]::WriteAllText($source, $modified)
             cmake --build --preset $env:PRESET --target JuicerProductionOfxProbe
