@@ -413,7 +413,7 @@ namespace JuicerTest {
 }
 #endif
 
-extern "C" cudaError_t juicer_cuda_print_focused_develop_and_scan_linear_rgb(
+cudaError_t JuicerCuda::launch_print_scan_from_capture_density(
     const JuicerCuda::PrintPipelineRunParams* hParams,
     const JuicerCuda::ScannerSpectra& spectra,
     float* densityC,

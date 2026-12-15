@@ -1573,7 +1573,7 @@ namespace {
                         ASSERT_EQ(cudaMemcpyAsync(densityStage, backing.data(), sizeof(backing), cudaMemcpyHostToDevice, stream), cudaSuccess);
                         ASSERT_EQ(cudaMemsetAsync(printRun.scanStage.scanErrorFlag, 0, sizeof(int), stream), cudaSuccess);
                         if (fused) {
-                            ASSERT_EQ(juicer_cuda_print_focused_develop_and_scan_linear_rgb(
+                            ASSERT_EQ(JuicerCuda::launch_print_scan_from_capture_density(
                                           &printRun, spectra, c, m, y, dust, options, camera + kArea, nullptr, stream),
                                       cudaSuccess);
                         } else {
@@ -1603,7 +1603,7 @@ namespace {
                         }
                     }
                 }
-                ASSERT_EQ(juicer_cuda_print_focused_develop_and_scan_linear_rgb(
+                ASSERT_EQ(JuicerCuda::launch_print_scan_from_capture_density(
                               &printRun, spectra, c, m, y, nullptr, {3, -4, 17, 2.F, 0.25F}, nullptr, nullptr, stream),
                           cudaErrorInvalidValue);
             }

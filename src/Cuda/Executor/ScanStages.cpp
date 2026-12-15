@@ -206,7 +206,7 @@ namespace JuicerCuda {
                         fused->cameraFilmLinear);
                 } else if (const auto* capture = std::get_if<CaptureDensityForPrint>(&scannerInput)) {
                     JTRACE_VERBOSE("CUDA_SCAN", "route=print input=capture_planes");
-                    launchError = juicer_cuda_print_focused_develop_and_scan_linear_rgb(
+                    launchError = launch_print_scan_from_capture_density(
                         &run,
                         spectra,
                         capture->planes.c,
