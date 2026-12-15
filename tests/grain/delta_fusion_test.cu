@@ -309,6 +309,98 @@ namespace {
                   << std::size(times) << " times x 5 outputs and draw cap\n";
     }
 
+    void check_particle_specialisation() {
+        constexpr int width = 33;
+        constexpr int height = 9;
+        constexpr std::size_t pixels = static_cast<std::size_t>(width) * height;
+        constexpr int channel = 2;
+        constexpr float lower = 1e-6f;
+        constexpr float upper = 0.999999f;
+        const std::pair<float, bool> times[]{
+            {0.0f, false},
+            {std::nextafter(lower, 0.0f), false},
+            {lower, false},
+            {std::nextafter(lower, 1.0f), true},
+            {0.375f, true},
+            {std::nextafter(upper, 0.0f), true},
+            {upper, false},
+            {std::nextafter(upper, 1.0f), false}};
+        const DeviceBuffer input(pixels);
+        const DeviceBuffer output(2 * pixels);
+        std::array<float, pixels> density{};
+        density.fill(0.75f);
+        require_cuda(cudaMemcpy(input.data, density.data(), sizeof(density), cudaMemcpyHostToDevice));
+
+        constexpr int tileWidth = 64;
+        constexpr int tileHeight = 32;
+        std::array<std::uint8_t, 2 * static_cast<std::size_t>(tileWidth) * tileHeight> noise{};
+        for (std::size_t i = 0; i < noise.size(); ++i) {
+            noise[i] = static_cast<std::uint8_t>((i * 73 + i / 31) % 256);
+        }
+        const DeviceBuffer tile(noise.size() / sizeof(float));
+        require_cuda(cudaMemcpy(tile.data, noise.data(), noise.size(), cudaMemcpyHostToDevice));
+
+        JuicerCuda::GrainPayload grain{};
+        grain.seedBase = 0xfedcb98765412345ULL;
+        grain.seedBaseNext = 0x187bac0991ULL;
+        grain.stbnWidth = tileWidth;
+        grain.stbnHeight = tileHeight;
+        grain.stbnFrames = 2;
+        grain.stbnFrame = 1;
+        grain.originX = -73;
+        grain.originY = -91;
+        grain.pitchPx = 29;
+        grain.nSubLayers = 3;
+        grain.sizeMixScale = 1.0f;
+        for (int layer = 0; layer < 3; ++layer) {
+            grain.densityMaxLayers[layer][channel] = 2.0f;
+            grain.nParticlesLayers[layer][channel] = 8.0f + static_cast<float>(layer);
+            grain.odParticleLayers[layer][channel] = 0.75f;
+        }
+
+        const dim3 blocks(2, 2);
+        const dim3 threads(32, 8);
+        using Samples = std::array<float, 2 * pixels>;
+        const auto sample = [&](bool specialised) {
+            Samples result{};
+            require_cuda(cudaMemset(output.data, 0xff, sizeof(result)));
+            if (specialised) {
+                grain_layer_current_frame_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data, channel, 1);
+                require_cuda(cudaGetLastError());
+                grain_layer_triplet_current_frame_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + pixels, channel);
+            } else {
+                grain_layer_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data, channel, 1);
+                require_cuda(cudaGetLastError());
+                grain_layer_triplet_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + pixels, channel);
+            }
+            require_cuda(cudaGetLastError());
+            require_cuda(cudaMemcpy(result.data(), output.data, sizeof(result), cudaMemcpyDeviceToHost));
+            return result;
+        };
+
+        for (const bool stbn : {true, false}) {
+            grain.stbn = stbn ? reinterpret_cast<const std::uint8_t*>(tile.data) : nullptr;
+            for (const auto& [alpha, usesNext] : times) {
+                require(uses_next_grain_frame(alpha) == usesNext, "Legacy host retime boundary");
+                grain.timeAlpha = alpha;
+                const Samples general = sample(false);
+                // The specialised launch always uses the current frame. The
+                // independent boundary table says when the general launch differs.
+                const Samples current = sample(true);
+                std::array<bool, 2> differs{};
+                for (std::size_t i = 0; i < pixels; ++i) {
+                    for (std::size_t plane = 0; plane < differs.size(); ++plane) {
+                        const std::size_t index = plane * pixels + i;
+                        require(std::isfinite(current[index]) && std::isfinite(general[index]), "Legacy particle output not written");
+                        differs[plane] |= std::bit_cast<std::uint32_t>(general[index]) != std::bit_cast<std::uint32_t>(current[index]);
+                    }
+                }
+                require(differs[0] == usesNext && differs[1] == usesNext, "Legacy current-frame particle equivalence and retime boundary");
+            }
+        }
+        std::cout << "PASS: Legacy particle specialisation, both kernels with STBN and Philox across retime limits\n";
+    }
+
     void check_layer_density_lookup() {
         constexpr int channel = 1;
         constexpr std::size_t samples = 256;
@@ -421,7 +513,8 @@ namespace {
     enum class Correlation : std::uint8_t {
         None,
         SharedFilter,
-        DistinctFilters
+        DistinctFilters,
+        SharedScalePair
     };
 
     struct ChromaCase {
@@ -435,13 +528,18 @@ namespace {
         const bool correlate = correlation != Correlation::None;
         const bool distinctFilters = correlation == Correlation::DistinctFilters;
         const bool sharedChroma = chroma.sharedWeight > 0.0f;
+        const bool sharedScalePair = correlation == Correlation::SharedScalePair;
+        constexpr std::array fineTaps{0.03f, 0.1f, 0.59f, 0.2f, 0.08f};
+        constexpr std::array wideTaps{0.01f, 0.02f, 0.03f, 0.04f, 0.05f, 0.07f, 0.10f, 0.25f, 0.12f, 0.10f, 0.07f, 0.05f, 0.04f, 0.03f, 0.02f};
+        const std::span<const float> fineCorrelation = sharedScalePair ? std::span<const float>(fineTaps) : weights;
         constexpr std::array coarseTaps{0.07f, 0.21f, 0.33f, 0.28f, 0.11f};
         const std::size_t count = static_cast<std::size_t>(width) * height;
         const std::size_t bytes = count * sizeof(float);
         const DeviceBuffer storage(count * (sharedChroma ? 10 : 9));
         const DeviceBuffer curves(12);
         const std::size_t dyeElements = 3 * weights.size();
-        const DeviceBuffer kernels(dyeElements + (distinctFilters ? coarseTaps.size() : 0));
+        const std::size_t correlationElements = sharedScalePair ? fineTaps.size() + wideTaps.size() : 0;
+        const DeviceBuffer kernels(dyeElements + (distinctFilters ? coarseTaps.size() : correlationElements));
         const DeviceBuffer uniforms((sizeof(JuicerCuda::GrainFrameUniforms) + sizeof(float) - 1) / sizeof(float));
         const std::array<float, 12> curveValues{0.0f, 1.0f, 2.0f, 0.0f, 0.2f, 0.7f, 0.0f, 0.3f, 0.6f, 0.0f, 0.5f, 0.7f};
         require_cuda(cudaMemcpy(curves.data, curveValues.data(), sizeof(curveValues), cudaMemcpyHostToDevice));
@@ -494,7 +592,19 @@ namespace {
                 require_cuda(cudaMemcpy(coarseKernel, coarseTaps.data(), sizeof(coarseTaps), cudaMemcpyHostToDevice));
                 prepared.blurKernelCoarse = coarseKernel;
             }
-            if (sharedChroma) {
+            if (sharedScalePair) {
+                grain.sizeMixScale = 1.75f;
+                grain.sizeMixGain = 1.125f;
+                float* fineKernel = kernels.data + dyeElements;
+                float* coarseKernel = fineKernel + fineTaps.size();
+                require_cuda(cudaMemcpy(fineKernel, fineTaps.data(), sizeof(fineTaps), cudaMemcpyHostToDevice));
+                require_cuda(cudaMemcpy(coarseKernel, wideTaps.data(), sizeof(wideTaps), cudaMemcpyHostToDevice));
+                prepared.blurRadius = 2;
+                prepared.blurRadiusCoarse = 7;
+                prepared.blurKernel = fineKernel;
+                prepared.blurKernelCoarse = coarseKernel;
+            }
+            if (sharedChroma && !sharedScalePair) {
                 grain.sizeMixWeightFine = 0.29f;
                 grain.sizeMixWeightMid = 0.34f;
                 grain.sizeMixGain = 1.125f;
@@ -533,12 +643,20 @@ namespace {
         std::size_t differingWords = 0;
         const auto accumulate = [&](int channel, std::uint64_t chromaSalt) {
             std::vector<float> accumulated(count, 0.0f);
-            const auto sampleDelta = [&](std::uint64_t salt) {
+            const auto sampleDelta = [&](std::uint64_t salt, float particleFactor) {
                 JuicerCuda::GrainPayload pass = grain;
                 pass.seedBase ^= chromaSalt ^ salt;
                 pass.seedBaseNext ^= chromaSalt ^ salt;
                 pass.sizeMixWeightFine = 1.0f;
                 pass.sizeMixWeight = 0.0f;
+                pass.sizeMixWeightMid = 0.0f;
+                pass.sizeMixScale = 1.0f;
+                pass.nParticles[channel] = grain.nParticles[channel] / particleFactor;
+                pass.odParticle[channel] = grain.odParticle[channel] * particleFactor;
+                for (int layer = 0; layer < 3; ++layer) {
+                    pass.nParticlesLayers[layer][channel] = grain.nParticlesLayers[layer][channel] / particleFactor;
+                    pass.odParticleLayers[layer][channel] = grain.odParticleLayers[layer][channel] * particleFactor;
+                }
                 std::fill(expected.begin(), expected.end(), 0.0f);
                 const bool batched = shape == Shape::Triplet || shape == Shape::Unblurred;
                 const int layers = batched || shape == Shape::Simple ? 1 : 3;
@@ -576,22 +694,22 @@ namespace {
                     sums[i] = finite_or_zero(std::fma(weight, delta[i], sums[i]));
                 }
             };
-            sampleDelta(0xA24BAED4963EE407ULL);
-            accumulateScale(accumulated, grain.sizeMixWeightFine, weights);
+            sampleDelta(0xA24BAED4963EE407ULL, 1.0f);
+            accumulateScale(accumulated, grain.sizeMixWeightFine, fineCorrelation);
             if (grain.sizeMixWeightMid > 0.0f) {
-                sampleDelta(0x9F6C1E6B2C4D7A13ULL);
+                sampleDelta(0x9F6C1E6B2C4D7A13ULL, std::sqrt(grain.sizeMixScale));
                 accumulateScale(accumulated, grain.sizeMixWeightMid, weights);
             }
             std::vector<float> reusedFine;
             if (correlate) {
-                sampleDelta(0x3C79AC492BA7B653ULL);
+                sampleDelta(0x3C79AC492BA7B653ULL, grain.sizeMixScale);
                 if (distinctFilters) {
                     // Hold the fine sum and sampled coarse delta fixed. Change only the coarse filter.
                     reusedFine = accumulated;
                     accumulateScale(reusedFine, grain.sizeMixWeight, weights);
                     accumulateScale(accumulated, grain.sizeMixWeight, coarseTaps);
                 } else {
-                    accumulateScale(accumulated, grain.sizeMixWeight, weights);
+                    accumulateScale(accumulated, grain.sizeMixWeight, sharedScalePair ? std::span<const float>(wideTaps) : weights);
                 }
             }
             for (std::size_t i = 0; i < count; ++i) {
@@ -675,6 +793,7 @@ int main() try {
     require(ids.size() == 154 && std::set<std::string>(ids.begin(), ids.end()).size() == ids.size(), "grain numerical case membership");
     require_cuda(cudaSetDevice(0));
     check_stbn_sampling();
+    check_particle_specialisation();
     check_layer_density_lookup();
     std::size_t caseIndex = 0;
     for (const Shape shape : {Shape::Triplet, Shape::SeparateLayers, Shape::FinalLayerUnblurred, Shape::Unblurred, Shape::Simple}) {
@@ -709,6 +828,14 @@ int main() try {
     }
     std::cout << "PASS: Legacy radius-one and radius-two dye blur with weighted correlation, 2 shapes x 5 extents x 2 kernels\n";
     check_case(Shape::Triplet, 65, 17, -0.07f, fineTaps, 0.375f, Correlation::DistinctFilters);
+    for (const auto extent : {std::array{1, 1}, std::array{33, 9}, std::array{65, 17}}) {
+        for (const float time : {0.0f, 0.375f}) {
+            check_case(Shape::Triplet, extent[0], extent[1], -0.07f, std::array{0.13f, 0.59f, 0.28f}, time, Correlation::SharedScalePair, ChromaCase{0.72f, 0.39f, 0.91f, 0});
+        }
+    }
+    check_case(Shape::Triplet, 65, 17, -0.07f, std::array{0.13f, 0.59f, 0.28f}, 0.0f, Correlation::SharedScalePair);
+    std::cout << "PASS: Legacy shared and independent M/Y fine/coarse pairs and fractional retime fallback\n";
+
     for (const auto extent : {std::array{1, 1}, std::array{33, 9}}) {
         for (const auto chroma : {
                  ChromaCase{0.29f, 0.81f, 1.15f, 0},
