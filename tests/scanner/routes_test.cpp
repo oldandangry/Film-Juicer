@@ -1,4 +1,6 @@
 #include "Cuda/Scan/PrintDevelop.h"
+#include "Cuda/Scan/PrintGlare.h"
+#include "Cuda/Scan/SpectralScan.h"
 #include "Cuda/Film/FilmLaunchers.h"
 #include <algorithm>
 #include <atomic>
@@ -609,7 +611,8 @@ namespace JuicerTest {
         DiffusionLoad,
         DiffusionCrop,
         Paper,
-        Continuation
+        Continuation,
+        DevelopAndScan
     };
 
     struct PrintLaunch {
@@ -640,6 +643,12 @@ namespace JuicerTest {
     void observe_print_continuation(cudaStream_t stream) noexcept {
         if (printLaunches) {
             printLaunches->append({PrintSubmission::Continuation, stream});
+        }
+    }
+
+    void observe_print_develop_and_scan(cudaStream_t stream) noexcept {
+        if (printLaunches) {
+            printLaunches->append({PrintSubmission::DevelopAndScan, stream});
         }
     }
 
@@ -1528,6 +1537,75 @@ namespace {
                 printRun.printDevelop.printDcY = {axis, print + 4, 2, 0, 1};
                 ASSERT_EQ(juicer_cuda_print_focused_continue_from_capture_density(&printRun, c, m, y, nullptr, stream), cudaSuccess);
                 compare(kPaperDensity);
+
+                // Compare both launch paths at the in-place linear RGB boundary.
+                // The smaller render leaves guards between the packed planes.
+                printRun.width = kWidth - 1;
+                printRun.height = kHeight - 1;
+                printRun.src = source;
+                printRun.dst = output;
+                printRun.nComponents = 4;
+                printRun.srcRowBytes = printRun.dstRowBytes = kPitch * sizeof(float);
+                printRun.scanStage.scanErrorFlag = reinterpret_cast<int*>(camera + 2 * kArea);
+                const auto renderArea = static_cast<std::size_t>(printRun.width) * static_cast<std::size_t>(printRun.height);
+                auto& color = printRun.scanStage.scanColor;
+                for (std::size_t channel = 0; channel < 3; ++channel) {
+                    color.cat02[4 * channel] = color.xyzToRgb[4 * channel] = 1.F;
+                    color.illuminantXYZ[channel] = 1.F;
+                    values[9 + 2 * channel] += 0.3F;
+                    for (std::size_t pixel = 0; pixel < renderArea; ++pixel) {
+                        backing[channel * kArea + pixel] =
+                            kFilmDensity[channel] + 0.01F * static_cast<float>(pixel);
+                    }
+                }
+                std::fill_n(values + 14 + 2 * kSpectralSamples, kArea, 0.65F);
+                JuicerCuda::ScannerSpectra spectra{};
+                spectra.wavelengths[0] = {0.6F, 0.3F, 0.1F, 0.2F, 0.5F, 1.F, 1.5F};
+                spectra.inverseYNormalization = 1.F;
+                for (const int effectCase : {0, 1, 2, 3}) {
+                    SCOPED_TRACE(effectCase);
+                    const float* dust = effectCase == 1 || effectCase == 3 ? camera : nullptr;
+                    const float glare = effectCase >= 2 ? 2.F : 0.F;
+                    const JuicerCuda::FocusedScannerPostEffectOptions options{3, -4, 17, glare, 0.25F};
+                    color.xyzToRgb[0] = effectCase == 3 ? std::numeric_limits<float>::quiet_NaN() : 1.F;
+                    std::array<std::array<std::uint32_t, 3 * kArea>, 2> results{};
+                    for (const bool fused : {false, true}) {
+                        ASSERT_EQ(cudaMemcpyAsync(densityStage, backing.data(), sizeof(backing), cudaMemcpyHostToDevice, stream), cudaSuccess);
+                        ASSERT_EQ(cudaMemsetAsync(printRun.scanStage.scanErrorFlag, 0, sizeof(int), stream), cudaSuccess);
+                        if (fused) {
+                            ASSERT_EQ(JuicerCuda::launch_print_scan_from_capture_density(
+                                          &printRun, spectra, c, m, y, dust, options, camera + kArea, nullptr, stream),
+                                      cudaSuccess);
+                        } else {
+                            ASSERT_EQ(juicer_cuda_print_focused_continue_from_capture_density(&printRun, c, m, y, dust, stream), cudaSuccess);
+                            ASSERT_EQ(juicer_cuda_print_focused_scan_linear_density_rgb(
+                                          &printRun, spectra, c, m, y, c, m, y, camera + kArea, nullptr, options.glareOriginX, options.glareOriginY, options.glareSeed, glare, options.glareRoughness, nullptr, 0, stream),
+                                      cudaSuccess);
+                        }
+                        auto& words = results[static_cast<std::size_t>(fused)];
+                        int flag = -1;
+                        ASSERT_EQ(cudaMemcpyAsync(words.data(), densityStage, sizeof(words), cudaMemcpyDeviceToHost, stream), cudaSuccess);
+                        ASSERT_EQ(cudaMemcpyAsync(&flag, printRun.scanStage.scanErrorFlag, sizeof(flag), cudaMemcpyDeviceToHost, stream), cudaSuccess);
+                        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                        EXPECT_EQ(flag, effectCase == 3 ? 1 : 0);
+                    }
+                    EXPECT_EQ(results[0], results[1]);
+                    for (std::size_t channel = 0; channel < 3; ++channel) {
+                        for (std::size_t pixel = 0; pixel < kArea; ++pixel) {
+                            const auto word = results[1][channel * kArea + pixel];
+                            if (pixel >= renderArea) {
+                                EXPECT_EQ(word, std::bit_cast<std::uint32_t>(kCanary));
+                            } else if (effectCase == 3) {
+                                EXPECT_EQ(word, 0U);
+                            } else {
+                                EXPECT_GT(std::bit_cast<float>(word), 0.F);
+                            }
+                        }
+                    }
+                }
+                ASSERT_EQ(JuicerCuda::launch_print_scan_from_capture_density(
+                              &printRun, spectra, c, m, y, nullptr, {3, -4, 17, 2.F, 0.25F}, nullptr, nullptr, stream),
+                          cudaErrorInvalidValue);
             }
         }
 
@@ -7223,7 +7301,7 @@ namespace {
         JuicerTest::printLaunches = nullptr;
         ASSERT_EQ(controlResult.status.category, FJ_STATUS_SUCCESS) << diagnostic;
         ASSERT_EQ(control.count, 1U);
-        EXPECT_EQ(control.entries.front().stage, PrintSubmission::Continuation);
+        EXPECT_EQ(control.entries.front().stage, PrintSubmission::DevelopAndScan);
         EXPECT_EQ(control.entries.front().stream, stream);
         ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
         std::array<float, kFrameWords> undiffused{};
@@ -7247,7 +7325,7 @@ namespace {
                 }
             }
         }
-        std::printf("Enlarger off: ordinary continuation; %zu different RGB words, maximum absolute delta %.9g\n",
+        std::printf("Enlarger off: fused Print development and scan; %zu different RGB words, maximum absolute delta %.9g\n",
                     differentRgbWords,
                     static_cast<double>(maxRgbChange));
     }

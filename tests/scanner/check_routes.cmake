@@ -16,7 +16,7 @@ foreach(polarity RANGE 0 1)
         "CUDA_SCAN | route=direct input=fused_dir"
         "CUDA_SCAN | route=print input=source")
     foreach(white RANGE 1 3)
-        list(APPEND expected "CUDA_SCAN | route=print input=developed_planes")
+        list(APPEND expected "CUDA_SCAN | route=print input=capture_planes")
     endforeach()
     foreach(white RANGE 1 3)
         list(APPEND expected "CUDA_SCAN | route=print input=fused_dir")
