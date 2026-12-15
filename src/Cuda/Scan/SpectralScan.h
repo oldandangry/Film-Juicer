@@ -19,7 +19,7 @@ namespace JuicerCuda {
         float* temporary,
         float* glareBlur,
         void* cudaStreamOpaque);
-}
+} // namespace JuicerCuda
 
 extern "C" cudaError_t juicer_cuda_negative_direct_pipeline(
     const JuicerCuda::FilmScanRunParams* hParams,
