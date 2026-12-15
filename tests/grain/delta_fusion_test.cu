@@ -313,6 +313,30 @@ namespace {
                   << std::size(times) << " times x 5 outputs and draw cap\n";
     }
 
+    struct ParticleStbnTile {
+        static constexpr int kWidth = 64;
+        static constexpr int kHeight = 32;
+        static constexpr int kFrames = 2;
+        static constexpr std::size_t kBytes = static_cast<std::size_t>(kWidth) * kHeight * kFrames;
+        DeviceBuffer tile{kBytes / sizeof(float)};
+
+        ParticleStbnTile() {
+            std::array<std::uint8_t, kBytes> noise{};
+            for (std::size_t i = 0; i < noise.size(); ++i) {
+                noise[i] = static_cast<std::uint8_t>((i * 73 + i / 31) % 256);
+            }
+            require_cuda(cudaMemcpy(tile.data, noise.data(), noise.size(), cudaMemcpyHostToDevice));
+        }
+
+        void bind(JuicerCuda::GrainPayload& grain) const {
+            grain.stbn = reinterpret_cast<const std::uint8_t*>(tile.data);
+            grain.stbnWidth = kWidth;
+            grain.stbnHeight = kHeight;
+            grain.stbnFrames = kFrames;
+            grain.stbnFrame = 1;
+        }
+    };
+
     void check_particle_specialisation() {
         constexpr int width = 33;
         constexpr int height = 9;
@@ -335,22 +359,10 @@ namespace {
         density.fill(0.75f);
         require_cuda(cudaMemcpy(input.data, density.data(), sizeof(density), cudaMemcpyHostToDevice));
 
-        constexpr int tileWidth = 64;
-        constexpr int tileHeight = 32;
-        std::array<std::uint8_t, 2 * static_cast<std::size_t>(tileWidth) * tileHeight> noise{};
-        for (std::size_t i = 0; i < noise.size(); ++i) {
-            noise[i] = static_cast<std::uint8_t>((i * 73 + i / 31) % 256);
-        }
-        const DeviceBuffer tile(noise.size() / sizeof(float));
-        require_cuda(cudaMemcpy(tile.data, noise.data(), noise.size(), cudaMemcpyHostToDevice));
-
+        const ParticleStbnTile tile;
         JuicerCuda::GrainPayload grain{};
         grain.seedBase = 0xfedcb98765412345ULL;
         grain.seedBaseNext = 0x187bac0991ULL;
-        grain.stbnWidth = tileWidth;
-        grain.stbnHeight = tileHeight;
-        grain.stbnFrames = 2;
-        grain.stbnFrame = 1;
         grain.originX = -73;
         grain.originY = -91;
         grain.pitchPx = 29;
@@ -383,7 +395,11 @@ namespace {
         };
 
         for (const bool stbn : {true, false}) {
-            grain.stbn = stbn ? reinterpret_cast<const std::uint8_t*>(tile.data) : nullptr;
+            if (stbn) {
+                tile.bind(grain);
+            } else {
+                grain.stbn = nullptr;
+            }
             for (const auto& [alpha, usesNext] : times) {
                 require(uses_next_grain_frame(alpha) == usesNext, "Legacy host retime boundary");
                 grain.timeAlpha = alpha;
@@ -533,7 +549,17 @@ namespace {
         float gain;
     };
 
-    void check_case(Shape shape, int width, int height, float densityMinimum, std::span<const float> weights, float timeAlpha, Correlation correlation = Correlation::None, ChromaCase chroma = {}, std::optional<ScaleMixCase> mix = std::nullopt) {
+    void check_case(
+        Shape shape,
+        int width,
+        int height,
+        float densityMinimum,
+        std::span<const float> weights,
+        float timeAlpha,
+        Correlation correlation = Correlation::None,
+        ChromaCase chroma = {},
+        std::optional<ScaleMixCase> mix = std::nullopt,
+        const ParticleStbnTile* stbn = nullptr) {
         const bool correlate = correlation != Correlation::None;
         const bool distinctFilters = correlation == Correlation::DistinctFilters;
         const bool sharedChroma = chroma.sharedWeight > 0.0f;
@@ -580,6 +606,9 @@ namespace {
         grain.amplitude = chroma.amplitude;
         grain.debugView = chroma.debugView;
         grain.debugScale = 1.25f;
+        if (stbn) {
+            stbn->bind(grain);
+        }
         for (int channel = 0; channel < 3; ++channel) {
             grain.densityMin[channel] = densityMinimum;
             grain.densityMax[channel] = 2.0f;
@@ -817,7 +846,7 @@ namespace {
                 if (!std::isfinite(actual[i]) ||
                     std::bit_cast<std::uint32_t>(actual[i]) != std::bit_cast<std::uint32_t>(reference)) {
                     std::cerr << "shape=" << shape_name(shape) << " extent=" << width << 'x' << height
-                              << " distinctFilters=" << distinctFilters
+                              << " distinctFilters=" << distinctFilters << " stbn=" << (stbn != nullptr)
                               << " minimum=" << densityMinimum << " time=" << timeAlpha
                               << " channel=" << channel << " pixel=" << i << " actual=" << actual[i]
                               << " expected=" << reference << '\n';
@@ -907,6 +936,13 @@ int main() try {
     check_case(Shape::SeparateLayers, 33, 9, -0.07f, fineTaps, 0.375f, Correlation::SharedFilter, ChromaCase{1.25f, 0.0f, 1.15f, 0});
     std::cout << "PASS: Legacy positive-amplitude shared-only grain at 33x9\n";
     constexpr std::array dyeTaps{0.13f, 0.59f, 0.28f};
+    {
+        // Independent cyan can borrow the empty accumulator for fine. Coarse
+        // must retain that sum, so it pairs layers 0 and 1 and samples 2 separately.
+        const ParticleStbnTile tile;
+        check_case(Shape::DistinctDyes, 97, 9, -0.07f, dyeTaps, 0.0f, Correlation::SharedScalePair, {}, std::nullopt, &tile);
+        std::cout << "PASS: Legacy STBN independent cyan with two-layer coarse fallback at 97x9\n";
+    }
     check_case(Shape::Simple, 33, 9, -0.07f, dyeTaps, 0.0f, Correlation::None, {}, ScaleMixCase{{1.0f, 0.0f, 0.0f}, std::numeric_limits<float>::max()});
     check_case(Shape::DistinctDyes, 33, 9, -0.07f, dyeTaps, 0.0f, Correlation::SharedFilter, ChromaCase{0.42f, 0.0f, 1.2f, 0}, ScaleMixCase{{0.0f, 1.0f, 0.0f}, 1.125f});
     check_case(Shape::DistinctDyes, 33, 9, -0.07f, dyeTaps, 0.0f, Correlation::SharedFilter, ChromaCase{0.42f, 0.81f, 1.2f, 1}, ScaleMixCase{{0.0f, 0.0f, 1.0f}, 1.125f});
