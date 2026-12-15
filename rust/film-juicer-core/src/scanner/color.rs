@@ -6,7 +6,7 @@ use std::fmt;
 #[derive(Clone, Copy, Debug)]
 pub struct ColorInput {
     pub medium: u8,
-    pub output_space: u8,
+    pub output_space: color::OutputSpace,
     pub apply_cctf: bool,
     pub illuminant_xyz: [f32; 3],
     pub illuminant_hash: u64,
@@ -44,12 +44,14 @@ impl Color {
     pub const INPUT_IS_OUTPUT_SPACE: bool = true;
 
     pub fn new(input: ColorInput) -> Result<Self, ColorError> {
+        Self::from_space(input, input.output_space as u8)
+    }
+
+    fn from_space(input: ColorInput, output_tag: u8) -> Result<Self, ColorError> {
         if input.illuminant_hash == 0 {
             return Err(ColorError::Illuminant);
         }
-        let space = color::OutputSpace::try_from(u32::from(input.output_space))
-            .unwrap_or(color::OutputSpace::Srgb);
-        let output = color::output_color(space);
+        let output = color::output_color(input.output_space);
         if output.hash() == 0 {
             return Err(ColorError::Output);
         }
@@ -57,11 +59,7 @@ impl Color {
             source_xyz: input.illuminant_xyz,
             destination_xyz: *output.white_xyz(),
         });
-        let encoding = hash::u64s(&[
-            u64::from(input.output_space),
-            u64::from(input.apply_cctf),
-            1,
-        ]);
+        let encoding = hash::u64s(&[u64::from(output_tag), u64::from(input.apply_cctf), 1]);
         let hash = hash::u64s(&[
             output.hash(),
             input.illuminant_hash,
@@ -73,7 +71,7 @@ impl Color {
             cat02,
             xyz_to_rgb: *output.xyz_to_rgb(),
             illuminant_xyz: input.illuminant_xyz,
-            output_space: input.output_space,
+            output_space: output_tag,
             apply_cctf: input.apply_cctf,
             cctf: output.cctf(),
             dwg_to_output: *output.dwg_to_output(),
@@ -326,9 +324,11 @@ mod tests {
             let i = &row["input"];
             let id = row["id"].as_str().unwrap();
             let case = AsRef::<str>::as_ref(&(id)).to_owned();
+            let tag = i["output_space"].as_u64().unwrap() as u8;
+            let space = color::OutputSpace::try_from(u32::from(tag));
             let input = ColorInput {
                 medium: i["medium"].as_u64().unwrap() as u8,
-                output_space: i["output_space"].as_u64().unwrap() as u8,
+                output_space: space.unwrap_or(color::OutputSpace::Srgb),
                 apply_cctf: i["apply_cctf"].as_bool().unwrap(),
                 illuminant_xyz: std::array::from_fn(|c| {
                     f32::from_bits(i["illuminant_xyz"][c].as_u64().unwrap() as u32)
@@ -336,15 +336,21 @@ mod tests {
                 illuminant_hash: i["illuminant_hash"].as_u64().unwrap(),
                 active_gamut_recipe_hash: i["active_gamut_recipe_hash"].as_u64().unwrap(),
             };
+            let result = if space.is_ok() {
+                Color::new(input)
+            } else {
+                // Historical raw-tag vectors use sRGB matrices and retain the original tag.
+                Color::from_space(input, tag)
+            };
             if input.illuminant_hash == 0 {
-                assert!(matches!(Color::new(input), Err(ColorError::Illuminant)));
+                assert!(matches!(result, Err(ColorError::Illuminant)));
                 assert!(
                     cases_remaining.remove(&case),
                     "unexpected or repeated comparison: {case}"
                 );
                 continue;
             }
-            let value = Color::new(input).unwrap();
+            let value = result.unwrap();
             held.push((id.to_owned(), value, row["expected"].clone()));
             assert!(
                 cases_remaining.remove(&case),

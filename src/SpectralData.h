@@ -4,7 +4,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 namespace Spectral {
 
@@ -16,11 +15,6 @@ namespace Spectral {
 
     inline constexpr int kFilmTcLutExtent = 192;
     inline constexpr int kFilmTcLutChannels = 4;
-
-    struct Curve {
-        std::vector<float> lambdaNm;
-        std::vector<float> linear;
-    };
 
     struct SpectralShape {
         std::array<float, kNumSamples> wavelengths{};

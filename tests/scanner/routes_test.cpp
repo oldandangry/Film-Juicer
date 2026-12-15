@@ -175,11 +175,12 @@ namespace JuicerTest {
         unsigned halationFilterAllocations = 0;
         unsigned finalLayouts = 0;
         unsigned builds = 0;
-        unsigned components = 0;
+        unsigned fullGridYvvGroups = 0;
+        unsigned halfGridYvvGroups = 0;
         JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView buildScratch{};
         JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView finalScratch{};
-        int rawPlanes = 0;
-        int tempPlanes = 0;
+        int availableRawPlanes = 0;
+        int availableTempPlanes = 0;
         int cachedPlanes = 0;
         unsigned cachedLogDevelops = 0;
         unsigned cameraDevelops = 0;
@@ -529,25 +530,18 @@ namespace JuicerTest {
         }
     }
 
-    void observe_yvv_layout(YvvLayout layout) noexcept {
+    void observe_yvv_group(YvvScratchCapacity capacity, YvvGrid grid) noexcept {
         if (!dirObservation) {
             return;
         }
         auto& observation = *dirObservation;
-        ++observation.components;
-        observation.rawPlanes = layout == YvvLayout::Streamed ? 1 : 3;
-        switch (layout) {
-            case YvvLayout::ThreeTemp:
-                observation.tempPlanes = 3;
-                break;
-            case YvvLayout::TwoTempPair:
-                observation.tempPlanes = 2;
-                break;
-            case YvvLayout::Sequential:
-            case YvvLayout::Streamed:
-                observation.tempPlanes = 1;
-                break;
+        if (grid == YvvGrid::Half) {
+            ++observation.halfGridYvvGroups;
+        } else {
+            ++observation.fullGridYvvGroups;
         }
+        observation.availableRawPlanes = capacity.rawPlanes;
+        observation.availableTempPlanes = capacity.tempPlanes;
     }
 
     bool force_sequential_half_grid() noexcept {
@@ -1473,7 +1467,12 @@ namespace {
             }
         }
 
-        void compare_development(bool paper) {
+        enum class PaperScanWitness : std::uint8_t {
+            Standard,
+            Cancelling
+        };
+
+        void compare_development(bool paper, PaperScanWitness witness = PaperScanWitness::Standard) {
             auto* c = densityStage;
             auto* m = c + kArea;
             auto* y = m + kArea;
@@ -1560,7 +1559,12 @@ namespace {
                 }
                 std::fill_n(values + 14 + 2 * kSpectralSamples, kArea, 0.65F);
                 JuicerCuda::ScannerSpectra spectra{};
-                spectra.wavelengths[0] = {0.6F, 0.3F, 0.1F, 0.2F, 0.5F, 1.F, 1.5F};
+                if (witness == PaperScanWitness::Cancelling) {
+                    spectra.wavelengths[0] = {0.F, 0.F, 0.F, 0.F, 1.F, 1.F, 1.F};
+                    spectra.wavelengths[1] = {0.F, 0.F, 0.F, 0.F, -1.F, -1.F, -1.F};
+                } else {
+                    spectra.wavelengths[0] = {0.6F, 0.3F, 0.1F, 0.2F, 0.5F, 1.F, 1.5F};
+                }
                 spectra.inverseYNormalization = 1.F;
                 for (const int effectCase : {0, 1, 2, 3}) {
                     SCOPED_TRACE(effectCase);
@@ -1597,6 +1601,8 @@ namespace {
                                 EXPECT_EQ(word, std::bit_cast<std::uint32_t>(kCanary));
                             } else if (effectCase == 3) {
                                 EXPECT_EQ(word, 0U);
+                            } else if (witness == PaperScanWitness::Cancelling && effectCase < 2) {
+                                EXPECT_EQ(word, std::bit_cast<std::uint32_t>(1e-10F));
                             } else {
                                 EXPECT_GT(std::bit_cast<float>(word), 0.F);
                             }
@@ -1623,6 +1629,10 @@ namespace {
     TEST_F(ProductionScan, ExposedFilmAndPaperDevelopment) {
         compare_development(false);
         compare_development(true);
+    }
+
+    TEST_F(ProductionScan, SyntheticCancellingPrintWeightsReachTheSameFloorInBothSchedules) {
+        compare_development(true, PaperScanWitness::Cancelling);
     }
 
     struct DustFixtureSize {
@@ -2385,8 +2395,8 @@ namespace {
             EXPECT_EQ(build.planeRoles.filterTempPlanes, temp);
             EXPECT_EQ(build.planeRoles.cachedLogRawPlanes, cache);
             EXPECT_EQ(observation.builds, raw == 0 ? 0U : 1U);
-            EXPECT_EQ(observation.rawPlanes, raw);
-            EXPECT_EQ(observation.tempPlanes, temp);
+            EXPECT_EQ(observation.availableRawPlanes, raw);
+            EXPECT_EQ(observation.availableTempPlanes, temp);
             EXPECT_EQ(observation.finalScratch.scratchTier, build.targetScratchTier);
             EXPECT_EQ(observation.finalScratch.planeRoles.rawCorrectionPlanes, build.targetPlaneRoles.rawCorrectionPlanes);
             EXPECT_EQ(observation.finalScratch.planeRoles.filteredCorrectionPlanes, build.targetPlaneRoles.filteredCorrectionPlanes);
@@ -2549,7 +2559,7 @@ namespace {
                     }
                 }
             }
-            std::printf("DIR layout %zux%zu raw=%d temp=%d cache=%d output words", width, height, observation.rawPlanes, observation.tempPlanes, observation.cachedPlanes);
+            std::printf("DIR layout %zux%zu raw=%d temp=%d cache=%d output words", width, height, observation.availableRawPlanes, observation.availableTempPlanes, observation.cachedPlanes);
             for (const auto word : words) {
                 std::printf(" %08x", word);
             }
@@ -2886,11 +2896,13 @@ namespace {
                     EXPECT_EQ(observation.fusedDirScanner, fused);
                     ASSERT_TRUE(corrections_ready(observation, kPartialPixels));
                     EXPECT_EQ(observation.halfGridExtent, (std::array<unsigned, 2>{9, 9}));
+                    EXPECT_EQ(observation.halfGridYvvGroups, 1U);
+                    EXPECT_EQ(observation.fullGridYvvGroups, 0U);
                     EXPECT_EQ(observation.halfGridDownsamples, layout.downsampleLaunches);
                     EXPECT_EQ(observation.halfGridInitializedChannels, first ? 3U : 0U);
                     EXPECT_EQ(observation.halfGridAccumulatedChannels, first ? 0U : 3U);
-                    EXPECT_EQ(observation.rawPlanes, layout.raw);
-                    EXPECT_EQ(observation.tempPlanes, layout.temp);
+                    EXPECT_EQ(observation.availableRawPlanes, layout.raw);
+                    EXPECT_EQ(observation.availableTempPlanes, layout.temp);
                     EXPECT_EQ(observation.failedAllocations != 0, !layout.unavailablePlane.empty());
                     HalfGridPixels outputPixels{};
                     ASSERT_NO_FATAL_FAILURE(read_half_grid_output(outputPixels, true));
@@ -3106,8 +3118,12 @@ namespace {
                 observation->forceSequentialHalfGrid = observation == &sequential;
                 ASSERT_EQ(observe(input, *observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
                 ASSERT_TRUE(corrections_ready(*observation, kPartialPixels));
-                EXPECT_EQ(observation->halfGridDownsamples, observation == &sequential || identitySlot == 2 ? 2U : 1U);
+                const bool split = observation == &sequential || identitySlot == 2;
+                EXPECT_EQ(observation->halfGridYvvGroups, split ? 2U : 1U);
+                EXPECT_EQ(observation->fullGridYvvGroups, 0U);
+                EXPECT_EQ(observation->halfGridDownsamples, split ? 2U : 1U);
                 EXPECT_EQ(observation->halfGridInitializedChannels, 3U);
+                EXPECT_EQ(observation->halfGridAccumulatedChannels, split ? 3U : 0U);
                 ASSERT_NO_FATAL_FAILURE(read_half_grid_output(observation == &sequential ? expected : actual, true));
             }
             EXPECT_EQ(shared.planes, sequential.planes);
@@ -3214,8 +3230,8 @@ namespace {
                         }
                         ASSERT_EQ(observe(input, *observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
                         ASSERT_TRUE(corrections_ready(*observation, static_cast<std::size_t>(width) * height));
-                        EXPECT_EQ(observation->rawPlanes, layout.raw);
-                        EXPECT_EQ(observation->tempPlanes, layout.temp);
+                        EXPECT_EQ(observation->availableRawPlanes, layout.raw);
+                        EXPECT_EQ(observation->availableTempPlanes, layout.temp);
                         EXPECT_EQ(observation->halfGridExtent, (std::array<unsigned, 2>{width / 2, height / 2}));
                         EXPECT_EQ(observation->boundaryCalls, tails);
                         EXPECT_EQ(observation->failedAllocations != 0, !unavailable.empty());
@@ -3519,9 +3535,10 @@ namespace {
                 observation.unavailablePlane = unavailable;
                 ASSERT_EQ(observe(prepared(reference, true, observation), observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
                 ASSERT_EQ(observation.builds, 1u);
-                ASSERT_EQ(observation.components, 1u);
-                EXPECT_EQ(observation.rawPlanes, raw);
-                EXPECT_EQ(observation.tempPlanes, temp);
+                ASSERT_EQ(observation.fullGridYvvGroups, 1U);
+                EXPECT_EQ(observation.halfGridYvvGroups, 0U);
+                EXPECT_EQ(observation.availableRawPlanes, raw);
+                EXPECT_EQ(observation.availableTempPlanes, temp);
                 EXPECT_EQ(observation.cachedPlanes, cache);
                 EXPECT_EQ(observation.failedAllocations > 0, !unavailable.empty());
                 Words words{};
@@ -3559,7 +3576,7 @@ namespace {
             EXPECT_EQ(observation.glareBlur, root.scannerScratch.blurred);
             EXPECT_NE(observation.glareField, observation.glareBlur);
             if (*plane == '\0') {
-                EXPECT_EQ(observation.tempPlanes, 3);
+                EXPECT_EQ(observation.availableTempPlanes, 3);
                 EXPECT_EQ(observation.cachedPlanes, 3);
                 const auto& dir = root.spatialDirScratch;
                 ASSERT_NE(dir.filterTempM, nullptr);
@@ -3599,7 +3616,7 @@ namespace {
         reset();
         ASSERT_EQ(observe(input, shared).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         ASSERT_EQ(probe.resources, &root);
-        EXPECT_EQ(shared.tempPlanes, 3);
+        EXPECT_EQ(shared.availableTempPlanes, 3);
         EXPECT_EQ(shared.cachedPlanes, 3);
         EXPECT_GE(shared.scannerViews, 2U);
         EXPECT_EQ(shared.glareBlur, c);
@@ -3642,7 +3659,7 @@ namespace {
         input.optics = halation_dir_input(backing).optics;
         input.optics.full_frame = input.spatial_dir.full_frame_extent;
         ASSERT_EQ(observe(input, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
-        ASSERT_EQ(observation.tempPlanes, 3);
+        ASSERT_EQ(observation.availableTempPlanes, 3);
         ASSERT_EQ(observation.cachedPlanes, 3);
         EXPECT_EQ(observation.cachedLogDevelops, 1U);
         EXPECT_EQ(observation.cameraDevelops, 0U);
@@ -5118,8 +5135,8 @@ namespace {
             ASSERT_NO_FATAL_FAILURE(set_frame(*reference));
             Observation observation;
             ASSERT_EQ(observe(prepared(*reference, false, observation), observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
-            EXPECT_EQ(observation.rawPlanes, 3);
-            EXPECT_EQ(observation.tempPlanes, 3);
+            EXPECT_EQ(observation.availableRawPlanes, 3);
+            EXPECT_EQ(observation.availableTempPlanes, 3);
             EXPECT_EQ(observation.cachedPlanes, 3);
             EXPECT_EQ(observation.cacheStageAllocations, frameIndex++ == 0 ? 3u : 0u);
             Words words{};
@@ -5272,7 +5289,8 @@ namespace {
         EXPECT_EQ(second.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
         EXPECT_EQ(second.status.native_code, cudaErrorInvalidValue);
         EXPECT_EQ(badSum.builds, 1u);
-        EXPECT_EQ(badSum.components, 0u);
+        EXPECT_EQ(badSum.fullGridYvvGroups, 0U);
+        EXPECT_EQ(badSum.halfGridYvvGroups, 0U);
 
         Observation valid;
         ASSERT_EQ(observe(prepared(reference, true, valid), valid).status.category, FJ_STATUS_SUCCESS) << diagnostic;
@@ -5307,7 +5325,7 @@ namespace {
         Observation smaller;
         smaller.unavailablePlane = "spatial DIR filterTempC";
         ASSERT_EQ(observe(prepared(reference, true, smaller), smaller).status.category, FJ_STATUS_SUCCESS) << diagnostic;
-        EXPECT_EQ(smaller.tempPlanes, 2);
+        EXPECT_EQ(smaller.availableTempPlanes, 2);
         EXPECT_EQ(smaller.builds, 1u);
         Words words{};
         ASSERT_NO_FATAL_FAILURE(compare_layout(reference, smaller, words));
@@ -6434,7 +6452,7 @@ namespace {
         Observation twoTemp;
         twoTemp.unavailablePlane = "spatial DIR filterTempC";
         ASSERT_EQ(observe(blurred_print(reference, twoTemp), twoTemp).status.category, FJ_STATUS_SUCCESS) << diagnostic;
-        ASSERT_EQ(twoTemp.tempPlanes, 2);
+        ASSERT_EQ(twoTemp.availableTempPlanes, 2);
         ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
         ASSERT_NE(probe.resources, nullptr);
         const auto* const filtered = probe.resources->spatialDirScratch.filteredCorrectionC;

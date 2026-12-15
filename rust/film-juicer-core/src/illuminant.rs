@@ -316,6 +316,44 @@ pub struct LensInput {
     blackbody: [f32; 81],
     kg3: [f32; 81],
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LensSampleSource {
+    Kg3,
+    Canon,
+    Product,
+    Normalization,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LensSampleError {
+    pub source: LensSampleSource,
+    pub sample: usize,
+}
+
+impl fmt::Display for LensSampleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let source = match self.source {
+            LensSampleSource::Kg3 => "KG3 heat-absorbing filter",
+            LensSampleSource::Canon => "Canon 24 F2.8 IS lens filter",
+            LensSampleSource::Product => "KG3 and Canon illuminant product",
+            LensSampleSource::Normalization => "KG3 and Canon illuminant normalization",
+        };
+        write!(
+            f,
+            "{source} produced a nonfinite value at sample {} ({} nm)",
+            self.sample,
+            wavelength(self.sample),
+        )
+    }
+}
+impl std::error::Error for LensSampleError {}
+
+pub struct LensCurve {
+    pub samples: [f32; 81],
+    pub failure: Option<LensSampleError>,
+}
+
 pub fn prepare_lens(rows: &[[f32; 2]]) -> Result<(LensInput, Coverage), Error> {
     let blackbody = std::array::from_fn(|i| planck(wavelength(i), 3200.0));
     if rows.is_empty() {
@@ -327,15 +365,37 @@ pub fn prepare_lens(rows: &[[f32; 2]]) -> Result<(LensInput, Coverage), Error> {
         coverage,
     )
 }
-pub fn finish_lens(input: LensInput, rows: &[[f32; 2]]) -> Result<([f32; 81], Coverage), Error> {
+pub fn finish_lens(input: LensInput, rows: &[[f32; 2]]) -> Result<(LensCurve, Coverage), Error> {
     if rows.is_empty() {
         return Err(preparation("lens transmission empty"));
     }
     let coverage = coverage(rows);
     let result = resample(rows).map(|lens| {
         let mut samples = std::array::from_fn(|i| input.blackbody[i] * input.kg3[i] * lens[i]);
+        let failure = samples
+            .iter()
+            .position(|sample| !sample.is_finite())
+            .map(|sample| {
+                let source = if !input.kg3[sample].is_finite() {
+                    LensSampleSource::Kg3
+                } else if !lens[sample].is_finite() {
+                    LensSampleSource::Canon
+                } else {
+                    LensSampleSource::Product
+                };
+                LensSampleError { source, sample }
+            });
         normalize(&mut samples);
-        samples
+        let failure = failure.or_else(|| {
+            samples
+                .iter()
+                .position(|sample| !sample.is_finite())
+                .map(|sample| LensSampleError {
+                    source: LensSampleSource::Normalization,
+                    sample,
+                })
+        });
+        LensCurve { samples, failure }
     });
     with_coverage(result, coverage)
 }

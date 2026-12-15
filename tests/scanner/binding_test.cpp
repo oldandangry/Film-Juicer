@@ -78,4 +78,28 @@ namespace {
             }
         }
     }
+
+    TEST(ScannerBinding, CancellationWeightsAndUnitInverseBothContributeToTheDigest) {
+        FjPreparedHostData source{};
+        constexpr char key[] = "scanner-cancellation";
+        source.route = FJ_ROUTE_NEGATIVE_DIRECT;
+        source.film_profile_key = {key, sizeof(key) - 1};
+        source.film_profile_asset_version = 17;
+        std::array<float, 81> dyes{};
+        std::array<float, 81> weights{1.F, -1.F};
+        const FjFloatSpan dyeSpan{dyes.data(), dyes.size()};
+        const FjFloatSpan weightSpan{weights.data(), weights.size()};
+        auto& spectra = source.scanner_spectra;
+        spectra.dye_c = spectra.dye_m = spectra.dye_y = dyeSpan;
+        spectra.weighted_x = spectra.weighted_y = spectra.weighted_z = weightSpan;
+        spectra.inverse_y_normalization = 1.F;
+        auto& color = source.output_color;
+        std::ranges::fill(color.illuminant_xyz, 1.F);
+        color.encoding.schema = 1;
+
+        // FNV-1a over the little-endian binding words with no base-density span.
+        EXPECT_EQ(JuicerCuda::spectral_binding_digest(source), 0x0380f2f61b6d4d48ULL);
+        spectra.inverse_y_normalization = 0.F;
+        EXPECT_EQ(JuicerCuda::spectral_binding_digest(source), 0xf2087856f65f7685ULL);
+    }
 } // namespace

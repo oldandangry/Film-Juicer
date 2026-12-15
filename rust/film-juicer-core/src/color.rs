@@ -156,7 +156,7 @@ pub fn cat02_matrix(whites: Whites) -> [f32; 9] {
 
 #[derive(Clone, Copy)]
 pub enum InputSpace {
-    DavinciWideGamut,
+    DaVinciWideGamut,
     Bt2020,
     Aces2065_1,
     SrgbRec709,
@@ -300,7 +300,7 @@ const SRGB_TO_XYZ: [f32; 9] = [
 ];
 #[expect(
     clippy::excessive_precision,
-    reason = "Input D65 is distinct from the process DWG white"
+    reason = "Preserve the authored decimal values at the native f32 precision for nominal input D65"
 )]
 const INPUT_D65: [f32; 3] = [0.95045590, 1.0, 1.08905780];
 #[expect(
@@ -332,14 +332,14 @@ fn inverse(m: [f32; 9]) -> [f32; 9] {
 pub fn input_matrices(space: InputSpace) -> InputMatrices {
     InputMatrices {
         rgb_to_xyz: match space {
-            InputSpace::DavinciWideGamut => DWG_TO_XYZ,
+            InputSpace::DaVinciWideGamut => DWG_TO_XYZ,
             InputSpace::Bt2020 => BT2020_TO_XYZ,
             InputSpace::Aces2065_1 => ACES_TO_XYZ,
             InputSpace::SrgbRec709 => SRGB_TO_XYZ,
         },
         nominal_white_xyz: match space {
             InputSpace::Aces2065_1 => INPUT_ACES_WHITE,
-            InputSpace::DavinciWideGamut | InputSpace::Bt2020 | InputSpace::SrgbRec709 => INPUT_D65,
+            InputSpace::DaVinciWideGamut | InputSpace::Bt2020 | InputSpace::SrgbRec709 => INPUT_D65,
         },
         xyz_to_linear_srgb: inverse(SRGB_TO_XYZ),
         d65_white_xyz: INPUT_D65,
@@ -357,7 +357,7 @@ fn finite_channel(value: f32) -> f32 {
 pub fn decode_input(space: InputSpace, decode_cctf: bool, rgb: [f32; 3]) -> [f32; 3] {
     rgb.map(|channel| {
         let value = finite_channel(channel);
-        if !decode_cctf || matches!(space, InputSpace::DavinciWideGamut | InputSpace::Aces2065_1) {
+        if !decode_cctf || matches!(space, InputSpace::DaVinciWideGamut | InputSpace::Aces2065_1) {
             return value;
         }
         // Native max(0, value) selects positive zero on either zero tie.

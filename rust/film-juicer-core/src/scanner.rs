@@ -530,7 +530,8 @@ fn reference_y(
         } else {
             (f64::from(density[c]) + f64::from(range_min)) * f64::from(inverse[c])
         };
-        // Preserve the native round trip, including zero/nonfinite inverse spans.
+        // Match the native range round trip before the optical-density dot
+        // product. The route chooses the offset sign and the intermediate is unclamped.
         denormalized[c] = if medium == 1 {
             normalized / f64::from(inverse[c]) + f64::from(range_min)
         } else {

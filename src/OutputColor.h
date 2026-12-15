@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
 
 namespace OutputEncoding {
@@ -23,18 +22,5 @@ namespace OutputEncoding {
         bool applyCctfEncoding = true;
         bool inputIsOutputSpace = false;
     };
-
-    inline constexpr const char* kColorSpaceLabels[] = {
-        "sRGB",
-        "DCI-P3",
-        "Display P3",
-        "Adobe RGB (1998)",
-        "ITU-R BT.2020",
-        "ProPhoto RGB",
-        "ACES2065-1",
-        "DaVinci Wide Gamut Intermediate",
-        "Rec. 709"};
-
-    inline constexpr std::size_t kColorSpaceCount = static_cast<std::size_t>(ColorSpace::Count);
 
 } // namespace OutputEncoding

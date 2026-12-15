@@ -300,14 +300,13 @@ namespace {
         return static_cast<float>(acc);
     }
 
-    // NOLINTBEGIN(bugprone-easily-swappable-parameters) Each byte stride follows its buffer, then width, height and channel count.
     __global__ void focused_scan_output_encode_kernel(
         const void* source,
         std::size_t sourceRowBytes,
         void* destination,
-        std::size_t destinationRowBytes,
+        std::size_t destinationRowBytes, // NOLINT(bugprone-easily-swappable-parameters) The destination buffer's byte stride precedes the render extent.
         int width,
-        int height,
+        int height, // NOLINT(bugprone-easily-swappable-parameters) The render height precedes the source pixel's component count.
         int nComponents,
         JuicerCuda::OutputEncodingPayload encoding,
         const float* rgbR,
@@ -396,7 +395,6 @@ namespace {
             dstPix[3] = srcPix[3];
         }
     }
-    // NOLINTEND(bugprone-easily-swappable-parameters)
 
 } // namespace
 

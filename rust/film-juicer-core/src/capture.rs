@@ -64,7 +64,7 @@ pub struct Params {
     pub film_profile_key: String,
     pub print_profile_key: String,
     pub spectral_upsampling_mode: i32,
-    pub enl_ill: i32,
+    pub enlarger_illuminant: i32,
     pub normalize_print_exposure: i32,
     pub print_exposure_compensation: i32,
     pub input_color_space: i32,
@@ -202,7 +202,7 @@ fn capture_identity(
         film_profile_key: _,
         print_profile_key: _,
         spectral_upsampling_mode,
-        enl_ill,
+        enlarger_illuminant,
         normalize_print_exposure,
         print_exposure_compensation,
         input_color_space,
@@ -240,7 +240,7 @@ fn capture_identity(
     h.add(route);
     if route == 1 || route == 3 {
         h.string(print_key);
-        h.int(enl_ill);
+        h.int(enlarger_illuminant);
         h.retained(print_exposure);
         h.retained(print_preflash_exposure);
         h.add(print_gamma_factor.to_bits());
@@ -611,7 +611,7 @@ pub fn defaults() -> Params {
         film_profile_key: String::new(),
         print_profile_key: String::new(),
         spectral_upsampling_mode: 0,
-        enl_ill: 3,
+        enlarger_illuminant: 3,
         normalize_print_exposure: 1,
         print_exposure_compensation: 1,
         input_color_space: 0,

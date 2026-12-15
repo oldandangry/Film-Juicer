@@ -5,8 +5,8 @@ use std::sync::Arc;
 use super::foundation::named_illuminant;
 use super::scanner_stage::{ScannerStage, correction_tables};
 use super::{
-    Calibration, CalibrationError, ControlError, Preflash, PrepareError, PrintState, route_tag,
-    update_floats,
+    Calibration, CalibrationError, ControlError, LensOperation, Preflash, PrepareError, PrintState,
+    route_tag, update_floats,
 };
 use crate::assets::{AssetError, Assets, Illuminants};
 use crate::capture::Params;
@@ -139,7 +139,7 @@ pub(super) fn prepare(
         compensate: params.print_exposure_compensation != 0,
     })
     .map_err(PrepareError::PrintComposition)?;
-    let illuminant_key = enlarger_illuminant(params.enl_ill);
+    let illuminant_key = enlarger_illuminant(params.enlarger_illuminant);
     Ok(PrintAssembly {
         profile,
         curves,
@@ -161,8 +161,12 @@ pub(super) fn illuminate(
     illuminants: &Illuminants,
     print: &PrintAssembly,
 ) -> Result<PrintIllumination, PrepareError> {
-    let source =
-        named_illuminant(illuminants, print.illuminant_key).ok_or(ControlError::PrintIlluminant)?;
+    let source = named_illuminant(illuminants, print.illuminant_key)
+        .map_err(|error| PrepareError::LensIlluminant {
+            operation: LensOperation::PrintEnlarger,
+            error,
+        })?
+        .ok_or(ControlError::PrintIlluminant)?;
     let main = print::Illuminant::new(print.filters.illumination_params(false), &source)
         .map_err(PrepareError::PrintIlluminant)?;
     Ok(PrintIllumination { source, main })
@@ -174,6 +178,8 @@ pub(super) fn balance(
     illumination: &PrintIllumination,
     reference: &reference::Reference,
 ) -> Result<print::Balance, PrepareError> {
+    // Balance, preflash and the CUDA print pass read the same paper sensitivity
+    // in native CMY slot order on the shared spectral axis.
     print::Balance::new(
         print::BalanceParams {
             baseline_density_cmy: *reference.baseline_density_cmy(),

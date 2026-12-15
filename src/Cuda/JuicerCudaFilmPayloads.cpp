@@ -203,9 +203,8 @@ namespace {
         std::construct_at(std::addressof(payload));
     }
 
-    // NOLINTBEGIN(bugprone-easily-swappable-parameters) STBN helpers mirror the reviewed seed formula.
     int stbn_offset(
-        std::uint64_t sessionSeed,
+        std::uint64_t sessionSeed, // NOLINT(bugprone-easily-swappable-parameters) Hash the session seed with its salt, then reduce into the dimension.
         int dimension,
         std::uint64_t salt) {
         if (dimension <= 0) {
@@ -218,7 +217,7 @@ namespace {
     }
 
     int stbn_frame_index(
-        std::int64_t frameIndex,
+        std::int64_t frameIndex, // NOLINT(bugprone-easily-swappable-parameters) Wrap the signed frame index within the frame count.
         int frameCount,
         std::uint64_t sessionSeed) {
         if (frameCount <= 0) {
@@ -233,7 +232,6 @@ namespace {
         }
         return frame;
     }
-    // NOLINTEND(bugprone-easily-swappable-parameters)
 
     bool gaussian_binding_ready(
         const Spektrafilm::LegacyGrainGaussian& descriptor,

@@ -356,6 +356,7 @@ impl Input<'_> {
     }
 }
 pub struct FilmTcLut {
+    // [TC C][TC M][slot] holds RGB in the first three slots and zero padding in the fourth.
     samples: Vec<f32>,
 }
 impl FilmTcLut {

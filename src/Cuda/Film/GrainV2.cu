@@ -5,7 +5,6 @@
 
 namespace JuicerCuda::GrainV2 {
     // The arrays are paired Full extents and action steps in axis order.
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     std::uint64_t proxy_sample_bound(const double (&extent)[2], const double (&step)[2]) noexcept {
         constexpr double maxAxisCells = kPlacementCenterLimit / kMinProxySampleFootprint + 0.5;
         std::uint64_t bound = 1;

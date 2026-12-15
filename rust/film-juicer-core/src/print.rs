@@ -83,6 +83,7 @@ impl Filters {
         preflash_m_cc: f32,
         preflash_y_cc: f32,
     ) -> Result<Self, CompositionError> {
+        // The UI's YMC color-compensation values enter the calibrated CMY order here.
         let main_cmy_cc = std::array::from_fn(|c| neutral_cmy_cc[c] + ui_ymc_cc[2 - c]);
         let preflash_cmy_cc = [
             neutral_cmy_cc[0],
@@ -135,8 +136,11 @@ impl Filters {
 
 #[derive(Clone, Copy)]
 pub struct ExposureParams {
+    /// Linear print-exposure multiplier.
     pub print_exposure: f32,
+    /// Linear preflash contribution added before applying print exposure.
     pub preflash_exposure: f32,
+    /// Camera compensation in exposure stops.
     pub camera_exposure_ev: f32,
     pub normalize: bool,
     pub compensate: bool,

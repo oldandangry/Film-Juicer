@@ -247,6 +247,7 @@ namespace JuicerCuda {
 
         struct DeviceGaussianKernel {
             float* weights = nullptr;
+            // Radius and sigma are in pixels on the grid that consumes these weights.
             int radius = 0;
             float sigma = 0.0f;
         };

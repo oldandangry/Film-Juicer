@@ -235,6 +235,14 @@ pub(super) fn prepare(
         ),
     };
     let scanner_illuminant = profile_illuminant(&acquired.illuminants, viewing, viewing_kind)
+        .map_err(|error| PrepareError::LensIlluminant {
+            operation: if print.is_some() {
+                super::LensOperation::PrintViewing
+            } else {
+                super::LensOperation::FilmViewing
+            },
+            error,
+        })?
         .ok_or(ControlError::ScannerPayload(params.scan_route))?;
     let Ok(scanner_white) =
         spectral::integrate_white(acquired.observer.borrow(), &scanner_illuminant)
@@ -254,7 +262,7 @@ pub(super) fn prepare(
     };
     let scanner_color = scanner::Color::new(scanner::ColorInput {
         medium: u8::from(print.is_some()),
-        output_space: scanner_params.output_space as u8,
+        output_space: scanner_params.output_space,
         apply_cctf: scanner_params.encode_cctf,
         illuminant_xyz: *scanner_white.xyz(),
         illuminant_hash: scanner_white.hash(),

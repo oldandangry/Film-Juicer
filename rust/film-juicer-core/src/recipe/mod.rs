@@ -12,7 +12,7 @@ use crate::data_io::calibration;
 use crate::film::{self, density, dir, grain, input, reference};
 use crate::profile::{FilmProfile, Polarity, PrintProfile, PrintDensityCurves};
 use crate::route::ScanRoute;
-use crate::{color, effects, exposure, gamut, hash, optics, print, reconstruction, scanner, spectral};
+use crate::{color, effects, gamut, hash, optics, print, reconstruction, scanner, spectral};
 
 mod film_stage;
 mod foundation;
@@ -133,6 +133,14 @@ impl StdError for CalibrationError {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LensOperation {
+    PrintEnlarger,
+    FilmSensitivity,
+    FilmViewing,
+    PrintViewing,
+}
+
 #[derive(Debug)]
 pub enum PrepareError {
     Asset(AssetError),
@@ -163,6 +171,10 @@ pub enum PrepareError {
     Reference(reference::Error),
     PrintDevelopment(crate::profile::PrintDensityError),
     PrintComposition(print::CompositionError),
+    LensIlluminant {
+        operation: LensOperation,
+        error: crate::illuminant::LensSampleError,
+    },
     PrintIlluminant(print::Error),
     PrintBalance(print::BalanceError),
     PrintPreflash(print::PreflashError),
@@ -248,6 +260,15 @@ impl fmt::Display for PrepareError {
                 f.write_str("Film-Juicer could not build the print development table.")
             }
             Self::PrintComposition(error) => error.fmt(f),
+            Self::LensIlluminant { operation, error } => {
+                let operation = match operation {
+                    LensOperation::PrintEnlarger => "print enlarger illuminant",
+                    LensOperation::FilmSensitivity => "film sensitivity illuminant",
+                    LensOperation::FilmViewing => "film viewing illuminant",
+                    LensOperation::PrintViewing => "print viewing illuminant",
+                };
+                write!(f, "Film-Juicer could not prepare the {operation}. {error}.")
+            }
             Self::PrintIlluminant(_) => {
                 f.write_str("Film-Juicer could not prepare the filtered print illuminant.")
             }
@@ -288,6 +309,7 @@ impl StdError for PrepareError {
             Self::Reference(error) => Some(error),
             Self::PrintDevelopment(error) => Some(error),
             Self::PrintComposition(error) => Some(error),
+            Self::LensIlluminant { error, .. } => Some(error),
             Self::PrintIlluminant(error) => Some(error),
             Self::PrintBalance(error) => Some(error),
             Self::PrintPreflash(error) => Some(error),
@@ -379,7 +401,6 @@ struct Contents {
     #[cfg(test)]
     grain_v2_bounds: Option<density::Bounds>,
     exposure_tables: spectral::Tables,
-    s_inverse: [f32; 9],
     reconstruction: FilmReconstruction,
     input_hull: Option<Arc<InputHull>>,
     reference: reference::Reference,
@@ -471,12 +492,9 @@ enum ReconstructionStorage {
     Tc {
         source: Arc<SpectraLut>,
         lut: triomphe::Arc<reconstruction::FilmTcLut>,
-        raw_midgray_rgb: [f32; 3],
-        normalization: exposure::MidgrayNormalization,
     },
     Mallett {
         basis: Arc<[[f32; 3]; 81]>,
-        midgray: exposure::MallettMidgray,
     },
 }
 
@@ -515,19 +533,16 @@ impl RenderState {
     pub(crate) fn grain_v2_bounds(&self) -> Option<&density::Bounds> {
         self.contents[0].grain_v2_bounds.as_ref()
     }
-    pub fn exposure_tables(&self) -> &spectral::Tables {
-        &self.contents[0].exposure_tables
-    }
-    /// Inverse spectral matrix borrowed from the prepared render state.
+    /// Spectral exposure tables borrowed from the prepared render state.
     ///
-    /// A caller can read the matrix while the state remains in scope.
+    /// A caller can read the white coefficients while the state remains in scope.
     ///
     /// ```
     /// use film_juicer_core::recipe::RenderState;
     ///
     /// fn first_coefficient(state: RenderState) -> f32 {
-    ///     let matrix = state.s_inverse();
-    ///     matrix[0]
+    ///     let white = state.exposure_tables().white_xyz();
+    ///     white[0]
     /// }
     /// ```
     ///
@@ -535,13 +550,13 @@ impl RenderState {
     /// use film_juicer_core::recipe::RenderState;
     ///
     /// fn first_coefficient(state: RenderState) -> f32 {
-    ///     let matrix = state.s_inverse();
+    ///     let white = state.exposure_tables().white_xyz();
     ///     drop(state);
-    ///     matrix[0]
+    ///     white[0]
     /// }
     /// ```
-    pub fn s_inverse(&self) -> &[f32; 9] {
-        &self.contents[0].s_inverse
+    pub fn exposure_tables(&self) -> &spectral::Tables {
+        &self.contents[0].exposure_tables
     }
     pub fn reconstruction(&self) -> &FilmReconstruction {
         &self.contents[0].reconstruction
@@ -697,7 +712,8 @@ impl FilmReconstruction {
             ReconstructionStorage::Mallett { .. } => None,
         }
     }
-    pub fn source_lut(&self) -> Option<&SpectraLut> {
+    #[cfg(test)]
+    pub(crate) fn source_lut(&self) -> Option<&SpectraLut> {
         match &self.storage {
             ReconstructionStorage::Tc { source, .. } => Some(source),
             ReconstructionStorage::Mallett { .. } => None,
@@ -707,32 +723,6 @@ impl FilmReconstruction {
         match &self.storage {
             ReconstructionStorage::Mallett { basis, .. } => Some(basis),
             ReconstructionStorage::Tc { .. } => None,
-        }
-    }
-    pub fn raw_midgray_rgb(&self) -> Option<&[f32; 3]> {
-        match &self.storage {
-            ReconstructionStorage::Tc {
-                raw_midgray_rgb, ..
-            } => Some(raw_midgray_rgb),
-            ReconstructionStorage::Mallett { .. } => None,
-        }
-    }
-    pub fn raw_midgray_bgr(&self) -> Option<&[f32; 3]> {
-        match &self.storage {
-            ReconstructionStorage::Mallett { midgray, .. } => Some(midgray.raw_midgray_bgr()),
-            ReconstructionStorage::Tc { .. } => None,
-        }
-    }
-    pub fn midgray_dwg_rgb(&self) -> &[f32; 3] {
-        match &self.storage {
-            ReconstructionStorage::Mallett { midgray, .. } => midgray.midgray_dwg_rgb(),
-            ReconstructionStorage::Tc { .. } => &[0.184; 3],
-        }
-    }
-    pub fn normalization(&self) -> &exposure::MidgrayNormalization {
-        match &self.storage {
-            ReconstructionStorage::Mallett { midgray, .. } => midgray.normalization(),
-            ReconstructionStorage::Tc { normalization, .. } => normalization,
         }
     }
 }
@@ -845,7 +835,7 @@ fn prepare_state(
                 assets,
                 film,
                 print,
-                print_stage::enlarger_illuminant(params.enl_ill),
+                print_stage::enlarger_illuminant(params.enlarger_illuminant),
             )
         })
         .transpose()?;
@@ -936,7 +926,6 @@ fn prepare_state(
     } = film_stage;
     let film_stage::ExposureStage {
         tables: exposure_tables,
-        s_inverse,
         reconstruction,
     } = exposure;
     let mut hash = match (&route, dir.active()) {
@@ -993,7 +982,6 @@ fn prepare_state(
         #[cfg(test)]
         grain_v2_bounds,
         exposure_tables,
-        s_inverse,
         reconstruction,
         input_hull: acquired.hull,
         reference,
@@ -1087,7 +1075,7 @@ pub(crate) mod test_support {
             .into(),
             print_profile_key: "kodak_portra_endura".into(),
             spectral_upsampling_mode: method,
-            enl_ill: 3,
+            enlarger_illuminant: 3,
             normalize_print_exposure: 1,
             print_exposure_compensation: 1,
             input_color_space: 0,

@@ -285,10 +285,8 @@ namespace {
         std::uint64_t low = 0;
     };
 
-    // Multiplication is commutative, so swapping these operands is harmless.
-    // NOLINTBEGIN(bugprone-easily-swappable-parameters)
     WideUnsigned multiply_wide(
-        std::uint64_t left,
+        std::uint64_t left, // NOLINT(bugprone-easily-swappable-parameters) The wide product is commutative.
         std::uint64_t right) noexcept {
         constexpr std::uint64_t kLowMask = 0xffffffffULL;
         const std::uint64_t leftLow = left & kLowMask;
@@ -310,7 +308,6 @@ namespace {
                 (secondCross >> 32u),
             (secondCross << 32u) + lowWord};
     }
-    // NOLINTEND(bugprone-easily-swappable-parameters)
 
     int compare_wide(
         const WideUnsigned& left,
@@ -567,11 +564,9 @@ namespace Spektrafilm {
         return true;
     }
 
-    // Both integer inputs are independently named and validated at this narrow boundary.
-    // NOLINTBEGIN(bugprone-easily-swappable-parameters)
     bool build_diffusion_execution_descriptor(
         const DiffusionFrameSetDescriptor& frameSet,
-        std::uint64_t contextEpoch,
+        std::uint64_t contextEpoch, // NOLINT(bugprone-easily-swappable-parameters) The epoch qualifies the device context before the byte cap constrains the plan.
         std::uint64_t resolvedDeviceCapBytes,
         DiffusionExecutionDescriptor& out,
         std::string& diagnostic) {
@@ -642,6 +637,5 @@ namespace Spektrafilm {
         }
         return true;
     }
-    // NOLINTEND(bugprone-easily-swappable-parameters)
 
 } // namespace Spektrafilm

@@ -4,8 +4,6 @@
 #include <cmath>
 #include <cstdint>
 
-#include "OutputColor.h"
-
 namespace Gamut {
 
     inline constexpr int kInputHullDirectionCount = 1024;
@@ -21,11 +19,7 @@ namespace Gamut {
     struct OutputGamutTransform {
         std::array<float, 9> nativeRgbToD65Xyz{};
         std::array<float, 9> d65XyzToNativeRgb{};
-        OutputEncoding::ColorSpace outputColorSpace =
-            OutputEncoding::ColorSpace::sRGB;
         std::uint64_t hash = 0;
-        std::uint64_t contractHash = 0;
-        bool valid = false;
     };
 
 

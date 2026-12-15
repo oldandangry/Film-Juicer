@@ -16,8 +16,14 @@ use serde_json::{Value, json};
 
 use film_juicer_core::assets::Assets;
 use film_juicer_core::data_io::calibration::{self, ErrorKind, Field, load_neutral_calibration};
-use film_juicer_core::recipe::{self, Calibration, CalibrationError, PrepareError, PreparedRoute};
-use film_juicer_core::{capture, route::ScanRoute};
+use film_juicer_core::recipe::{
+    self, Calibration, CalibrationError, ControlError, LensOperation, PrepareError, PreparedRoute,
+};
+use film_juicer_core::{
+    capture, film,
+    illuminant::{LensSampleError, LensSampleSource},
+    route::ScanRoute,
+};
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -86,34 +92,288 @@ const FILMS: &[&str] = &[
     "kodak_vision3_50d",
 ];
 
-#[test]
-fn print_preparation_retains_calibration_cause() {
-    let directory = Directory::new();
+const CANON: &str = "filters/lens_transmission/canon/canon_24_f28_is.csv";
+const KG3: &str = "filters/heat_absorbing/schott/KG3.csv";
+const FILM: &str = "profiles/kodak_portra_400.json";
+const PAPER: &str = "profiles/kodak_portra_endura.json";
+const CALIBRATION: &str = "filters/neutral_print_filters.json";
+
+fn print_resources(directory: &Directory) {
     let resources = repository().join("Resources");
     for filename in [
         "cie1931_2deg.csv",
-        "profiles/kodak_portra_400.json",
-        "profiles/kodak_portra_endura.json",
+        FILM,
+        PAPER,
         "luts/spectral_upsampling/mallett2019_basis.npy",
         "illuminants/D65.csv",
         "illuminants/D55.csv",
         "illuminants/D50.csv",
         "illuminants/T.csv",
         "illuminants/K75P.csv",
-        "filters/heat_absorbing/schott/KG3.csv",
-        "filters/lens_transmission/canon/canon_24_f28_is.csv",
+        KG3,
+        CANON,
     ] {
         let target = directory.0.join(filename);
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         fs::copy(resources.join(filename), target).unwrap();
     }
-    let path = directory.0.join("filters/neutral_print_filters.json");
+}
+
+fn print_params() -> capture::Params {
     let mut params = capture::defaults();
     params.film_profile_key = "kodak_portra_400".into();
     params.print_profile_key = "kodak_portra_endura".into();
     params.scan_route = ScanRoute::NegativePrint;
     params.spectral_upsampling_mode = 1;
-    params.enl_ill = 3;
+    params.enlarger_illuminant = 3;
+    params
+}
+
+fn set_illuminant(directory: &Directory, profile: &str, field: &str, label: &str) {
+    let path = directory.0.join(profile);
+    let mut document: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    document["info"][field] = json!(label);
+    fs::write(path, serde_json::to_vec(&document).unwrap()).unwrap();
+}
+
+#[test]
+fn print_illuminant_retains_selected_lens_cause() {
+    let directory = Directory::new();
+    print_resources(&directory);
+    set_illuminant(&directory, FILM, "reference_illuminant", "D65");
+    let mut params = print_params();
+    params.enlarger_illuminant = 4;
+    let state = recipe::prepare(&Assets::new(directory.0.clone()), &params).unwrap();
+    let PreparedRoute::Print(print) = state.route() else {
+        panic!("expected Print preparation");
+    };
+    assert_eq!(print.illuminant_key(), "TH-KG3-L");
+
+    for (filter, source) in [
+        (CANON, LensSampleSource::Canon),
+        (KG3, LensSampleSource::Kg3),
+    ] {
+        let target = directory.0.join(filter);
+        for (samples, sample, nm) in [
+            ("385, 95\n780, 95\n", 0, 380),
+            ("380, 95\n775, 95\n", 80, 780),
+        ] {
+            fs::write(&target, samples).unwrap();
+            let assets = Assets::new(directory.0.clone());
+            let Err(
+                error @ PrepareError::LensIlluminant {
+                    operation: LensOperation::PrintEnlarger,
+                    error: cause,
+                },
+            ) = recipe::prepare(&assets, &params)
+            else {
+                panic!("expected typed enlarger lens failure for {filter} at {nm} nm");
+            };
+            assert_eq!(cause, LensSampleError { source, sample });
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("sample {sample} ({nm} nm)"))
+            );
+            assert_eq!(
+                error.source().unwrap().downcast_ref::<LensSampleError>(),
+                Some(&cause)
+            );
+
+            params.enlarger_illuminant = 3;
+            let plain = recipe::prepare(&assets, &params);
+            if source == LensSampleSource::Canon {
+                assert!(plain.is_ok());
+            } else {
+                assert!(matches!(
+                    plain,
+                    Err(PrepareError::Control(ControlError::PrintIlluminant))
+                ));
+            }
+            params.enlarger_illuminant = 0;
+            assert!(recipe::prepare(&assets, &params).is_ok());
+            params.scan_route = ScanRoute::NegativeDirect;
+            params.enlarger_illuminant = 4;
+            assert!(recipe::prepare(&assets, &params).is_ok());
+            params.scan_route = ScanRoute::NegativePrint;
+        }
+        fs::copy(repository().join("Resources").join(filter), target).unwrap();
+    }
+}
+
+#[test]
+fn illuminant_failure_is_partial_and_retried_after_source_release() {
+    let directory = Directory::new();
+    print_resources(&directory);
+    let lens_path = directory.0.join(CANON);
+    fs::write(&lens_path, "385, 95\n780, 95\n").unwrap();
+    let assets = Assets::new(directory.0.clone());
+    let failed = assets.illuminants().unwrap();
+    let cause = LensSampleError {
+        source: LensSampleSource::Canon,
+        sample: 0,
+    };
+    assert_eq!(failed.tungsten_kg3_lens(), Err(cause));
+    assert!(failed.tungsten_kg3().is_some());
+    assert!(!std::sync::Arc::ptr_eq(
+        &failed,
+        &assets.illuminants().unwrap()
+    ));
+
+    fs::copy(repository().join("Resources").join(CANON), lens_path).unwrap();
+    assets.release_cached_payloads().unwrap();
+    let repaired = assets.illuminants().unwrap();
+    assert!(
+        repaired
+            .tungsten_kg3_lens()
+            .unwrap()
+            .unwrap()
+            .iter()
+            .all(|sample| sample.is_finite())
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        &repaired,
+        &assets.illuminants().unwrap()
+    ));
+    assert_eq!(failed.tungsten_kg3_lens(), Err(cause));
+    assert_eq!(failed.d65(), repaired.d65());
+
+    for filter in [KG3, CANON] {
+        fs::write(directory.0.join(filter), "380, 95\n780, 95\n").unwrap();
+    }
+    assets.release_cached_payloads().unwrap();
+    let margin = assets.illuminants().unwrap();
+    assert!(margin.tungsten_kg3().is_none());
+    assert!(
+        margin
+            .tungsten_kg3_lens()
+            .unwrap()
+            .unwrap()
+            .iter()
+            .all(|sample| sample.is_finite())
+    );
+    let mut params = print_params();
+    params.enlarger_illuminant = 4;
+    assert!(recipe::prepare(&assets, &params).is_ok());
+
+    for filter in [CANON, KG3] {
+        fs::remove_file(directory.0.join(filter)).unwrap();
+        assets.release_cached_payloads().unwrap();
+        assert_eq!(assets.illuminants().unwrap().tungsten_kg3_lens(), Ok(None));
+        assert!(matches!(
+            recipe::prepare(&assets, &params),
+            Err(PrepareError::Control(ControlError::PrintIlluminant))
+        ));
+        fs::copy(
+            repository().join("Resources").join(filter),
+            directory.0.join(filter),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn illuminant_admission_preserves_route_and_input_precedence() {
+    let directory = Directory::new();
+    print_resources(&directory);
+    set_illuminant(&directory, FILM, "reference_illuminant", "TH-KG3");
+    let mut params = print_params();
+    assert!(recipe::prepare(&Assets::new(directory.0.clone()), &params).is_ok());
+    fs::write(directory.0.join(CANON), "380, 95\n775, 95\n").unwrap();
+    let assets = Assets::new(directory.0.clone());
+    assert!(matches!(
+        recipe::prepare(&assets, &params),
+        Err(PrepareError::LensIlluminant {
+            operation: LensOperation::FilmSensitivity,
+            error: LensSampleError {
+                source: LensSampleSource::Canon,
+                sample: 80
+            },
+        })
+    ));
+    params.print_gamma_factor = 0.0;
+    assert!(matches!(
+        recipe::prepare(&assets, &params),
+        Err(PrepareError::Control(ControlError::PrintGamma))
+    ));
+    fs::write(directory.0.join(CALIBRATION), "[]").unwrap();
+    assert!(matches!(
+        recipe::prepare(&Assets::new(directory.0.clone()), &params),
+        Err(PrepareError::Calibration(_))
+    ));
+    fs::remove_file(directory.0.join(CALIBRATION)).unwrap();
+    params.print_gamma_factor = 1.0;
+    params.spectral_upsampling_mode = 99;
+    assert!(matches!(
+        recipe::prepare(&assets, &params),
+        Err(PrepareError::Control(ControlError::ReconstructionMethod))
+    ));
+
+    let hanatos = "luts/spectral_upsampling/irradiance_xy_tc.npy";
+    fs::copy(
+        repository().join("Resources").join(hanatos),
+        directory.0.join(hanatos),
+    )
+    .unwrap();
+    fs::copy(
+        repository().join("Resources").join(CANON),
+        directory.0.join(CANON),
+    )
+    .unwrap();
+    fs::write(directory.0.join(KG3), "385, 95\n780, 95\n").unwrap();
+    let assets = Assets::new(directory.0.clone());
+    params.spectral_upsampling_mode = 0;
+    assert!(matches!(
+        recipe::prepare(&assets, &params),
+        Err(PrepareError::Input(
+            film::input::Error::MissingProjectionWhite
+        ))
+    ));
+}
+
+#[test]
+fn viewing_illuminant_reports_the_selected_medium() {
+    let directory = Directory::new();
+    print_resources(&directory);
+    set_illuminant(&directory, FILM, "reference_illuminant", "D65");
+    set_illuminant(&directory, FILM, "viewing_illuminant", "TH-KG3-L");
+    set_illuminant(&directory, PAPER, "viewing_illuminant", "TH-KG3-L");
+    let mut params = print_params();
+    for route in [ScanRoute::NegativeDirect, ScanRoute::NegativePrint] {
+        params.scan_route = route;
+        assert!(recipe::prepare(&Assets::new(directory.0.clone()), &params).is_ok());
+    }
+    fs::write(directory.0.join(CANON), "385, 95\n780, 95\n").unwrap();
+    let assets = Assets::new(directory.0.clone());
+    for (route, operation) in [
+        (ScanRoute::NegativeDirect, LensOperation::FilmViewing),
+        (ScanRoute::NegativePrint, LensOperation::PrintViewing),
+    ] {
+        params.scan_route = route;
+        let Err(PrepareError::LensIlluminant {
+            operation: actual,
+            error,
+        }) = recipe::prepare(&assets, &params)
+        else {
+            panic!("expected viewing illuminant failure for {route:?}");
+        };
+        assert_eq!(actual, operation);
+        assert_eq!(
+            error,
+            LensSampleError {
+                source: LensSampleSource::Canon,
+                sample: 0
+            }
+        );
+    }
+}
+
+#[test]
+fn print_preparation_retains_calibration_cause() {
+    let directory = Directory::new();
+    print_resources(&directory);
+    let path = directory.0.join(CALIBRATION);
+    let mut params = print_params();
 
     for (input, field, diagnostic, selection) in [
         (

@@ -144,7 +144,7 @@ fn cat02_native_parent_scalar_and_matrix_bits() {
 
 fn input_space(tag: u64) -> color::InputSpace {
     match tag {
-        0 => color::InputSpace::DavinciWideGamut,
+        0 => color::InputSpace::DaVinciWideGamut,
         1 => color::InputSpace::Bt2020,
         2 => color::InputSpace::Aces2065_1,
         3 => color::InputSpace::SrgbRec709,

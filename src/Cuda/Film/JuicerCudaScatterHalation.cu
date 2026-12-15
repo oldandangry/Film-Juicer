@@ -28,7 +28,6 @@ namespace {
         float weights[kMaxFirTaps]{};
     };
 
-    // NOLINTBEGIN(bugprone-easily-swappable-parameters) Private CUDA kernels keep fixed named launch bindings.
 
     __device__ int reflect_index(int index, int extent) {
         if (index >= 0 && index < extent) {
@@ -49,7 +48,7 @@ namespace {
     }
 
     __device__ float accumulate_weighted(
-        float prior,
+        float prior, // NOLINT(bugprone-easily-swappable-parameters) Keep the accumulator before the new weighted contribution.
         float value,
         float weight,
         AccumulationMode mode) {
@@ -59,10 +58,10 @@ namespace {
     }
 
     __device__ float finalize_scatter_value(
-        float source,
+        float source, // NOLINT(bugprone-easily-swappable-parameters) Scatter combines the source with the filtered core and tail in this order.
         float core,
         float tail,
-        float tailWeight,
+        float tailWeight, // NOLINT(bugprone-easily-swappable-parameters) The tail fraction mixes the lobes before the overall scatter amount applies.
         float scatterAmount) {
         const float coreTerm = (1.0f - tailWeight) * core;
         const float tailTerm = tailWeight * tail;
@@ -377,7 +376,7 @@ namespace {
         std::size_t sourceStride,
         float* temporary,
         int width,
-        int height,
+        int height, // NOLINT(bugprone-easily-swappable-parameters) The launch passes the image height before the leading YVV coefficient.
         float B,
         float B1,
         float B2,
@@ -466,14 +465,14 @@ namespace {
 
     template <bool Factored>
     __global__ void yvv_vertical_accumulate_kernel(
-        float* temporary,
+        float* temporary, // NOLINT(bugprone-easily-swappable-parameters) Bind the recursion scratch before the accumulated plane.
         float* accumulation,
         int width,
-        int height,
+        int height, // NOLINT(bugprone-easily-swappable-parameters) The launch passes the image height before the leading YVV coefficient.
         float B,
         float B1,
         float B2,
-        float B3,
+        float B3, // NOLINT(bugprone-easily-swappable-parameters) The final YVV coefficient precedes the component's contribution weight.
         float componentWeight,
         AccumulationMode mode) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
@@ -537,16 +536,16 @@ namespace {
 
     template <bool Factored>
     __global__ void yvv_vertical_scatter_core_kernel(
-        float* temporary,
+        float* temporary, // NOLINT(bugprone-easily-swappable-parameters) Bind the recursion scratch before the in-place image plane.
         float* sourceAndDestination,
         std::size_t sourceStride,
         const float* tail,
         int width,
-        int height,
+        int height, // NOLINT(bugprone-easily-swappable-parameters) The launch passes the image height before the leading YVV coefficient.
         float B,
         float B1,
         float B2,
-        float B3,
+        float B3, // NOLINT(bugprone-easily-swappable-parameters) Finish the YVV coefficients before supplying the tail mix and scatter amount.
         float tailWeight,
         float scatterAmount) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
@@ -616,7 +615,7 @@ namespace {
         std::size_t sourceStride,
         const float* tail,
         int width,
-        int height,
+        int height, // NOLINT(bugprone-easily-swappable-parameters) The launch passes the image height before the tail fraction.
         float tailWeight,
         float scatterAmount) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
@@ -646,7 +645,7 @@ namespace {
     }
 
     __device__ float bounce_sample(
-        const float* plane, int width, int height, int x, int y) {
+        const float* plane, int width, int height, int x, int y) { // NOLINT(bugprone-easily-swappable-parameters) The bounce plane extent precedes the full-grid sample coordinates.
         // The 2x2 means lie between full-grid centres. Clamp both neighbours
         // independently to continue the replicated YVV boundary.
         const int col = x / 2;
@@ -668,7 +667,7 @@ namespace {
         int x,
         int y,
         float firstWeight,
-        float secondWeight,
+        float secondWeight, // NOLINT(bugprone-easily-swappable-parameters) Weight the second bounce before adding it to the partial sum.
         float prior) {
         float sum = __fmaf_rn(firstWeight, bounce_sample(first, width / 2, height / 2, x, y), prior);
         if (second) {
@@ -699,11 +698,11 @@ namespace {
         const float* second,
         const float* accumulation,
         float* sourceAndDestination,
-        std::size_t sourceStride,
+        std::size_t sourceStride, // NOLINT(bugprone-easily-swappable-parameters) The source stride belongs to the source planes and precedes the render extent.
         int width,
         int height,
         float firstWeight,
-        float secondWeight,
+        float secondWeight, // NOLINT(bugprone-easily-swappable-parameters) The second bounce weight precedes the overall reflection strength.
         float totalStrength,
         bool renormalize) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
@@ -724,7 +723,7 @@ namespace {
         std::size_t sourceStride,
         const float* accumulation,
         int width,
-        int height,
+        int height, // NOLINT(bugprone-easily-swappable-parameters) The image extent precedes the overall reflection strength.
         float totalStrength,
         bool renormalize) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
@@ -740,7 +739,6 @@ namespace {
             sourceAndDestination[sourceIndex], accumulation[accumulationIndex], totalStrength, renormalize);
     }
 
-    // NOLINTEND(bugprone-easily-swappable-parameters)
 
     dim3 image_grid(int width, int height) {
         return dim3(

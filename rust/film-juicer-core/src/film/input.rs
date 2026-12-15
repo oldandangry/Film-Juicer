@@ -54,7 +54,7 @@ pub struct Params {
     pub input_compression: bool,
 }
 pub struct Resources<'a> {
-    pub reference_illuminant: &'a [f32; 81],
+    pub reference_illuminant: Result<&'a [f32; 81], crate::illuminant::LensSampleError>,
     pub reference_white_xyz: Option<&'a [f32; 3]>,
     pub integrated_d65_xyz: Option<&'a [f32; 3]>,
     pub reconstructed_reference_white: Option<&'a [f32; 81]>,
@@ -76,6 +76,7 @@ pub enum Error {
     MissingProjectionWhite,
     MissingTcSource(Method),
     MissingInputHull,
+    ReferenceLens(crate::illuminant::LensSampleError),
     Sensitivity(exposure::Error),
     ZeroIdentity,
     Panic(Operation),
@@ -91,6 +92,7 @@ impl fmt::Display for Error {
             Self::MissingTcSource(Method::Arctic2026Beta04) => "MissingRequiredResource resource=arctic2026beta04_reflectance_xy_tc.npy requirement=finite_float16_c_order_192x192x81",
             Self::MissingTcSource(Method::Mallett2019) => "film input boundary integrity failure",
             Self::MissingInputHull => "MissingRequiredResource component=film_tc_lut requirement=input_compression_hull",
+            Self::ReferenceLens(error) => return error.fmt(f),
             Self::Sensitivity(error) => return error.fmt(f),
             Self::ZeroIdentity => "Film-Juicer could not establish the identity of the film log sensitivity curves.",
             Self::Panic(Operation::Sensitivity) => "asset boundary panic",
@@ -102,6 +104,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Sensitivity(error) => Some(error),
+            Self::ReferenceLens(error) => Some(error),
             Self::MissingHanatosWindow
             | Self::MissingHanatosSurface
             | Self::InvalidHanatosBlur
@@ -174,7 +177,7 @@ fn meter_byte(meter: Meter) -> u8 {
 }
 fn space_tag(space: color::InputSpace) -> i32 {
     match space {
-        color::InputSpace::DavinciWideGamut => 0,
+        color::InputSpace::DaVinciWideGamut => 0,
         color::InputSpace::Bt2020 => 1,
         color::InputSpace::Aces2065_1 => 2,
         color::InputSpace::SrgbRec709 => 3,
@@ -257,12 +260,15 @@ impl Recipe {
             adaptation,
             projection_white,
         );
+        let reference_illuminant = resources
+            .reference_illuminant
+            .map_err(Error::ReferenceLens)?;
         let sensitivity = leaf(Operation::Sensitivity, || {
             #[cfg(test)]
             assert!(!PANIC_NEXT_SENSITIVITY.take(), "injected sensitivity panic");
             exposure::prepare_sensitivity(exposure::Input {
                 linear_sensitivity_rgb: profile.tables().linear_sensitivity(),
-                reference_illuminant: resources.reference_illuminant,
+                reference_illuminant,
                 band_pass: params
                     .filter_override
                     .then_some(exposure::BandPass { uv, ir }),
@@ -309,11 +315,8 @@ impl Recipe {
         let reference_label = profile.info().reference_illuminant();
         let projection_label = if hanatos { reference_label } else { "D65" };
         if tc {
-            recipe.tc_hash = recipe.hash_tc(
-                resources.reference_illuminant,
-                reference_label,
-                projection_label,
-            );
+            recipe.tc_hash =
+                recipe.hash_tc(reference_illuminant, reference_label, projection_label);
         }
         recipe.hash = recipe.hash_input(reference_label, projection_label);
         if recipe.sensitivity.hash() == 0 || (tc && recipe.tc_hash == 0) || recipe.hash == 0 {
@@ -506,7 +509,7 @@ mod tests {
     }
     fn resources(reference: &[f32; 81]) -> Resources<'_> {
         Resources {
-            reference_illuminant: reference,
+            reference_illuminant: Ok(reference),
             reference_white_xyz: None,
             integrated_d65_xyz: None,
             reconstructed_reference_white: None,

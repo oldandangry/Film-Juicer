@@ -293,7 +293,7 @@ fn focused_mallett_uses_independent_color_composition_and_bgr_expectations() {
         let sensitivity = rgb(&input["sensitivity"]);
         let conversion = color::InputConversion {
             space: match input["space"].as_u64().unwrap() {
-                0 => color::InputSpace::DavinciWideGamut,
+                0 => color::InputSpace::DaVinciWideGamut,
                 1 => color::InputSpace::Bt2020,
                 2 => color::InputSpace::Aces2065_1,
                 3 => color::InputSpace::SrgbRec709,
