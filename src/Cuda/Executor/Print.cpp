@@ -252,6 +252,9 @@ namespace JuicerCuda {
             }
             develop_capture(CaptureRoute::Print, run, printCameraFilmLinear, cameraFilmLinearActive, dirBuild, descriptors.dir, optical, grainModel, grain, filmEffectsActive, effects, grainDebugActive, frame.stream, errors);
             if (!grainDebugActive) {
+                if (!routeDiffusionActive && run.printExpose.active) {
+                    return CaptureDensityForPrint{optical.density};
+                }
                 develop_print_medium(run, preparedFrame, printEnlargerDiffusion, input, optical, errors);
             }
             return MaterializedDensity{optical.density};

@@ -4,6 +4,10 @@
 
 #include "Cuda/JuicerCudaPayloads.h"
 
+namespace JuicerCuda {
+    struct FocusedScannerPostEffectOptions;
+}
+
 extern "C" cudaError_t juicer_cuda_negative_direct_pipeline(
     const JuicerCuda::FilmScanRunParams* hParams,
     const JuicerCuda::ScannerSpectra& spectra,
@@ -73,4 +77,17 @@ extern "C" cudaError_t juicer_cuda_print_focused_scan_linear_density_rgb(
     float glareRoughness,
     const float* dGlareKernel,
     int glareRadius,
+    void* cudaStreamOpaque);
+
+// Packed capture C/M/Y are overwritten by the corresponding linear scanner R/G/B.
+extern "C" cudaError_t juicer_cuda_print_focused_develop_and_scan_linear_rgb(
+    const JuicerCuda::PrintPipelineRunParams* hParams,
+    const JuicerCuda::ScannerSpectra& spectra,
+    float* densityC,
+    float* densityM,
+    float* densityY,
+    const float* filmDustTransmittance,
+    const JuicerCuda::FocusedScannerPostEffectOptions& options,
+    float* temporary,
+    float* glareBlur,
     void* cudaStreamOpaque);

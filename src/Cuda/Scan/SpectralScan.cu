@@ -306,7 +306,64 @@ namespace {
         float* outputB = nullptr;
     };
 
+    struct PrintScanPlanes {
+        float* c = nullptr;
+        float* m = nullptr;
+        float* y = nullptr;
+        const float* filmDustTransmittance = nullptr;
+        const float* glarePercent = nullptr;
+    };
+
     static_assert(scan_parameter_bytes<JuicerCuda::ScanStagePayload, int, int, ScanLinearDensityPlanes, JuicerCuda::ScannerSpectra>() <= 4096);
+    static_assert(scan_parameter_bytes<JuicerCuda::ScanStagePayload, uint2, PrintScanPlanes, JuicerCuda::PrintExposePayload, JuicerCuda::PrintDevelopPayload, JuicerCuda::ScannerSpectra>() <= 4096);
+
+    __device__ __forceinline__ void store_linear_scan_rgb(
+        const JuicerCuda::ScanStagePayload& scan,
+        const float* glarePercent,
+        std::size_t idx,
+        bool success,
+        double (&xyz)[3],
+        float* outR,
+        float* outG,
+        float* outB) {
+        double rgbOut[3];
+        float scratch[3];
+        if (!success || !scanner_xyz_to_rgb(scan, glarePercent, idx, xyz, rgbOut) ||
+            !narrow_scan_rgb_device(rgbOut, scratch)) {
+            signal_scan_error_device(scan.scanErrorFlag);
+            outR[idx] = 0.0F;
+            outG[idx] = 0.0F;
+            outB[idx] = 0.0F;
+            return;
+        }
+
+        outR[idx] = scratch[0];
+        outG[idx] = scratch[1];
+        outB[idx] = scratch[2];
+    }
+
+    __global__ void develop_print_and_scan_linear_rgb_kernel(
+        JuicerCuda::ScanStagePayload scan,
+        uint2 extent,
+        PrintScanPlanes planes,
+        const __grid_constant__ JuicerCuda::PrintExposePayload printExpose,
+        const __grid_constant__ JuicerCuda::PrintDevelopPayload printDevelop,
+        const __grid_constant__ JuicerCuda::ScannerSpectra spectra) {
+        const auto x = blockIdx.x * blockDim.x + threadIdx.x;
+        const auto y = blockIdx.y * blockDim.y + threadIdx.y;
+        if (x >= extent.x || y >= extent.y) {
+            return;
+        }
+        const auto idx = static_cast<std::size_t>(y) * extent.x + x;
+        // All three capture values are read before any plane is overwritten.
+        // The Float32 curve results are the same values the old scanner reloaded.
+        float D_cmy[3] = {planes.c[idx], planes.m[idx], planes.y[idx]};
+        const float transmittance = planes.filmDustTransmittance ? planes.filmDustTransmittance[idx] : 1.0F;
+        apply_print_pipeline_device(printExpose, printDevelop, D_cmy, transmittance);
+        double xyz[3];
+        const bool success = JuicerCuda::spectral_xyz(spectra, D_cmy, xyz);
+        store_linear_scan_rgb(scan, planes.glarePercent, idx, success, xyz, planes.c, planes.m, planes.y);
+    }
 
     __global__ void scan_linear_density_rgb_kernel(
         JuicerCuda::ScanStagePayload scan,
@@ -341,20 +398,7 @@ namespace {
                     xyz[1] *= transmittance;
                     xyz[2] *= transmittance;
                 }
-                double rgbOut[3];
-                float scratch[3];
-                if (!success || !scanner_xyz_to_rgb(scan, glarePercent, idx, xyz, rgbOut) ||
-                    !narrow_scan_rgb_device(rgbOut, scratch)) {
-                    signal_scan_error_device(scan.scanErrorFlag);
-                    outR[idx] = 0.0F;
-                    outG[idx] = 0.0F;
-                    outB[idx] = 0.0F;
-                    continue;
-                }
-
-                outR[idx] = scratch[0];
-                outG[idx] = scratch[1];
-                outB[idx] = scratch[2];
+                store_linear_scan_rgb(scan, glarePercent, idx, success, xyz, outR, outG, outB);
             }
         }
     }
@@ -362,6 +406,60 @@ namespace {
     // CUDA dimensions and C/M/Y planes follow the focused ABI.
 
 } // namespace
+
+#if defined(JUICER_TEST_SEAMS)
+namespace JuicerTest {
+    void observe_print_develop_and_scan(cudaStream_t stream) noexcept;
+}
+#endif
+
+extern "C" cudaError_t juicer_cuda_print_focused_develop_and_scan_linear_rgb(
+    const JuicerCuda::PrintPipelineRunParams* hParams,
+    const JuicerCuda::ScannerSpectra& spectra,
+    float* densityC,
+    float* densityM,
+    float* densityY,
+    const float* filmDustTransmittance,
+    const FocusedScannerPostEffectOptions& options,
+    float* temporary,
+    float* glareBlur,
+    void* cudaStreamOpaque) {
+    if (!hParams || !densityC || !densityM || !densityY || !hParams->src || !hParams->dst) {
+        return cudaErrorInvalidValue;
+    }
+    const auto& params = *hParams;
+    if (params.width <= 0 || params.height <= 0) {
+        return cudaSuccess;
+    }
+    if (!params.printExpose.active || !(params.nComponents == 3 || params.nComponents == 4) ||
+        params.srcRowBytes == 0 || params.dstRowBytes == 0) {
+        return cudaErrorInvalidValue;
+    }
+
+    const cudaStream_t stream = reinterpret_cast<cudaStream_t>(cudaStreamOpaque);
+    const dim3 threads(32, 8);
+    const dim3 blocks(
+        (params.width + threads.x - 1) / threads.x,
+        (params.height + threads.y - 1) / threads.y);
+    const float* glarePercent = nullptr;
+    const auto glareStatus = launch_print_glare(
+        options, temporary, glareBlur, params.width, params.height, blocks, threads, stream, glarePercent);
+    if (glareStatus != cudaSuccess) {
+        return glareStatus;
+    }
+
+    const PrintScanPlanes planes{densityC, densityM, densityY, filmDustTransmittance, glarePercent};
+    const uint2 extent{static_cast<unsigned int>(params.width), static_cast<unsigned int>(params.height)};
+    develop_print_and_scan_linear_rgb_kernel<<<blocks, threads, 0, stream>>>(
+        params.scanStage, extent, planes, params.printExpose, params.printDevelop, spectra);
+    const auto status = cudaGetLastError();
+#if defined(JUICER_TEST_SEAMS)
+    if (status == cudaSuccess) {
+        JuicerTest::observe_print_develop_and_scan(stream);
+    }
+#endif
+    return status;
+}
 
 extern "C" cudaError_t juicer_cuda_negative_direct_pipeline(
     const JuicerCuda::FilmScanRunParams* hParams,

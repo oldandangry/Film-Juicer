@@ -2,6 +2,7 @@
 
 #include "Cuda/Scan/SpectralScan.h"
 #include "Cuda/Scan/PostEffects.h"
+#include "Cuda/Scan/PrintGlare.h"
 
 #if defined(JUICER_TEST_SEAMS)
 namespace JuicerTest {
@@ -203,6 +204,25 @@ namespace JuicerCuda {
                         post.glare.radius,
                         frame.stream,
                         fused->cameraFilmLinear);
+                } else if (const auto* capture = std::get_if<CaptureDensityForPrint>(&scannerInput)) {
+                    JTRACE_VERBOSE("CUDA_SCAN", "route=print input=capture_planes");
+                    launchError = juicer_cuda_print_focused_develop_and_scan_linear_rgb(
+                        &run,
+                        spectra,
+                        capture->planes.c,
+                        capture->planes.m,
+                        capture->planes.y,
+                        optical.scanner.filmDustTransmittance,
+                        {srcBounds.x1,
+                         srcBounds.y1,
+                         glareSeed,
+                         post.active ? descriptors.post.glarePercent : 0.0f,
+                         post.active ? descriptors.post.glareRoughness : 0.0f,
+                         post.active ? post.glare.weights : nullptr,
+                         post.active ? post.glare.radius : 0},
+                        post.active ? post.scratch.tmp : nullptr,
+                        post.active ? post.scratch.glareBlur : nullptr,
+                        frame.stream);
                 } else {
                     const auto& density = std::get<MaterializedDensity>(scannerInput).planes;
                     JTRACE_VERBOSE("CUDA_SCAN", "route=print input=developed_planes");

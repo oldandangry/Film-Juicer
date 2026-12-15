@@ -114,8 +114,11 @@ namespace JuicerCuda {
     struct MaterializedDensity {
         JuicerProcess::Root::PreparedCudaFrame::CaptureFilmDensityWorkspaceView planes;
     };
-    // Materialized density is published after development enqueue; completion remains native.
-    using ScannerInput = std::variant<MonolithicScan, FusedDirScanner, MaterializedDensity>;
+    struct CaptureDensityForPrint {
+        JuicerProcess::Root::PreparedCudaFrame::CaptureFilmDensityWorkspaceView planes;
+    };
+    // MaterializedDensity contains the medium being scanned (film for Direct, paper for Print).
+    using ScannerInput = std::variant<MonolithicScan, FusedDirScanner, MaterializedDensity, CaptureDensityForPrint>;
 
     enum class DirCache : unsigned char {
         Absent,
