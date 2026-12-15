@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -86,6 +87,7 @@ namespace {
     enum class Shape : std::uint8_t {
         Triplet,
         SeparateLayers,
+        DistinctDyes,
         FinalLayerUnblurred,
         Unblurred,
         Simple
@@ -97,6 +99,8 @@ namespace {
                 return "triplet";
             case Shape::SeparateLayers:
                 return "separate-layers";
+            case Shape::DistinctDyes:
+                return "distinct-dyes";
             case Shape::FinalLayerUnblurred:
                 return "final-layer-unblurred";
             case Shape::Unblurred:
@@ -524,7 +528,12 @@ namespace {
         int debugView = 0;
     };
 
-    void check_case(Shape shape, int width, int height, float densityMinimum, std::span<const float> weights, float timeAlpha, Correlation correlation = Correlation::None, ChromaCase chroma = {}) {
+    struct ScaleMixCase {
+        std::array<float, 3> weights;
+        float gain;
+    };
+
+    void check_case(Shape shape, int width, int height, float densityMinimum, std::span<const float> weights, float timeAlpha, Correlation correlation = Correlation::None, ChromaCase chroma = {}, std::optional<ScaleMixCase> mix = std::nullopt) {
         const bool correlate = correlation != Correlation::None;
         const bool distinctFilters = correlation == Correlation::DistinctFilters;
         const bool sharedChroma = chroma.sharedWeight > 0.0f;
@@ -533,6 +542,15 @@ namespace {
         constexpr std::array wideTaps{0.01f, 0.02f, 0.03f, 0.04f, 0.05f, 0.07f, 0.10f, 0.25f, 0.12f, 0.10f, 0.07f, 0.05f, 0.04f, 0.03f, 0.02f};
         const std::span<const float> fineCorrelation = sharedScalePair ? std::span<const float>(fineTaps) : weights;
         constexpr std::array coarseTaps{0.07f, 0.21f, 0.33f, 0.28f, 0.11f};
+        constexpr std::array dyeTaps1{0.21f, 0.72f, 0.07f};
+        constexpr std::array dyeTaps2{0.31f, 0.42f, 0.27f};
+        const auto dyeTaps = [&](int layer) -> std::span<const float> {
+            if (shape == Shape::DistinctDyes && layer > 0) {
+                return layer == 1 ? std::span<const float>(dyeTaps1) : std::span<const float>(dyeTaps2);
+            }
+            return weights;
+        };
+        require(shape != Shape::DistinctDyes || weights.size() == dyeTaps1.size(), "distinct dye taps require radius one");
         const std::size_t count = static_cast<std::size_t>(width) * height;
         const std::size_t bytes = count * sizeof(float);
         const DeviceBuffer storage(count * (sharedChroma ? 10 : 9));
@@ -544,7 +562,8 @@ namespace {
         const std::array<float, 12> curveValues{0.0f, 1.0f, 2.0f, 0.0f, 0.2f, 0.7f, 0.0f, 0.3f, 0.6f, 0.0f, 0.5f, 0.7f};
         require_cuda(cudaMemcpy(curves.data, curveValues.data(), sizeof(curveValues), cudaMemcpyHostToDevice));
         for (int layer = 0; layer < 3; ++layer) {
-            require_cuda(cudaMemcpy(kernels.data + weights.size() * layer, weights.data(), weights.size_bytes(), cudaMemcpyHostToDevice));
+            const auto taps = dyeTaps(layer);
+            require_cuda(cudaMemcpy(kernels.data + weights.size() * layer, taps.data(), taps.size_bytes(), cudaMemcpyHostToDevice));
         }
         JuicerCuda::GrainPayload grain;
         JuicerCuda::GrainKernelPayload prepared;
@@ -612,6 +631,14 @@ namespace {
                 prepared.blurKernelMid = kernels.data;
             }
         }
+        if (mix) {
+            grain.sizeMixWeightFine = mix->weights[0];
+            grain.sizeMixWeightMid = mix->weights[1];
+            grain.sizeMixWeight = mix->weights[2];
+            grain.sizeMixGain = mix->gain;
+            prepared.blurRadiusMid = prepared.blurRadius;
+            prepared.blurKernelMid = prepared.blurKernel;
+        }
         std::vector<float> source(count), sampled(count), expected(count), actual(count);
         const std::array<float, 10> edges{0.0f, -0.0f, 0.5f, 1.9f, -0.25f, std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::max(), std::numeric_limits<float>::denorm_min()};
         for (std::size_t i = 0; i < count; ++i) {
@@ -641,6 +668,8 @@ namespace {
         grain_prepare_frame_uniforms_kernel<<<1, 1>>>(grain);
         require_cuda(cudaGetLastError());
         std::size_t differingWords = 0;
+        bool gainOverflow = false;
+        bool roundedGain = false;
         const auto accumulate = [&](int channel, std::uint64_t chromaSalt) {
             std::vector<float> accumulated(count, 0.0f);
             const auto sampleDelta = [&](std::uint64_t salt, float particleFactor) {
@@ -671,7 +700,7 @@ namespace {
                     require_cuda(cudaGetLastError());
                     require_cuda(cudaMemcpy(sampled.data(), output, bytes, cudaMemcpyDeviceToHost));
                     if (shape != Shape::Simple && prepared.dyeRadius[layer][channel] > 0) {
-                        sampled = blur(sampled, width, height, weights);
+                        sampled = blur(sampled, width, height, dyeTaps(layer));
                     }
                     for (std::size_t i = 0; i < count; ++i) {
                         expected[i] = shape == Shape::Simple ? sampled[i] : finite_or_zero(expected[i] + sampled[i]);
@@ -686,22 +715,33 @@ namespace {
                 }
             };
             const auto accumulateScale = [&](std::vector<float>& sums, float weight, std::span<const float> correlationTaps) {
-                if (correlate) {
+                const bool applyCorrelation = correlate && chroma.debugView != 4 && chroma.debugView != 5;
+                if (applyCorrelation) {
                     sampled = blur(expected, width, height, correlationTaps);
                 }
-                const auto& delta = correlate ? sampled : expected;
+                const auto& delta = applyCorrelation ? sampled : expected;
                 for (std::size_t i = 0; i < count; ++i) {
                     sums[i] = finite_or_zero(std::fma(weight, delta[i], sums[i]));
                 }
             };
-            sampleDelta(0xA24BAED4963EE407ULL, 1.0f);
-            accumulateScale(accumulated, grain.sizeMixWeightFine, fineCorrelation);
+            if (chroma.debugView >= 2 && chroma.debugView <= 5) {
+                const bool coarse = chroma.debugView == 3 || chroma.debugView == 5;
+                if (!coarse || grain.sizeMixWeight > 0.0f) {
+                    sampleDelta(coarse ? 0x3C79AC492BA7B653ULL : 0xA24BAED4963EE407ULL, coarse ? grain.sizeMixScale : 1.0f);
+                    accumulateScale(accumulated, 1.0f, coarse ? weights : fineCorrelation);
+                }
+                return accumulated;
+            }
+            if (grain.sizeMixWeightFine > 0.0f) {
+                sampleDelta(0xA24BAED4963EE407ULL, 1.0f);
+                accumulateScale(accumulated, grain.sizeMixWeightFine, fineCorrelation);
+            }
             if (grain.sizeMixWeightMid > 0.0f) {
                 sampleDelta(0x9F6C1E6B2C4D7A13ULL, std::sqrt(grain.sizeMixScale));
                 accumulateScale(accumulated, grain.sizeMixWeightMid, weights);
             }
             std::vector<float> reusedFine;
-            if (correlate) {
+            if (grain.sizeMixWeight > 0.0f) {
                 sampleDelta(0x3C79AC492BA7B653ULL, grain.sizeMixScale);
                 if (distinctFilters) {
                     // Hold the fine sum and sampled coarse delta fixed. Change only the coarse filter.
@@ -713,7 +753,10 @@ namespace {
                 }
             }
             for (std::size_t i = 0; i < count; ++i) {
-                accumulated[i] = finite_or_zero(accumulated[i] * grain.sizeMixGain);
+                const float scaled = accumulated[i] * grain.sizeMixGain;
+                gainOverflow |= !std::isfinite(scaled);
+                roundedGain |= std::isfinite(scaled) && static_cast<double>(scaled) != static_cast<double>(accumulated[i]) * static_cast<double>(grain.sizeMixGain);
+                accumulated[i] = finite_or_zero(scaled);
                 if (distinctFilters) {
                     const float wrong = finite_or_zero(std::fma(1.0f, reusedFine[i], source[i]));
                     const float correct = finite_or_zero(std::fma(1.0f, accumulated[i], source[i]));
@@ -753,6 +796,12 @@ namespace {
                 channelResult[i] = finite_or_zero(std::fma(scale, channelResult[i], mean));
             }
         }
+        if (mix && mix->gain == std::numeric_limits<float>::max()) {
+            require(gainOverflow, "Legacy scale gain oracle exercises overflow before reconstruction");
+        }
+        if (mix && chroma.debugView < 2 && mix->gain == 1.125f) {
+            require(roundedGain, "Legacy scale gain oracle exercises Float32 multiplication rounding");
+        }
         if (count > 1 && chroma.amplitude == std::numeric_limits<float>::max()) {
             require(mixedOverflow, "Legacy shared chroma oracle exercises mix sanitization before mean addition");
         }
@@ -761,7 +810,7 @@ namespace {
             bool changedMean = false;
             for (std::size_t i = 0; i < count; ++i) {
                 float reference = reconstructed[channel][i];
-                if (chroma.debugView == 1) {
+                if (chroma.debugView != 0) {
                     const float average = finite_or_zero((reconstructed[0][i] + reconstructed[1][i] + reconstructed[2][i]) * (1.0f / 3.0f));
                     reference = std::fma(average, grain.debugScale, 0.5f);
                 }
@@ -836,6 +885,14 @@ int main() try {
     check_case(Shape::Triplet, 65, 17, -0.07f, std::array{0.13f, 0.59f, 0.28f}, 0.0f, Correlation::SharedScalePair);
     std::cout << "PASS: Legacy shared and independent M/Y fine/coarse pairs and fractional retime fallback\n";
 
+    for (const auto extent : {std::array{1, 1}, std::array{1, 11}, std::array{33, 9}}) {
+        for (const float time : {0.0f, 0.375f}) {
+            check_case(Shape::DistinctDyes, extent[0], extent[1], -0.07f, std::array{0.13f, 0.59f, 0.28f}, time, Correlation::SharedScalePair, ChromaCase{0.29f, 0.81f, 1.15f, 0});
+            check_case(Shape::DistinctDyes, extent[0], extent[1], -0.07f, std::array{0.13f, 0.59f, 0.28f}, time, Correlation::SharedScalePair);
+        }
+    }
+    std::cout << "PASS: Legacy distinct cyan dye taps with partial tiles and fractional retime fallback\n";
+
     for (const auto extent : {std::array{1, 1}, std::array{33, 9}}) {
         for (const auto chroma : {
                  ChromaCase{0.29f, 0.81f, 1.15f, 0},
@@ -849,6 +906,15 @@ int main() try {
     std::cout << "PASS: Legacy separate shared-chroma oracle, five cases at two extents\n";
     check_case(Shape::SeparateLayers, 33, 9, -0.07f, fineTaps, 0.375f, Correlation::SharedFilter, ChromaCase{1.25f, 0.0f, 1.15f, 0});
     std::cout << "PASS: Legacy positive-amplitude shared-only grain at 33x9\n";
+    constexpr std::array dyeTaps{0.13f, 0.59f, 0.28f};
+    check_case(Shape::Simple, 33, 9, -0.07f, dyeTaps, 0.0f, Correlation::None, {}, ScaleMixCase{{1.0f, 0.0f, 0.0f}, std::numeric_limits<float>::max()});
+    check_case(Shape::DistinctDyes, 33, 9, -0.07f, dyeTaps, 0.0f, Correlation::SharedFilter, ChromaCase{0.42f, 0.0f, 1.2f, 0}, ScaleMixCase{{0.0f, 1.0f, 0.0f}, 1.125f});
+    check_case(Shape::DistinctDyes, 33, 9, -0.07f, dyeTaps, 0.0f, Correlation::SharedFilter, ChromaCase{0.42f, 0.81f, 1.2f, 1}, ScaleMixCase{{0.0f, 0.0f, 1.0f}, 1.125f});
+    for (const int debugView : {2, 3, 4, 5}) {
+        check_case(Shape::DistinctDyes, 33, 9, -0.07f, dyeTaps, 0.0f, Correlation::SharedFilter, ChromaCase{0.0f, 1.0f, 1.2f, debugView}, ScaleMixCase{{1.0f, 0.0f, 0.0f}, 1.125f});
+        check_case(Shape::DistinctDyes, 33, 9, -0.07f, dyeTaps, 0.0f, Correlation::SharedFilter, ChromaCase{0.0f, 1.0f, 1.2f, debugView}, ScaleMixCase{{0.0f, 0.0f, 1.0f}, 1.125f});
+    }
+    std::cout << "PASS: Legacy last active scale gain, rounding, overflow and debug scale selection\n";
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());
