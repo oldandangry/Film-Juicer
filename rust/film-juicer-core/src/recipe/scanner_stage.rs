@@ -1,7 +1,7 @@
 //! Spectral scanner construction and route-dependent correction inputs.
 
 use super::film_stage::FilmStage;
-use super::foundation::{FoundationInput, build_tables, profile_illuminant};
+use super::foundation::{FoundationInput, profile_illuminant, spectral_input};
 use super::{
     ControlError, DirectState, OutputGamut, PrepareError, ScannerOutput, ScannerParams,
     polarity_tag, print_route, route_tag, update_floats,
@@ -249,12 +249,17 @@ pub(super) fn prepare(
     else {
         return Err(ControlError::ScannerPayload(params.scan_route).into());
     };
-    let scanner_tables = build_tables(
+    let scanner_tables = scanner::prepare_spectral_tables(spectral_input(
         scanner_profile,
         &scanner_illuminant,
         &scanner_white,
         &acquired.observer,
-    );
+    ))
+    .map_err(|error| PrepareError::ScannerNormalization {
+        route: params.scan_route,
+        profile_key: scanner_key.to_owned(),
+        error,
+    })?;
     let active_gamut_hash = if params.output_gamut_compression_enabled != 0 {
         gamut_hash
     } else {

@@ -180,6 +180,11 @@ pub enum PrepareError {
     PrintPreflash(print::PreflashError),
     Calibration(CalibrationError),
     OutputTransform(gamut::TransformError),
+    ScannerNormalization {
+        route: ScanRoute,
+        profile_key: String,
+        error: scanner::NormalizationError,
+    },
     ScannerColor(scanner::ColorError),
     ScannerCorrection(scanner::CorrectionError),
     ScannerPostEffects(scanner::PostEffectsError),
@@ -283,6 +288,14 @@ impl fmt::Display for PrepareError {
             }
             Self::Calibration(error) => error.fmt(f),
             Self::OutputTransform(error) => error.fmt(f),
+            Self::ScannerNormalization {
+                route,
+                profile_key,
+                error,
+            } => write!(
+                f,
+                "Film-Juicer could not normalize the scanner viewing spectrum for {route:?} with profile {profile_key:?}. The {error}.",
+            ),
             Self::ScannerColor(error) => error.fmt(f),
             Self::ScannerCorrection(error) => error.fmt(f),
             Self::ScannerPostEffects(error) => error.fmt(f),
@@ -315,6 +328,7 @@ impl StdError for PrepareError {
             Self::PrintPreflash(error) => Some(error),
             Self::Calibration(error) => Some(error),
             Self::OutputTransform(error) => Some(error),
+            Self::ScannerNormalization { error, .. } => Some(error),
             Self::ScannerColor(error) => Some(error),
             Self::ScannerCorrection(error) => Some(error),
             Self::ScannerPostEffects(error) => Some(error),

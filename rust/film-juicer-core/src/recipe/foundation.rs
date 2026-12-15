@@ -178,13 +178,13 @@ pub(super) fn acquire_foundation(
     })
 }
 
-pub(super) fn build_tables(
-    profile: &crate::profile::ProfileTables,
-    samples: &[f32; 81],
+pub(super) fn spectral_input<'a>(
+    profile: &'a crate::profile::ProfileTables,
+    samples: &'a [f32; 81],
     white: &spectral::White,
-    observer: &Observer,
-) -> spectral::Tables {
-    spectral::build_tables(spectral::Input {
+    observer: &'a Observer,
+) -> spectral::Input<'a> {
+    spectral::Input {
         dyes_cmy: profile.channel_density(),
         observer: observer.borrow(),
         illuminant: samples,
@@ -193,7 +193,7 @@ pub(super) fn build_tables(
             midpoint: None,
         }),
         illuminant_hash: white.hash(),
-    })
+    }
 }
 
 fn optional_white(observer: spectral::Observer<'_>, illuminant: &[f32; 81]) -> Option<[f32; 3]> {

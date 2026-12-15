@@ -8,9 +8,12 @@ use std::path::{Path, PathBuf};
 
 use film_juicer_core::assets::Assets;
 use film_juicer_core::film::grain::grain_v2::{Controls, Raster, Selection};
-use film_juicer_core::recipe::{self, PrepareError, PreparedRoute, RenderFrame, RenderState};
+use film_juicer_core::profile::Polarity;
+use film_juicer_core::recipe::{
+    self, ControlError, PrepareError, PreparedRoute, RenderFrame, RenderState,
+};
 use film_juicer_core::route::ScanRoute;
-use film_juicer_core::scanner::CorrectionError;
+use film_juicer_core::scanner::NormalizationError;
 use film_juicer_core::spectral::{self, Observer, Tables, WhiteError};
 use film_juicer_core::{capture, hash};
 use serde_json::{Value, json};
@@ -156,7 +159,7 @@ impl Drop for Directory {
     }
 }
 
-fn characterize_resources(directory: &Path) {
+fn write_synthetic_resources(directory: &Path, viewing: &[f32; 81], weights: &[f32; 81]) {
     let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources");
     for (profile, film) in [
         ("profiles/kodak_portra_400.json", true),
@@ -184,7 +187,6 @@ fn characterize_resources(directory: &Path) {
         fs::copy(resources.join(path), target).unwrap();
     }
 
-    let (viewing, weights) = cancellation();
     let mut reference = [1.0; 81];
     reference[0] = 2.0;
     reference[2] = 0.0;
@@ -204,84 +206,229 @@ fn characterize_resources(directory: &Path) {
     fs::write(directory.join("illuminants/D55.csv"), viewing_csv).unwrap();
 }
 
-fn assert_scanner_admission(state: &RenderState) {
-    assert_eq!(
-        state.exposure_tables().white_xyz().map(f32::to_bits),
-        [1.0_f32.to_bits(); 3]
-    );
-    assert_eq!(
-        state.exposure_tables().weighted_xyz()[1][0].to_bits(),
-        2.0_f32.next_down().to_bits()
-    );
-    assert_cancelling_table(state.scanner().tables());
-    assert_eq!(
-        state.scanner().color().illuminant_xyz().map(f32::to_bits),
-        [1.0_f32.to_bits(); 3]
-    );
-    assert_ne!(state.scanner().hash(), 0);
-}
-
-#[test]
-fn scanner_spectral_characterization_through_recipe() {
+fn test_directory(case: &str) -> Directory {
     let root = std::env::var_os("JUICER_TEST_ARTIFACT_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/validation/rust-core")
         });
-    let directory = Directory(root.join(format!("scanner-normalization-{}", std::process::id())));
-    characterize_resources(&directory.0);
-    let assets = Assets::new(directory.0.clone());
-    let frame = RenderFrame::Ordinary(Raster {
-        rendered_long_edge_px: 1920,
-        candidate_full_grid: None,
-    });
-    for (route, stock) in [
-        (ScanRoute::NegativeDirect, "kodak_portra_400"),
-        (ScanRoute::PositiveDirect, "kodak_ektachrome_100"),
-        (ScanRoute::NegativePrint, "kodak_portra_400"),
-        (ScanRoute::PositivePrint, "kodak_ektachrome_100"),
-    ] {
-        let mut params = capture::Params {
-            film_profile_key: stock.into(),
-            print_profile_key: "kodak_portra_endura".into(),
-            spectral_upsampling_mode: 1,
-            enlarger_illuminant: 7,
-            output_gamut_compression_enabled: 0,
-            scan_route: route,
-            ..capture::defaults()
-        };
-        let state = recipe::prepare(&assets, &params)
-            .unwrap_or_else(|error| panic!("{route:?} inactive: {error:?}"));
-        assert_scanner_admission(&state);
-        params.scanner_black_correction = 1;
-        params.scanner_white_correction = 1;
-        let corrected = recipe::prepare(&assets, &params);
-        if route == ScanRoute::NegativeDirect {
-            let state = corrected.unwrap();
-            assert_scanner_admission(&state);
-            let PreparedRoute::Direct(direct) = state.route() else {
-                panic!("expected Direct preparation");
-            };
-            assert!(direct.correction().trace().is_none());
-        } else {
-            let Err(PrepareError::ScannerCorrection(CorrectionError::Invalid(trace))) = corrected
-            else {
-                panic!("expected collapsed correction span for {route:?}");
-            };
-            assert_eq!(trace.values()[..2], [1e-10_f32; 2]);
-            eprintln!("{route:?} correction rejected: {:?}", trace.values());
+    Directory(root.join(format!(
+        "scanner-normalization-{case}-{}",
+        std::process::id()
+    )))
+}
+
+fn synthetic_params(route: ScanRoute, enabled: bool) -> capture::Params {
+    let film = match route {
+        ScanRoute::NegativeDirect | ScanRoute::NegativePrint => "kodak_portra_400",
+        ScanRoute::PositiveDirect | ScanRoute::PositivePrint => "kodak_ektachrome_100",
+    };
+    capture::Params {
+        film_profile_key: film.into(),
+        print_profile_key: "kodak_portra_endura".into(),
+        spectral_upsampling_mode: 1,
+        enlarger_illuminant: 7,
+        output_gamut_compression_enabled: 0,
+        scan_route: route,
+        scanner_black_correction: i32::from(enabled),
+        scanner_white_correction: i32::from(enabled),
+        ..capture::defaults()
+    }
+}
+
+fn assert_scanner_normalization_error(
+    result: Result<RenderState, PrepareError>,
+    params: &capture::Params,
+    expected_y_sum: f32,
+) {
+    let Err(error) = result else {
+        panic!("expected scanner rejection for {:?}", params.scan_route);
+    };
+    let PrepareError::ScannerNormalization {
+        route,
+        profile_key,
+        error: cause,
+    } = &error
+    else {
+        panic!(
+            "expected scanner normalization for {:?}, got {error:?}",
+            params.scan_route
+        );
+    };
+    assert_eq!(*route, params.scan_route);
+    let is_print = matches!(route, ScanRoute::NegativePrint | ScanRoute::PositivePrint);
+    let expected_key = if is_print {
+        &params.print_profile_key
+    } else {
+        &params.film_profile_key
+    };
+    assert_eq!(profile_key, expected_key);
+    match (expected_y_sum == 0.0, cause) {
+        (true, NormalizationError::InvalidRoundedYSum(sum)) => {
+            assert_eq!(sum.to_bits(), expected_y_sum.to_bits());
         }
-        if route == ScanRoute::PositiveDirect {
-            params.scanner_black_correction = 0;
-            params.scanner_white_correction = 0;
-            params.grain_v2 = Selection::GrainV2(Controls {
-                amount_ev: 0.0,
-                texel_pitch_um: 1.0,
-                chroma_fraction: 1.0,
-            });
-            let state = recipe::prepare_for_frame(&assets, &params, frame).unwrap();
-            assert!(state.grain_v2().is_some());
-            assert_scanner_admission(&state);
+        (
+            false,
+            NormalizationError::InvalidReciprocal {
+                rounded_y_sum,
+                reciprocal,
+            },
+        ) => {
+            assert_eq!(rounded_y_sum.to_bits(), expected_y_sum.to_bits());
+            assert_eq!(reciprocal.to_bits(), f32::INFINITY.to_bits());
+        }
+        _ => panic!("unexpected normalization cause: {error:?}"),
+    }
+    let message = error.to_string();
+    assert!(message.contains(expected_key) && message.contains(&cause.to_string()));
+    assert!(
+        std::error::Error::source(&error)
+            .unwrap()
+            .is::<NormalizationError>()
+    );
+}
+
+#[test]
+fn scanner_normalization_rejects_cancellation_and_reciprocal_overflow_before_correction() {
+    for (case, expected_y_sum) in [("cancellation", 0.0), ("reciprocal", f32::from_bits(1))] {
+        let directory = test_directory(case);
+        let (viewing, mut weights) = cancellation();
+        weights[2] = expected_y_sum;
+        write_synthetic_resources(&directory.0, &viewing, &weights);
+        let assets = Assets::new(directory.0.clone());
+        for route in [
+            ScanRoute::NegativeDirect,
+            ScanRoute::PositiveDirect,
+            ScanRoute::NegativePrint,
+            ScanRoute::PositivePrint,
+        ] {
+            for enabled in [false, true] {
+                let params = synthetic_params(route, enabled);
+                assert_scanner_normalization_error(
+                    recipe::prepare(&assets, &params),
+                    &params,
+                    expected_y_sum,
+                );
+            }
+        }
+        let mut params = synthetic_params(ScanRoute::PositiveDirect, false);
+        params.grain_v2 = Selection::GrainV2(Controls {
+            amount_ev: 0.0,
+            texel_pitch_um: 1.0,
+            chroma_fraction: 1.0,
+        });
+        let frame = RenderFrame::Ordinary(Raster {
+            rendered_long_edge_px: 1920,
+            candidate_full_grid: None,
+        });
+        assert_scanner_normalization_error(
+            recipe::prepare_for_frame(&assets, &params, frame),
+            &params,
+            expected_y_sum,
+        );
+    }
+}
+
+#[test]
+fn scanner_normalization_preserves_earlier_control_and_integrated_white_failures() {
+    let (viewing, weights) = cancellation();
+    let directory = test_directory("controls");
+    write_synthetic_resources(&directory.0, &viewing, &weights);
+    let assets = Assets::new(directory.0.clone());
+    for (route, expected) in [
+        (ScanRoute::NegativeDirect, ControlError::DirectScanner),
+        (ScanRoute::PositivePrint, ControlError::PrintInput),
+    ] {
+        let mut params = synthetic_params(route, true);
+        params.scanner_black_level = f64::NAN;
+        assert!(
+            matches!(recipe::prepare(&assets, &params), Err(PrepareError::Control(error)) if error == expected)
+        );
+    }
+
+    let directory = test_directory("integrated-white");
+    let mut viewing = viewing;
+    viewing[0] = 1.0;
+    write_synthetic_resources(&directory.0, &viewing, &weights);
+    let assets = Assets::new(directory.0.clone());
+    let params = synthetic_params(ScanRoute::PositivePrint, true);
+    assert!(matches!(
+        recipe::prepare(&assets, &params),
+        Err(PrepareError::Control(ControlError::ScannerPayload(
+            ScanRoute::PositivePrint
+        )))
+    ));
+}
+
+#[test]
+fn bundled_profiles_admit_scanner_normalization() {
+    let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources");
+    let assets = Assets::new(resources);
+    let catalog = assets.catalog().unwrap();
+    assert!(
+        catalog.unavailable().is_empty(),
+        "{:?}",
+        catalog.unavailable()
+    );
+    assert!(!catalog.prints().is_empty());
+    for polarity in [Polarity::Negative, Polarity::Positive] {
+        assert!(
+            catalog
+                .films()
+                .iter()
+                .any(|entry| entry.polarity() == polarity)
+        );
+    }
+    for film in catalog.films() {
+        let (direct, print) = match film.polarity() {
+            Polarity::Negative => (ScanRoute::NegativeDirect, ScanRoute::NegativePrint),
+            Polarity::Positive => (ScanRoute::PositiveDirect, ScanRoute::PositivePrint),
+        };
+        let routes = std::iter::once((direct, None)).chain(
+            catalog
+                .prints()
+                .iter()
+                .map(|paper| (print, Some(paper.key()))),
+        );
+        for (route, print_key) in routes {
+            for enabled in [false, true] {
+                let params = capture::Params {
+                    film_profile_key: film.key().into(),
+                    print_profile_key: print_key.unwrap_or_default().into(),
+                    spectral_upsampling_mode: 1,
+                    output_gamut_compression_enabled: 0,
+                    scan_route: route,
+                    scanner_black_correction: i32::from(enabled),
+                    scanner_white_correction: i32::from(enabled),
+                    ..capture::defaults()
+                };
+                let film_key = film.key();
+                let print_key = print_key.unwrap_or("-");
+                let state = recipe::prepare(&assets, &params).unwrap_or_else(|error| {
+                    panic!(
+                        "{route:?} film={film_key} print={print_key} correction={enabled}: {error}"
+                    );
+                });
+                let correction = match state.route() {
+                    PreparedRoute::Direct(direct) => direct.correction(),
+                    PreparedRoute::Print(print) => print.correction(),
+                };
+                assert_eq!(
+                    correction.trace().is_some(),
+                    enabled && route != ScanRoute::NegativeDirect
+                );
+                let scanner = state.scanner();
+                let inverse = scanner.tables().inv_yn();
+                assert!(inverse.is_finite() && inverse > 0.0);
+                println!(
+                    "scanner-profile {route:?} {film_key} {print_key} {enabled} {:08x} {:016x} {:016x} {:016x} {:016x}",
+                    inverse.to_bits(),
+                    scanner.tables().hash(),
+                    scanner.hash(),
+                    correction.hash(),
+                    state.hash(),
+                );
+            }
         }
     }
 }

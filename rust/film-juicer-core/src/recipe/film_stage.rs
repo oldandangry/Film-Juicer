@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::foundation::{FoundationInput, build_tables, profile_illuminant};
+use super::foundation::{FoundationInput, profile_illuminant, spectral_input};
 use super::{
     ControlError, GrainV2FootprintKind, RenderFrame, FilmReconstruction, PrepareError,
     ReconstructionStorage, RenderState,
@@ -335,12 +335,12 @@ pub(super) fn prepare_exposure(
     else {
         return Err(ControlError::FilmReferenceIlluminant.into());
     };
-    let exposure_tables = build_tables(
+    let exposure_tables = spectral::build_tables(spectral_input(
         film.tables(),
         &film_illuminant,
         &film_white,
         &acquired.observer,
-    );
+    ));
     if exposure_tables.hash() == 0
         || !exposure_tables.white_xyz().iter().all(|v| v.is_finite())
         || exposure_tables.white_xyz()[1] <= 0.0

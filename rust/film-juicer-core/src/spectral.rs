@@ -127,6 +127,10 @@ fn digest(samples: &[f32]) -> u64 {
 }
 
 pub fn build_tables(input: Input<'_>) -> Tables {
+    build_tables_with_rounded_y_sum(input).0
+}
+
+pub(crate) fn build_tables_with_rounded_y_sum(input: Input<'_>) -> (Tables, f32) {
     let lambda_nm = std::array::from_fn(|i| 380.0 + 5.0 * i as f32);
     let observer_xyz = [*input.observer.x, *input.observer.y, *input.observer.z];
     let weighted_xyz: [[f32; 81]; 3] = std::array::from_fn(|channel| {
@@ -142,9 +146,10 @@ pub fn build_tables(input: Input<'_>) -> Tables {
         sums[1] += f64::from(y);
         sums[2] += f64::from(z);
     }
-    // This reciprocal is deliberately rounded to f32 before white scaling.
+    // Narrow the sum before taking the f32 reciprocal used for white scaling.
+    let rounded_y_sum = sums[1] as f32;
     let inv_yn = if sums[1] > 0.0 {
-        1.0_f32 / sums[1] as f32
+        1.0_f32 / rounded_y_sum
     } else {
         1.0
     };
@@ -165,19 +170,22 @@ pub fn build_tables(input: Input<'_>) -> Tables {
     } else {
         input.illuminant_hash
     };
-    Tables {
-        lambda_nm,
-        illuminant: *input.illuminant,
-        observer_xyz,
-        weighted_xyz,
-        dyes_cmy,
-        baseline_min,
-        baseline_mid,
-        inv_yn,
-        white_xyz,
-        has_baseline,
-        illuminant_hash,
-    }
+    (
+        Tables {
+            lambda_nm,
+            illuminant: *input.illuminant,
+            observer_xyz,
+            weighted_xyz,
+            dyes_cmy,
+            baseline_min,
+            baseline_mid,
+            inv_yn,
+            white_xyz,
+            has_baseline,
+            illuminant_hash,
+        },
+        rounded_y_sum,
+    )
 }
 
 pub struct White {
