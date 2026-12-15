@@ -424,13 +424,21 @@ namespace {
         DistinctFilters
     };
 
-    void check_case(Shape shape, int width, int height, float densityMinimum, std::span<const float> weights, float timeAlpha, Correlation correlation = Correlation::None) {
+    struct ChromaCase {
+        float sharedWeight = 0.0f;
+        float independentWeight = 1.0f;
+        float amplitude = 1.0f;
+        int debugView = 0;
+    };
+
+    void check_case(Shape shape, int width, int height, float densityMinimum, std::span<const float> weights, float timeAlpha, Correlation correlation = Correlation::None, ChromaCase chroma = {}) {
         const bool correlate = correlation != Correlation::None;
         const bool distinctFilters = correlation == Correlation::DistinctFilters;
+        const bool sharedChroma = chroma.sharedWeight > 0.0f;
         constexpr std::array coarseTaps{0.07f, 0.21f, 0.33f, 0.28f, 0.11f};
         const std::size_t count = static_cast<std::size_t>(width) * height;
         const std::size_t bytes = count * sizeof(float);
-        const DeviceBuffer storage(count * 9);
+        const DeviceBuffer storage(count * (sharedChroma ? 10 : 9));
         const DeviceBuffer curves(12);
         const std::size_t dyeElements = 3 * weights.size();
         const DeviceBuffer kernels(dyeElements + (distinctFilters ? coarseTaps.size() : 0));
@@ -449,6 +457,12 @@ namespace {
         grain.seedBase = 73;
         grain.seedBaseNext = 74;
         grain.timeAlpha = timeAlpha;
+        grain.chromaMix = sharedChroma ? 0.4f : 1.0f;
+        grain.chromaSharedWeight = chroma.sharedWeight;
+        grain.chromaIndWeight = chroma.independentWeight;
+        grain.amplitude = chroma.amplitude;
+        grain.debugView = chroma.debugView;
+        grain.debugScale = 1.25f;
         for (int channel = 0; channel < 3; ++channel) {
             grain.densityMin[channel] = densityMinimum;
             grain.densityMax[channel] = 2.0f;
@@ -480,6 +494,13 @@ namespace {
                 require_cuda(cudaMemcpy(coarseKernel, coarseTaps.data(), sizeof(coarseTaps), cudaMemcpyHostToDevice));
                 prepared.blurKernelCoarse = coarseKernel;
             }
+            if (sharedChroma) {
+                grain.sizeMixWeightFine = 0.29f;
+                grain.sizeMixWeightMid = 0.34f;
+                grain.sizeMixGain = 1.125f;
+                prepared.blurRadiusMid = prepared.blurRadius;
+                prepared.blurKernelMid = kernels.data;
+            }
         }
         std::vector<float> source(count), sampled(count), expected(count), actual(count);
         const std::array<float, 10> edges{0.0f, -0.0f, 0.5f, 1.9f, -0.25f, std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::max(), std::numeric_limits<float>::denorm_min()};
@@ -490,7 +511,15 @@ namespace {
             require_cuda(cudaMemcpy(storage.data + channel * count, source.data(), bytes, cudaMemcpyHostToDevice));
         }
         require_cuda(cudaMemset(storage.data + 3 * count, 0xff, 6 * bytes));
-        require_cuda(juicer_cuda_apply_legacy_grain(&grain, &prepared, width, height, storage.data, storage.data + count, storage.data + 2 * count, storage.data + 3 * count, storage.data + 4 * count, storage.data + 5 * count, grain.sublayersActive != 0 ? storage.data + 6 * count : nullptr, nullptr, nullptr));
+        const auto apply = [&](float* sharedDelta) {
+            return juicer_cuda_apply_legacy_grain(
+                &grain, &prepared, width, height, storage.data, storage.data + count, storage.data + 2 * count, storage.data + 3 * count, storage.data + 4 * count, storage.data + 5 * count, grain.sublayersActive != 0 ? storage.data + 6 * count : nullptr, sharedDelta, nullptr);
+        };
+        if (sharedChroma) {
+            require(apply(nullptr) == cudaErrorInvalidValue, "Legacy shared chroma requires its scratch plane");
+            require_cuda(cudaMemset(storage.data + 9 * count, 0xff, bytes));
+        }
+        require_cuda(apply(sharedChroma ? storage.data + 9 * count : nullptr));
 
         // Generate identical particles, then evaluate the original separate
         // blur/accumulate/bias/subtract sequence on the host, one channel at a time.
@@ -502,12 +531,12 @@ namespace {
         grain_prepare_frame_uniforms_kernel<<<1, 1>>>(grain);
         require_cuda(cudaGetLastError());
         std::size_t differingWords = 0;
-        for (int channel = 0; channel < 3; ++channel) {
+        const auto accumulate = [&](int channel, std::uint64_t chromaSalt) {
             std::vector<float> accumulated(count, 0.0f);
             const auto sampleDelta = [&](std::uint64_t salt) {
                 JuicerCuda::GrainPayload pass = grain;
-                pass.seedBase ^= salt;
-                pass.seedBaseNext ^= salt;
+                pass.seedBase ^= chromaSalt ^ salt;
+                pass.seedBaseNext ^= chromaSalt ^ salt;
                 pass.sizeMixWeightFine = 1.0f;
                 pass.sizeMixWeight = 0.0f;
                 std::fill(expected.begin(), expected.end(), 0.0f);
@@ -549,6 +578,10 @@ namespace {
             };
             sampleDelta(0xA24BAED4963EE407ULL);
             accumulateScale(accumulated, grain.sizeMixWeightFine, weights);
+            if (grain.sizeMixWeightMid > 0.0f) {
+                sampleDelta(0x9F6C1E6B2C4D7A13ULL);
+                accumulateScale(accumulated, grain.sizeMixWeightMid, weights);
+            }
             std::vector<float> reusedFine;
             if (correlate) {
                 sampleDelta(0x3C79AC492BA7B653ULL);
@@ -562,25 +595,71 @@ namespace {
                 }
             }
             for (std::size_t i = 0; i < count; ++i) {
-                expected[i] = finite_or_zero(std::fma(1.0f, accumulated[i], source[i]));
+                accumulated[i] = finite_or_zero(accumulated[i] * grain.sizeMixGain);
                 if (distinctFilters) {
                     const float wrong = finite_or_zero(std::fma(1.0f, reusedFine[i], source[i]));
-                    if (std::bit_cast<std::uint32_t>(wrong) != std::bit_cast<std::uint32_t>(expected[i])) {
+                    const float correct = finite_or_zero(std::fma(1.0f, accumulated[i], source[i]));
+                    if (std::bit_cast<std::uint32_t>(wrong) != std::bit_cast<std::uint32_t>(correct)) {
                         ++differingWords;
                     }
                 }
             }
-            require_cuda(cudaMemcpy(actual.data(), storage.data + channel * count, bytes, cudaMemcpyDeviceToHost));
+            return accumulated;
+        };
+        std::vector<float> shared(count, 0.0f);
+        if (sharedChroma) {
+            shared = accumulate(1, 0x7E8A1B9D3F2C65A1ULL);
+        }
+        const float sharedWeight = std::clamp(chroma.sharedWeight, 0.0f, 1.0f);
+        const float independentWeight = std::clamp(chroma.independentWeight, 0.0f, 1.0f);
+        std::array<std::vector<float>, 3> reconstructed;
+        bool mixedOverflow = false;
+        for (int channel = 0; channel < 3; ++channel) {
+            auto& channelResult = reconstructed[channel];
+            channelResult = !sharedChroma || independentWeight > 0.0f
+                                ? accumulate(channel, 0)
+                                : std::vector<float>(count, 0.0f);
+            if (sharedChroma) {
+                // Materialize the old mixing pass. The original PTX rounds
+                // the independent product before contracting the shared product.
+                for (std::size_t i = 0; i < count; ++i) {
+                    const float weightedIndependent = independentWeight * channelResult[i];
+                    const float mixed = chroma.amplitude * std::fma(sharedWeight, shared[i], weightedIndependent);
+                    mixedOverflow |= !std::isfinite(mixed) && std::isfinite(source[i]) && source[i] != 0.0f;
+                    channelResult[i] = finite_or_zero(mixed);
+                }
+            }
             for (std::size_t i = 0; i < count; ++i) {
+                const float mean = chroma.debugView == 0 ? source[i] : 0.0f;
+                const float scale = sharedChroma ? 1.0f : chroma.amplitude;
+                channelResult[i] = finite_or_zero(std::fma(scale, channelResult[i], mean));
+            }
+        }
+        if (count > 1 && chroma.amplitude == std::numeric_limits<float>::max()) {
+            require(mixedOverflow, "Legacy shared chroma oracle exercises mix sanitization before mean addition");
+        }
+        for (int channel = 0; channel < 3; ++channel) {
+            require_cuda(cudaMemcpy(actual.data(), storage.data + channel * count, bytes, cudaMemcpyDeviceToHost));
+            bool changedMean = false;
+            for (std::size_t i = 0; i < count; ++i) {
+                float reference = reconstructed[channel][i];
+                if (chroma.debugView == 1) {
+                    const float average = finite_or_zero((reconstructed[0][i] + reconstructed[1][i] + reconstructed[2][i]) * (1.0f / 3.0f));
+                    reference = std::fma(average, grain.debugScale, 0.5f);
+                }
                 if (!std::isfinite(actual[i]) ||
-                    std::bit_cast<std::uint32_t>(actual[i]) != std::bit_cast<std::uint32_t>(expected[i])) {
+                    std::bit_cast<std::uint32_t>(actual[i]) != std::bit_cast<std::uint32_t>(reference)) {
                     std::cerr << "shape=" << shape_name(shape) << " extent=" << width << 'x' << height
                               << " distinctFilters=" << distinctFilters
                               << " minimum=" << densityMinimum << " time=" << timeAlpha
                               << " channel=" << channel << " pixel=" << i << " actual=" << actual[i]
-                              << " expected=" << expected[i] << '\n';
+                              << " expected=" << reference << '\n';
                     throw std::runtime_error("Grain differs from the unfused numerical oracle");
                 }
+                changedMean |= std::isfinite(source[i]) && actual[i] != source[i];
+            }
+            if (sharedChroma && independentWeight == 0.0f && chroma.amplitude > 0.0f && chroma.debugView == 0) {
+                require(changedMean, "Positive-amplitude shared-only grain must change a finite mean in each channel");
             }
         }
         if (distinctFilters) {
@@ -630,6 +709,19 @@ int main() try {
     }
     std::cout << "PASS: Legacy radius-one and radius-two dye blur with weighted correlation, 2 shapes x 5 extents x 2 kernels\n";
     check_case(Shape::Triplet, 65, 17, -0.07f, fineTaps, 0.375f, Correlation::DistinctFilters);
+    for (const auto extent : {std::array{1, 1}, std::array{33, 9}}) {
+        for (const auto chroma : {
+                 ChromaCase{0.29f, 0.81f, 1.15f, 0},
+                 ChromaCase{1.25f, 0.0f, -0.0f, 0},
+                 ChromaCase{0.42f, 1.25f, std::numeric_limits<float>::max(), 0},
+                 ChromaCase{0.61f, 0.39f, 0.91f, 1},
+                 ChromaCase{0.0f, 1.0f, 1.15f, 1}}) {
+            check_case(Shape::SeparateLayers, extent[0], extent[1], -0.07f, fineTaps, 0.375f, Correlation::SharedFilter, chroma);
+        }
+    }
+    std::cout << "PASS: Legacy separate shared-chroma oracle, five cases at two extents\n";
+    check_case(Shape::SeparateLayers, 33, 9, -0.07f, fineTaps, 0.375f, Correlation::SharedFilter, ChromaCase{1.25f, 0.0f, 1.15f, 0});
+    std::cout << "PASS: Legacy positive-amplitude shared-only grain at 33x9\n";
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());

@@ -1672,36 +1672,43 @@ static __global__ void grain_blur_vertical_accumulate_weighted_kernel(
 }
 
 namespace {
-    struct GrainMixSharedInput {
-        float* outputDelta = nullptr;
+    struct GrainSharedReconstructionInput {
+        float* density = nullptr;
         const float* independentDelta = nullptr;
         const float* sharedDelta = nullptr;
         int count = 0;
         float sharedWeight = 0.0f;
         float independentWeight = 0.0f;
         float amplitude = 0.0f;
+        bool addMean = false;
     };
 } // namespace
 
-static __global__ void grain_mix_shared_kernel(GrainMixSharedInput input) {
+static __global__ void grain_reconstruct_shared_kernel(GrainSharedReconstructionInput input) {
     if (input.count <= 0) {
         return;
     }
     const std::size_t index =
         static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x) +
         static_cast<std::size_t>(threadIdx.x);
-    if (index >= static_cast<std::size_t>(input.count) || !input.outputDelta) {
+    if (index >= static_cast<std::size_t>(input.count) || !input.density) {
         return;
     }
     const float sharedWeight = fminf(fmaxf(input.sharedWeight, 0.0f), 1.0f);
     const float independentWeight = fminf(fmaxf(input.independentWeight, 0.0f), 1.0f);
-    const float amplitude = input.amplitude;
     const float shared =
         (input.sharedDelta && sharedWeight > 0.0f) ? input.sharedDelta[index] : 0.0f;
     const float independent =
         (input.independentDelta && independentWeight > 0.0f) ? input.independentDelta[index] : 0.0f;
-    const float value = amplitude * (sharedWeight * shared + independentWeight * independent);
-    input.outputDelta[index] = device_isfinite(value) ? value : 0.0f;
+    // The separate mix rounds the independent product before adding the shared product by FMA.
+    const float weightedIndependent = __fmul_rn(independentWeight, independent);
+    const float weightedDelta = __fmaf_rn(sharedWeight, shared, weightedIndependent);
+    const float mixed = __fmul_rn(input.amplitude, weightedDelta);
+    // Sanitize the rounded mixed delta before reading and adding the mean.
+    const float delta = device_isfinite(mixed) ? mixed : 0.0f;
+    const float mean = input.addMean ? input.density[index] : 0.0f;
+    const float value = __fmaf_rn(1.0f, delta, mean);
+    input.density[index] = device_isfinite(value) ? value : 0.0f;
 }
 
 namespace {
@@ -1924,6 +1931,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                              int correlationRadius,
                              bool applyCorrelation,
                              float weight,
+                             float* destination,
                              bool initializeDeltaAccum) -> cudaError_t {
         JuicerCuda::GrainPayload pass = base;
         pass.seedBase ^= salt;
@@ -2072,7 +2080,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
         }
         if (applyCorrelation && correlationRadius > 0) {
             GrainBlurAccumulateInput finishInput{};
-            finishInput.output = deltaAccum;
+            finishInput.output = destination;
             finishInput.width = width;
             finishInput.height = height;
             finishInput.kernel = correlationKernel;
@@ -2105,7 +2113,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             threads1D,
             0,
             stream>>>(
-            deltaAccum,
+            destination,
             scaleWork,
             total,
             weight,
@@ -2116,7 +2124,8 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
     const float midFactor = std::sqrt(sizeMixScale);
     auto generateMix = [&](const JuicerCuda::GrainPayload& base,
                            const float* density,
-                           int channel) -> cudaError_t {
+                           int channel,
+                           float* destination) -> cudaError_t {
         cudaError_t error = cudaSuccess;
         bool initializeDeltaAccum = true;
         if (wFine > 0.0f) {
@@ -2130,6 +2139,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                 kernels->blurRadius,
                 kernels->blurRadius > 0,
                 wFine,
+                destination,
                 initializeDeltaAccum);
             if (error != cudaSuccess) {
                 return error;
@@ -2147,6 +2157,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                 kernels->blurRadiusMid,
                 true,
                 wMid,
+                destination,
                 initializeDeltaAccum);
             if (error != cudaSuccess) {
                 return error;
@@ -2164,6 +2175,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                 kernels->blurRadiusCoarse,
                 true,
                 wCoarse,
+                destination,
                 initializeDeltaAccum);
             if (error != cudaSuccess) {
                 return error;
@@ -2171,7 +2183,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             initializeDeltaAccum = false;
         }
         grain_scale_kernel<<<blocks1D, threads1D, 0, stream>>>(
-            deltaAccum,
+            destination,
             total,
             sizeMixGain);
         return cudaGetLastError();
@@ -2220,6 +2232,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                         (coarse ? kernels->blurRadiusCoarse > 0
                                 : kernels->blurRadius > 0),
                     1.0f,
+                    deltaAccum,
                     true);
                 if (error != cudaSuccess) {
                     return error;
@@ -2249,56 +2262,38 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             JuicerCuda::GrainPayload shared = *grain;
             shared.seedBase ^= kSeedSaltShared;
             shared.seedBaseNext ^= kSeedSaltShared;
-            error = generateMix(shared, densityM, 1);
-            if (error != cudaSuccess) {
-                return error;
-            }
-            error = cudaMemcpyAsync(
-                sharedDelta,
-                deltaAccum,
-                static_cast<size_t>(total) * sizeof(float),
-                cudaMemcpyDeviceToDevice,
-                stream);
+            // The workspace binds this plane separately from each channel's delta accumulation.
+            error = generateMix(shared, densityM, 1, sharedDelta);
             if (error != cudaSuccess) {
                 return error;
             }
         }
         for (int channel = 0; channel < 3; ++channel) {
             if (grain->chromaIndWeight > 0.0f || !sharedChroma) {
-                error = generateMix(*grain, density[channel], channel);
-                if (error != cudaSuccess) {
-                    return error;
-                }
-            } else {
-                grain_clear_kernel<<<blocks1D, threads1D, 0, stream>>>(
-                    deltaAccum,
-                    total);
-                error = cudaGetLastError();
+                error = generateMix(*grain, density[channel], channel, deltaAccum);
                 if (error != cudaSuccess) {
                     return error;
                 }
             }
             if (sharedChroma) {
-                GrainMixSharedInput mixInput{};
-                mixInput.outputDelta = deltaAccum;
+                GrainSharedReconstructionInput mixInput{};
+                mixInput.density = density[channel];
                 mixInput.independentDelta = grain->chromaIndWeight > 0.0f ? deltaAccum : nullptr;
                 mixInput.sharedDelta = sharedDelta;
                 mixInput.count = total;
                 mixInput.sharedWeight = grain->chromaSharedWeight;
                 mixInput.independentWeight = grain->chromaIndWeight;
                 mixInput.amplitude = amplitude;
-                grain_mix_shared_kernel<<<blocks1D, threads1D, 0, stream>>>(mixInput);
-                error = cudaGetLastError();
-                if (error != cudaSuccess) {
-                    return error;
-                }
+                mixInput.addMean = grain->debugView == 0;
+                grain_reconstruct_shared_kernel<<<blocks1D, threads1D, 0, stream>>>(mixInput);
+            } else {
+                grain_reconstruct_kernel<<<blocks1D, threads1D, 0, stream>>>(
+                    density[channel],
+                    deltaAccum,
+                    total,
+                    amplitude,
+                    grain->debugView == 0 ? 1 : 0);
             }
-            grain_reconstruct_kernel<<<blocks1D, threads1D, 0, stream>>>(
-                density[channel],
-                deltaAccum,
-                total,
-                sharedChroma ? 1.0f : amplitude,
-                grain->debugView == 0 ? 1 : 0);
             error = cudaGetLastError();
             if (error != cudaSuccess) {
                 return error;
