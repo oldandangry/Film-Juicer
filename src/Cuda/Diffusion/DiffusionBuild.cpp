@@ -1,3 +1,4 @@
+#include "Cuda/Diffusion/CufftBinding.h"
 #include "Cuda/Diffusion/JuicerCudaDiffusionResources.h"
 
 #include <algorithm>
@@ -32,7 +33,7 @@ namespace JuicerCuda::Diffusion {
         if (_handle != 0) {
             return CUFFT_INVALID_PLAN;
         }
-        return cufftCreate(&_handle);
+        return JuicerCuda::cufft_api().create(&_handle);
     }
 
     cufftResult CufftPlan::destroy_after_completion() noexcept {
@@ -148,7 +149,7 @@ namespace JuicerCuda::Diffusion {
             set_failure(outError, cufft_failure_status(result), "cufftCreate(diffusion R2C) failed");
             return false;
         }
-        result = cufftSetAutoAllocation(slot.r2cPlan.get(), 0);
+        result = JuicerCuda::cufft_api().setAutoAllocation(slot.r2cPlan.get(), 0);
         if (result != CUFFT_SUCCESS) {
             set_failure(outError, cufft_failure_status(result), "cufftSetAutoAllocation(diffusion R2C) failed");
             return false;
@@ -158,7 +159,7 @@ namespace JuicerCuda::Diffusion {
             set_failure(outError, cufft_failure_status(result), "cufftCreate(diffusion C2R) failed");
             return false;
         }
-        result = cufftSetAutoAllocation(slot.c2rPlan.get(), 0);
+        result = JuicerCuda::cufft_api().setAutoAllocation(slot.c2rPlan.get(), 0);
         if (result != CUFFT_SUCCESS) {
             set_failure(outError, cufft_failure_status(result), "cufftSetAutoAllocation(diffusion C2R) failed");
             return false;
@@ -175,7 +176,7 @@ namespace JuicerCuda::Diffusion {
                               descriptor.layout.physicalRealRowFloats};
         std::size_t actualR2cWork = 0;
         std::size_t actualC2rWork = 0;
-        result = cufftMakePlanMany(
+        result = JuicerCuda::cufft_api().makePlanMany(
             slot.r2cPlan.get(),
             2,
             dimensions,
@@ -192,7 +193,7 @@ namespace JuicerCuda::Diffusion {
             set_failure(outError, cufft_failure_status(result), "cufftMakePlanMany(diffusion R2C) failed");
             return false;
         }
-        result = cufftMakePlanMany(
+        result = JuicerCuda::cufft_api().makePlanMany(
             slot.c2rPlan.get(),
             2,
             dimensions,
@@ -227,22 +228,22 @@ namespace JuicerCuda::Diffusion {
                 return false;
             }
         }
-        result = cufftSetWorkArea(slot.r2cPlan.get(), slot.workArea.get());
+        result = JuicerCuda::cufft_api().setWorkArea(slot.r2cPlan.get(), slot.workArea.get());
         if (result != CUFFT_SUCCESS) {
             set_failure(outError, cufft_failure_status(result), "cufftSetWorkArea(diffusion R2C) failed");
             return false;
         }
-        result = cufftSetWorkArea(slot.c2rPlan.get(), slot.workArea.get());
+        result = JuicerCuda::cufft_api().setWorkArea(slot.c2rPlan.get(), slot.workArea.get());
         if (result != CUFFT_SUCCESS) {
             set_failure(outError, cufft_failure_status(result), "cufftSetWorkArea(diffusion C2R) failed");
             return false;
         }
-        result = cufftSetStream(slot.r2cPlan.get(), stream);
+        result = JuicerCuda::cufft_api().setStream(slot.r2cPlan.get(), stream);
         if (result != CUFFT_SUCCESS) {
             set_failure(outError, cufft_failure_status(result), "cufftSetStream(diffusion R2C) failed");
             return false;
         }
-        result = cufftSetStream(slot.c2rPlan.get(), stream);
+        result = JuicerCuda::cufft_api().setStream(slot.c2rPlan.get(), stream);
         if (result != CUFFT_SUCCESS) {
             set_failure(outError, cufft_failure_status(result), "cufftSetStream(diffusion C2R) failed");
             return false;

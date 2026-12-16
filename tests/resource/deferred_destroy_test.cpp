@@ -1,3 +1,4 @@
+#include "Cuda/Diffusion/CufftBinding.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -79,6 +80,27 @@ namespace {
             throw std::runtime_error(message);
         }
     }
+
+#if defined(_WIN32)
+    class ScopedCufft final {
+    public:
+        ScopedCufft() {
+            JuicerCuda::Failure failure;
+            if (!_binding.bind(failure)) {
+                throw std::runtime_error(failure.diagnostic);
+            }
+            JuicerCuda::publish_cufft_api(&_binding.api());
+        }
+        ~ScopedCufft() {
+            JuicerCuda::publish_cufft_api(nullptr);
+        }
+        ScopedCufft(const ScopedCufft&) = delete;
+        ScopedCufft& operator=(const ScopedCufft&) = delete;
+
+    private:
+        JuicerCuda::CufftBinding _binding;
+    };
+#endif
 
     void check_failure_containment() {
         using namespace JuicerCuda;
@@ -1632,17 +1654,20 @@ namespace JuicerCuda::ResourceOperations {
             ++planFailures;
             return CUFFT_INTERNAL_ERROR;
         }
-        return cufftDestroy(plan);
+        return JuicerCuda::cufft_api().destroy(plan);
     }
 
     cufftResult execute_spectrum_r2c(cufftHandle plan, cufftReal* input, cufftComplex* output) noexcept {
         const auto fault = std::exchange(transformFault, CUFFT_SUCCESS);
-        return fault == CUFFT_SUCCESS ? cufftExecR2C(plan, input, output) : fault;
+        return fault == CUFFT_SUCCESS ? JuicerCuda::cufft_api().execR2c(plan, input, output) : fault;
     }
 } // namespace JuicerCuda::ResourceOperations
 
 int main() {
     try {
+#if defined(_WIN32)
+        const ScopedCufft cufft;
+#endif
         check_failure_containment();
         check();
         check_retirement_failures();

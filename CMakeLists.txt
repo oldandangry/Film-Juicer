@@ -10,7 +10,7 @@ if(CMAKE_HOST_WIN32)
         find_program(JUICER_NVCC_MSVC cl.exe REQUIRED)
         set(CMAKE_CUDA_HOST_COMPILER "${JUICER_NVCC_MSVC}" CACHE FILEPATH "NVCC MSVC host")
     endif()
-    set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
     # Keep the CUDA compiler ABI probe from starting a persistent PDB server.
     set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
     # MSVC's /RTC stack/uninitialised checks cannot be combined with /O2.
@@ -139,6 +139,18 @@ if(UNIX)
 endif()
 
 include(cmake/JuicerBundle.cmake)
+if(WIN32)
+    function(juicer_stage_cufft target directory)
+        set(output "${directory}/cufft64_12.dll")
+        add_custom_command(OUTPUT "${output}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${directory}"
+            COMMAND "${CMAKE_COMMAND}" -E copy "${JUICER_cufft64_12.dll}" "${output}"
+            DEPENDS "${JUICER_cufft64_12.dll}" VERBATIM)
+        add_custom_target(${target} DEPENDS "${output}")
+    endfunction()
+    juicer_stage_cufft(juicer_bin_cufft "${CMAKE_BINARY_DIR}/tests/bin")
+    add_dependencies(JuicerProductionCudaAbiProbe juicer_bin_cufft)
+endif()
 add_dependencies(JuicerProductionPreparedRenderProbe bundle-archive)
 
 if(BUILD_TESTING)

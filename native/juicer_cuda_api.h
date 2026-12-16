@@ -885,7 +885,9 @@ typedef struct FjHostPreparation {
     FjDirBoundaryQuery dir_boundary;
 } FjHostPreparation;
 
-/* Native metadata only: no resource path, host Assets or CUDA discovery.
+/* Native metadata only: no resource path, host Assets or CUDA device discovery.
+ * Windows requires the cuFFT DLL beside the calling image. The owner retains
+ * it until successful consuming close drains all native work and plans.
  * Success publishes exactly one owner in
  * out_cuda; failure publishes none. A duplicate active runtime is rejected. */
 FjStatus fj_cuda_create(FjCuda** out_cuda, FjErrorBuffer* error);
@@ -912,9 +914,12 @@ FjRenderOutcome fj_cuda_render(FjCuda* cuda, const FjCudaContext* context, const
 FjStatus fj_cuda_retire_context(FjCuda* cuda, const FjCudaRetirement* identity, FjErrorBuffer* error);
 
 FjStatus fj_cuda_metering(const FjRect* bounds, uint32_t method, FjAutoExposure* out, FjErrorBuffer* error);
+/* Startup is a query capability. Only the two FJ_FRAME_TRACE bits are frame flags. */
+#define FJ_TRACE_STARTUP 16U
 uint32_t fj_cuda_trace_flags(void);
 void fj_cuda_trace_cutoff(FjStringView text);
 void fj_cuda_trace_failure(FjStringView text);
+void fj_cuda_trace_startup(FjStringView text);
 void fj_cuda_trace_submission(const FjFrame* frame, const FjSubmission* submission, uint32_t reused);
 
 /* Retires only this instance's static-grain membership; borrows the owner. */

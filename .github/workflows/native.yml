@@ -144,7 +144,8 @@ jobs:
           $requiredFiles = @("$env:CUDA_PATH_V13_2\bin\nvcc.exe", "$env:CUDA_PATH_V13_2\include\cuda_runtime.h",
             "$env:CUDA_PATH_V13_2\include\curand_mtgp32_kernel.h", "$env:CUDA_PATH_V13_2\include\cccl\nv\target",
             "$env:CUDA_PATH_V13_2\lib\x64\cuda.lib", "$env:CUDA_PATH_V13_2\lib\x64\cudart.lib",
-            "$env:CUDA_PATH_V13_2\lib\x64\cufft.lib")
+            "$env:CUDA_PATH_V13_2\bin\x64\cufft64_12.dll",
+            "$env:CUDA_PATH_V13_2\bin\x64\cudart64_13.dll")
           foreach ($path in $requiredFiles) { if (!(Test-Path $path)) { throw "CUDA component is missing: $path" } }
           "$env:CUDA_PATH_V13_2\bin" >> $env:GITHUB_PATH
           "$env:CUDA_PATH_V13_2\bin\x64" >> $env:GITHUB_PATH
@@ -212,13 +213,33 @@ jobs:
         run: |
           cmake --preset $env:PRESET -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build --preset $env:PRESET --target JuicerProductionCudaAbiProbe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $bin = "./out/build/$env:PRESET/tests/bin"
+          if ($IsWindows) {
+            $sibling = "$bin/cufft64_12.dll"
+            $vendor = "$env:CUDA_PATH_V13_2/bin/x64/cufft64_12.dll"
+            if ((Get-FileHash $sibling).Hash -ne (Get-FileHash $vendor).Hash) { throw "ABI probe cuFFT differs from Toolkit" }
+            Remove-Item -LiteralPath $sibling
+            cmake --build --preset $env:PRESET --target JuicerProductionCudaAbiProbe
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ((Get-FileHash $sibling).Hash -ne (Get-FileHash $vendor).Hash) { throw "ABI probe cuFFT was not restored" }
+          }
           cmake --build --preset $env:PRESET --target bundle-archive JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $arch = if ($IsWindows) { 'Win64' } else { 'Linux-x86-64' }
-          $extension = if ($IsWindows) { '.exe' } else { '' }
-          & "./out/build/$env:PRESET/tests/bin/JuicerProductionOfxProbe$extension" "out/stage/$env:PRESET/shipping/latest/juicer.ofx.bundle/Contents/$arch/juicer.ofx"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "./out/build/$env:PRESET/tests/bin/JuicerProductionCudaAbiProbe$extension"
+          $module = (Resolve-Path "out/stage/$env:PRESET/shipping/latest/juicer.ofx.bundle/Contents/$arch/juicer.ofx").Path
+          if ($IsWindows) {
+            $cold = New-Item -ItemType Directory -Force "out/validation/$env:PRESET/cold-$PID"
+            Copy-Item -LiteralPath "$bin/JuicerProductionOfxProbe.exe" -Destination $cold.FullName
+            cmake -E env CUDA_VISIBLE_DEVICES=-1 "PATH=$env:SystemRoot\System32" "$($cold.FullName)\JuicerProductionOfxProbe.exe" $module
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cmake -E env CUDA_VISIBLE_DEVICES=-1 "PATH=$env:SystemRoot\System32" "$bin/JuicerProductionCudaAbiProbe.exe"
+          } else {
+            cmake -E env CUDA_VISIBLE_DEVICES=-1 "$bin/JuicerProductionOfxProbe" $module
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cmake -E env CUDA_VISIBLE_DEVICES=-1 "$bin/JuicerProductionCudaAbiProbe"
+          }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6

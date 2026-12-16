@@ -1,3 +1,4 @@
+#include "Cuda/Diffusion/CufftBinding.h"
 #include <cstdio>
 #include "Cuda/JuicerCudaResourceOperations.h"
 #include "Cuda/Diffusion/JuicerCudaDiffusion.h"
@@ -586,7 +587,7 @@ namespace {
                     return launch;
                 }
 
-                const cufftResult r2cResult = cufftExecR2C(
+                const cufftResult r2cResult = JuicerCuda::cufft_api().execR2c(
                     request.execution.r2cPlan,
                     request.execution.transformBuffer,
                     reinterpret_cast<cufftComplex*>(
@@ -609,7 +610,7 @@ namespace {
                     return launch;
                 }
 
-                const cufftResult c2rResult = cufftExecC2R(
+                const cufftResult c2rResult = JuicerCuda::cufft_api().execC2r(
                     request.execution.c2rPlan,
                     reinterpret_cast<cufftComplex*>(
                         request.execution.transformBuffer),

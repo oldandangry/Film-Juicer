@@ -59,14 +59,11 @@ if(WIN32)
     # CUDA 13.2 moves DLLs into bin/x64. The current FFT plans do not opt into
     # LTO kernels or callbacks, so they do not consume NVRTC/nvJitLink.
     foreach(runtime IN ITEMS cudart64_13.dll cufft64_12.dll)
+        unset(JUICER_${runtime} CACHE)
         find_file(JUICER_${runtime} NAMES "${runtime}"
-            PATHS "${CUDAToolkit_BIN_DIR}/x64" "${CUDAToolkit_BIN_DIR}" NO_DEFAULT_PATH REQUIRED)
+            PATHS "${CUDAToolkit_BIN_DIR}/x64" "${CUDAToolkit_BIN_DIR}" NO_CACHE NO_DEFAULT_PATH REQUIRED)
         juicer_install_bundle_files("${JUICER_ARCH_DIR}" "${JUICER_${runtime}}")
     endforeach()
-    set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
-    set(CMAKE_INSTALL_UCRT_LIBRARIES FALSE)
-    include(InstallRequiredSystemLibraries)
-    juicer_install_bundle_files("${JUICER_ARCH_DIR}" ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
 endif()
 
 # The verifier needs configured paths only. It derives repository membership

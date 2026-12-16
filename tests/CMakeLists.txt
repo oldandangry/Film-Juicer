@@ -43,6 +43,28 @@ function(juicer_add_host_test name target)
     set_tests_properties("${name}" PROPERTIES LABELS "host" TIMEOUT 300)
 endfunction()
 
+if(WIN32)
+    add_executable(JuicerWindowsOfxLoadTests ffi/windows-ofx-load.cpp ofx/context_host.cpp ofx/module_host.cpp)
+    target_compile_features(JuicerWindowsOfxLoadTests PRIVATE cxx_std_20)
+    target_compile_definitions(JuicerWindowsOfxLoadTests PRIVATE NOMINMAX
+        JUICER_EXPECT_STARTUP_TRACE=$<IF:$<CONFIG:Debug>,1,0>)
+    target_include_directories(JuicerWindowsOfxLoadTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/ofx")
+    target_link_libraries(JuicerWindowsOfxLoadTests PRIVATE juicer_ofx_headers)
+    set_target_properties(JuicerWindowsOfxLoadTests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/windows-load")
+    add_dependencies(JuicerWindowsOfxLoadTests bundle-archive)
+    juicer_add_host_test(Ofx.Host.WindowsLoad.Vendor JuicerWindowsOfxLoadTests Vendor "${JUICER_cufft64_12.dll}")
+    set_tests_properties(Ofx.Host.WindowsLoad.Vendor PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:JuicerWindowsOfxLoadTests>")
+    foreach(case IN ITEMS CountFirst IndexFirst Concurrent Lifecycle Unicode Preload Missing Export Rebind Suite Property Catalog)
+        juicer_add_host_test("Ofx.Host.WindowsLoad.${case}" JuicerWindowsOfxLoadTests "${case}"
+            "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>"
+            "${JUICER_TEST_ARTIFACT_ROOT}")
+        set_tests_properties("Ofx.Host.WindowsLoad.${case}" PROPERTIES
+            WORKING_DIRECTORY "$<TARGET_FILE_DIR:JuicerWindowsOfxLoadTests>"
+            ENVIRONMENT "JUICER_DIAGNOSTICS=2")
+    endforeach()
+endif()
+
 add_executable(JuicerOfxAbiTests ffi/ofx_abi_c.c)
 set_target_properties(JuicerOfxAbiTests PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(JuicerOfxAbiTests PRIVATE "${JUICER_TEST_ROOT}/native")
@@ -57,7 +79,7 @@ juicer_add_host_test(Ffi.Host.OfxAbi JuicerOfxAbiTests)
 set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 if(WIN32)
-    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    set(gtest_force_shared_crt OFF CACHE BOOL "" FORCE)
 endif()
 FetchContent_Declare(
     googletest
@@ -98,6 +120,9 @@ set(juicer_failure_sources
     "${JUICER_TEST_ROOT}/src/ProcessRoot.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/JuicerCudaDeviceLedger.cpp"
     ffi/failure_points.cpp)
+if(WIN32)
+    list(APPEND juicer_failure_sources "${JUICER_TEST_ROOT}/src/Cuda/Diffusion/CufftBinding.cpp")
+endif()
 add_executable(JuicerCudaInspectTests ffi/cuda_inspect_test.cpp ${juicer_failure_sources})
 target_compile_definitions(JuicerCudaInspectTests PRIVATE JUICER_FAILURE_TEST_SEAMS=1)
 target_link_libraries(JuicerCudaInspectTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies GTest::gtest juicer_host_gtest_main)
@@ -489,3 +514,13 @@ set_tests_properties(Grain.Gpu.V2OfxApertures PROPERTIES LABELS "gpu" TIMEOUT 30
 foreach(target IN ITEMS JuicerScannerBindingTests JuicerCudaInspectTests JuicerCudaInspectGpuTests)
     set_property(TARGET ${target} PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 endforeach()
+
+if(WIN32)
+    juicer_stage_cufft(juicer_tests_cufft "${CMAKE_BINARY_DIR}/tests")
+    foreach(target IN ITEMS JuicerCudaInspectTests JuicerCudaInspectGpuTests JuicerDeferredDestroyTests JuicerGrainOfxApertureTests)
+        add_dependencies(${target} juicer_tests_cufft)
+    endforeach()
+    foreach(target IN ITEMS JuicerOfxModuleTests JuicerOfxContextTests JuicerOfxInstanceTests JuicerOfxActionTests JuicerOfxRenderTests JuicerScannerRouteTests)
+        add_dependencies(${target} juicer_bin_cufft)
+    endforeach()
+endif()

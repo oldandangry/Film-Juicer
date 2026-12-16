@@ -30,6 +30,7 @@ _Static_assert(_Generic(&fj_cuda_retire_instance, FjStatus (*)(FjCuda*, uint64_t
 _Static_assert(_Generic(&fj_cuda_shutdown, FjStatus (*)(FjCuda*, FjErrorBuffer*): 1, default: 0), "shutdown signature");
 _Static_assert(_Generic(&fj_cuda_destroy, FjStatus (*)(FjCuda*, FjErrorBuffer*): 1, default: 0), "destroy signature");
 _Static_assert(_Generic(&fj_cuda_check_terminal, FjStatus (*)(FjCuda*, FjErrorBuffer*): 1, default: 0), "check-terminal signature");
+_Static_assert(_Generic(&fj_cuda_trace_startup, void (*)(FjStringView): 1, default: 0), "startup trace signature");
 
 typedef FjStatus (*DirQuery)(void*, const FjDirBoundaryInput*, FjDirBoundaryView*, FjDirBoundaryFailure*, FjErrorBuffer*);
 typedef FjStatus (*GaussianQuery)(void*, const FjGaussianKernelInput*, FjGaussianKernelView*, FjGaussianKernelFailure*, FjErrorBuffer*);

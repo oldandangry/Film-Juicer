@@ -1,3 +1,4 @@
+#include "Cuda/Diffusion/CufftBinding.h"
 #include "Cuda/Diffusion/JuicerCudaDiffusionResources.h"
 
 #include <algorithm>
@@ -473,9 +474,9 @@ namespace JuicerCuda::Diffusion {
                 }
             } else {
                 const cufftResult r2cResult =
-                    cufftSetStream(workspace.r2cPlan.get(), stream);
+                    JuicerCuda::cufft_api().setStream(workspace.r2cPlan.get(), stream);
                 const cufftResult c2rResult =
-                    cufftSetStream(workspace.c2rPlan.get(), stream);
+                    JuicerCuda::cufft_api().setStream(workspace.c2rPlan.get(), stream);
                 if (r2cResult != CUFFT_SUCCESS || c2rResult != CUFFT_SUCCESS) {
                     set_failure(outError, cufft_failure_status(r2cResult != CUFFT_SUCCESS ? r2cResult : c2rResult), "cufftSetStream(diffusion reuse) failed");
                     return failPreparation();

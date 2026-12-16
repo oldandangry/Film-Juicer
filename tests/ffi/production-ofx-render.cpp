@@ -15,12 +15,14 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <latch>
 #include <set>
 #include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -703,6 +705,11 @@ namespace {
 
         [[nodiscard]] const std::filesystem::path& directory() const {
             return _directory;
+        }
+
+        void remove() const {
+            std::filesystem::remove_all(_directory);
+            require(!std::filesystem::exists(_directory), "isolated fixture bundle survived clean close");
         }
 
     private:
@@ -1425,6 +1432,7 @@ namespace {
             }
             require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "unload grain bank failure fixture");
             module.close();
+            scratch.remove();
         }
         restore.restore();
         return 0;
@@ -1437,10 +1445,16 @@ namespace {
         driver.check(driver.getCurrent(&original), "read original CUDA context");
         const ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select CUDA device");
-        const Module module(path);
+        Module module(path);
         InstanceHost host;
         Lifecycle lifecycle(check_discovery(module, path, "com.juicer.Juicer"), host);
+#ifdef _WIN32
+        require(!GetModuleHandleW(L"cufft64_12.dll"), "cuFFT already mapped before Portra Load");
+#endif
         require(lifecycle.load() == kOfxStatOK, "load staged Portra diffusion effect");
+#ifdef _WIN32
+        require(GetModuleHandleW(L"cufft64_12.dll") != nullptr, "Portra Load did not map cuFFT");
+#endif
         require(lifecycle.call(kOfxImageEffectActionDescribeInContext, host.descriptor_handle(), host.context_args()) == kOfxStatOK,
                 "describe staged Portra diffusion effect");
         const Case test{"portra-print-diffusion", "negative-print", "NegativePrintScan", 0, 4, 16000, 16};
@@ -1518,7 +1532,47 @@ namespace {
         std::cout << "Original paused Portra diffusion frame recovered word for word\n";
         require(status == kOfxStatErrFatal && expectedError && released && untouched && callbacksOk,
                 "extreme preflash must be rejected before writing pixels");
-        require(lifecycle.destroy(effect) == kOfxStatOK, "destroy Portra diffusion effect");
+        // The large Print witness can wait for exposure range readback and
+        // scratch retirement in Render. Warm camera diffusion on a small
+        // direct frame so the gate can remain closed until terminal actions.
+        const Case warmTest{"portra-fft-teardown", "negative-direct", "NegativeDirectScan", 0, 4, 192, 96};
+        edit("ScanRoute", std::string(warmTest.route));
+        edit("PrintDiffusionEnabled", 0);
+        edit("CameraDiffusionEnabled", 1);
+        edit("GrainActive", 0);
+        configure(host, effect, warmTest, device);
+        host.set_property(host.action_args(), kOfxPropTime, {37.375});
+        const auto warmSource = initial_source(warmTest);
+        std::vector<std::uint32_t> warmWords;
+        (void)run_pass(driver, lifecycle, host, effect, warmTest, "cold", {warmSource}, device, warmWords, true);
+        {
+            StreamGate gate(device.stream);
+            require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatOK,
+                    "submit warm FFT with gated stream");
+            require(cudaStreamQuery(device.stream) == cudaErrorNotReady && !gate.timed_out(),
+                    "warm FFT was not outstanding on return");
+            std::latch teardown(1);
+            const std::jthread release([&] {
+                teardown.wait();
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                gate.open();
+            });
+            std::cout << "Warm FFT pending at teardown entry\n"
+                      << std::flush;
+            teardown.count_down();
+            require(lifecycle.destroy(effect) == kOfxStatOK, "destroy Portra diffusion effect");
+            require(lifecycle.unload() == kOfxStatOK, "unload Portra diffusion runtime");
+            require(cudaStreamQuery(device.stream) == cudaSuccess && !gate.timed_out(),
+                    "Portra runtime returned before finishing the outstanding FFT");
+            std::cout << "Warm FFT stream complete at Unload return\n"
+                      << std::flush;
+        }
+        device.close();
+        module.close();
+#ifdef _WIN32
+        require(!GetModuleHandleW(L"cufft64_12.dll") && !GetModuleHandleW(L"juicer.ofx"),
+                "Portra module or sibling remained mapped after close");
+#endif
         return 0;
     }
 

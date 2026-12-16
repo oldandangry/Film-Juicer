@@ -5,13 +5,48 @@ use crate::{instance::Instance, runtime::Runtime, submission};
 use film_juicer_core::recipe::RenderState;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-pub(crate) fn trace_flags() -> u32 {
+fn trace_flags() -> u32 {
     // SAFETY: This diagnostic query takes no owner and invokes no host code.
     unsafe { sys::fj_cuda_trace_flags() }
 }
 
+pub(crate) fn frame_trace_flags() -> u32 {
+    trace_flags() & (sys::FJ_FRAME_TRACE_INFO | sys::FJ_FRAME_TRACE_VERBOSE)
+}
+
 pub(crate) fn trace_cutoff(bytes: &[u8]) {
     trace(sys::fj_cuda_trace_cutoff, bytes);
+}
+
+#[cfg(all(windows, debug_assertions, not(test)))]
+pub(crate) fn trace_startup(message: std::fmt::Arguments<'_>) {
+    write_startup(trace_flags(), message, |bytes| {
+        trace(sys::fj_cuda_trace_startup, bytes);
+    });
+}
+
+#[cfg(any(test, all(windows, debug_assertions)))]
+fn write_startup(flags: u32, message: std::fmt::Arguments<'_>, sink: impl FnOnce(&[u8])) {
+    use std::io::{Cursor, Write};
+
+    if flags & sys::FJ_TRACE_STARTUP == 0 {
+        return;
+    }
+
+    // Diagnostic formatting and delivery cannot change a startup action's result.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "startup diagnostics are best effort"
+    )]
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let mut bytes = [0; 1024];
+        let mut cursor = Cursor::new(bytes.as_mut_slice());
+        let _ = cursor.write_fmt(message);
+        let count = usize::try_from(cursor.position()).unwrap_or(0);
+        let bytes = &bytes[..count];
+        let count = std::str::from_utf8(bytes).map_or_else(|error| error.valid_up_to(), str::len);
+        sink(&bytes[..count]);
+    }));
 }
 
 fn trace(sink: unsafe extern "C" fn(sys::FjStringView), bytes: &[u8]) {
@@ -150,4 +185,42 @@ pub(crate) unsafe fn render_callback(
         }
     }
     fatal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sys, write_startup};
+    use std::{cell::Cell, fmt};
+
+    struct Counted<'a>(&'a Cell<u32>);
+
+    impl fmt::Display for Counted<'_> {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            self.0.set(self.0.get() + 1);
+            formatter.write_str("startup")
+        }
+    }
+
+    #[test]
+    fn startup_formats_only_with_startup_capability() {
+        let formats = Cell::new(0);
+        let deliveries = Cell::new(0);
+        let message = Counted(&formats);
+        let sink = |bytes: &[u8]| {
+            assert_eq!(bytes, b"startup");
+            deliveries.set(deliveries.get() + 1);
+        };
+        for flags in [0, sys::FJ_FRAME_TRACE_INFO] {
+            write_startup(flags, format_args!("{message}"), sink);
+            assert_eq!(formats.get(), 0);
+            assert_eq!(deliveries.get(), 0);
+        }
+        write_startup(
+            sys::FJ_FRAME_TRACE_INFO | sys::FJ_TRACE_STARTUP,
+            format_args!("{message}"),
+            sink,
+        );
+        assert_eq!(formats.get(), 1);
+        assert_eq!(deliveries.get(), 1);
+    }
 }

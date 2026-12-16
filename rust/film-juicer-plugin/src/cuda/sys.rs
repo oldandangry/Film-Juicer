@@ -142,6 +142,7 @@ pub const FJ_DIR_BOUNDARY_NO_AXIS: u32 = 0;
 pub const FJ_DIR_BOUNDARY_HORIZONTAL: u32 = 1;
 pub const FJ_DIR_BOUNDARY_VERTICAL: u32 = 2;
 pub const FJ_DIR_BOUNDARY_NO_ROW: u32 = 3;
+pub const FJ_TRACE_STARTUP: u32 = 16;
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct FjCuda {
@@ -2007,6 +2008,9 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn fj_cuda_trace_failure(text: FjStringView);
+}
+unsafe extern "C" {
+    pub fn fj_cuda_trace_startup(text: FjStringView);
 }
 unsafe extern "C" {
     pub fn fj_cuda_trace_submission(

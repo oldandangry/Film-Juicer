@@ -48,6 +48,10 @@ set(JUICER_NATIVE_SOURCES
     src/Cuda/Scan/PrintGlare.cu
 )
 
+if(WIN32)
+    list(APPEND JUICER_NATIVE_SOURCES src/Cuda/Diffusion/CufftBinding.cpp)
+endif()
+
 set(JUICER_HOST_SOURCES
     src/Logging.cpp
     src/RenderValues.cpp

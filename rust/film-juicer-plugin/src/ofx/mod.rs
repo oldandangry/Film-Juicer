@@ -66,7 +66,7 @@ fn bind(binding: impl FnOnce() -> Option<Binding>) {
     let mut state = state();
     // Reading the host record invokes no foreign code. Contain a void failure
     // and mark only this binding mutation before releasing the module lock.
-    match catch_unwind(AssertUnwindSafe(binding)) {
+    let disposition = match catch_unwind(AssertUnwindSafe(binding)) {
         Ok(binding)
             if matches!(
                 *state,
@@ -74,9 +74,22 @@ fn bind(binding: impl FnOnce() -> Option<Binding>) {
             ) =>
         {
             *state = binding.map_or(Module::Invalid(None), Module::Bound);
+            if binding.is_some() {
+                "bound"
+            } else {
+                "invalid idle host"
+            }
         }
-        _ => *state = invalidated(std::mem::replace(&mut *state, Module::Unbound)),
-    }
+        _ => {
+            *state = invalidated(std::mem::replace(&mut *state, Module::Unbound));
+            "invalidated lifecycle"
+        }
+    };
+    drop(state);
+    #[cfg(all(windows, debug_assertions, not(test)))]
+    crate::cuda::edge::trace_startup(format_args!("setHost {disposition}"));
+    #[cfg(not(all(windows, debug_assertions, not(test))))]
+    let _ = disposition;
 }
 
 fn load() -> Result<(), Status> {
@@ -101,10 +114,19 @@ fn load() -> Result<(), Status> {
         let suites = binding.suites()?;
         let directory = crate::platform::resource_directory();
         if directory.as_os_str().is_empty() {
+            #[cfg(all(windows, debug_assertions, not(test)))]
+            crate::cuda::edge::trace_startup(format_args!(
+                "Load failed to resolve the Resources directory"
+            ));
             return Err(Status::FAILED);
         }
         let runtime = Runtime::new(directory).map_err(|failure| {
             let status = Status::runtime(&failure);
+            #[cfg(all(windows, debug_assertions, not(test)))]
+            crate::cuda::edge::trace_startup(format_args!(
+                "fj_cuda_create category={} api={} native_code={}",
+                failure.status.category, failure.status.api, failure.status.native_code
+            ));
             // Native creation has returned and Loading still excludes reentry.
             suites.log_lifecycle_failure(c"FilmJuicerLoad", &failure);
             status

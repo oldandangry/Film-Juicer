@@ -19,7 +19,7 @@ target_include_directories(juicer_ofx_headers SYSTEM INTERFACE
     "${PROJECT_SOURCE_DIR}/third_party/ofxs/OpenFX-1.4/include")
 target_link_libraries(juicer_dependencies INTERFACE Threads::Threads ${CMAKE_DL_LIBS})
 if(WIN32)
-    target_link_libraries(juicer_dependencies INTERFACE CUDA::cudart CUDA::cufft)
+    target_link_libraries(juicer_dependencies INTERFACE CUDA::cudart)
 else()
     target_link_libraries(juicer_dependencies INTERFACE CUDA::cudart_static CUDA::cufft_static)
 endif()

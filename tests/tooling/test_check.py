@@ -77,6 +77,22 @@ class CompileDatabaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires the qualified sm_75/compute_75 architecture pair"):
             self.translate()
 
+    @unittest.skipUnless(os.name == "nt", "Windows NVCC runtime options")
+    def test_windows_host_runtime(self):
+        for option, expected in (("MT", "static"), ("MD", "dll"), ("MDd", "dll_dbg")):
+            with self.subTest(option=option):
+                self.arguments[-1] = f"-Xcompiler=/EHsc,-{option}"
+                self.assertIn(f"-fms-runtime-lib={expected}", self.translate()[2])
+
+    @unittest.skipUnless(os.name == "nt", "Windows NVCC runtime options")
+    def test_missing_or_conflicting_windows_host_runtime(self):
+        self.arguments[-1] = "-Xcompiler=/EHsc"
+        with self.assertRaisesRegex(ValueError, "requires MSVC, /EHsc and"):
+            self.translate()
+        self.arguments.extend(["-Xcompiler=-MT", "-Xcompiler=/O2,/MD"])
+        with self.assertRaisesRegex(ValueError, "conflicting CUDA host runtime options MT and MD"):
+            self.translate()
+
     def test_requested_source_absent(self):
         self.write_database()
         check_tidy = CHECK["check_tidy"]
@@ -116,6 +132,15 @@ class WindowsExportTests(unittest.TestCase):
     def table(self, *rows):
         return "\n".join(("    ordinal hint RVA      name", "", *rows, "", "  Summary", "    1000 .text"))
 
+    def test_cufft_requires_direct_exports(self):
+        names = sorted(CHECK["CUFFT_EXPORTS"])
+        rows = [f"{i + 1} {i:X} 00013000 {name}" for i, name in enumerate(names)]
+        CHECK["check_cufft_exports"](self.table(*rows, "99 F0 00013000 OtherVendorOperation"))
+        with self.assertRaisesRegex(ValueError, "missing cuFFT exports"):
+            CHECK["check_cufft_exports"](self.table(*rows[1:]))
+        with self.assertRaisesRegex(ValueError, "unexpected cuFFT export .*forwarder"):
+            CHECK["check_cufft_exports"](self.table(f"1 0 {names[0]} (forwarded to other.Entry)", *rows[1:]))
+
     def test_direct_exports(self):
         self.assertEqual(
             CHECK["check_windows_exports"](self.table(self.direct, self.plugin)),
@@ -145,7 +170,115 @@ class WindowsExportTests(unittest.TestCase):
                 CHECK["check_windows_exports"](self.table(self.direct, self.plugin, row))
 
 
+class WindowsImportTests(unittest.TestCase):
+    def imports(self, *dlls, delayed=()):
+        lines = ["Dump of file juicer.ofx", "File Type: DLL", "  Section contains the following imports:"]
+        for dll in dlls:
+            lines.extend(
+                (
+                    f"    {dll}",
+                    "             180004000 Import Address Table",
+                    "             180003000 Import Name Table",
+                    "                     0 time date stamp",
+                    "                     0 Index of first forwarder reference",
+                    "                          E6 CreateFileW",
+                )
+            )
+        if delayed:
+            lines.append("  Section contains the following delay load imports:")
+            for dll in delayed:
+                lines.extend(
+                    (
+                        f"    {dll}",
+                        "              00000001 Characteristics",
+                        "      0000000180005000 Address of HMODULE",
+                        "      0000000180006000 Import Address Table",
+                        "      0000000180007000 Import Name Table",
+                        "      0000000000000000 Bound Import Name Table",
+                        "      0000000000000000 Unload Import Name Table",
+                        "                     0 time date stamp",
+                        "                                    0000000180008000     0 WaitOnAddress",
+                    )
+                )
+        return "\n".join((*lines, "  Summary", "    11168000 .data", "        1000 .text", "        1000 _RDATA"))
+
+    def test_system_imports_and_vendor_dependencies(self):
+        self.assertEqual(
+            CHECK["check_windows_imports"](
+                self.imports("KERNEL32.dll", delayed=("api-ms-win-core-synch-l1-2-0.dll",)), "juicer.ofx"
+            ),
+            {"kernel32.dll", "api-ms-win-core-synch-l1-2-0.dll"},
+        )
+        self.assertEqual(
+            CHECK["check_windows_imports"](self.imports("KERNEL32.dll"), "cufft64_12.dll"), {"kernel32.dll"}
+        )
+
+    def test_staged_cuda_library_and_delayed_vc_import_are_forbidden(self):
+        for name in ("cufft64_12.dll", "cudart64_13.dll", "nvcuda.dll", "vcruntime140.dll"):
+            with self.subTest(name=name), TemporaryDirectory() as temporary:
+                module = Path(temporary) / "juicer.ofx"
+                module.with_name(name).touch()
+                for report in (self.imports("KERNEL32.dll", name), self.imports("KERNEL32.dll", delayed=(name,))):
+                    with self.assertRaisesRegex(ValueError, name):
+                        CHECK["check_windows_imports"](report, module.name)
+
+    def test_malformed_report_rejected(self):
+        for report in (
+            "  Summary",
+            self.imports("KERNEL32.dll").replace("  Summary", ""),
+            self.imports("VCRUNTIME140.dll extra words"),
+            self.imports("KERNEL32.dll").replace("  Summary", "      arbitrary malformed dependency.dll\n  Summary"),
+            self.imports("KERNEL32.dll") + "\n    cufft64_12.dll",
+            self.imports("KERNEL32.dll").replace("1000 .text", "unexpected .text"),
+            self.imports("KERNEL32.dll", delayed=("helper.dll",)).replace(
+                "delay load imports", "miscellaneous imports"
+            ),
+        ):
+            with self.subTest(report=report), self.assertRaises(ValueError):
+                CHECK["windows_imports"](report)
+
+
 class BundleInputTests(unittest.TestCase):
+    def test_windows_mapping_and_stage_have_exact_cuda_siblings(self):
+        with TemporaryDirectory() as directory:
+            build = Path(directory).resolve()
+            bundle = build / "juicer.ofx.bundle"
+            names = [
+                "Contents/Win64/juicer.ofx",
+                "Contents/Win64/cufft64_12.dll",
+                "Contents/Win64/cudart64_13.dll",
+                "Contents/Legal/CUDA/CUDA-LICENSE.txt",
+                "Contents/Legal/CUDA/cuFFT-LICENSE.txt",
+            ]
+            mapping = build / "bundle-inputs.tsv"
+            rows = [f"juicer.ofx.bundle/{name}\t{build / Path(name).name}" for name in names]
+            for entries, error in (
+                (rows, None),
+                (rows[:1] + rows[2:], "missing bundle input"),
+                (rows + rows[1:2], "invalid bundle input"),
+                (
+                    rows + [f"juicer.ofx.bundle/Contents/Win64/msvcp140_atomic_wait.dll\t{build / 'stale.dll'}"],
+                    "invalid bundle input",
+                ),
+                (rows + [f"juicer.ofx.bundle/Contents/Win64/other.dll\t{build / 'extra.dll'}"], "invalid bundle input"),
+            ):
+                mapping.write_text("\n".join((str(ROOT), *entries)), encoding="utf-8")
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        CHECK["bundle_build_inputs"](build, "Win64")
+                else:
+                    inputs = CHECK["bundle_build_inputs"](build, "Win64")
+                    self.assertEqual(list(inputs), names)
+            for name, source in inputs.items():
+                source.write_text(name, encoding="utf-8")
+                installed = bundle / name
+                installed.parent.mkdir(parents=True, exist_ok=True)
+                installed.write_bytes(source.read_bytes())
+            CHECK["check_stage"](bundle, inputs)
+            (bundle / "Contents/Win64/vcruntime140.dll").touch()
+            with self.assertRaisesRegex(ValueError, "vcruntime140.dll"):
+                CHECK["check_stage"](bundle, inputs)
+
     def test_resource_inventory(self):
         resources = CHECK["runtime_resources"]()
         self.assertEqual(len(resources), 104)
@@ -382,7 +515,7 @@ class SourceHygieneTests(unittest.TestCase):
                     self.assertEqual(self.problems("src/a.cpp", line.rstrip(":") + reason), "")
         self.assertEqual(self.problems("src/a.cpp", "// NOLINTEND(bugprone-branch-clone)"), "")
 
-    def test_only_the_log_opens_files_and_reads_the_environment(self):
+    def test_only_the_log_has_general_file_and_environment_access(self):
         for line in (
             "#include <filesystem>",
             "#include <fstream>",
@@ -409,7 +542,12 @@ class SourceHygieneTests(unittest.TestCase):
         ):
             with self.subTest(line=line):
                 number = line.count("\n") + 1
-                for path in ("src/Cuda/a.cu", "src/Cuda/JuicerCudaDriver.cpp", "native/a.cpp"):
+                for path in (
+                    "src/Cuda/a.cu",
+                    "src/Cuda/JuicerCudaDriver.cpp",
+                    "src/Cuda/Diffusion/CufftBinding.cpp",
+                    "native/a.cpp",
+                ):
                     self.assertIn(f"{path}:{number}: file or environment access", self.problems(path, line))
                 self.assertEqual(self.problems("src/Logging.cpp", line), "")
                 self.assertEqual(self.problems("tests/ofx/a.cpp", line), "")
@@ -427,6 +565,31 @@ class SourceHygieneTests(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.problems("src/a.cpp", text), "")
+
+    def test_cufft_binding_can_open_only_existing_file_metadata(self):
+        binding = "src/Cuda/Diffusion/CufftBinding.cpp"
+        call = (
+            "CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, "
+            "nullptr, OPEN_EXISTING, 0, nullptr);"
+        )
+        self.assertEqual(self.problems(binding, "HANDLE file = " + call), "")
+        wrapped = call.replace("path, ", "path.c_str(),\n    ")
+        self.assertEqual(self.problems(binding, wrapped), "")
+        self.assertIn(f"{binding}:3: file or environment access", self.problems(binding, wrapped, "getenv(name);"))
+        for path in ("src/Cuda/Diffusion/DiffusionBuild.cpp", "src/Cuda/CufftBinding.cpp", "native/CufftBinding.cpp"):
+            with self.subTest(path=path):
+                self.assertIn("file or environment access", self.problems(path, call))
+        for forbidden in (
+            call.replace("CreateFileW", "CreateFileA"),
+            call.replace("FILE_READ_ATTRIBUTES", "GENERIC_READ"),
+            call.replace("FILE_READ_ATTRIBUTES", "FILE_READ_ATTRIBUTES | GENERIC_WRITE"),
+            call.replace("OPEN_EXISTING", "CREATE_ALWAYS"),
+            call.replace("0, nullptr", "FILE_FLAG_DELETE_ON_CLOSE, nullptr"),
+            call + " getenv(name);",
+            call + " " + call.replace("FILE_READ_ATTRIBUTES", "GENERIC_READ"),
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertIn("file or environment access", self.problems(binding, forbidden))
 
     def test_private_workbench_references(self):
         # Joined here so that the check does not find this test.

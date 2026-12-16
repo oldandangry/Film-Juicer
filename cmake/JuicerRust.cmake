@@ -20,6 +20,7 @@ if(WIN32)
     set(JUICER_RUSTC_EXECUTABLE "${JUICER_RUST_BIN_DIR}/rustc.exe")
     set(JUICER_RUST_TARGET "x86_64-pc-windows-msvc")
     set(JUICER_RUST_ARCHIVE_NAME "film_juicer_plugin.lib")
+    set(JUICER_RUST_TARGET_OPTION "-Ctarget-feature=+crt-static")
 else()
     set(JUICER_RUSTC_EXECUTABLE "${JUICER_RUST_BIN_DIR}/rustc")
     set(JUICER_RUST_TARGET "x86_64-unknown-linux-gnu")
@@ -82,20 +83,24 @@ set(JUICER_RUST_BUILD_INPUTS
 set(directory "${JUICER_RUST_TARGET_DIR}/production")
 set(archive "${directory}/${JUICER_RUST_TARGET}/${JUICER_RUST_CARGO_PROFILE}/${JUICER_RUST_ARCHIVE_NAME}")
 set(stamp "${directory}/build.stamp")
+set(options "${directory}/build-options.txt")
+file(CONFIGURE OUTPUT "${options}"
+    CONTENT "@JUICER_CARGO_EXECUTABLE@\n@JUICER_RUST_VERSION@\n@JUICER_RUST_TARGET@\n@JUICER_RUST_CARGO_PROFILE@\n@JUICER_RUST_TARGET_OPTION@\n"
+    @ONLY)
 file(CONFIGURE OUTPUT "${directory}/CACHEDIR.TAG"
     CONTENT "Signature: 8a477f597d28d172789f06886806bc55\n" @ONLY)
 add_custom_command(
     OUTPUT "${stamp}"
     BYPRODUCTS "${archive}"
     COMMAND "${CMAKE_COMMAND}" -E env
-        "RUSTFLAGS=" "CARGO_BUILD_RUSTFLAGS=" "CARGO_ENCODED_RUSTFLAGS="
+        "RUSTFLAGS=" "CARGO_BUILD_RUSTFLAGS=" "CARGO_ENCODED_RUSTFLAGS=${JUICER_RUST_TARGET_OPTION}"
         "${JUICER_CARGO_EXECUTABLE}" build
             --locked --package film-juicer-plugin
             --target "${JUICER_RUST_TARGET}" --target-dir "${directory}"
             ${JUICER_RUST_PROFILE_ARGUMENT}
     COMMAND "${CMAKE_COMMAND}" -E touch "${stamp}"
     WORKING_DIRECTORY "${JUICER_RUST_SOURCE_DIR}"
-    DEPENDS ${JUICER_RUST_BUILD_INPUTS}
+    DEPENDS ${JUICER_RUST_BUILD_INPUTS} "${options}"
     COMMENT "Building Film-Juicer Rust (${JUICER_RUST_TARGET}, ${JUICER_RUST_CARGO_PROFILE})"
     VERBATIM USES_TERMINAL)
 add_custom_target(juicer_rust_production_build DEPENDS "${stamp}")
@@ -107,7 +112,7 @@ set(JUICER_RUST_PROBE_SOURCE "${CMAKE_BINARY_DIR}/cargo-native-link-probe.rs")
 set(JUICER_RUST_PROBE_TEXT "pub extern \"C\" fn cargo_native_link_probe() {}\n")
 file(WRITE "${JUICER_RUST_PROBE_SOURCE}" "${JUICER_RUST_PROBE_TEXT}")
 string(SHA256 JUICER_RUST_NATIVE_CURRENT_KEY
-    "${JUICER_RUSTC_EXECUTABLE}|${JUICER_RUSTC_VERSION_OUTPUT}|${JUICER_RUST_TARGET}|${JUICER_RUST_PROBE_TEXT}")
+    "${JUICER_RUSTC_EXECUTABLE}|${JUICER_RUSTC_VERSION_OUTPUT}|${JUICER_RUST_TARGET}|${JUICER_RUST_TARGET_OPTION}|${JUICER_RUST_PROBE_TEXT}")
 if(JUICER_RUST_NATIVE_CACHE_KEY STREQUAL JUICER_RUST_NATIVE_CURRENT_KEY AND
    NOT "${JUICER_RUST_NATIVE_CACHE_LINE}" STREQUAL "")
     set(JUICER_RUST_NATIVE_LINE "${JUICER_RUST_NATIVE_CACHE_LINE}")
@@ -126,6 +131,7 @@ else()
             --crate-name film_juicer_link_probe
             --edition=2024
             --target "${JUICER_RUST_TARGET}"
+            ${JUICER_RUST_TARGET_OPTION}
             --crate-type staticlib
             --print native-static-libs
             "${JUICER_RUST_PROBE_SOURCE}"

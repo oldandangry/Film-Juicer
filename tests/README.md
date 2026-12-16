@@ -84,13 +84,34 @@ CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionCudaAb
 python3.13 scripts/check.py bundle --stage out/stage/linux-release/shipping/latest --build-dir out/build/linux-release
 ```
 
-On Windows use `windows-clang-release`, both `.exe` probes and the staged
-`Contents/Win64/juicer.ofx`. Set `$env:CUDA_VISIBLE_DEVICES = '-1'` for the
-probe processes. Keep the CUDA toolkit's `bin/x64` and `bin` directories on
-PATH for linked executables. Run the bundle check from the VS x64 developer
-shell with `dumpbin` available. The audit requires the originating build
-directory. Rebuild and audit with testing enabled before reusing the preset
-for staged CTest.
+On Windows use the VS x64 developer shell. The ABI target produces its own
+cuFFT sibling, even with testing disabled. Give only the probe children a
+System32-only PATH.
+
+```powershell
+cmake --preset windows-clang-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
+cmake --build --preset windows-clang-release --target JuicerProductionCudaAbiProbe
+cmake --build --preset windows-clang-release --target bundle-archive JuicerProductionOfxProbe
+$bin = "out/build/windows-clang-release/tests/bin"
+$stage = "out/stage/windows-clang-release/shipping/latest"
+$module = (Resolve-Path "$stage/juicer.ofx.bundle/Contents/Win64/juicer.ofx").Path
+$cold = New-Item -ItemType Directory -Force "out/validation/windows-clang-release/cold-$PID"
+Copy-Item -LiteralPath "$bin/JuicerProductionOfxProbe.exe" -Destination $cold.FullName
+cmake -E env CUDA_VISIBLE_DEVICES=-1 "PATH=$env:SystemRoot\System32" "$($cold.FullName)\JuicerProductionOfxProbe.exe" $module
+cmake -E env CUDA_VISIBLE_DEVICES=-1 "PATH=$env:SystemRoot\System32" "$bin/JuicerProductionCudaAbiProbe.exe"
+python scripts/check.py bundle --stage $stage --build-dir out/build/windows-clang-release
+```
+
+Check each exit status before proceeding. Rebuild and audit with testing
+enabled before reusing the preset for staged CTest. The Windows-only
+`Ofx.Host.WindowsLoad.*` cases run one process each and use disposable
+copies of the OFX and cuFFT. For clean-machine acceptance run the host from
+`tests/windows-load/` with `Vendor <absolute-dll>` and with
+`Lifecycle <absolute-ofx> <scratch-root>` and `Missing <absolute-ofx> <scratch-root>`.
+Use an unrelated working directory and writable scratch. The host hard-links
+Resources where possible and copies them when linking fails. The Preload
+case requires a scratch filesystem that supports hard links for its explicit
+same-file alias check.
 
 ### Suite map
 

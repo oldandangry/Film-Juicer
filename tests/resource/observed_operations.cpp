@@ -1,3 +1,4 @@
+#include "Cuda/Diffusion/CufftBinding.h"
 #include "observed_operations.h"
 
 #include <utility>
@@ -213,11 +214,11 @@ namespace JuicerCuda::ResourceOperations {
     }
 
     cufftResult destroy_plan(cufftHandle plan) noexcept {
-        return cufftDestroy(plan);
+        return JuicerCuda::cufft_api().destroy(plan);
     }
 
     cufftResult execute_spectrum_r2c(cufftHandle plan, cufftReal* input, cufftComplex* output) noexcept {
         const auto fault = std::exchange(calls.nextSpectrumTransform, CUFFT_SUCCESS);
-        return fault == CUFFT_SUCCESS ? cufftExecR2C(plan, input, output) : fault;
+        return fault == CUFFT_SUCCESS ? JuicerCuda::cufft_api().execR2c(plan, input, output) : fault;
     }
 } // namespace JuicerCuda::ResourceOperations
