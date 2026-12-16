@@ -9,7 +9,7 @@ use super::{
     route_tag, update_floats,
 };
 use crate::assets::{AssetError, Assets, Illuminants};
-use crate::capture::Params;
+use crate::capture::{Params, PreflashControls};
 use crate::data_io::calibration;
 use crate::film::{density, reference};
 use crate::profile::{FilmProfile, PrintDensityCurves, PrintProfile};
@@ -56,6 +56,7 @@ pub(super) fn acquire_calibration(
 
 pub(super) fn route_prechecks(
     params: &Params,
+    preflash: PreflashControls,
     print: Option<&PrintProfile>,
     calibration: Option<Calibration>,
 ) -> Result<(), PrepareError> {
@@ -81,11 +82,10 @@ pub(super) fn route_prechecks(
             || scanner
                 .iter()
                 .chain(&params.print_ui_ymc_cc)
+                .chain(&preflash.ymc_cc)
                 .chain(&[
-                    params.preflash_m_filter_cc,
-                    params.preflash_y_filter_cc,
                     params.print_exposure,
-                    params.print_preflash_exposure,
+                    preflash.exposure,
                     params.camera_exposure_compensation_ev,
                     params.glare_percent,
                     params.glare_roughness,
@@ -114,6 +114,7 @@ pub(super) struct PrintAssembly {
 
 pub(super) fn prepare(
     params: &Params,
+    preflash: PreflashControls,
     profile: Arc<PrintProfile>,
     calibration: Calibration,
 ) -> Result<PrintAssembly, PrepareError> {
@@ -127,13 +128,12 @@ pub(super) fn prepare(
     let filters = print::Filters::new(
         neutral,
         params.print_ui_ymc_cc.map(|value| value as f32),
-        params.preflash_m_filter_cc as f32,
-        params.preflash_y_filter_cc as f32,
+        preflash.ymc_cc.map(|value| value as f32),
     )
     .map_err(PrepareError::PrintComposition)?;
     let exposure = print::Exposure::new(print::ExposureParams {
         print_exposure: params.print_exposure as f32,
-        preflash_exposure: params.print_preflash_exposure as f32,
+        preflash_exposure: preflash.exposure as f32,
         camera_exposure_ev: params.camera_exposure_compensation_ev as f32,
         normalize: params.normalize_print_exposure != 0,
         compensate: params.print_exposure_compensation != 0,

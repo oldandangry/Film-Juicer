@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::{collections::TryReserveError, error::Error as StdError};
 
 use crate::assets::{AssetError, Assets, InputHull, SpectraLut};
-use crate::capture::Params;
+use crate::capture::{Params, PreflashControls};
 use crate::data_io::calibration;
 use crate::film::{self, density, dir, grain, input, reference};
 use crate::profile::{FilmProfile, Polarity, PrintProfile, PrintDensityCurves};
@@ -75,7 +75,7 @@ impl fmt::Display for ControlError {
             }
             Self::PrintIlluminant => "The print illuminant is unavailable.",
             Self::ScannerPayload(route) | Self::Identity(route) => {
-                if print_route(*route) { "Film-Juicer could not assemble render data for the Print route." }
+                if route.is_print() { "Film-Juicer could not assemble render data for the Print route." }
                 else { "Film-Juicer could not assemble render data for the Direct route." }
             },
         })
@@ -758,9 +758,6 @@ fn route_tag(route: ScanRoute) -> u8 {
         ScanRoute::PositivePrint => 3,
     }
 }
-fn print_route(route: ScanRoute) -> bool {
-    matches!(route, ScanRoute::NegativePrint | ScanRoute::PositivePrint)
-}
 fn polarity_tag(polarity: Polarity) -> u8 {
     match polarity {
         Polarity::Negative => 0,
@@ -792,7 +789,7 @@ fn profile_route_hash(params: &Params, film: &FilmProfile, print: Option<&PrintP
 }
 /// Complete one direct or print host state without frame-dependent grain.
 pub fn prepare(assets: &Assets, params: &Params) -> Result<RenderState, PrepareError> {
-    prepare_state(assets, params, None, None)
+    prepare_state(assets, params, params.preflash, None, None)
 }
 
 /// A normal render with its Grain v2 sampling geometry, or a host thumbnail.
@@ -807,21 +804,23 @@ pub fn prepare_for_frame(
     params: &Params,
     frame: RenderFrame,
 ) -> Result<RenderState, PrepareError> {
-    prepare_state(assets, params, Some(frame), None)
+    prepare_state(assets, params, params.preflash, Some(frame), None)
 }
 
 pub(crate) fn prepare_for_frame_with_previous(
     assets: &Assets,
     params: &Params,
+    preflash: PreflashControls,
     frame: RenderFrame,
     previous: Option<&RenderState>,
 ) -> Result<RenderState, PrepareError> {
-    prepare_state(assets, params, Some(frame), previous)
+    prepare_state(assets, params, preflash, Some(frame), previous)
 }
 
 fn prepare_state(
     assets: &Assets,
     params: &Params,
+    preflash: PreflashControls,
     frame: Option<RenderFrame>,
     previous: Option<&RenderState>,
 ) -> Result<RenderState, PrepareError> {
@@ -830,7 +829,7 @@ fn prepare_state(
     let thumbnail = matches!(frame, Some(RenderFrame::Thumbnail));
     let mut legacy = crate::capture::legacy_grain(params.grain, params.grain_v2);
     legacy.active &= !thumbnail;
-    let selected_print = if print_route(params.scan_route) {
+    let selected_print = if params.scan_route.is_print() {
         Some(assets.print(&params.print_profile_key)?)
     } else {
         None
@@ -853,7 +852,7 @@ fn prepare_state(
             )
         })
         .transpose()?;
-    print_stage::route_prechecks(params, selected_print.as_deref(), calibration)?;
+    print_stage::route_prechecks(params, preflash, selected_print.as_deref(), calibration)?;
     let film_stage = film_stage::prepare(
         &acquired,
         params,
@@ -875,7 +874,7 @@ fn prepare_state(
         scanner_stage::scanner_params(params, transform.space(), bounds.params, thumbnail);
     let print = selected_print
         .zip(calibration)
-        .map(|(profile, calibration)| print_stage::prepare(params, profile, calibration))
+        .map(|(profile, calibration)| print_stage::prepare(params, preflash, profile, calibration))
         .transpose()?;
     let exposure = film_stage::prepare_exposure(&mut acquired, &film_stage.input, previous)?;
     let illumination = print
@@ -1042,10 +1041,8 @@ pub(crate) mod test_support {
         };
         Params {
             print_exposure: 1.0,
-            print_preflash_exposure: 0.0,
+            preflash: PreflashControls::default(),
             print_gamma_factor: 1.0,
-            preflash_m_filter_cc: 0.0,
-            preflash_y_filter_cc: 0.0,
             glare_percent: 0.03,
             glare_roughness: 0.7,
             glare_blur_sigma_px: 0.5,

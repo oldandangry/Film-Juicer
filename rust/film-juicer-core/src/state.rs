@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::assets::Assets;
-use crate::capture::Params;
+use crate::capture::{Params, PreflashControls};
 use crate::recipe::{self, PrepareError, RenderState};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -204,8 +204,27 @@ pub struct FrameInput<'a> {
     publication: &'a Publication,
     params: Arc<Params>,
     identity: u64,
+    write_revision: u64,
+    preflash: PreflashControls,
 }
 impl FrameInput<'_> {
+    pub fn is_print(&self) -> bool {
+        self.params.scan_route.is_print()
+    }
+
+    /// Accept an unlocked host sample only if its selected input still owns the frame read.
+    pub fn with_preflash_sample(mut self, sample: PreflashControls) -> Result<Option<Self>, Error> {
+        let state = self.publication.lock()?;
+        if state.write_revision != self.write_revision
+            || state.outstanding_writes != 0
+            || !matches!(&state.pending, Pending::Valid { params, .. } if Arc::ptr_eq(params, &self.params))
+        {
+            return Ok(None);
+        }
+        self.preflash = sample;
+        Ok(Some(self))
+    }
+
     pub fn grain_v2(&self) -> crate::film::grain::grain_v2::Selection {
         self.params.grain_v2
     }
@@ -245,6 +264,7 @@ impl Admission {
 
 struct Published {
     identity: u64,
+    preflash_key: Option<[u32; 4]>,
     state: Arc<RenderState>,
     #[cfg(test)]
     build: u64,
@@ -254,8 +274,11 @@ impl Published {
         &self,
         identity: u64,
         grain_v2_raster: Option<crate::film::grain::grain_v2::Raster>,
+        preflash_key: Option<[u32; 4]>,
     ) -> bool {
-        self.identity == identity && self.matches_raster(grain_v2_raster)
+        self.identity == identity
+            && self.matches_raster(grain_v2_raster)
+            && self.preflash_key == preflash_key
     }
 
     fn matches_raster(&self, raster: Option<crate::film::grain::grain_v2::Raster>) -> bool {
@@ -285,10 +308,11 @@ impl State {
         &self,
         identity: u64,
         grain_v2_raster: Option<crate::film::grain::grain_v2::Raster>,
+        preflash_key: Option<[u32; 4]>,
     ) -> Option<&Published> {
         self.published
             .as_ref()
-            .filter(|published| published.matches(identity, grain_v2_raster))
+            .filter(|published| published.matches(identity, grain_v2_raster, preflash_key))
     }
 
     fn current(&self, capture: u64) -> Result<bool, Error> {
@@ -526,8 +550,10 @@ impl Publication {
         };
         Ok(FrameInstall::Applied(FrameInput {
             publication: self,
+            preflash: params.preflash,
             params,
             identity,
+            write_revision,
         }))
     }
     pub fn frame_input(&self) -> Result<FrameInput<'_>, Error> {
@@ -537,6 +563,8 @@ impl Publication {
             publication: self,
             params: Arc::clone(params),
             identity,
+            write_revision: state.write_revision,
+            preflash: params.preflash,
         })
     }
     /// A valid snapshot whose foreign decoding failed still completes its exact
@@ -651,10 +679,11 @@ impl Publication {
         assets: &Assets,
         frame: recipe::RenderFrame,
     ) -> Result<Arc<RenderState>, Error> {
+        let preflash = input.preflash;
         self.admit_frame_with(
             input,
             |params, previous| {
-                recipe::prepare_for_frame_with_previous(assets, params, frame, previous)
+                recipe::prepare_for_frame_with_previous(assets, params, preflash, frame, previous)
             },
             Some(frame),
         )
@@ -692,7 +721,11 @@ impl Publication {
             }
             _ => None,
         };
-        if let Some(published) = self.lock()?.published(input.identity, grain_v2_raster) {
+        let preflash_key = input.is_print().then(|| input.preflash.reuse_key());
+        if let Some(published) =
+            self.lock()?
+                .published(input.identity, grain_v2_raster, preflash_key)
+        {
             return Ok(Arc::clone(&published.state));
         }
         #[cfg(test)]
@@ -700,7 +733,8 @@ impl Publication {
         let _rebuild = self.rebuild.lock().map_err(|_| Error::Poisoned)?;
         let previous = {
             let state = self.lock()?;
-            if let Some(published) = state.published(input.identity, grain_v2_raster) {
+            if let Some(published) = state.published(input.identity, grain_v2_raster, preflash_key)
+            {
                 return Ok(Arc::clone(&published.state));
             }
             state
@@ -725,6 +759,7 @@ impl Publication {
             state.build = build;
             let retired = state.published.replace(Published {
                 identity: input.identity,
+                preflash_key,
                 state: Arc::clone(&candidate),
                 #[cfg(test)]
                 build,
@@ -742,21 +777,29 @@ impl Publication {
         // An unfinished host action never waits for a builder or reentrant host work.
         {
             let state = self.lock()?;
-            let (_, identity) = state.input()?;
-            if let Some(published) = state.published(identity, None) {
+            let (params, identity) = state.input()?;
+            let preflash_key = params
+                .scan_route
+                .is_print()
+                .then(|| params.preflash.reuse_key());
+            if let Some(published) = state.published(identity, None, preflash_key) {
                 return Ok(published.admission());
             }
         }
         tests::observe_rebuild_contention(&self.rebuild);
         let _rebuild = self.rebuild.lock().map_err(|_| Error::Poisoned)?;
         loop {
-            let (params, identity) = {
+            let (params, identity, preflash_key) = {
                 let state = self.lock()?;
                 let (params, identity) = state.input()?;
-                if let Some(published) = state.published(identity, None) {
+                let preflash_key = params
+                    .scan_route
+                    .is_print()
+                    .then(|| params.preflash.reuse_key());
+                if let Some(published) = state.published(identity, None, preflash_key) {
                     return Ok(published.admission());
                 }
-                (Arc::clone(params), identity)
+                (Arc::clone(params), identity, preflash_key)
             };
             let outcome = prepare(&params);
             if outcome.as_ref().err().is_some_and(PrepareError::is_panic) {
@@ -787,6 +830,7 @@ impl Publication {
                     state.build = build;
                     let published = Published {
                         identity,
+                        preflash_key,
                         state: candidate,
                         build,
                     };
@@ -832,6 +876,10 @@ impl Drop for HostWrite {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/calibration_directory.rs"]
+mod calibration_directory;
 
 #[cfg(test)]
 mod tests {
@@ -2496,6 +2544,231 @@ mod tests {
         };
         write
     }
+
+    fn sampled_input(publication: &Publication, sample: PreflashControls) -> FrameInput<'_> {
+        publication
+            .frame_input()
+            .unwrap()
+            .with_preflash_sample(sample)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn print_state(state: &RenderState) -> &recipe::PrintState {
+        let PreparedRoute::Print(print) = state.route() else {
+            panic!("expected Print");
+        };
+        print
+    }
+
+    #[test]
+    fn print_frame_reuses_effective_preflash_and_isolates_thumbnails() {
+        let assets = assets();
+        let publication = Publication::new();
+        let mut captured = params(ScanRoute::NegativePrint, 1);
+        captured.preflash.exposure = f64::NAN;
+        publication.stage(valid(1, captured)).unwrap();
+        let base = PreflashControls {
+            exposure: 0.05,
+            ymc_cc: [0.0; 3],
+        };
+        let admit = |sample, frame| {
+            publication.admit_render_frame(sampled_input(&publication, sample), &assets, frame)
+        };
+        let original = admit(base, ORDINARY_RASTER).unwrap();
+        assert_eq!(
+            print_state(&original).exposure().params().preflash_exposure,
+            0.05
+        );
+        let mut zero_cyan = base;
+        zero_cyan.ymc_cc[2] = -1.0e-100;
+        assert!(Arc::ptr_eq(
+            &original,
+            &admit(zero_cyan, ORDINARY_RASTER).unwrap()
+        ));
+        for channel in 0..3 {
+            let timeline = admit(base, ORDINARY_RASTER).unwrap();
+            let mut shifted = base;
+            shifted.ymc_cc[channel] = 10.0;
+            let thumbnail = admit(shifted, recipe::RenderFrame::Thumbnail).unwrap();
+            assert_ne!(
+                print_state(&thumbnail)
+                    .resource_descriptors()
+                    .preflash_illuminant_hash(),
+                print_state(&original)
+                    .resource_descriptors()
+                    .preflash_illuminant_hash()
+            );
+            assert!(Arc::ptr_eq(
+                &timeline,
+                &admit(base, ORDINARY_RASTER).unwrap()
+            ));
+            let shifted_state = admit(shifted, ORDINARY_RASTER).unwrap();
+            assert!(!Arc::ptr_eq(&timeline, &shifted_state));
+            assert!(Arc::ptr_eq(
+                &shifted_state,
+                &admit(shifted, ORDINARY_RASTER).unwrap()
+            ));
+            let restored = admit(base, ORDINARY_RASTER).unwrap();
+            assert_eq!(original.hash(), restored.hash());
+        }
+        let mut invalid = base;
+        invalid.exposure = f64::MAX;
+        assert!(matches!(
+            admit(invalid, ORDINARY_RASTER),
+            Err(Error::Preparation(PrepareError::Control(
+                recipe::ControlError::PrintInput
+            )))
+        ));
+        let restored = admit(base, ORDINARY_RASTER).unwrap();
+        assert_eq!(original.hash(), restored.hash());
+
+        let held = sampled_input(&publication, base);
+        publication.stage(valid(2, direct())).unwrap();
+        let newest = admit(base, ORDINARY_RASTER).unwrap();
+        let obsolete = publication
+            .admit_render_frame(held, &assets, ORDINARY_RASTER)
+            .unwrap();
+        assert_eq!(obsolete.hash(), original.hash());
+        assert!(Arc::ptr_eq(
+            &newest,
+            &admit(invalid, ORDINARY_RASTER).unwrap()
+        ));
+    }
+
+    #[test]
+    fn preflash_is_compared_again_when_waiting_for_a_builder() {
+        let assets = assets();
+        let a = PreflashControls {
+            exposure: 0.05,
+            ymc_cc: [0.0; 3],
+        };
+        let b = PreflashControls {
+            exposure: 0.05,
+            ymc_cc: [0.0, 0.0, 10.0],
+        };
+        for (requested, reused) in [(a, true), (b, false)] {
+            let publication = Publication::new();
+            publication
+                .stage(valid(1, params(ScanRoute::NegativePrint, 1)))
+                .unwrap();
+            let (started_tx, started_rx) = mpsc::sync_channel(1);
+            let (release_tx, release_rx) = mpsc::sync_channel(1);
+            let (waiting_tx, waiting_rx) = mpsc::sync_channel(1);
+            thread::scope(|scope| {
+                let publication = &publication;
+                let assets = &assets;
+                let builder = scope.spawn(move || {
+                    publication
+                        .admit_frame_with(
+                            sampled_input(publication, a),
+                            |params, previous| {
+                                started_tx.send(()).unwrap();
+                                release_rx.recv_timeout(RENDEZVOUS).unwrap();
+                                recipe::prepare_for_frame_with_previous(
+                                    assets,
+                                    params,
+                                    a,
+                                    ORDINARY_RASTER,
+                                    previous,
+                                )
+                            },
+                            Some(ORDINARY_RASTER),
+                        )
+                        .unwrap()
+                });
+                started_rx.recv_timeout(RENDEZVOUS).unwrap();
+                let waiter = scope.spawn(move || {
+                    REBUILD_WAITER.set(Some(waiting_tx));
+                    publication
+                        .admit_render_frame(
+                            sampled_input(publication, requested),
+                            assets,
+                            ORDINARY_RASTER,
+                        )
+                        .unwrap()
+                });
+                let waiting = waiting_rx.recv_timeout(RENDEZVOUS);
+                release_tx.send(()).unwrap();
+                waiting.expect("the first lookup should miss an unpublished sample");
+                let first = builder.join().unwrap();
+                let next = waiter.join().unwrap();
+                assert_eq!(Arc::ptr_eq(&first, &next), reused);
+                assert_eq!(
+                    print_state(&next).filters().preflash_cmy_cc()[0],
+                    requested.ymc_cc[2] as f32
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn warm_preflash_preserves_signed_zero_magenta_and_yellow() {
+        let directory = calibration_directory::Directory::new();
+        for axis in [0, 1] {
+            let assets = assets();
+            let neutral = if axis == 0 {
+                "[0.0, 0.0, -0.0]"
+            } else {
+                "[0.0, -0.0, 0.0]"
+            };
+            let path = directory.write(
+                format!(
+                    r#"{{"kodak_portra_endura":{{"TH-KG3":{{"kodak_portra_400":{neutral}}}}}}}"#
+                )
+                .as_bytes(),
+            );
+            let calibration = crate::data_io::calibration::load_neutral_calibration(&path);
+            assets
+                .calibration_with(|_| calibration.map(Arc::new))
+                .unwrap();
+            let publication = Publication::new();
+            let mut captured = params(ScanRoute::NegativePrint, 1);
+            captured.preflash.exposure = 0.05;
+            publication.stage(valid(1, captured)).unwrap();
+            let mut first = None;
+            let mut main = None;
+            let mut negative = None;
+            for offset in [0.0, -0.0, -1.0e-100] {
+                let mut standalone = params(ScanRoute::NegativePrint, 1);
+                standalone.preflash.exposure = 0.05;
+                standalone.preflash.ymc_cc[axis] = offset;
+                let fresh =
+                    recipe::prepare_for_frame(&assets, &standalone, ORDINARY_RASTER).unwrap();
+                let warm = publication
+                    .admit_render_frame(
+                        sampled_input(&publication, standalone.preflash),
+                        &assets,
+                        ORDINARY_RASTER,
+                    )
+                    .unwrap();
+                let resolved = |state: &RenderState| {
+                    let print = print_state(state);
+                    let keys = print.resource_descriptors();
+                    (
+                        print.filters().preflash_cmy_cc()[2 - axis].to_bits(),
+                        print.filters().hash(),
+                        keys.main_illuminant_hash(),
+                        keys.preflash_illuminant_hash(),
+                    )
+                };
+                let words = resolved(&warm);
+                assert_eq!(words, resolved(&fresh));
+                assert_eq!(words.0, (offset as f32).to_bits());
+                assert_eq!(words.2, *main.get_or_insert(words.2));
+                if offset.is_sign_negative() {
+                    assert_ne!(Some((words.1, words.3)), first);
+                    assert!(Arc::ptr_eq(
+                        negative.get_or_insert_with(|| Arc::clone(&warm)),
+                        &warm
+                    ));
+                } else {
+                    first = Some((words.1, words.3));
+                }
+            }
+        }
+    }
+
     #[test]
     fn frame_input_survives_new_change_without_replacing_current_cache() {
         let assets = assets();

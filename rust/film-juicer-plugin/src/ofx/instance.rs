@@ -76,8 +76,15 @@ pub(super) fn seed(clock: u64, address: u64) -> u64 {
     if seed == 0 { 1 } else { seed }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CaptureOrigin {
+    Change,
+    Render,
+}
+
 struct Capture<'a> {
     owner: &'a Owner,
+    origin: CaptureOrigin,
     ticket: u64,
     initial: bool,
     armed: Cell<bool>,
@@ -88,8 +95,8 @@ struct Capture<'a> {
     action_pending: Cell<bool>,
 }
 impl<'a> Capture<'a> {
-    fn new(owner: &'a Owner, mode: CaptureMode, claim_initial: bool) -> Result<Self, Status> {
-        let first = if claim_initial {
+    fn new(owner: &'a Owner, mode: CaptureMode, origin: CaptureOrigin) -> Result<Self, Status> {
+        let first = if matches!(mode, CaptureMode::Change) {
             owner
                 .state
                 .begin_capture(CaptureMode::Initial)
@@ -109,6 +116,7 @@ impl<'a> Capture<'a> {
         };
         Ok(Self {
             owner,
+            origin,
             ticket,
             initial,
             armed: Cell::new(ticket != 0),
@@ -409,7 +417,7 @@ impl Owner {
             return Ok(());
         }
         let id = ParamId::from_bytes(name);
-        let capture = Capture::new(self, CaptureMode::Change, true)?;
+        let capture = Capture::new(self, CaptureMode::Change, CaptureOrigin::Change)?;
         let refresh;
         {
             let controls = Controls {
@@ -456,7 +464,7 @@ impl Owner {
         }
         drop(capture);
         if refresh {
-            self.refresh(callback)?;
+            self.refresh(callback, CaptureOrigin::Change)?;
         }
         Ok(())
     }
@@ -466,9 +474,9 @@ impl Owner {
         initial: bool,
     ) -> Result<Option<FrameInput<'_>>, Status> {
         if !initial {
-            return self.refresh(callback);
+            return self.refresh(callback, CaptureOrigin::Render);
         }
-        let capture = Capture::new(self, CaptureMode::Initial, false)?;
+        let capture = Capture::new(self, CaptureMode::Initial, CaptureOrigin::Render)?;
         if capture.ticket == 0 {
             return Ok(None);
         }
@@ -501,12 +509,16 @@ impl Owner {
         let refresh = capture.refresh.get();
         drop(capture);
         if refresh {
-            return self.refresh(callback);
+            return self.refresh(callback, CaptureOrigin::Render);
         }
         Ok(input)
     }
-    fn refresh(&self, callback: &Callback<'_>) -> Result<Option<FrameInput<'_>>, Status> {
-        self.read_capture(callback, CaptureMode::Refresh)
+    fn refresh(
+        &self,
+        callback: &Callback<'_>,
+        origin: CaptureOrigin,
+    ) -> Result<Option<FrameInput<'_>>, Status> {
+        self.read_capture(callback, CaptureMode::Refresh, origin)
     }
     pub(super) fn render_read(
         &self,
@@ -515,14 +527,28 @@ impl Owner {
         let Some(_guard) = RenderRead::enter(std::ptr::from_ref(self) as usize)? else {
             return Ok(None);
         };
-        self.read_capture(callback, CaptureMode::RenderRead)
+        self.read_capture(callback, CaptureMode::RenderRead, CaptureOrigin::Render)
+    }
+    pub(super) fn sample_preflash<'a>(
+        &self,
+        callback: &Callback<'_>,
+        input: FrameInput<'a>,
+        time: super::sys::OfxTime,
+    ) -> Result<FrameInput<'a>, Status> {
+        let _guard = RenderRead::enter(std::ptr::from_ref(self) as usize)?.ok_or(Status::FAILED)?;
+        let sample = controls::sample_preflash(&callback.parameter_access(&self.handles), time)?;
+        input
+            .with_preflash_sample(sample)
+            .map_err(state_status)?
+            .ok_or(Status::FAILED)
     }
     fn read_capture(
         &self,
         callback: &Callback<'_>,
         mode: CaptureMode,
+        origin: CaptureOrigin,
     ) -> Result<Option<FrameInput<'_>>, Status> {
-        let capture = Capture::new(self, mode, false)?;
+        let capture = Capture::new(self, mode, origin)?;
         if capture.ticket == 0 {
             return Ok(None);
         }
@@ -599,7 +625,7 @@ impl Owner {
         capture: &Capture<'_>,
         revision: u64,
     ) -> Result<Option<FrameInput<'_>>, Status> {
-        let captured = match controls::capture(controls) {
+        let captured = match controls::capture(controls, capture.origin) {
             Ok(captured) => captured,
             Err(CaptureError::Host(status)) => return Err(status),
             Err(CaptureError::Invalid(text)) => {

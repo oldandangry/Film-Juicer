@@ -71,14 +71,19 @@ namespace {
         });
         project_archived_control_reads(calls);
     }
+    bool preflash_offset_parameter(std::string_view name) {
+        return std::ranges::find(ofx_test::kPreflashOffsets, name) != ofx_test::kPreflashOffsets.end();
+    }
+
     std::vector<InstanceCall> historical_instance_calls(std::vector<InstanceCall> calls, bool create = false) {
         std::erase_if(calls, [&](const InstanceCall& c) {
             if (c.operation == "param_handle") {
-                return advanced_halation_parameter(c.property);
+                return advanced_halation_parameter(c.property) || preflash_offset_parameter(c.property);
             }
             if (c.operation == "param_properties" || c.operation == "param_get" ||
                 (c.operation == "get_string" && c.property == kOfxParamPropType)) {
                 return advanced_halation_parameter(c.target) ||
+                       (c.operation != "param_get" && preflash_offset_parameter(c.target)) ||
                        (c.operation == "param_get" && c.target == (create ? "HalationActive" : "GrainModel"));
             }
             constexpr std::string_view presentation = ".presentation";
@@ -131,7 +136,7 @@ namespace {
         }
         std::size_t i = 0;
         for (const auto& p : ofx_test::kInstanceParameters) {
-            if (legacy && advanced_halation_parameter(p.name)) {
+            if (legacy && (advanced_halation_parameter(p.name) || preflash_offset_parameter(p.name))) {
                 continue;
             }
             if (i == params.size() || params[i++] != p.name) {
@@ -188,6 +193,7 @@ namespace {
         require(halation.size() == 12, "baseline halation admission count");
         insert_constructor_parameters(calls, "GrainActive", halation);
         insert_constructor_parameters(calls, "GrainSublayersActive", kFilmParameters);
+        insert_constructor_parameters(calls, "PrintExposureCompensation", ofx_test::kPreflashOffsets);
 
         require(calls.back() == InstanceCall{"effect_properties", scope, {}, 0, {}, {}},
                 "archived final instance check");
@@ -335,7 +341,7 @@ namespace {
                 }
                 auto legacyParams = value.params;
                 std::erase_if(legacyParams, [](const auto& name) {
-                    return advanced_halation_parameter(name) || grain_v2_parameter(name);
+                    return advanced_halation_parameter(name) || grain_v2_parameter(name) || preflash_offset_parameter(name);
                 });
                 require(value.name == r.name && value.injected == r.injected && value.status == r.status && legacyParams == r.params, "handle fault membership");
                 const bool success = value.status == kOfxStatOK;
@@ -768,6 +774,9 @@ namespace {
         AcquisitionScenario{"source_clip", "clip_handle/Source"},
         AcquisitionScenario{"output_clip", "clip_handle/Output"},
         AcquisitionScenario{"exposure_handle", "param_handle/Exposure"},
+        AcquisitionScenario{"preflash_y_handle", "param_handle/PrintPreflashY"},
+        AcquisitionScenario{"preflash_m_handle", "param_handle/PrintPreflashM"},
+        AcquisitionScenario{"preflash_c_handle", "param_handle/PrintPreflashC"},
         AcquisitionScenario{"exposure_type", "get_string/OfxParamPropType", true},
         AcquisitionScenario{"exposure_properties", "param_properties/Exposure"}};
     std::size_t acquisition_index(const std::vector<InstanceCall>& calls, const AcquisitionScenario& scenario) {
@@ -865,7 +874,7 @@ namespace {
             }
             require(equal, "null acquisition exact prefix");
         }
-        std::puts("PASS 10 retained acquisition sites with all 15 statuses and 9 null-output prefixes");
+        std::puts("PASS 13 acquisition sites with all 15 statuses and 12 null-output prefixes");
         std::puts("PASS accepted acquisition rejects missing/reordered UI calls and misplaced publication");
     }
     struct Reference {
@@ -1139,6 +1148,35 @@ namespace {
         require(widgets == expectedWidgets, "unknown reconstruction enables compression and disables Hanatos widgets");
         std::puts("PASS unknown reconstruction keeps the spectral widget settings");
         require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "release recovered instance");
+    }
+
+    void preflash_change_getters(OfxPlugin* plugin, InstanceHost& host) {
+        auto* effect = host.create_effect();
+        require(call(plugin, kOfxActionCreateInstance, effect) == kOfxStatOK, "create preflash change effect");
+        const auto check = [&](const std::vector<std::string>& expected, OfxStatus status) {
+            host.clear_calls();
+            require(change(plugin, host, effect, kOfxChangeUserEdited, "PrintPreflash") == status, "preflash change status");
+            std::vector<std::string> observed;
+            for (const auto& entry : host.calls()) {
+                require(entry.operation != "param_get_time", "InstanceChanged read a timed preflash value");
+                if (entry.operation == "param_get" &&
+                    (entry.target.starts_with("PrintPreflash") || entry.target.starts_with("Enlarger"))) {
+                    observed.push_back(entry.target);
+                }
+            }
+            require(observed == expected, "current preflash values must follow the main filters");
+        };
+        const std::vector<std::string> amountOnly{"EnlargerIlluminant", "PrintPreflash", "EnlargerY", "EnlargerM", "EnlargerC"};
+        check(amountOnly, kOfxStatReplyDefault);
+        host.set_value(effect, "PrintPreflash", {0.05});
+        auto active = amountOnly;
+        for (const auto name : ofx_test::kPreflashOffsets) {
+            active.emplace_back(name);
+            host.fail_next("param_get/" + std::string(name), kOfxStatErrMemory);
+            check(active, kOfxStatErrMemory);
+        }
+        check(active, kOfxStatReplyDefault);
+        require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "destroy preflash change effect");
     }
 
     void gamma_control_getters(OfxPlugin* plugin, InstanceHost& host) {
@@ -1477,6 +1515,7 @@ namespace {
         acquisition_cases(plugin, host, reference.ordinaryCreate);
         saved_control_getters(plugin, host);
         gamma_control_getters(plugin, host);
+        preflash_change_getters(plugin, host);
         require(call(plugin, kOfxActionUnload) == kOfxStatOK && !host.callback_error(), "candidate unload");
         final_instance_check_rollback(plugin, host, reference);
     }

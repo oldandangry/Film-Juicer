@@ -171,7 +171,21 @@ namespace {
             if (!row.is_array() || row.size() != 2 || row[0] != referenceGroup + "/" + std::string(referenceId)) {
                 throw std::runtime_error("render reference row order");
             }
-            const auto expected = decode(row[1]);
+            auto expected = decode(row[1]);
+            const auto amount = std::ranges::find_if(expected.calls, [](const auto& call) {
+                return call.operation == "param_get" && call.target == "PrintPreflash";
+            });
+            if (amount != expected.calls.end()) {
+                require(amount->values == std::vector<InstanceValue>{0.0},
+                        "archived render uses an inactive preflash grade");
+                const InstanceCall timed{"param_get_time", "PrintPreflash", {}, 0, {input.time, 0.0}, amount->scope};
+                expected.calls.erase(amount);
+                const auto lastControl = std::ranges::find_if(expected.calls, [](const auto& call) {
+                    return call.operation == "param_get" && call.target == "OutputGamutCompression";
+                });
+                require(lastControl != expected.calls.end(), "archived render settles capture before the timed amount");
+                expected.calls.insert(std::next(lastControl), timed);
+            }
             return expected;
         }
         require(plugin != nullptr, "reference descriptor reacquired before Load");
@@ -810,18 +824,23 @@ int main(int argc, char** argv) try {
         require(encode(decode(altered)) != referenceRows[0][1], "render recorded value negative control");
         require(referenceRows[0][0] != referenceRows[1][0], "render recorded order negative control");
         std::size_t archivedGridGetters = 0;
+        std::size_t archivedPreflashGetters = 0;
         for (auto& row : referenceRows) {
             auto expected = decode(row.at(1));
             const auto removed = std::erase_if(expected.calls, [](const auto& call) {
                 return call.operation == "param_get" && call.target == "ScannerLutResolution";
             });
             require(removed <= 1, "archived render scanner grid getter multiplicity");
-            if (removed != 0) {
-                row.at(1) = encode(expected);
-                archivedGridGetters += static_cast<std::size_t>(removed);
-            }
+            archivedGridGetters += static_cast<std::size_t>(removed);
+            const auto amounts = std::ranges::count_if(expected.calls, [](const auto& call) {
+                return call.operation == "param_get" && call.target == "PrintPreflash";
+            });
+            require(amounts <= 1, "archived render preflash getter multiplicity");
+            archivedPreflashGetters += static_cast<std::size_t>(amounts);
+            row.at(1) = encode(expected);
         }
         require(archivedGridGetters == 12, "archived render scanner grid getter membership");
+        require(archivedPreflashGetters == 12, "archived render preflash getter membership");
     }
     expect_grain_v2_capture();
     expect_cuda_requirement_messages();

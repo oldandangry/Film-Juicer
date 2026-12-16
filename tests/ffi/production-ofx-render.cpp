@@ -53,6 +53,11 @@ namespace {
     using Json = nlohmann::json;
     using ofx_test::InstanceHost;
     using ofx_test::InstanceValue;
+    constexpr std::array<std::string_view, 4> kPreflashParameters{
+        "PrintPreflash", ofx_test::kPreflashOffsets[0], ofx_test::kPreflashOffsets[1], ofx_test::kPreflashOffsets[2]};
+    constexpr std::array kPreflashOff{0.0};
+    constexpr std::array kPreflashAt20{0.05, -3.0, 5.0, 0.0};
+    constexpr std::array kPreflashAt30{0.05, -3.0, 5.0, 10.0};
     constexpr int kPitchPadding = 5;
     constexpr float kDestinationCanary = -8.0f;
     using ofx_test::alpha_preserved;
@@ -945,6 +950,28 @@ namespace {
         const auto& restored = receipt("restored main filter");
         require(restored.copies == 1 && restored.keys == a.keys && restored.slots == a.slots,
                 "restoring the filter did not overwrite the main illuminant once");
+        const auto& cyan = receipt("flash cyan");
+        require(cyan.copies == 1 && std::equal(cyan.keys.begin(), cyan.keys.begin() + 3, a.keys.begin()) &&
+                    cyan.keys[3] != a.keys[3] && cyan.slots == a.slots && cyan.raw != a.raw &&
+                    cyan.chargedBytes == a.chargedBytes,
+                "flash cyan did not overwrite exactly the resident flash illuminant");
+        const auto& warmCyan = receipt("warm flash cyan");
+        require(warmCyan.copies == 0 && warmCyan.keys == cyan.keys && warmCyan.slots == cyan.slots && warmCyan.raw == cyan.raw,
+                "repeating flash cyan did not reuse the prepared light");
+        const auto& neutralFlash = receipt("restored flash cyan");
+        require(neutralFlash.copies == 1 && neutralFlash.keys == a.keys && neutralFlash.slots == a.slots && neutralFlash.raw == a.raw,
+                "restoring flash cyan did not restore the original flash light once");
+        for (const auto& [offName, returnedName, repeatedName] : {std::array{"negative keyed 10", "negative keyed 20 return", "negative keyed 20 repeat"},
+                                                                  std::array{"positive keyed 10", "positive keyed 20 return", "positive keyed 20 repeat"}}) {
+            const auto& off = receipt(offName);
+            require(off.copies == 0 && off.keys[3] == 0 && off.slots[1] == 0 && off.raw == std::array<std::uint32_t, 3>{},
+                    "inactive keyed flash retained a light or uploaded print data");
+            const auto& returned = receipt(returnedName);
+            const auto& repeated = receipt(repeatedName);
+            require(returned.keys[3] != 0 && repeated.copies == 0 && repeated.keys == returned.keys &&
+                        repeated.slots == returned.slots && repeated.raw == returned.raw,
+                    "repeating keyed flash changed the warm Print transfers");
+        }
         const auto& products = captured.at("products");
         const auto expected = std::ranges::find_if(products, [](const Json& row) {
             return row.at("route") == 1 && row.at("mode") == 1 && row.at("variant") == 1;
@@ -972,6 +999,235 @@ namespace {
                   << a.chargedBytes << " charged bytes after Rust rejection and zero-copy edits\n";
     }
 #endif
+
+    void require_timed_preflash(InstanceHost& host, OfxTime time, std::span<const double> values, OfxStatus lastStatus = kOfxStatOK) {
+        std::size_t next = 0;
+        for (const auto& call : host.calls()) {
+            if (call.operation == "param_get_time") {
+                require(next < values.size() && next < kPreflashParameters.size() &&
+                            call.target == kPreflashParameters[next] &&
+                            call.values == std::vector<InstanceValue>{time, values[next]} &&
+                            call.status == (next + 1 == values.size() ? lastStatus : kOfxStatOK),
+                        "unexpected timed preflash getter, time, value or status");
+                ++next;
+            }
+        }
+        require(next == values.size(), "incomplete timed preflash reads");
+    }
+
+    void author_preflash_keys(InstanceHost& host, OfxImageEffectHandle effect) {
+        host.set_timed_double(effect, "PrintPreflash", {.time = 10.0, .value = 0.0});
+        for (std::size_t i = 0; i < kPreflashParameters.size(); ++i) {
+            host.set_timed_double(effect, kPreflashParameters[i], {.time = 20.0, .value = kPreflashAt20[i]});
+            host.set_timed_double(effect, kPreflashParameters[i], {.time = 30.25, .value = kPreflashAt30[i]});
+        }
+    }
+
+    template <typename Edit, typename Render>
+    void check_keyed_preflash(InstanceHost& host, OfxImageEffectHandle effect, bool negative, const Edit& edit, const Render& render) {
+        const auto time = [&](double value) {
+            host.set_property(host.action_args(), kOfxPropTime, {value});
+        };
+        const auto author = [&](std::span<const double> values) {
+            for (std::size_t i = 0; i < kPreflashParameters.size(); ++i) {
+                edit(kPreflashParameters[i].data(), {i < values.size() ? values[i] : 0.0});
+            }
+        };
+        const auto at = [&](double frame, std::span<const double> values, std::string_view name) {
+            time(frame);
+            auto words = render(nullptr, false, name);
+            require_timed_preflash(host, frame, values);
+            return words;
+        };
+        const char* optics = negative ? "PrintDiffusionEnabled" : "ScannerBlackCorrection";
+        edit(optics, {1});
+        author(kPreflashOff);
+        const auto off = at(10.0, kPreflashOff, negative ? "negative static 10" : "positive static 10");
+        author(kPreflashAt20);
+        const auto medium = at(20.0, kPreflashAt20, negative ? "negative static 20" : "positive static 20");
+        author(kPreflashAt30);
+        const auto cyan = at(30.25, kPreflashAt30, negative ? "negative static 30.25" : "positive static 30.25");
+        require(off != medium && medium != cyan && off != cyan, "static preflash colors must differ");
+
+        author(kPreflashOff);
+        // These offsets remain authored while the current amount is zero.
+        host.set_value(effect, "PrintPreflashC", {90.0});
+        author_preflash_keys(host, effect);
+        require(at(20.0, kPreflashAt20, negative ? "negative keyed 20" : "positive keyed 20") == medium &&
+                    at(30.25, kPreflashAt30, negative ? "negative keyed 30.25" : "positive keyed 30.25") == cyan &&
+                    at(10.0, kPreflashOff, negative ? "negative keyed 10" : "positive keyed 10") == off &&
+                    at(20.0, kPreflashAt20, negative ? "negative keyed 20 return" : "positive keyed 20 return") == medium &&
+                    at(20.0, kPreflashAt20, negative ? "negative keyed 20 repeat" : "positive keyed 20 repeat") == medium,
+                "keyed preflash seeks differed from static grades");
+        edit("PrintPreflash", {0.05});
+        require(at(10.0, kPreflashOff, negative ? "negative keyed off with current on" : "positive keyed off with current on") == off,
+                "positive current preflash enabled an inactive frame");
+        host.set_clip_property(effect, "Source", kOfxImageClipPropThumbnail, {1});
+        (void)at(30.25, kPreflashAt30, negative ? "negative keyed thumbnail" : "positive keyed thumbnail");
+        host.set_clip_property(effect, "Source", kOfxImageClipPropThumbnail, {});
+        require(at(20.0, kPreflashAt20, negative ? "negative keyed after thumbnail" : "positive keyed after thumbnail") == medium,
+                "thumbnail displaced the keyed ordinary output");
+        time(37.0);
+        author(std::array{0.05});
+        edit(optics, {0});
+    }
+
+    void check_timed_preflash_failures(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device) {
+        constexpr Case test = kOrdinaryCases[1];
+        const auto source = initial_source(test);
+        const auto bytes = source.size() * sizeof(float);
+        require_cuda(cudaMalloc(&device.source, bytes), "allocate timed preflash source");
+        require_cuda(cudaMalloc(&device.destination, bytes), "allocate timed preflash destination");
+
+        const auto makeEffect = [&] {
+            auto* effect = host.create_effect();
+            author_parameters(host, effect, test);
+            host.set_value(effect, "GlareActive", {0});
+            author_preflash_keys(host, effect);
+            require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create timed preflash effect");
+            lifecycle.created(effect);
+            configure(host, effect, test, device);
+            return effect;
+        };
+        const auto setTime = [&](OfxTime time) {
+            host.set_property(host.action_args(), kOfxPropTime, {time});
+        };
+        const auto change = [&](OfxImageEffectHandle effect, const char* name) {
+            return lifecycle.call(kOfxActionInstanceChanged, effect, host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, name}));
+        };
+        const auto render = [&](OfxImageEffectHandle effect, OfxTime time, std::span<const double> values) {
+            setTime(time);
+            std::vector<std::uint32_t> words;
+            (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source, nullptr, false}, device, words, true);
+            require_timed_preflash(host, time, values);
+            return words;
+        };
+        const auto reject = [&](OfxImageEffectHandle effect, OfxStatus expected) {
+            const auto sourceReleases = host.image_release_count(effect, "Source");
+            const auto outputReleases = host.image_release_count(effect, "Output");
+            require_cuda(cudaStreamBeginCapture(device.stream, cudaStreamCaptureModeThreadLocal), "observe rejected timed preflash submission");
+            const auto status = lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args());
+            cudaGraph_t graph = nullptr;
+            require_cuda(cudaStreamEndCapture(device.stream, &graph), "finish rejected timed preflash observation");
+            std::size_t nodes = 0;
+            const auto nodeStatus = cudaGraphGetNodes(graph, nullptr, &nodes);
+            require_cuda(cudaGraphDestroy(graph), "destroy timed preflash observation graph");
+            require_cuda(nodeStatus, "read timed preflash observation graph");
+            require(status == expected && nodes == 0, "rejected timed preflash frame status or GPU submission");
+            require(host.image_release_count(effect, "Source") == sourceReleases + 1 &&
+                        host.image_release_count(effect, "Output") == outputReleases + 1,
+                    "rejected timed preflash frame must release both images once");
+        };
+        enum class Selection : std::uint8_t {
+            Initial,
+            Refresh,
+            RenderRead,
+            Warm
+        };
+        const struct {
+            Selection selection;
+            int captures;
+            int defaultWrites;
+            int currentAmounts;
+        } paths[]{
+            {Selection::Initial, 1, 4, 0},
+            {Selection::Refresh, 1, 1, 0},
+            {Selection::RenderRead, 2, 4, 1},
+            {Selection::Warm, 0, 0, 0},
+        };
+        for (const auto& [selection, expectedCaptures, expectedWrites, expectedAmounts] : paths) {
+            for (std::size_t index = 0; index < kPreflashParameters.size(); ++index) {
+                auto* effect = makeEffect();
+                if (selection == Selection::Warm) {
+                    (void)render(effect, 10.0, kPreflashOff);
+                }
+                host.clear_calls();
+                setTime(20.0);
+                host.fail_next("param_get_time/" + std::string(kPreflashParameters[index]), kOfxStatErrMemory);
+                if (selection == Selection::RenderRead) {
+                    bool nested = false;
+                    host.reenter_next("param_get/PrintExposure", [&] {
+                        reject(effect, kOfxStatErrMemory);
+                        nested = true;
+                    });
+                    require(change(effect, "Exposure") == kOfxStatReplyDefault && nested, "render read did not supersede the reading change");
+                } else {
+                    if (selection == Selection::Refresh) {
+                        host.reenter_next("param_set/CouplersGammaSameLayerRgb", [&] {
+                            require(change(effect, "Exposure") == kOfxStatReplyDefault, "write-overlapped change deferred its capture");
+                        });
+                    }
+                    reject(effect, kOfxStatErrMemory);
+                }
+                require_timed_preflash(host, 20.0, std::span(kPreflashAt20).first(index + 1), kOfxStatErrMemory);
+                const auto controlsRead = std::ranges::count_if(host.calls(), [](const auto& call) {
+                    return call.operation == "param_get" && call.target == "PrintExposure";
+                });
+                const auto defaultsWritten = std::ranges::count_if(host.calls(), [](const auto& call) {
+                    return call.operation == "param_set" && call.target.starts_with("CouplersGamma");
+                });
+                const auto currentAmounts = std::ranges::count_if(host.calls(), [](const auto& call) {
+                    return call.operation == "param_get" && call.target == "PrintPreflash";
+                });
+                require(controlsRead == expectedCaptures && defaultsWritten == expectedWrites && currentAmounts == expectedAmounts,
+                        "timed failure reached the wrong input selection path");
+                const auto off = render(effect, 10.0, kPreflashOff);
+                require(render(effect, 30.25, kPreflashAt30) != off, "timed fault did not recover without another change");
+                require(lifecycle.destroy(effect) == kOfxStatOK, "destroy timed preflash effect");
+            }
+        }
+
+        auto* effect = makeEffect();
+        const auto original = render(effect, 20.0, kPreflashAt20);
+        const auto exposure = [&](double value) {
+            host.set_value(effect, "Exposure", {value});
+            require(change(effect, "Exposure") == kOfxStatReplyDefault, "superseding camera exposure edit");
+        };
+        host.clear_calls();
+        host.fail_next("param_get_time/PrintPreflashM", kOfxStatErrUnsupported);
+        host.reenter_next("param_get_time/PrintPreflashM", [&] {
+            exposure(0.5);
+        });
+        reject(effect, kOfxStatErrUnsupported);
+        require_timed_preflash(host, 20.0, std::span(kPreflashAt20).first(3), kOfxStatErrUnsupported);
+        const auto edited = render(effect, 20.0, kPreflashAt20);
+        require(edited != original, "timed failure displaced the superseding edit");
+
+        host.clear_calls();
+        host.reenter_next("param_get_time/PrintPreflashC", [&] {
+            exposure(0.0);
+            exposure(0.5);
+        });
+        reject(effect, kOfxStatFailed);
+        require_timed_preflash(host, 20.0, kPreflashAt20);
+        require(render(effect, 20.0, kPreflashAt20) == edited, "edit and undo did not preserve the winning snapshot");
+
+        bool recursive = false;
+        host.reenter_next("param_get_time/PrintPreflash", [&] {
+            reject(effect, kOfxStatFailed);
+            recursive = true;
+        });
+        host.clear_calls();
+        const auto sourceReleases = host.image_release_count(effect, "Source");
+        const auto outputReleases = host.image_release_count(effect, "Output");
+        require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatOK && recursive,
+                "recursive timed sample must fail only the nested render");
+        require_timed_preflash(host, 20.0, kPreflashAt20);
+        require(host.image_release_count(effect, "Source") == sourceReleases + 2 &&
+                    host.image_release_count(effect, "Output") == outputReleases + 2,
+                "recursive and outer renders must each release their images once");
+        require(render(effect, 20.0, kPreflashAt20) == edited, "recursive timed sample displaced the outer grade");
+
+        host.set_value(effect, "CameraFilmFormatPreset", {2});
+        host.store_then_fail_next("param_set/CameraFilmFormatMm", kOfxStatErrMemory);
+        require(change(effect, "CameraFilmFormatPreset") == kOfxStatErrMemory, "physical write failure retains its status");
+        host.clear_calls();
+        reject(effect, kOfxStatErrMemory);
+        require_timed_preflash(host, 20.0, {});
+        require(lifecycle.destroy(effect) == kOfxStatOK, "destroy timed reentry effect");
+        device.release_images();
+        std::cout << "Timed preflash four selection paths passed all 16 getter failures and recovered; reentry and write failures passed\n";
+    }
 
     int frame_and_print_edits(const EditedRenderInputs& input) {
         const auto expected = expected_pixels(input.fixture, input.preset);
@@ -1030,6 +1286,12 @@ namespace {
             };
             const auto ordinary = render(&expected[route]);
             if (route == 0) {
+                edit("PrintPreflash", {0.05});
+                edit("PrintPreflashC", {100.0});
+                require(render() == ordinary, "direct route used the stored preflash color");
+                require_timed_preflash(host, test.time, {});
+                edit("PrintPreflashC", {0.0});
+                edit("PrintPreflash", {0.0});
                 const std::array saved{
                     std::pair{"ReferenceIlluminant", InstanceValue{0}},
                     std::pair{"PrintShadowCompensationFactor", InstanceValue{0.0}},
@@ -1162,9 +1424,20 @@ namespace {
                     edit("PrintPreflash", {0.05});
                     require(render() == a, "restoring preflash amount did not restore Print A");
                     edit("EnlargerY", {2.1234567890123});
-                    require(render(nullptr, false, "main filter") != a, "main filter edit did not change Print A");
+                    const auto mainFilter = render(nullptr, false, "main filter");
+                    require(mainFilter != a, "main filter edit did not change Print A");
+                    std::cout << "preflash-cmy-active-main-filter " << Json(mainFilter).dump() << '\n';
                     edit("EnlargerY", {0.0});
                     require(render(nullptr, false, "restored main filter") == a, "restoring main filter did not restore Print A");
+                    edit("PrintPreflashC", {10.0});
+                    const auto cyan = render(nullptr, false, "flash cyan");
+                    require(cyan != a && render(nullptr, false, "warm flash cyan") == cyan, "cyan flash edit must change and reuse pixels");
+#if JUICER_DIAGNOSTICS_COMPILED
+                    const auto lightsCyan = read_resident_print_lights(trace);
+                    require(lightsCyan[0] == lightsA[0] && lightsCyan[1] != lightsA[1], "cyan changed the wrong resident light");
+#endif
+                    edit("PrintPreflashC", {0.0});
+                    require(render(nullptr, false, "restored flash cyan") == a, "restoring cyan did not restore Print A");
                     edit("FilmProfileKey", {std::string("preflash_power_overflow")});
                     edit("ScanRoute", {std::string(test.route)});
                     const auto sourceReleases = host.image_release_count(effect, "Source");
@@ -1210,6 +1483,9 @@ namespace {
                     edit("Exposure", {0.0});
                     require(render() == preflashed, "restoring exposure did not restore preflashed pixels");
                 }
+                check_keyed_preflash(host, effect, route == 1, edit, render);
+                require(render(nullptr, false, route == 1 ? "negative static flash restored" : "positive static flash restored") == preflashed,
+                        "restoring the controls after keyed preflash changed the original grade");
                 edit("PrintProfileKey", {std::string("fujifilm_crystal_archive_typeii")});
                 const auto otherPaper = render();
                 require(otherPaper != preflashed && render() == otherPaper, "paper edit did not change and then reuse output");
@@ -1231,12 +1507,13 @@ namespace {
             require(lifecycle.destroy(effect) == kOfxStatOK, "destroy edited-render effect");
             device.release_images();
         }
-        device.close();
-        require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "unload edited-render module");
-        module.close();
 #if JUICER_DIAGNOSTICS_COMPILED
         check_print_and_film_transfers(trace, printRenders, captured);
 #endif
+        check_timed_preflash_failures(driver, lifecycle, host, device);
+        device.close();
+        require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "unload edited-render module");
+        module.close();
         restore.restore();
         return 0;
     }

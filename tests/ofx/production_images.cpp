@@ -87,6 +87,9 @@ namespace ofx_test {
         author(host, effect, "ScanRoute", {.uiDefault = {std::string("NegativePrintScan")}, .authored = {std::string(test.route)}});
         author(host, effect, "PrintExposure", {.uiDefault = {1.0}, .authored = {1.0}});
         author(host, effect, "PrintPreflash", {.uiDefault = {0.0}, .authored = {0.0}});
+        for (const auto name : kPreflashOffsets) {
+            author(host, effect, name.data(), {.uiDefault = {0.0}, .authored = {0.0}});
+        }
         author(host, effect, "PrintExposureCompensation", {.uiDefault = {1}, .authored = {1}});
         author(host, effect, "EnlargerY", {.uiDefault = {0.0}, .authored = {0.0}});
         author(host, effect, "EnlargerM", {.uiDefault = {0.0}, .authored = {0.0}});

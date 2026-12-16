@@ -32,7 +32,7 @@ namespace ofx_test {
     };
 
     // Frozen from the independent C++ constructor, in handle acquisition order.
-    inline constexpr std::array<InstanceParamDefinition, 124> kInstanceParameters{{{"Exposure", InstanceParamKind::Double},
+    inline constexpr std::array<InstanceParamDefinition, 127> kInstanceParameters{{{"Exposure", InstanceParamKind::Double},
                                                                                    {"CameraAutoExposure", InstanceParamKind::Boolean},
                                                                                    {"CameraFilmFormatPreset", InstanceParamKind::Choice},
                                                                                    {"CameraFilmFormatMm", InstanceParamKind::Double},
@@ -75,6 +75,9 @@ namespace ofx_test {
                                                                                    {"ScannerWhiteLevel", InstanceParamKind::Double},
                                                                                    {"PrintExposure", InstanceParamKind::Double},
                                                                                    {"PrintPreflash", InstanceParamKind::Double},
+                                                                                   {"PrintPreflashY", InstanceParamKind::Double},
+                                                                                   {"PrintPreflashM", InstanceParamKind::Double},
+                                                                                   {"PrintPreflashC", InstanceParamKind::Double},
                                                                                    {"PrintExposureCompensation", InstanceParamKind::Boolean},
                                                                                    {"EnlargerY", InstanceParamKind::Double},
                                                                                    {"EnlargerM", InstanceParamKind::Double},
@@ -158,6 +161,11 @@ namespace ofx_test {
                                                                                    {"PrintShadowCompensationTransition", InstanceParamKind::Double}}};
 
     inline constexpr std::array<std::string_view, 2> kInstanceClips{{"Source", "Output"}};
+    inline constexpr std::array<std::string_view, 3> kPreflashOffsets{"PrintPreflashY", "PrintPreflashM", "PrintPreflashC"};
+    struct TimedDouble {
+        OfxTime time;
+        double value;
+    };
     using InstanceValue = std::variant<int, double, std::string, void*>;
     struct InstanceCall {
         std::string operation;
@@ -193,6 +201,7 @@ namespace ofx_test {
         void set_property(OfxPropertySetHandle handle, std::string_view key, std::vector<InstanceValue> values);
         std::vector<InstanceValue> property(OfxPropertySetHandle handle, std::string_view key) const;
         void set_value(OfxImageEffectHandle effect, std::string_view name, std::vector<InstanceValue> values);
+        void set_timed_double(OfxImageEffectHandle effect, std::string_view name, TimedDouble key);
         std::vector<InstanceValue> value(OfxImageEffectHandle effect,
                                          std::string_view name) const;
         void set_effect_property(OfxImageEffectHandle effect, std::string_view key, std::vector<InstanceValue> values);

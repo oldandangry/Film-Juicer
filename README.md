@@ -288,6 +288,20 @@ The enlarger combines its illuminant with spektrafilm's Custom dichroic filter m
 
 **Print exposure** is a multiplier: 1.0 is the baseline and 2.0 doubles the exposure. It is different from the camera's exposure compensation, which is expressed in stops. **Print preflash** adds a uniform exposure before print development, changing the response most noticeably where the image contributes little exposure. **Print exposure compensation** uses a simulated mid-grey reference to compensate for the camera exposure adjustment when calculating print exposure.
 
+**Preflash Y/M/C offsets** start from the same neutral calibration as the
+enlarger and adjust the flash light independently. Positive Y, M and C reduce
+blue, green and red light, respectively. The offsets change both color and
+energy. Use **Print preflash** to adjust the amount. The offsets stay editable
+when the amount is zero, and renders sample the amount and active offsets at
+the requested frame.
+
+Portra 400 printed on Portra Endura under TH-KG3 starts at
+`[0, 51.8405, 51.2543]` CC in cyan, magenta, yellow order. An Enlarger C offset
+of +12 gives a main light of `[12, 51.8405, 51.2543]` CC. Preflash Y/M/C offsets
+of −3, +5 and +10 give the flash light `[10, 56.8405, 48.2543]` CC. Resetting the
+three preflash offsets returns the flash to neutral while the main cyan offset
+still applies to the image exposure.
+
 The selected print medium then develops that exposure according to its own response. Here is Kodak Ektacolor Edge:
 
 <p align="center">

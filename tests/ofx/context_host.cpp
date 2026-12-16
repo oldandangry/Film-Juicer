@@ -43,6 +43,9 @@ namespace {
     OfxStatus unused_param_get(OfxParamHandle, ...) noexcept {
         return kOfxStatFailed;
     }
+    OfxStatus unused_param_get_at_time(OfxParamHandle, OfxTime, ...) noexcept {
+        return kOfxStatFailed;
+    }
     OfxStatus unused_param_set(OfxParamHandle, ...) noexcept {
         return kOfxStatFailed;
     }
@@ -77,6 +80,7 @@ namespace ofx_test {
         _parameter.paramGetHandle = unused_param_handle;
         _parameter.paramGetPropertySet = unused_param_property;
         _parameter.paramGetValue = unused_param_get;
+        _parameter.paramGetValueAtTime = unused_param_get_at_time;
         _parameter.paramSetValue = unused_param_set;
         _message.message = unused_message;
     }

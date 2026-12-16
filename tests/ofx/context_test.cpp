@@ -242,6 +242,34 @@ namespace {
     }
     void historical_descriptor_projection(const ContextHost& actual, ContextHost& legacy) {
         using ofx_test::Value;
+        constexpr std::array<std::pair<std::string_view, std::string_view>, 3> preflashOffsets{{
+            {"PrintPreflashY", "Preflash Y offset (Kodak CC)"},
+            {"PrintPreflashM", "Preflash M offset (Kodak CC)"},
+            {"PrintPreflashC", "Preflash C offset (Kodak CC)"},
+        }};
+        const auto amount = std::ranges::find_if(actual.definitions, [](const auto& d) {
+            return d.name == "PrintPreflash";
+        });
+        require(actual.definitions.end() - amount > static_cast<std::ptrdiff_t>(preflashOffsets.size() + 1),
+                "preflash offset declaration position");
+        const auto firstOffset = amount + 1;
+        for (std::size_t i = 0; i < preflashOffsets.size(); ++i) {
+            const auto& d = firstOffset[static_cast<std::ptrdiff_t>(i)];
+            const auto& [name, label] = preflashOffsets[i];
+            const auto& p = d.properties;
+            require(d.name == name && d.type == kOfxParamTypeDouble &&
+                        p.at(kOfxPropLabel) == std::vector<Value>{std::string(label)} &&
+                        p.at(kOfxParamPropParent) == std::vector<Value>{std::string("PrintGroup")} &&
+                        p.at(kOfxParamPropDefault) == std::vector<Value>{0.0} &&
+                        p.at(kOfxParamPropDisplayMin) == std::vector<Value>{-200.0} &&
+                        p.at(kOfxParamPropDisplayMax) == std::vector<Value>{200.0} &&
+                        p.at(kOfxParamPropIncrement) == std::vector<Value>{1.0} &&
+                        p.at(kOfxParamPropAnimates) == std::vector<Value>{1} &&
+                        !p.contains(kOfxParamPropMin) && !p.contains(kOfxParamPropMax) &&
+                        !p.contains(kOfxParamPropDigits) &&
+                        p.at(kOfxParamPropEnabled) == std::vector<Value>{1},
+                    "preflash offset descriptor properties");
+        }
         constexpr std::array<std::pair<std::string_view, std::string_view>, 14> advanced{{
             {"HalationAdvancedGroup", kOfxParamTypeGroup},
             {"HalationScatterCoreSigmaUm", kOfxParamTypeDouble3D},
@@ -376,6 +404,11 @@ namespace {
         legacy.definitions.insert(legacy.definitions.end(), grainAfter, actual.definitions.end());
         const auto activeIndex = static_cast<std::size_t>(&active - actual.definitions.data());
         legacy.definitions[activeIndex].properties[kOfxParamPropHint] = {std::string(previousHint)};
+        std::erase_if(legacy.definitions, [&](const auto& d) {
+            return std::ranges::any_of(preflashOffsets, [&](const auto& offset) {
+                return d.name == offset.first;
+            });
+        });
 
         // Normalize the mock's definition tokens after excluding the declared new controls.
         constexpr int firstDefinitionToken = 7;
@@ -385,15 +418,19 @@ namespace {
         const auto grainToken = static_cast<int>(grain - actual.definitions.begin()) + firstDefinitionToken;
         const auto grainActiveToken = grainToken - 1;
         const auto grainAfterToken = grainToken + static_cast<int>(grainV2.size());
+        const auto offsetToken = static_cast<int>(firstOffset - actual.definitions.begin()) + firstDefinitionToken;
+        const auto afterOffsetToken = offsetToken + static_cast<int>(preflashOffsets.size());
         for (auto call : actual.calls) {
             const auto defines = [&](const auto& d) {
                 return d.first == call.property;
             };
             if ((call.target >= firstToken && call.target < afterToken) ||
                 (call.target >= grainToken && call.target < grainAfterToken) ||
+                (call.target >= offsetToken && call.target < afterOffsetToken) ||
                 (call.operation == "param_define" &&
                  (std::any_of(advanced.begin(), advanced.end(), defines) ||
-                  std::any_of(grainV2.begin(), grainV2.end(), defines)))) {
+                  std::any_of(grainV2.begin(), grainV2.end(), defines) ||
+                  std::any_of(preflashOffsets.begin(), preflashOffsets.end(), defines)))) {
                 continue;
             }
             if (call.target == activeToken && call.property == kOfxParamPropHint) {
@@ -402,11 +439,15 @@ namespace {
             if (call.target == grainActiveToken && call.property == kOfxParamPropHint) {
                 call.value = std::string(previousGrainHint);
             }
-            if (call.target >= grainAfterToken) {
+            const int target = call.target;
+            if (target >= grainAfterToken) {
                 call.target -= static_cast<int>(grainV2.size());
             }
-            if (call.target >= afterToken) {
+            if (target >= afterToken) {
                 call.target -= static_cast<int>(advanced.size());
+            }
+            if (target >= afterOffsetToken) {
+                call.target -= static_cast<int>(preflashOffsets.size());
             }
             legacy.calls.push_back(std::move(call));
         }

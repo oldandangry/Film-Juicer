@@ -40,6 +40,7 @@ namespace ofx_test {
             Bag presentation;
             InstanceParamKind kind;
             std::vector<InstanceValue> values;
+            std::map<OfxTime, double> timedDoubles;
         };
         struct Clip {
             Clip(Impl* owner, std::string name) : bag(owner, std::move(name)) {
@@ -758,7 +759,16 @@ namespace ofx_test {
             va_list args;
             va_start(args, time);
             auto status = guarded(*p.bag.owner, [&] {
-                return read_value(p, args, "param_get_time");
+                if (p.kind != InstanceParamKind::Double) {
+                    return read_value(p, args, "param_get_time");
+                }
+                const auto key = p.timedDoubles.find(time);
+                const double value = key != p.timedDoubles.end() ? key->second : std::get<double>(p.values.at(0));
+                const auto result = p.bag.owner->record({"param_get_time", p.bag.name, {}, 0, {time, value}, {}}, p.bag.scope);
+                if (accepted(result)) {
+                    *va_arg(args, double*) = value;
+                }
+                return result;
             });
             va_end(args);
             return status;
@@ -1023,6 +1033,13 @@ namespace ofx_test {
     }
     void InstanceHost::set_value(OfxImageEffectHandle effect, std::string_view name, std::vector<InstanceValue> values) {
         Impl::effect(effect).params.at(std::string(name))->values = std::move(values);
+    }
+    void InstanceHost::set_timed_double(OfxImageEffectHandle effect, std::string_view name, TimedDouble key) {
+        auto& param = *Impl::effect(effect).params.at(std::string(name));
+        if (param.kind != InstanceParamKind::Double) {
+            throw std::invalid_argument("timed value requires a scalar Double");
+        }
+        param.timedDoubles.insert_or_assign(key.time, key.value);
     }
     std::vector<InstanceValue> InstanceHost::value(OfxImageEffectHandle effect, std::string_view name) const {
         return Impl::effect(effect).params.at(std::string(name))->values;
