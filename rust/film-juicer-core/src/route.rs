@@ -21,6 +21,10 @@ pub enum ScanRoute {
 }
 
 impl ScanRoute {
+    pub const fn is_print(self) -> bool {
+        matches!(self, Self::NegativePrint | Self::PositivePrint)
+    }
+
     pub(crate) const fn capture_polarity(self) -> CapturePolarity {
         match self {
             Self::NegativeDirect | Self::NegativePrint => CapturePolarity::Negative,

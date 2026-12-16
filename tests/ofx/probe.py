@@ -168,6 +168,7 @@ parameter_suite[1] = unsupported(
 parameter_suite[2] = callback(int_type, [pointer_type, c.POINTER(pointer_type)], get_handle)
 parameter_suite[3] = unsupported("paramGetPropertySet", [pointer_type, c.POINTER(pointer_type)])
 parameter_suite[4] = unsupported("paramGetValue", [pointer_type])
+parameter_suite[5] = unsupported("paramGetValueAtTime", [pointer_type, c.c_double])
 parameter_suite[8] = unsupported("paramSetValue", [pointer_type])
 
 

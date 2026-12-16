@@ -450,6 +450,19 @@ impl ParameterAccess<'_> {
         })?;
         Ok(value)
     }
+    pub(crate) fn double_at_time(&self, id: ParamId, time: sys::OfxTime) -> Result<f64, Status> {
+        let parameter = self.typed(id, Kind::Double)?;
+        let mut value = 0.0f64;
+        // SAFETY: A scalar Double timed getter receives OfxTime and exactly double*.
+        Status::acquisition(unsafe {
+            (self.callback.loaded.suites.parameter_get_at_time)(
+                parameter.handle,
+                time,
+                &mut value as *mut f64,
+            )
+        })?;
+        Ok(value)
+    }
     pub(crate) fn double2(&self, id: ParamId) -> Result<[f64; 2], Status> {
         let parameter = self.typed(id, Kind::Double2D)?;
         let (mut x, mut y) = (0.0f64, 0.0f64);

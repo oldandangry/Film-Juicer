@@ -1,17 +1,17 @@
-//! Current-value control capture and host UI edits.
+//! Control capture, frame-time preflash sampling and host UI edits.
 
 #![forbid(unsafe_code)]
 
 use film_juicer_core::film::grain;
 use film_juicer_core::optics::highlight_boost;
 use film_juicer_core::profile::{self, Polarity, Role};
-use film_juicer_core::capture::{HalationControls, HalationReflectionSource};
+use film_juicer_core::capture::{HalationControls, HalationReflectionSource, PreflashControls};
 use film_juicer_core::{capture, exposure, film, optics, print};
 use film::dir::DirField;
 
 use super::param_id::ParamId;
-use super::host::Status;
-use super::instance::Controls;
+use super::host::{ParameterAccess, Status};
+use super::instance::{CaptureOrigin, Controls};
 
 pub(super) enum CaptureError {
     Host(Status),
@@ -221,7 +221,37 @@ fn capture_highlight_boost(
     .map_err(|error| invalid_diagnostic(error.diagnostic()))
 }
 
-pub(super) fn capture(controls: &Controls<'_>) -> Result<capture::Captured, CaptureError> {
+fn preflash_offsets(
+    amount: f64,
+    mut read: impl FnMut(ParamId) -> Result<f64, Status>,
+) -> Result<[f64; 3], Status> {
+    if amount as f32 > 0.0 {
+        Ok([
+            exposure::finite_or(read(ParamId::PrintPreflashY)?, 0.0),
+            exposure::finite_or(read(ParamId::PrintPreflashM)?, 0.0),
+            exposure::finite_or(read(ParamId::PrintPreflashC)?, 0.0),
+        ])
+    } else {
+        Ok([0.0; 3])
+    }
+}
+
+pub(super) fn sample_preflash(
+    access: &ParameterAccess<'_>,
+    time: super::sys::OfxTime,
+) -> Result<PreflashControls, Status> {
+    let read = |id| access.double_at_time(id, time);
+    let exposure = exposure::finite_or(read(ParamId::PrintPreflash)?, 0.0);
+    Ok(PreflashControls {
+        exposure,
+        ymc_cc: preflash_offsets(exposure, read)?,
+    })
+}
+
+pub(super) fn capture(
+    controls: &Controls<'_>,
+    origin: CaptureOrigin,
+) -> Result<capture::Captured, CaptureError> {
     let mut p = capture::defaults();
     p.scatter_halation = capture_halation(controls)?;
     p.highlight_boost = capture_highlight_boost(controls)?;
@@ -243,20 +273,16 @@ pub(super) fn capture(controls: &Controls<'_>) -> Result<capture::Captured, Capt
     let film_gamma = controls.double(ParamId::FilmGammaFactor)?;
     let print_gamma = controls.double(ParamId::PrintGammaFactor)?;
     p.film_gamma_factor = film::capture_gamma(film_gamma).map_err(invalid_diagnostic)?;
-    p.print_gamma_factor = print::capture_gamma(
-        print_gamma,
-        matches!(
-            p.scan_route,
-            film_juicer_core::route::ScanRoute::NegativePrint
-                | film_juicer_core::route::ScanRoute::PositivePrint
-        ),
-    )
-    .map_err(invalid_diagnostic)?;
+    p.print_gamma_factor =
+        print::capture_gamma(print_gamma, p.scan_route.is_print()).map_err(invalid_diagnostic)?;
     p.camera_diffusion = diffusion(controls, false)?;
     p.enlarger_diffusion = diffusion(controls, true)?;
+    let print_exposure = controls.double(ParamId::PrintExposure)?;
+    if matches!(origin, CaptureOrigin::Change) {
+        p.preflash.exposure = exposure::finite_or(controls.double(ParamId::PrintPreflash)?, 0.0);
+    }
     capture::PrintControls {
-        exposure: controls.double(ParamId::PrintExposure)?,
-        preflash: controls.double(ParamId::PrintPreflash)?,
+        exposure: print_exposure,
         exposure_compensation: controls.integer(ParamId::PrintExposureCompensation)? != 0,
         ymc: [
             controls.double(ParamId::EnlargerY)?,
@@ -265,6 +291,9 @@ pub(super) fn capture(controls: &Controls<'_>) -> Result<capture::Captured, Capt
         ],
     }
     .complete(&mut p);
+    if p.scan_route.is_print() {
+        p.preflash.ymc_cc = preflash_offsets(p.preflash.exposure, |id| controls.double(id))?;
+    }
     let shadow = capture::ShadowControls {
         factor: controls.double(ParamId::PrintShadowCompensationFactor)?,
         density: controls.double(ParamId::PrintShadowCompensationDensity)?,

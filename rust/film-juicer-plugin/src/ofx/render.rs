@@ -388,6 +388,10 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
             None => owner.state.frame_input(),
         };
     }
+    let input = match input {
+        Ok(input) if input.is_print() => Ok(owner.sample_preflash(callback, input, args.time)?),
+        input => input,
+    };
     let film = input
         .as_ref()
         .map_or(Selection::Legacy, state::FrameInput::grain_v2);

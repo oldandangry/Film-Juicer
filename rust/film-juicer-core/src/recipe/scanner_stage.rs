@@ -4,7 +4,7 @@ use super::film_stage::FilmStage;
 use super::foundation::{FoundationInput, profile_illuminant, spectral_input};
 use super::{
     ControlError, DirectState, OutputGamut, PrepareError, ScannerOutput, ScannerParams,
-    polarity_tag, print_route, route_tag, update_floats,
+    polarity_tag, route_tag, update_floats,
 };
 use crate::assets::Assets;
 use crate::capture::Params;
@@ -44,7 +44,7 @@ pub(super) fn scanner_params(
     correction: scanner::Params,
     thumbnail: bool,
 ) -> ScannerParams {
-    let print_glare = print_route(params.scan_route) && !thumbnail;
+    let print_glare = params.scan_route.is_print() && !thumbnail;
     let (lens_blur, [unsharp_sigma, unsharp_amount]) = if thumbnail {
         (0.0, [0.0; 2])
     } else {
@@ -95,7 +95,7 @@ fn scanner_recipe_hash(
         &mut identity,
         &[
             route_tag(route),
-            u8::from(print_route(route)),
+            u8::from(route.is_print()),
             polarity_tag(polarity),
         ],
     );

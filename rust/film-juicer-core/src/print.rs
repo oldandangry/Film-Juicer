@@ -80,15 +80,20 @@ impl Filters {
     pub fn new(
         neutral_cmy_cc: [f32; 3],
         ui_ymc_cc: [f32; 3],
-        preflash_m_cc: f32,
-        preflash_y_cc: f32,
+        preflash_ymc_cc: [f32; 3],
     ) -> Result<Self, CompositionError> {
         // The UI's YMC color-compensation values enter the calibrated CMY order here.
         let main_cmy_cc = std::array::from_fn(|c| neutral_cmy_cc[c] + ui_ymc_cc[2 - c]);
+        let [y, m, c] = preflash_ymc_cc;
         let preflash_cmy_cc = [
-            neutral_cmy_cc[0],
-            neutral_cmy_cc[1] + preflash_m_cc,
-            neutral_cmy_cc[2] + preflash_y_cc,
+            // Legacy flash C copies neutral verbatim, including negative zero.
+            if c == 0.0 {
+                neutral_cmy_cc[0]
+            } else {
+                neutral_cmy_cc[0] + c
+            },
+            neutral_cmy_cc[1] + m,
+            neutral_cmy_cc[2] + y,
         ];
         let mut dichroic_hash = hash::FNV_OFFSET;
         for value in DICHROIC_EDGES_NM.iter().chain(&DICHROIC_TRANSITIONS_NM) {
@@ -696,7 +701,7 @@ mod tests {
 
 #[cfg(test)]
 mod preflash_tests {
-    use super::{PreflashError, PreflashRaw};
+    use super::{Filters, PreflashError, PreflashRaw, ResourceDescriptorInput, ResourceDescriptors};
     use crate::recipe::{self, Preflash, PrepareError, PreparedRoute};
     use crate::route::ScanRoute;
     use serde_json::Value;
@@ -726,6 +731,90 @@ mod preflash_tests {
         let mut cases = crate::test_capture::read(&directory, selected["cases"].as_str().unwrap());
         captured["cases"] = cases["cases"].take();
         (manifest, captured)
+    }
+
+    #[test]
+    fn signed_zero_filter_words_and_light_keys() {
+        let assets = recipe::test_support::assets();
+        let mut params = recipe::test_support::params(ScanRoute::NegativePrint, 1);
+        params.preflash.exposure = 0.05;
+        let state = recipe::prepare(&assets, &params).unwrap();
+        let PreparedRoute::Print(print) = state.route() else {
+            panic!("expected Print");
+        };
+        let expected = [
+            [(0x1e19_d3de_4eb2_bf04, 0xfd48_11f5_2bb8_9e8e); 2],
+            [
+                (0x3d48_6352_2669_db84, 0x4fd8_93b6_d3c9_c30e),
+                (0x8269_0d3a_eff8_5a04, 0x04a6_7a3f_dae6_a68e),
+            ],
+            [
+                (0x3d48_6352_2669_db84, 0x4fd8_93b6_d3c9_c30e),
+                (0x3ee6_7edf_0849_0204, 0x4e25_93b6_d258_2e8e),
+            ],
+        ];
+        for (channel, expected) in expected.into_iter().enumerate() {
+            let mut neutral = [0.0; 3];
+            neutral[channel] = -0.0;
+            for (index, authored) in [0.0, -0.0_f64, -1.0e-100].into_iter().enumerate() {
+                let offset = authored as f32;
+                let mut ymc = [0.0; 3];
+                ymc[2 - channel] = offset;
+                let filters = Filters::new(neutral, [0.0; 3], ymc).unwrap();
+                let keys = ResourceDescriptors::new(ResourceDescriptorInput {
+                    film: state.film_profile(),
+                    profile: print.profile(),
+                    curves: print.curves(),
+                    filters: &filters,
+                    exposure: print.exposure(),
+                    illuminant_hash: print.illuminant_hash(),
+                })
+                .unwrap();
+                let main = filters.main_cmy_cc()[channel].to_bits();
+                let flash = filters.preflash_cmy_cc()[channel].to_bits();
+                assert_eq!(main, 0);
+                assert_eq!(
+                    flash,
+                    if channel == 0 {
+                        0x8000_0000
+                    } else {
+                        offset.to_bits()
+                    }
+                );
+                assert_eq!(keys.main_illuminant_hash(), 0x4fd8_94b6_d3c9_c4c1);
+                assert_eq!(
+                    (filters.hash(), keys.preflash_illuminant_hash()),
+                    expected[index.min(1)]
+                );
+                if index < 2 {
+                    println!(
+                        "preflash-cmy-signed-zero channel={channel} offset={:08x} main={main:08x} flash={flash:08x} filters={:016x} main_key={:016x} flash_key={:016x}",
+                        offset.to_bits(),
+                        filters.hash(),
+                        keys.main_illuminant_hash(),
+                        keys.preflash_illuminant_hash()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn independent_filter_offsets_resolve_from_neutral_in_cmy_order() {
+        let neutral = [2.0, 51.8405, 51.2543];
+        let filters = Filters::new(neutral, [1.0, 2.0, 12.0], [-3.0, 5.0, 10.0]).unwrap();
+        assert_eq!(*filters.main_cmy_cc(), [14.0, 53.8405, 52.2543]);
+        assert_eq!(*filters.preflash_cmy_cc(), [12.0, 56.8405, 48.2543]);
+        let light = |filters: &Filters, flash| {
+            super::Illuminant::new(filters.illumination_params(flash), &[1.0; 81]).unwrap()
+        };
+        let same = Filters::new(neutral, [-3.0, 5.0, 10.0], [-3.0, 5.0, 10.0]).unwrap();
+        assert_eq!(light(&same, false).samples(), light(&same, true).samples());
+        let cyan = Filters::new([0.0; 3], [0.0; 3], [0.0, 0.0, 100.0]).unwrap();
+        let flash = light(&cyan, true);
+        assert!((flash.samples()[64] - 0.1).abs() < 1.0e-5, "700 nm");
+        assert!((flash.samples()[14] - 1.0).abs() < 1.0e-5, "450 nm");
+        assert_eq!(*light(&cyan, false).samples(), [1.0; 81]);
     }
 
     #[test]
@@ -850,7 +939,7 @@ mod preflash_tests {
             params.camera_auto_exposure_enabled = 0;
             params.input_compression_enabled = 0;
             params.output_gamut_compression_enabled = 0;
-            params.print_preflash_exposure = 0.125;
+            params.preflash.exposure = 0.125;
             params
         };
         let prepare = |params: &crate::capture::Params| recipe::prepare(&assets, params).unwrap();
@@ -860,7 +949,7 @@ mod preflash_tests {
                 PreparedRoute::Direct(_) => panic!("expected Print"),
             }
         }
-        let keys = |state| {
+        let keys = |state: &recipe::RenderState| {
             let keys = print(state).resource_descriptors();
             [
                 keys.film_density_hash(),
@@ -872,7 +961,7 @@ mod preflash_tests {
         let state_a = prepare(&controls_a());
         let key_a = keys(&state_a);
         assert!(key_a.iter().all(|&key| key != 0));
-        let raw = |state| *print(state).preflash().unwrap().raw().cmy();
+        let raw = |state: &recipe::RenderState| *print(state).preflash().unwrap().raw().cmy();
         let expected_words = |variant: u64| {
             let row = captured["products"]
                 .as_array()
@@ -898,7 +987,7 @@ mod preflash_tests {
         );
         assert_eq!(keys(&balance), key_a);
         let mut amount = controls_a();
-        amount.print_preflash_exposure = 0.25;
+        amount.preflash.exposure = 0.25;
         let amount = prepare(&amount);
         assert_ne!(
             print(&amount).exposure().hash(),
@@ -939,13 +1028,27 @@ mod preflash_tests {
         assert_eq!(keys(&state_a), key_a);
         assert_eq!(raw(&state_a).map(f32::to_bits), expected_words(1));
         let mut retry = controls_a();
-        retry.preflash_m_filter_cc = 5.;
-        retry.preflash_y_filter_cc = -3.;
+        retry.preflash.ymc_cc = [-3.0, 5.0, 0.0];
         let retry = prepare(&retry);
         let key_b = keys(&retry);
         assert_eq!(key_b[..3], key_a[..3]);
         assert_ne!(key_b[3], key_a[3]);
         assert_eq!(raw(&retry).map(f32::to_bits), expected_words(2));
+        for channel in 0..3 {
+            let mut shifted = controls_a();
+            shifted.preflash.ymc_cc[channel] = 100.0;
+            let shifted = prepare(&shifted);
+            assert_eq!(keys(&shifted)[..3], key_a[..3]);
+            assert_ne!(keys(&shifted)[3], key_a[3]);
+            assert_eq!(
+                print(&shifted).balance().hash(),
+                print(&state_a).balance().hash()
+            );
+            assert_ne!(raw(&shifted), raw(&state_a));
+        }
+        let restored = prepare(&controls_a());
+        assert_eq!(keys(&restored), key_a);
+        assert_eq!(raw(&restored).map(f32::to_bits), expected_words(1));
     }
 
     #[test]

@@ -36,14 +36,32 @@ impl Mixer {
         }
     }
 }
+/// The linear print flash amount and its independent offsets in UI YMC order.
+#[derive(Clone, Copy, Default)]
+pub struct PreflashControls {
+    pub exposure: f64,
+    pub ymc_cc: [f64; 3],
+}
+
+impl PreflashControls {
+    pub(crate) fn reuse_key(self) -> [u32; 4] {
+        let [y, m, c] = self.ymc_cc.map(|value| value as f32);
+        [
+            (self.exposure as f32).to_bits(),
+            y.to_bits(),
+            m.to_bits(),
+            // Either zero in C copies neutral. M and Y still add their offsets.
+            if c == 0.0 { 0 } else { c.to_bits() },
+        ]
+    }
+}
+
 /// Captured recipe inputs. Integer choices stay unadmitted until their
 /// owning construction stage, preserving competing-failure precedence.
 pub struct Params {
     pub print_exposure: f64,
-    pub print_preflash_exposure: f64,
+    pub preflash: PreflashControls,
     pub print_gamma_factor: f64,
-    pub preflash_m_filter_cc: f64,
-    pub preflash_y_filter_cc: f64,
     pub glare_percent: f64,
     pub glare_roughness: f64,
     pub glare_blur_sigma_px: f64,
@@ -168,6 +186,26 @@ pub(crate) fn hash_params(p: &Params, film_key: &[u8], print_key: &[u8]) -> u64 
     capture_identity(p, film_key, print_key, 0, ShadowControls::default())
 }
 
+#[cfg(test)]
+#[test]
+fn preflash_capture_mixes_cyan_only_at_nonzero_narrowed_print_values() {
+    let mut params = defaults();
+    let identity = |params: &Params| hash_params(params, b"film", b"paper");
+    params.scan_route = ScanRoute::NegativePrint;
+    params.preflash.exposure = 0.05;
+    let neutral = identity(&params);
+    for offset in [-0.0, -1.0e-100, 0.0] {
+        params.preflash.ymc_cc[2] = offset;
+        assert_eq!(identity(&params), neutral);
+    }
+    params.preflash.ymc_cc[2] = 10.0;
+    assert_ne!(identity(&params), neutral);
+    params.scan_route = ScanRoute::NegativeDirect;
+    let direct = identity(&params);
+    params.preflash = PreflashControls::default();
+    assert_eq!(identity(&params), direct);
+}
+
 fn capture_identity(
     params: &Params,
     film_key: &[u8],
@@ -177,10 +215,8 @@ fn capture_identity(
 ) -> u64 {
     let &Params {
         print_exposure,
-        print_preflash_exposure,
+        preflash,
         print_gamma_factor,
-        preflash_m_filter_cc,
-        preflash_y_filter_cc,
         glare_percent,
         glare_roughness,
         glare_blur_sigma_px,
@@ -242,15 +278,20 @@ fn capture_identity(
         h.string(print_key);
         h.int(enlarger_illuminant);
         h.retained(print_exposure);
-        h.retained(print_preflash_exposure);
+        h.retained(preflash.exposure);
         h.add(print_gamma_factor.to_bits());
         h.int(normalize_print_exposure);
         h.int(print_exposure_compensation);
         for v in print_ui_ymc_cc {
             h.canonical_retained(v);
         }
-        h.canonical_retained(preflash_m_filter_cc);
-        h.canonical_retained(preflash_y_filter_cc);
+        let [y, m, c] = preflash.ymc_cc;
+        h.canonical_retained(m);
+        h.canonical_retained(y);
+        if c.is_finite() && c as f32 != 0.0 {
+            h.add(hash::bytes(b"preflash-cyan"));
+            h.canonical_retained(c);
+        }
     }
     h.int(spectral_upsampling_mode);
     h.int(reference_illuminant);
@@ -587,10 +628,8 @@ pub fn defaults() -> Params {
     let diffusion = diffusion(false, 1, [0.5, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
     Params {
         print_exposure: 1.0,
-        print_preflash_exposure: 0.0,
+        preflash: PreflashControls::default(),
         print_gamma_factor: 1.0,
-        preflash_m_filter_cc: 0.0,
-        preflash_y_filter_cc: 0.0,
         glare_percent: 0.03,
         glare_roughness: 0.7,
         glare_blur_sigma_px: 0.5,
@@ -664,14 +703,12 @@ pub fn defaults() -> Params {
 
 pub struct PrintControls {
     pub exposure: f64,
-    pub preflash: f64,
     pub exposure_compensation: bool,
     pub ymc: [f64; 3],
 }
 impl PrintControls {
     pub fn complete(self, p: &mut Params) {
         p.print_exposure = crate::exposure::finite_or(self.exposure, 1.0);
-        p.print_preflash_exposure = crate::exposure::finite_or(self.preflash, 0.0);
         p.print_exposure_compensation = i32::from(self.exposure_compensation);
         p.normalize_print_exposure = 1;
         p.print_ui_ymc_cc = self.ymc.map(|v| crate::exposure::finite_or(v, 0.0));

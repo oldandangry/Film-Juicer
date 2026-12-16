@@ -260,7 +260,7 @@ int main(int argc, char** argv) try {
     }
     {
         const std::vector<std::string> loadIds{"property_suite", "effect_suite", "parameter_suite", "message_suite", "effect_properties", "effect_params", "parameter_properties", "property_dimension", "property_string", "property_int", "property_get_string", "property_double", "clip_define", "param_define", "property_get_pointer", "property_set_pointer", "property_get_double", "clip_handle", "param_handle", "param_property", "param_get", "param_set", "empty_message", "property_get_int", "clip_image", "release_image", "clip_region", "abort", "valid_message"};
-        for (int row = 0; row < 28; ++row) {
+        for (int row = 0; row < 29; ++row) {
             Host missing;
             switch (row) {
                 case 0:
@@ -346,6 +346,9 @@ int main(int argc, char** argv) try {
                     break;
                 case 27:
                     missing.effect.abort = nullptr;
+                    break;
+                case 28:
+                    missing.parameter.paramGetValueAtTime = nullptr;
                     break;
                 default:
                     throw std::runtime_error("unknown missing suite/slot row " + std::to_string(row));

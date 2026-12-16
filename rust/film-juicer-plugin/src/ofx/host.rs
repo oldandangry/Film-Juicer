@@ -170,6 +170,7 @@ pub(super) struct Suites {
     parameter_property:
         unsafe extern "C" fn(sys::OfxParamHandle, *mut sys::OfxPropertySetHandle) -> i32,
     parameter_get: unsafe extern "C" fn(sys::OfxParamHandle, ...) -> i32,
+    parameter_get_at_time: unsafe extern "C" fn(sys::OfxParamHandle, sys::OfxTime, ...) -> i32,
     parameter_set: unsafe extern "C" fn(sys::OfxParamHandle, ...) -> i32,
 }
 
@@ -248,6 +249,7 @@ impl Binding {
             parameter_handle: required!(parameter.paramGetHandle),
             parameter_property: required!(parameter.paramGetPropertySet),
             parameter_get: required!(parameter.paramGetValue),
+            parameter_get_at_time: required!(parameter.paramGetValueAtTime),
             parameter_set: required!(parameter.paramSetValue),
         })
     }
