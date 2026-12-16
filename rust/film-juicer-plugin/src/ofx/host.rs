@@ -10,6 +10,8 @@ use std::sync::Arc;
 use crate::runtime::Runtime;
 
 use super::sys;
+#[cfg(all(windows, debug_assertions, not(test)))]
+use crate::cuda::edge::trace_startup;
 
 const IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT: &[u8] =
     ofx_str(sys::kOfxImageEffectActionDescribeInContext).to_bytes();
@@ -183,8 +185,19 @@ impl Binding {
                 (self.fetch)(self.handle, ofx_str(sys::kOfxMessageSuite).as_ptr(), 1),
             )
         };
-        if property.is_null() || effect.is_null() || parameter.is_null() || message.is_null() {
-            return Err(Status::MISSING_FEATURE);
+        for (suite, name) in [
+            (property, "OfxPropertySuite"),
+            (effect, "OfxImageEffectSuite"),
+            (parameter, "OfxParameterSuite"),
+            (message, "OfxMessageSuite"),
+        ] {
+            if suite.is_null() {
+                #[cfg(all(windows, debug_assertions, not(test)))]
+                trace_startup(format_args!("fetchSuite {name} V1 unavailable"));
+                #[cfg(not(all(windows, debug_assertions, not(test))))]
+                let _ = name;
+                return Err(Status::MISSING_FEATURE);
+            }
         }
         // SAFETY: Each successful V1 fetch names the corresponding initialized
         // vendored suite. Copy tables locally; no host-storage reference escapes.
@@ -196,40 +209,46 @@ impl Binding {
                 message.cast::<sys::OfxMessageSuiteV1>().read(),
             )
         };
-        // Message V1 remains a required Load slot. Core route resolution is
-        // total; no unreachable message branch or unused function is retained.
-        message.message.ok_or(Status::MISSING_FEATURE)?;
+        macro_rules! required {
+            ($suite:ident.$slot:ident) => {
+                $suite.$slot.ok_or_else(|| {
+                    #[cfg(all(windows, debug_assertions, not(test)))]
+                    trace_startup(format_args!(concat!(
+                        "missing V1 function ",
+                        stringify!($suite),
+                        ".",
+                        stringify!($slot)
+                    )));
+                    Status::MISSING_FEATURE
+                })?
+            };
+        }
+        let message = required!(message.message);
         Ok(Suites {
-            effect_properties: effect.getPropertySet.ok_or(Status::MISSING_FEATURE)?,
-            parameters: effect.getParamSet.ok_or(Status::MISSING_FEATURE)?,
-            parameter_properties: parameter
-                .paramSetGetPropertySet
-                .ok_or(Status::MISSING_FEATURE)?,
-            set_string: property.propSetString.ok_or(Status::MISSING_FEATURE)?,
-            set_int: property.propSetInt.ok_or(Status::MISSING_FEATURE)?,
-            dimension: property.propGetDimension.ok_or(Status::MISSING_FEATURE)?,
-            get_string: property.propGetString.ok_or(Status::MISSING_FEATURE)?,
-            set_double: property.propSetDouble.ok_or(Status::MISSING_FEATURE)?,
-            define_clip: effect.clipDefine.ok_or(Status::MISSING_FEATURE)?,
-            define_parameter: parameter.paramDefine.ok_or(Status::MISSING_FEATURE)?,
-            get_pointer: property.propGetPointer.ok_or(Status::MISSING_FEATURE)?,
-            set_pointer: property.propSetPointer.ok_or(Status::MISSING_FEATURE)?,
-            get_int: property.propGetInt.ok_or(Status::MISSING_FEATURE)?,
-            clip_image: effect.clipGetImage.ok_or(Status::MISSING_FEATURE)?,
-            release_image: effect.clipReleaseImage.ok_or(Status::MISSING_FEATURE)?,
-            clip_region: effect
-                .clipGetRegionOfDefinition
-                .ok_or(Status::MISSING_FEATURE)?,
-            abort: effect.abort.ok_or(Status::MISSING_FEATURE)?,
-            message: message.message.ok_or(Status::MISSING_FEATURE)?,
-            get_double: property.propGetDouble.ok_or(Status::MISSING_FEATURE)?,
-            clip_handle: effect.clipGetHandle.ok_or(Status::MISSING_FEATURE)?,
-            parameter_handle: parameter.paramGetHandle.ok_or(Status::MISSING_FEATURE)?,
-            parameter_property: parameter
-                .paramGetPropertySet
-                .ok_or(Status::MISSING_FEATURE)?,
-            parameter_get: parameter.paramGetValue.ok_or(Status::MISSING_FEATURE)?,
-            parameter_set: parameter.paramSetValue.ok_or(Status::MISSING_FEATURE)?,
+            effect_properties: required!(effect.getPropertySet),
+            parameters: required!(effect.getParamSet),
+            parameter_properties: required!(parameter.paramSetGetPropertySet),
+            set_string: required!(property.propSetString),
+            set_int: required!(property.propSetInt),
+            dimension: required!(property.propGetDimension),
+            get_string: required!(property.propGetString),
+            set_double: required!(property.propSetDouble),
+            define_clip: required!(effect.clipDefine),
+            define_parameter: required!(parameter.paramDefine),
+            get_pointer: required!(property.propGetPointer),
+            set_pointer: required!(property.propSetPointer),
+            get_int: required!(property.propGetInt),
+            clip_image: required!(effect.clipGetImage),
+            release_image: required!(effect.clipReleaseImage),
+            clip_region: required!(effect.clipGetRegionOfDefinition),
+            abort: required!(effect.abort),
+            message,
+            get_double: required!(property.propGetDouble),
+            clip_handle: required!(effect.clipGetHandle),
+            parameter_handle: required!(parameter.paramGetHandle),
+            parameter_property: required!(parameter.paramGetPropertySet),
+            parameter_get: required!(parameter.paramGetValue),
+            parameter_set: required!(parameter.paramSetValue),
         })
     }
 }
@@ -372,7 +391,13 @@ impl<'a> Callback<'a> {
                 }
                 Ok(Some(catalog))
             }
-            Err(film_juicer_core::assets::AssetError::Catalog(_)) => Ok(None),
+            Err(film_juicer_core::assets::AssetError::Catalog(error)) => {
+                #[cfg(all(windows, debug_assertions, not(test)))]
+                trace_startup(format_args!("Filter catalog: {error}"));
+                #[cfg(not(all(windows, debug_assertions, not(test))))]
+                drop(error);
+                Ok(None)
+            }
             Err(_) => Err(Status::FAILED),
         }
     }
@@ -480,14 +505,21 @@ impl Properties<'_> {
     pub(crate) fn set_string(&self, name: &CStr, index: i32, value: &CStr) -> Result<(), Status> {
         // SAFETY: Required property handle and copied suite remain callback-live;
         // C strings are immutable through this immediate foreign call.
-        Status::property(unsafe {
+        let code = unsafe {
             (self.callback.loaded.suites.set_string)(
                 self.handle,
                 name.as_ptr(),
                 index,
                 value.as_ptr(),
             )
-        })
+        };
+        #[cfg(all(windows, debug_assertions, not(test)))]
+        if name.to_bytes() == ofx_str(sys::kOfxImageEffectPropCudaStreamSupported).to_bytes()
+            && Status::acquisition(code).is_err()
+        {
+            trace_startup(format_args!("propSetString {name:?} raw_status={code}"));
+        }
+        Status::property(code)
     }
 
     pub(crate) fn set_int(&self, name: &CStr, index: i32, value: i32) -> Result<(), Status> {
@@ -549,13 +581,27 @@ unsafe extern "C" fn main_entry(
     input: sys::OfxPropertySetHandle,
     output: sys::OfxPropertySetHandle,
 ) -> i32 {
-    contained(|| {
+    #[cfg(all(windows, debug_assertions, not(test)))]
+    let mut startup_action = None;
+    let result = contained(|| {
         if action.is_null() {
             return Err(Status::BAD_HANDLE);
         }
         // SAFETY: A nonnull OFX action is a caller-owned terminated string live
         // through return. No numeric pointer test can establish that contract.
         let action = unsafe { CStr::from_ptr(action) };
+        #[cfg(all(windows, debug_assertions, not(test)))]
+        {
+            startup_action = match action.to_bytes() {
+                ACTION_LOAD => Some("Load"),
+                ACTION_DESCRIBE => Some("Describe"),
+                IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT => Some("DescribeInContext"),
+                _ => None,
+            };
+            if let Some(name) = startup_action {
+                trace_startup(format_args!("{name} enter"));
+            }
+        }
         match action.to_bytes() {
             ACTION_LOAD => super::load(),
             ACTION_UNLOAD => super::unload(),
@@ -651,7 +697,12 @@ unsafe extern "C" fn main_entry(
             }
             _ => Err(Status(sys::kOfxStatReplyDefault)),
         }
-    })
+    });
+    #[cfg(all(windows, debug_assertions, not(test)))]
+    if let Some(name) = startup_action {
+        trace_startup(format_args!("{name} status={result}"));
+    }
+    result
 }
 
 struct Descriptor(sys::OfxPlugin);

@@ -19,11 +19,17 @@
 #include <cuda_runtime.h>
 
 #include "Cuda/JuicerCudaDriver.h"
+#include "Cuda/Diffusion/CufftBinding.h"
 #include "Cuda/JuicerCudaFailure.h"
 #include "Cuda/JuicerCudaResourceOperations.h"
 #include "ProcessRoot.h"
 #include "Logging.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
+
+#if defined(_WIN32) && JUICER_DIAGNOSTICS_COMPILED
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -160,6 +166,10 @@ struct FjCuda final {
         root.retire_grain_static_instance(instanceToken);
     }
 
+#if defined(_WIN32)
+    // Destroy the counted module after Root and its plan storage.
+    JuicerCuda::CufftBinding cufft;
+#endif
     std::atomic<Lifecycle> lifecycle{Lifecycle::Accepting};
     FjStatus terminalStatus{FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
     std::array<char, 1024> terminalDiagnostic{};
@@ -307,10 +317,28 @@ FjStatus fj_cuda_create(FjCuda** out_cuda, FjErrorBuffer* error) {
             return status(FJ_STATUS_UNSUPPORTED_INPUT, error, "invalid CUDA owner creation input");
         }
         auto candidate = std::make_unique<FjCuda>();
+#if defined(_WIN32)
+        JuicerCuda::Failure bindingFailure;
+        if (!candidate->cufft.bind(bindingFailure)) {
+            const std::string_view diagnostic = bindingFailure.diagnostic;
+            const auto capacity = error && error->capacity ? error->capacity - 1 : 0;
+            auto length = std::min({diagnostic.size(), capacity, std::size_t{1023}});
+            while (length < diagnostic.size() && (static_cast<unsigned char>(diagnostic[length]) & 0xC0) == 0x80) {
+                --length;
+            }
+            return JuicerCuda::write_status(bindingFailure.status, diagnostic.substr(0, length), error);
+        }
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+        JuicerTest::failure_point(JuicerTest::FailurePoint::CufftPublish);
+#endif
+#endif
         bool published = false;
         {
             const std::lock_guard<std::mutex> lock(gOwnerMutex);
             if (!gOwner.load(std::memory_order_acquire)) {
+#if defined(_WIN32)
+                JuicerCuda::publish_cufft_api(&candidate->cufft.api());
+#endif
                 *out_cuda = candidate.release();
                 gOwner.store(*out_cuda, std::memory_order_release);
                 published = true;
@@ -760,6 +788,9 @@ FjStatus fj_cuda_destroy(FjCuda* cuda, FjErrorBuffer* error) {
             result = cuda->shutdown();
             closed = result.category == FJ_STATUS_SUCCESS;
             if (closed) {
+#if defined(_WIN32)
+                JuicerCuda::publish_cufft_api(nullptr);
+#endif
                 gOwner.store(nullptr, std::memory_order_release);
             } else {
                 auto state = FjCuda::Lifecycle::Blocked;
@@ -829,8 +860,13 @@ namespace JuicerCuda {
 
 uint32_t fj_cuda_trace_flags(void) {
     try {
-        return (JTRACE_ENABLED(1) ? FJ_FRAME_TRACE_INFO : 0u) |
-               (JTRACE_ENABLED(3) ? FJ_FRAME_TRACE_VERBOSE : 0u);
+        const auto frameFlags = (JTRACE_ENABLED(1) ? FJ_FRAME_TRACE_INFO : 0u) |
+                                (JTRACE_ENABLED(3) ? FJ_FRAME_TRACE_VERBOSE : 0u);
+#if defined(_WIN32) && JUICER_DIAGNOSTICS_COMPILED
+        return frameFlags | (JuicerLogging::enabled(2) ? FJ_TRACE_STARTUP : 0u);
+#else
+        return frameFlags;
+#endif
     } catch (...) {
         return 0;
     }
@@ -860,6 +896,40 @@ void fj_cuda_trace_failure(FjStringView text) {
     } catch (...) {
         JuicerLogging::discard_current_exception();
     }
+}
+
+void fj_cuda_trace_startup(FjStringView text) {
+#if defined(_WIN32) && JUICER_DIAGNOSTICS_COMPILED
+    try {
+        if (!JuicerLogging::enabled(2) || !text.data || !text.count) {
+            return;
+        }
+        std::string message = "pid=" + std::to_string(GetCurrentProcessId()) + " module=";
+        HMODULE module = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&fj_cuda_trace_startup),
+                               &module)) {
+            std::array<wchar_t, 32768> path{};
+            const auto used = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+            if (used && used < path.size()) {
+                const auto size = WideCharToMultiByte(CP_UTF8, 0, path.data(), static_cast<int>(used), nullptr, 0, nullptr, nullptr);
+                if (size > 0) {
+                    const auto offset = message.size();
+                    message.resize(offset + static_cast<std::size_t>(size));
+                    const int copied = WideCharToMultiByte(CP_UTF8, 0, path.data(), static_cast<int>(used), message.data() + offset, size, nullptr, nullptr);
+                    message.resize(offset + static_cast<std::size_t>(copied));
+                }
+            }
+        }
+        message += ' ';
+        message.append(text.data, text.count);
+        JuicerLogging::write("OFX_STARTUP", message, true);
+    } catch (...) {
+        JuicerLogging::discard_current_exception();
+    }
+#else
+    (void)text;
+#endif
 }
 
 void fj_cuda_trace_submission(const FjFrame* frame, const FjSubmission* submission, std::uint32_t reused) {

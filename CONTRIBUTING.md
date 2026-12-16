@@ -210,7 +210,12 @@ migration baseline and its
   - A `NOLINT` without words beside it or in a `//` comment on the line above.
     Whether the words explain the warning is for review.
   - In `src/` and `native/`, an include or name used to open files or read the
-    environment (`HOST_ACCESS` in the script) outside `src/Logging.cpp`.
+    environment (`HOST_ACCESS` in the script) outside `src/Logging.cpp`, with
+    one exception. In `src/Cuda/Diffusion/CufftBinding.cpp`, `CreateFileW`
+    may open existing DLLs for attributes only. The check matches the call
+    form in `CUFFT_IDENTITY_OPEN`. Review that it compares only the requested
+    and mapped cuFFT files during owner creation. Asset discovery, file
+    contents, environment access and render-time opens remain out of scope.
   - A private workbench path (`private_references` in the script) in a tracked
     file. `.gitignore`, `ruff.toml` and fixture JSON may name them.
   - A local link in a Markdown document outside `third_party` that leads to no

@@ -104,12 +104,18 @@ def check_format(args):
             run([formatter, "--style=file", *flags, *paths[start : start + 100]])
 
 
-# The log is the only native code that opens files or reads the environment, so only it needs these.
+# Only logging has general file and environment access.
 HOST_ACCESS_OWNER = "src/Logging.cpp"
 HOST_ACCESS = re.compile(
     r"#\s*include\s*<(?:filesystem|fstream|fcntl\.h|io\.h)>|"
     r"\b(?:_?w?getenv(?:_s)?|secure_getenv|_w?dupenv_s|_?environ|GetEnvironment(?:Variable|Strings)[AW]?|"
     r"_?w?f(?:re|s)?open(?:_s)?|CreateFile(?:2|[AW])?|std::w?[io]?fstream|std::filesystem)\b"
+)
+# Match only the API name so the line numbers and every other access survive the exception.
+CUFFT_IDENTITY_OPEN = re.compile(
+    r"\bCreateFileW(?=\s*\(\s*\w+(?:\.c_str\(\))?\s*,\s*FILE_READ_ATTRIBUTES\s*,"
+    r"\s*FILE_SHARE_READ\s*\|\s*FILE_SHARE_WRITE\s*\|\s*FILE_SHARE_DELETE\s*,"
+    r"\s*nullptr\s*,\s*OPEN_EXISTING\s*,\s*0\s*,\s*nullptr\s*\))"
 )
 COMMENT_OR_LITERAL = re.compile(
     r"//[^\n]*|/\*.*?(?:\*/|\Z)|"
@@ -134,13 +140,15 @@ def native_line_problem(path, line, code, previous):
         if not re.match(r"\s*//.*\w", previous) or "NOLINT" in previous:
             return "NOLINT without a reason beside it or in a // comment on the line above"
     if path.parts[0] in {"src", "native"} and path.as_posix() != HOST_ACCESS_OWNER and HOST_ACCESS.search(code):
-        return f"file or environment access outside {HOST_ACCESS_OWNER}"
+        return "file or environment access outside logging or the cuFFT identity check"
     return None
 
 
 def native_problems(path, text):
     """Each native source line that breaks a rule, with its number and the rule."""
     code = COMMENT_OR_LITERAL.sub(lambda match: " " + "\n" * match[0].count("\n"), text)
+    if path.as_posix() == "src/Cuda/Diffusion/CufftBinding.cpp":
+        code = CUFFT_IDENTITY_OPEN.sub("", code)
     problems = []
     previous = ""
     for number, (line, line_code) in enumerate(zip(text.split("\n"), code.split("\n"), strict=True), 1):
@@ -368,7 +376,8 @@ def cuda_frontend_arguments(root: Path, entry: CompilationEntry) -> tuple[Path, 
     language = False
     source = False
     exception_mode = False
-    runtime = False
+    runtime = None
+    runtime_options = {"MD": "dll", "MDd": "dll_dbg", "MT": "static"}
     index = 1
     while index < len(arguments):
         argument = arguments[index]
@@ -403,9 +412,12 @@ def cuda_frontend_arguments(root: Path, entry: CompilationEntry) -> tuple[Path, 
                     option = flag.removeprefix("/").removeprefix("-")
                     if option == "EHsc":
                         exception_mode = True
-                    elif option in {"MD", "MDd"}:
-                        frontend.append("-fms-runtime-lib=" + ("dll_dbg" if option == "MDd" else "dll"))
-                        runtime = True
+                    elif option in runtime_options:
+                        if runtime is not None and runtime != option:
+                            raise ValueError(
+                                f"conflicting CUDA host runtime options {runtime} and {option}: {entry.path}"
+                            )
+                        runtime = option
                     elif option in {"O2", "Od"}:
                         frontend.append("-O2" if option == "O2" else "-O0")
                     elif option in {"Ob0", "Ob2", "Oi", "Gy", "Gw", "GF", "RTC1", "Z7", "FS"} or option.startswith(
@@ -442,9 +454,16 @@ def cuda_frontend_arguments(root: Path, entry: CompilationEntry) -> tuple[Path, 
     if architectures != {"arch=compute_75,code=[sm_75]", "arch=compute_75,code=[compute_75]"}:
         raise ValueError(f"CUDA entry requires the qualified sm_75/compute_75 architecture pair: {entry.path}")
     if os.name == "nt":
-        if host.name.lower() != "cl.exe" or not exception_mode or not runtime:
-            raise ValueError(f"CUDA Windows entry requires MSVC, /EHsc and /MD or /MDd: {entry.path}")
-        frontend.extend(["-fms-extensions", "-fms-compatibility", "-fdelayed-template-parsing"])
+        if host.name.lower() != "cl.exe" or not exception_mode or runtime is None:
+            raise ValueError(f"CUDA Windows entry requires MSVC, /EHsc and /MT, /MD or /MDd: {entry.path}")
+        frontend.extend(
+            [
+                "-fms-runtime-lib=" + runtime_options[runtime],
+                "-fms-extensions",
+                "-fms-compatibility",
+                "-fdelayed-template-parsing",
+            ]
+        )
     elif not re.fullmatch(r"(?:[\w-]+-)?g\+\+-13", host.name):
         raise ValueError(f"CUDA Linux entry requires the GCC 13 host compiler: {entry.path}")
     return (
@@ -643,7 +662,18 @@ def bundle_notices(platform):
 
 
 OFX_EXPORTS = {"OfxGetNumberOfPlugins", "OfxGetPlugin"}
-WINDOWS_RUNTIME_DLLS = {"cudart64_13.dll", "cufft64_12.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
+WINDOWS_RUNTIME_DLLS = {"cudart64_13.dll", "cufft64_12.dll"}
+CUFFT_EXPORTS = {
+    "cufftCreate",
+    "cufftSetAutoAllocation",
+    "cufftMakePlanMany",
+    "cufftSetWorkArea",
+    "cufftSetStream",
+    "cufftExecR2C",
+    "cufftExecC2R",
+    "cufftDestroy",
+}
+WINDOWS_SYSTEM_DLLS = {"kernel32.dll", "ntdll.dll", "bcryptprimitives.dll", "ucrtbase.dll"}
 
 
 def bundle_build_inputs(build, platform):
@@ -659,13 +689,12 @@ def bundle_build_inputs(build, platform):
     for row in rows:
         member, sep, source = row.partition("\t")
         name = member.removeprefix("juicer.ofx.bundle/")
-        extra_msvc = platform == "Win64" and re.fullmatch(r"Contents/Win64/(?:msvcp140_|concrt140)[\w.]*\.dll", name)
         if (
             not sep
             or "\t" in source
             or not member.startswith("juicer.ofx.bundle/")
             or name in inputs
-            or (name not in required and not extra_msvc)
+            or name not in required
             or not Path(source).is_absolute()
         ):
             raise ValueError(f"invalid bundle input mapping in {mapping}: {row}")
@@ -714,16 +743,103 @@ def check_windows_exports(output):
     return names
 
 
+def windows_imports(output):
+    normal = "  Section contains the following imports:"
+    delayed = "  Section contains the following delay load imports:"
+    metadata = {
+        normal: ("Import Address Table", "Import Name Table", "time date stamp", "Index of first forwarder reference"),
+        delayed: (
+            "Characteristics",
+            "Address of HMODULE",
+            "Import Address Table",
+            "Import Name Table",
+            "Bound Import Name Table",
+            "Unload Import Name Table",
+            "time date stamp",
+        ),
+    }
+    # Dumpbin prints an address before the hint in the delay table. The
+    # decorated symbol name occupies one column in both observed formats.
+    symbols = {
+        normal: r" {6,}[0-9A-Fa-f]{1,4} +[A-Za-z_?@$][\w.?@$]*",
+        delayed: r" {6,}[0-9A-Fa-f]+ +[0-9A-Fa-f]{1,4} +[A-Za-z_?@$][\w.?@$]*",
+    }
+    lines = iter(line.rstrip() for line in output.splitlines() if line.strip())
+    if not re.fullmatch(r"Dump of file .+", next(lines, "")) or next(lines, "") not in {
+        "File Type: DLL",
+        "File Type: EXECUTABLE IMAGE",
+    }:
+        raise ValueError("unrecognized Windows import report header")
+
+    imports = set()
+    section = None
+    has_symbols = False
+    for line in lines:
+        if line in metadata:
+            if section is not None and (section != normal or line != delayed or not has_symbols):
+                raise ValueError(f"invalid Windows import section: {line}")
+            section = line
+            has_symbols = False
+        elif line == "  Summary" and has_symbols:
+            break
+        elif section and (match := re.fullmatch(r"    ([\w.-]+\.dll)", line, re.IGNORECASE)):
+            imports.add(match[1].lower())
+            has_symbols = False
+            for label in metadata[section]:
+                row = next(lines, "")
+                if not re.fullmatch(r" {6,}[0-9A-Fa-f]+ +" + label, row):
+                    raise ValueError(f"invalid Windows import metadata for {match[1]}: expected {label}, got {row!r}")
+            row = next(lines, "")
+            if not re.fullmatch(symbols[section], row):
+                raise ValueError(f"invalid Windows import symbol for {match[1]}: {row!r}")
+            has_symbols = True
+        elif not (has_symbols and re.fullmatch(symbols[section], line)):
+            raise ValueError(f"unparseable Windows import row: {line}")
+    else:
+        raise ValueError("missing or incomplete Windows import table")
+
+    summary = list(lines)
+    if not summary:
+        raise ValueError("missing Windows import summary totals")
+    for row in summary:
+        if not re.fullmatch(r" {4,}[0-9A-Fa-f]+ +[A-Za-z_.][\w.]*", row):
+            raise ValueError(f"unparseable Windows import summary row: {row}")
+    return imports
+
+
+def check_windows_imports(output, module):
+    dependencies = windows_imports(output)
+    allowed = WINDOWS_SYSTEM_DLLS if module == "juicer.ofx" else {"kernel32.dll"}
+    api_sets = module != "cufft64_12.dll"
+    forbidden = {
+        name
+        for name in dependencies - allowed
+        if not (api_sets and re.fullmatch(r"api-ms-win-(?:core|crt)-[\w-]+-l\d+-\d+-\d+\.dll", name))
+    }
+    if forbidden:
+        raise ValueError(f"incorrect Win64 dependencies for {module}: {sorted(forbidden)}")
+    return dependencies
+
+
+def check_cufft_exports(output):
+    remaining = CUFFT_EXPORTS.copy()
+    for name, form, target in windows_export_rows(output):
+        if name in CUFFT_EXPORTS:
+            if name not in remaining or form == "forwarder" or (form == "alias" and target != name):
+                raise ValueError(f"unexpected cuFFT export {name} ({form})")
+            remaining.remove(name)
+    if remaining:
+        raise ValueError(f"missing cuFFT exports: {sorted(remaining)}")
+
+
 def check_bundle_module(module, dumpbin):
     if os.name == "nt":
         exports = check_windows_exports(run([dumpbin, "/nologo", "/exports", module], capture=True))
-        raw_dependencies = run([dumpbin, "/nologo", "/dependents", module], capture=True)
-        dependencies = set(re.findall(r"^\s+([\w.-]+\.dll)\s*$", raw_dependencies.lower(), re.MULTILINE))
-        files = {path.name.lower() for path in module.parent.iterdir() if path.is_file()}
-        platform_libraries = {"kernel32.dll", "ntdll.dll", "bcryptprimitives.dll", "ucrtbase.dll"}
-        unresolved = {name for name in dependencies - files - platform_libraries if not name.startswith("api-ms-win-")}
-        if unresolved or "cufft64_12.dll" not in dependencies:
-            raise ValueError(f"incorrect Win64 dependencies: {dependencies}; staged: {files}")
+        dependencies = check_windows_imports(run([dumpbin, "/nologo", "/imports", module], capture=True), module.name)
+        for name in sorted(WINDOWS_RUNTIME_DLLS):
+            vendor = module.with_name(name)
+            check_windows_imports(run([dumpbin, "/nologo", "/imports", vendor], capture=True), name)
+        check_cufft_exports(run([dumpbin, "/nologo", "/exports", module.with_name("cufft64_12.dll")], capture=True))
     else:
         raw_exports = run(["nm", "-D", "--defined-only", "--format=posix", module], capture=True)
         exports = [line.split()[0] for line in raw_exports.splitlines()]

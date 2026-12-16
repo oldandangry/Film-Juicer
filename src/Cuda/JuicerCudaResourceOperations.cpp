@@ -1,3 +1,4 @@
+#include "Cuda/Diffusion/CufftBinding.h"
 #include "Cuda/JuicerCudaResourceOperations.h"
 
 namespace JuicerCuda::ResourceOperations {
@@ -62,10 +63,10 @@ namespace JuicerCuda::ResourceOperations {
     }
 
     cufftResult destroy_plan(cufftHandle plan) noexcept {
-        return cufftDestroy(plan);
+        return JuicerCuda::cufft_api().destroy(plan);
     }
 
     cufftResult execute_spectrum_r2c(cufftHandle plan, cufftReal* input, cufftComplex* output) noexcept {
-        return cufftExecR2C(plan, input, output);
+        return JuicerCuda::cufft_api().execR2c(plan, input, output);
     }
 } // namespace JuicerCuda::ResourceOperations

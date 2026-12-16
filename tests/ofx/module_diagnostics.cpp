@@ -13,6 +13,11 @@
 #include "juicer_cuda_api.h"
 #include "module_host.h"
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #if JUICER_DIAGNOSTICS_COMPILED
 #include <latch>
 #include <thread>
@@ -76,6 +81,28 @@ namespace {
         require(owner && fj_cuda_retire_instance(owner, 1, nullptr).category == FJ_STATUS_SUCCESS, "native owner lost admission");
     }
 
+    void invalidated_load(OfxPlugin* plugin, Host& host) {
+        Host replacement;
+        plugin->setHost(host.binding());
+        const auto destroys = JuicerTest::destroyEntries;
+        host.reentry = [&] {
+            plugin->setHost(replacement.binding());
+        };
+        require(action(plugin, kOfxActionLoad) == kOfxStatFailed && replacement.calls.empty(),
+                "suite reentry did not invalidate the original Load");
+        require(JuicerTest::destroyEntries == destroys + 1 && JuicerTest::destroyedOwner &&
+                    fj_cuda_check_terminal(JuicerTest::destroyedOwner, nullptr).category == FJ_STATUS_PREPARATION_FAILURE,
+                "invalidated Load did not consume the unpublished native candidate");
+#if defined(_WIN32)
+        require(!GetModuleHandleW(L"cufft64_12.dll"), "invalidated Load retained cuFFT");
+#endif
+        host.reset_trace();
+        require(action(plugin, kOfxActionLoad) == kOfxStatOK && host.calls.size() == 4 && replacement.calls.empty(),
+                "retry after rollback did not use the original host");
+        require(action(plugin, kOfxActionUnload) == kOfxStatOK, "close retried Load");
+        host.reset_trace();
+    }
+
     void load_failure(OfxPlugin* plugin, Host& host) {
         Host replacement;
         FjCuda* external = nullptr;
@@ -104,6 +131,10 @@ namespace {
         const auto destroys = JuicerTest::destroyEntries;
         FjCuda* owner = nullptr;
         const auto logger = std::exchange(host.message.message, nullptr);
+#if defined(_WIN32)
+        auto* const cufft = GetModuleHandleW(L"cufft64_12.dll");
+        require(cufft != nullptr, "loaded owner has no cuFFT image");
+#endif
         for (Host* invalidation : {static_cast<Host*>(nullptr), &replacement}) {
             JuicerTest::precheckFailure = JuicerTest::TerminalPrecheckFailure{{FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, message};
             messages.reentry = [&] {
@@ -118,12 +149,18 @@ namespace {
             expect_message({.id = "FilmJuicerClosePreflight", .text = std::string_view(message).substr(0, 1023)});
             require(JuicerTest::destroyEntries == destroys, "preflight consumed its runtime");
             expect_accepting_owner(owner);
+#if defined(_WIN32)
+            require(GetModuleHandleW(L"cufft64_12.dll") == cufft, "rejected preflight changed cuFFT identity");
+#endif
             const auto expected = invalidation ? kOfxStatFailed : kOfxStatOK;
             require(action(plugin, kOfxActionDescribe, host.effect_handle()) == expected, "preflight restored the wrong admission state");
         }
         host.message.message = logger;
         require(action(plugin, kOfxActionUnload) == kOfxStatOK && JuicerTest::destroyEntries == destroys + 1 && JuicerTest::destroyedOwner == owner, "preflight retry did not consume the same owner once");
         require(fj_cuda_check_terminal(owner, nullptr).category == FJ_STATUS_PREPARATION_FAILURE, "successful retry left the native owner registered");
+#if defined(_WIN32)
+        require(!GetModuleHandleW(L"cufft64_12.dll"), "successful terminal retry retained cuFFT");
+#endif
         require(messages.calls.empty(), "healthy retry logged");
         std::puts("Nonconsuming close failures logged 1023 terminated bytes, restored Loaded and InvalidLoaded, and retried the identical owner");
     }
@@ -133,6 +170,10 @@ namespace {
         constexpr std::string_view text = "CUDA shutdown failed at 100%";
         host.reset_trace();
         require(action(plugin, kOfxActionLoad) == kOfxStatOK && host.calls.size() == 4, "load for consuming failure");
+#if defined(_WIN32)
+        auto* const cufft = GetModuleHandleW(L"cufft64_12.dll");
+        require(cufft != nullptr, "loaded owner has no cuFFT image");
+#endif
         JuicerTest::failureHook = [&](FailurePoint point, JuicerCuda::Failure*) {
             if (point == FailurePoint::Shutdown) {
                 throw JuicerCuda::ExecutionFailure{{{FJ_STATUS_CUDA_FAILURE, FJ_API_CUDA_RUNTIME, 1}, std::string(text)}};
@@ -161,6 +202,9 @@ namespace {
         expect_message({.id = "FilmJuicerLoad", .text = "CUDA runtime already has an owner"});
         require(action(plugin, kOfxActionUnload) == kOfxStatOK && JuicerTest::destroyEntries == destroys + 1 && messages.calls.empty(), "consumed Rust owner was retried or logged from Drop");
         expect_owner_conflict();
+#if defined(_WIN32)
+        require(GetModuleHandleW(L"cufft64_12.dll") == cufft, "uncertain destroy released the cuFFT image");
+#endif
         std::puts("Consuming close failure logged once, dropped the Rust owner once and left the native failure registered for the next load");
     }
 
@@ -177,6 +221,7 @@ namespace {
 
 void ofx_test::lifecycle_diagnostics(OfxPlugin* plugin) {
     Host host;
+    invalidated_load(plugin, host);
     load_failure(plugin, host);
     preflight_failure(plugin, host);
     consuming_failure(plugin, host);

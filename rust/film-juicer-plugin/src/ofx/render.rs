@@ -356,7 +356,7 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
     let (Some(source), Some(destination)) = (&source, &destination) else {
         return Ok(());
     };
-    let trace_flags = cuda::edge::trace_flags();
+    let trace_flags = cuda::edge::frame_trace_flags();
     if !source.float_path {
         return Err(Status::FATAL);
     }

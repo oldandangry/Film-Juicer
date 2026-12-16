@@ -21,7 +21,10 @@ namespace JuicerTest {
         InspectionRetirement,
         GrainCreate,
         LedgerLossRelease,
-        LedgerRollback
+        LedgerRollback,
+        CufftIdentityLookup,
+        CufftIdentityCompare,
+        CufftPublish
     };
     bool failure_point(FailurePoint point, JuicerCuda::Failure* failure = nullptr);
     void destroy_entry(FjCuda* owner) noexcept;

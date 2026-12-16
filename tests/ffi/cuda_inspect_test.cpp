@@ -17,6 +17,15 @@
 #include "ProcessRoot.h"
 #include "failure_points.h"
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <barrier>
+#include <bit>
+#include <thread>
+#include "Cuda/Diffusion/CufftBinding.h"
+#endif
+
 #if defined(JUICER_DRIVER_BOOTSTRAP_TEST)
 namespace JuicerTest {
     thread_local bool (*allowDriverLookup)(const char* name) = nullptr;
@@ -168,6 +177,113 @@ namespace {
     TEST_F(InspectHost, ClosedSurvivesNonconsumingFailure) {
         closed_error(false);
     }
+
+#if defined(_WIN32)
+    TEST_F(InspectHost, CufftSiblingPathAtWin32Limit) {
+        using JuicerCuda::cufft_sibling_path_for_test;
+        struct Prefixes {
+            std::wstring_view plain;
+            std::wstring_view extended;
+        };
+        constexpr std::array kPaths{
+            Prefixes{LR"(C:\)", LR"(\\?\C:\)"},
+            Prefixes{LR"(\\server\share\)", LR"(\\?\UNC\server\share\)"},
+        };
+        constexpr std::wstring_view kDll = L"cufft64_12.dll";
+        constexpr std::wstring_view kOfx = L"longmodule.ofx";
+        static_assert(kOfx.size() == kDll.size());
+        for (const auto& [plain, extended] : kPaths) {
+            for (const std::size_t length : {MAX_PATH - 1, MAX_PATH}) {
+                const auto directory = std::wstring(length - plain.size() - kDll.size() - 1, L'x') + L'\\';
+                const auto plainDirectory = std::wstring(plain) + directory;
+                const auto extendedDirectory = std::wstring(extended) + directory;
+                const auto image = plainDirectory + kOfx.data();
+                ASSERT_EQ(image.size(), length);
+                const auto expected = (length < MAX_PATH ? plainDirectory : extendedDirectory) + kDll.data();
+                EXPECT_EQ(cufft_sibling_path_for_test(image), expected);
+                EXPECT_EQ(cufft_sibling_path_for_test(extendedDirectory + kOfx.data()), extendedDirectory + kDll.data());
+                const auto shorterImage = plainDirectory + L"juicer.ofx";
+                ASSERT_LT(shorterImage.size(), static_cast<std::size_t>(MAX_PATH));
+                EXPECT_EQ(cufft_sibling_path_for_test(shorterImage), expected);
+            }
+        }
+    }
+
+    TEST_F(InspectHost, CufftCreateRacesAndReleases) {
+        using JuicerTest::FailurePoint;
+        using namespace JuicerCuda;
+        ASSERT_EQ(fj_cuda_destroy(std::exchange(owner, nullptr), nullptr).category, FJ_STATUS_SUCCESS);
+        constexpr wchar_t kDll[] = L"cufft64_12.dll";
+        for (const bool inject : {false, true}) {
+            std::barrier ready(2);
+            struct Attempt {
+                FjCuda* owner = nullptr;
+                FjStatus status{};
+                std::array<char, 1024> text{};
+            };
+            const auto create = [&](Attempt& attempt, bool reject) {
+                JuicerTest::failureHook = [&](FailurePoint point, Failure*) {
+                    if (point == (inject ? FailurePoint::CufftIdentityCompare : FailurePoint::CufftPublish)) {
+                        ready.arrive_and_wait();
+                        return reject;
+                    }
+                    return false;
+                };
+                FjErrorBuffer error{attempt.text.data(), attempt.text.size(), 0};
+                attempt.status = fj_cuda_create(&attempt.owner, &error);
+                JuicerTest::failureHook = {};
+            };
+            Attempt first;
+            Attempt second;
+            std::jthread contender([&] {
+                create(first, inject);
+            });
+            create(second, false);
+            contender.join();
+            EXPECT_NE(first.owner != nullptr, second.owner != nullptr);
+            const auto& winner = first.owner ? first : second;
+            const auto& loser = first.owner ? second : first;
+            EXPECT_EQ(winner.status.category, FJ_STATUS_SUCCESS);
+            EXPECT_STREQ(winner.text.data(), "");
+            EXPECT_EQ(loser.status.category, FJ_STATUS_PREPARATION_FAILURE);
+            EXPECT_EQ(loser.status.api, FJ_API_NONE);
+            EXPECT_EQ(loser.status.native_code, 0);
+            EXPECT_NE(std::string_view(loser.text.data()).find(inject ? "identity mismatch" : "already has an owner"), std::string_view::npos);
+            auto* const module = GetModuleHandleW(kDll);
+            ASSERT_TRUE(winner.owner && module);
+            const auto& table = cufft_api();
+            EXPECT_EQ(std::bit_cast<FARPROC>(table.create), GetProcAddress(module, "cufftCreate"));
+            EXPECT_EQ(std::bit_cast<FARPROC>(table.setAutoAllocation), GetProcAddress(module, "cufftSetAutoAllocation"));
+            EXPECT_EQ(std::bit_cast<FARPROC>(table.makePlanMany), GetProcAddress(module, "cufftMakePlanMany"));
+            EXPECT_EQ(std::bit_cast<FARPROC>(table.setWorkArea), GetProcAddress(module, "cufftSetWorkArea"));
+            EXPECT_EQ(std::bit_cast<FARPROC>(table.setStream), GetProcAddress(module, "cufftSetStream"));
+            EXPECT_EQ(std::bit_cast<FARPROC>(table.execR2c), GetProcAddress(module, "cufftExecR2C"));
+            EXPECT_EQ(std::bit_cast<FARPROC>(table.execC2r), GetProcAddress(module, "cufftExecC2R"));
+            EXPECT_EQ(std::bit_cast<FARPROC>(table.destroy), GetProcAddress(module, "cufftDestroy"));
+            EXPECT_EQ(fj_cuda_shutdown(winner.owner, nullptr).category, FJ_STATUS_SUCCESS);
+            EXPECT_EQ(GetModuleHandleW(kDll), module);
+            EXPECT_EQ(fj_cuda_destroy(winner.owner, nullptr).category, FJ_STATUS_SUCCESS);
+            EXPECT_EQ(GetModuleHandleW(kDll), nullptr);
+        }
+        JuicerTest::failureHook = [](FailurePoint point, Failure*) {
+            return point == FailurePoint::CufftIdentityLookup;
+        };
+        std::array<char, 3> guarded{'a', 'b', 'c'};
+        FjErrorBuffer error{guarded.data() + 1, 1, 99};
+        const auto status = fj_cuda_create(&owner, &error);
+        JuicerTest::failureHook = {};
+        EXPECT_EQ(owner, nullptr);
+        EXPECT_EQ(status.category, FJ_STATUS_PREPARATION_FAILURE);
+        EXPECT_EQ(status.api, FJ_API_NONE);
+        EXPECT_EQ(status.native_code, 0);
+        EXPECT_EQ(error.length, 0U);
+        EXPECT_EQ(guarded, (std::array<char, 3>{'a', '\0', 'c'}));
+        EXPECT_EQ(GetModuleHandleW(kDll), nullptr);
+        ASSERT_EQ(fj_cuda_create(&owner, nullptr).category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(fj_cuda_destroy(std::exchange(owner, nullptr), nullptr).category, FJ_STATUS_SUCCESS);
+        EXPECT_EQ(GetModuleHandleW(kDll), nullptr);
+    }
+#endif
     TEST_F(InspectHost, ClosedSurvivesConsumingFailure) {
         closed_error(true);
     }

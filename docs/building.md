@@ -82,8 +82,11 @@ for a shipping build. To copy the bundle elsewhere, run
 `cmake --install out/build/<preset> --prefix <folder>`. The archive target restages
 into a clean bundle tree when an install input or membership changes, or a staged
 file or the archive is missing. An unchanged build skips install and tar. The
-build directory records success after both steps complete. Windows packaging
-includes the required CUDA and MSVC runtime files for the installer.
+build directory records success after both steps complete. Windows links the
+Microsoft runtime statically. Its package places `cufft64_12.dll` and
+`cudart64_13.dll` beside `juicer.ofx`. OFX Load opens the configured cuFFT
+sibling and retains it through native shutdown. Replace the whole bundle
+with Resolve and scanning processes closed.
 
 Linux presets use `/usr/bin/g++-13` for C++ and NVCC host compilation. They do
 not encode a CUDA installation path. If CUDA 13.2 is not the system default,
@@ -210,10 +213,8 @@ CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionCudaAb
 python3.13 scripts/check.py bundle --stage out/stage/linux-release/shipping/latest --build-dir out/build/linux-release
 ```
 
-On Windows use `windows-clang-release`, both `.exe` probes and the staged
-`Contents/Win64/juicer.ofx`. Set `$env:CUDA_VISIBLE_DEVICES = '-1'` for the
-probe processes. Keep the CUDA toolkit's `bin/x64` and `bin` directories on
-PATH for linked executables. Run the bundle check from the VS x64 developer
+On Windows follow the [isolated probe commands](../tests/README.md#release-package-checks).
+Keep the CUDA Toolkit available to the build. Run the bundle check from the VS x64 developer
 shell with `dumpbin` available. Supply the build directory that produced the
 stage. The audit reads its configured module, runtime and SDK license paths,
 checks the staged files against those paths and the repository inputs, then

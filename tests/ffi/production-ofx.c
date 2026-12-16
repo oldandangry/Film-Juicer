@@ -6,6 +6,7 @@
 #include "ofx_bindings.h"
 
 #if defined(_WIN32)
+#include <stdio.h>
 #include <windows.h>
 #else
 #include <dlfcn.h>
@@ -24,6 +25,8 @@ int wmain(int argc, wchar_t** argv) {
     }
     HMODULE module = LoadLibraryW(argv[1]);
     if (!module) {
+        const DWORD error = GetLastError();
+        fwprintf(stderr, L"LoadLibraryW failed (%lu) for %ls\n", error, argv[1]);
         return 2;
     }
     PluginCount count;
