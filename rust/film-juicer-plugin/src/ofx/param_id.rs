@@ -74,6 +74,8 @@ parameters! {
     ScanRoute: StringChoice => c"ScanRoute",
     FilmGammaFactor: Double => c"FilmGammaFactor",
     PrintGammaFactor: Double => c"PrintGammaFactor",
+    PrintShadowCompression: Double => c"PrintShadowCompression",
+    PrintHighlightCompression: Double => c"PrintHighlightCompression",
     OutputColorSpace: Choice => c"OutputColorSpace",
     OutputCctfEncoding: Boolean => c"OutputCctfEncoding",
     OutputGamutCompression: Boolean => c"OutputGamutCompression",

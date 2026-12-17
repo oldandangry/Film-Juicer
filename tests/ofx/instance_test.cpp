@@ -71,6 +71,9 @@ namespace {
         });
         project_archived_control_reads(calls);
     }
+    bool print_tone_parameter(std::string_view name) {
+        return std::ranges::find(ofx_test::kPrintToneParameters, name) != ofx_test::kPrintToneParameters.end();
+    }
     bool preflash_offset_parameter(std::string_view name) {
         return std::ranges::find(ofx_test::kPreflashOffsets, name) != ofx_test::kPreflashOffsets.end();
     }
@@ -78,17 +81,20 @@ namespace {
     std::vector<InstanceCall> historical_instance_calls(std::vector<InstanceCall> calls, bool create = false) {
         std::erase_if(calls, [&](const InstanceCall& c) {
             if (c.operation == "param_handle") {
-                return advanced_halation_parameter(c.property) || preflash_offset_parameter(c.property);
+                return advanced_halation_parameter(c.property) || preflash_offset_parameter(c.property) || print_tone_parameter(c.property);
             }
             if (c.operation == "param_properties" || c.operation == "param_get" ||
                 (c.operation == "get_string" && c.property == kOfxParamPropType)) {
-                return advanced_halation_parameter(c.target) ||
+                return advanced_halation_parameter(c.target) || print_tone_parameter(c.target) ||
                        (c.operation != "param_get" && preflash_offset_parameter(c.target)) ||
                        (c.operation == "param_get" && c.target == (create ? "HalationActive" : "GrainModel"));
             }
             constexpr std::string_view presentation = ".presentation";
-            return c.operation == "set_int" && c.property == kOfxParamPropEnabled && c.target.ends_with(presentation) &&
-                   advanced_halation_parameter(std::string_view(c.target).substr(0, c.target.size() - presentation.size()));
+            if (c.operation != "set_int" || c.property != kOfxParamPropEnabled || !c.target.ends_with(presentation)) {
+                return false;
+            }
+            const auto name = std::string_view(c.target).substr(0, c.target.size() - presentation.size());
+            return advanced_halation_parameter(name) || print_tone_parameter(name);
         });
         return calls;
     }
@@ -136,7 +142,7 @@ namespace {
         }
         std::size_t i = 0;
         for (const auto& p : ofx_test::kInstanceParameters) {
-            if (legacy && (advanced_halation_parameter(p.name) || preflash_offset_parameter(p.name))) {
+            if (legacy && (advanced_halation_parameter(p.name) || preflash_offset_parameter(p.name) || print_tone_parameter(p.name))) {
                 continue;
             }
             if (i == params.size() || params[i++] != p.name) {
@@ -194,6 +200,17 @@ namespace {
         insert_constructor_parameters(calls, "GrainActive", halation);
         insert_constructor_parameters(calls, "GrainSublayersActive", kFilmParameters);
         insert_constructor_parameters(calls, "PrintExposureCompensation", ofx_test::kPreflashOffsets);
+        insert_constructor_parameters(calls, "OutputColorSpace", ofx_test::kPrintToneParameters);
+        const auto gamma = std::ranges::find_if(calls, [](const auto& call) {
+            return call.operation == "set_int" && call.target == "PrintGammaFactor.presentation" && call.property == kOfxParamPropEnabled;
+        });
+        require(gamma != calls.end(), "archived print gamma enablement");
+        const auto gammaIndex = gamma - calls.begin();
+        for (std::size_t i = 0; i < ofx_test::kPrintToneParameters.size(); ++i) {
+            auto toneEnabled = *(calls.begin() + gammaIndex);
+            toneEnabled.target = std::string(ofx_test::kPrintToneParameters[i]) + ".presentation";
+            calls.insert(calls.begin() + gammaIndex + static_cast<std::ptrdiff_t>(i + 1), std::move(toneEnabled));
+        }
 
         require(calls.back() == InstanceCall{"effect_properties", scope, {}, 0, {}, {}},
                 "archived final instance check");
@@ -341,7 +358,7 @@ namespace {
                 }
                 auto legacyParams = value.params;
                 std::erase_if(legacyParams, [](const auto& name) {
-                    return advanced_halation_parameter(name) || grain_v2_parameter(name) || preflash_offset_parameter(name);
+                    return advanced_halation_parameter(name) || grain_v2_parameter(name) || preflash_offset_parameter(name) || print_tone_parameter(name);
                 });
                 require(value.name == r.name && value.injected == r.injected && value.status == r.status && legacyParams == r.params, "handle fault membership");
                 const bool success = value.status == kOfxStatOK;
@@ -777,6 +794,8 @@ namespace {
         AcquisitionScenario{"preflash_y_handle", "param_handle/PrintPreflashY"},
         AcquisitionScenario{"preflash_m_handle", "param_handle/PrintPreflashM"},
         AcquisitionScenario{"preflash_c_handle", "param_handle/PrintPreflashC"},
+        AcquisitionScenario{"print_shadow_compression_handle", "param_handle/PrintShadowCompression"},
+        AcquisitionScenario{"print_highlight_compression_handle", "param_handle/PrintHighlightCompression"},
         AcquisitionScenario{"exposure_type", "get_string/OfxParamPropType", true},
         AcquisitionScenario{"exposure_properties", "param_properties/Exposure"}};
     std::size_t acquisition_index(const std::vector<InstanceCall>& calls, const AcquisitionScenario& scenario) {
@@ -1179,6 +1198,74 @@ namespace {
         require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "destroy preflash change effect");
     }
 
+    void print_tone_controls(OfxPlugin* plugin, InstanceHost& host) {
+        using ofx_test::InstanceValue;
+        const auto& [shadow, highlight] = ofx_test::kPrintToneParameters;
+        auto* effect = host.create_effect();
+        host.set_value(effect, shadow, {0.625});
+        host.set_value(effect, highlight, {-0.625});
+        require(call(plugin, kOfxActionCreateInstance, effect) == kOfxStatOK, "create print tone instance");
+        const auto capture = [&](const char* name, OfxStatus status) {
+            host.clear_calls();
+            require(change(plugin, host, effect, kOfxChangeUserEdited, name) == status, "print tone change status");
+        };
+        const auto checkReads = [&](std::span<const std::string_view> expected, OfxStatus lastStatus = kOfxStatOK) {
+            const auto gamma = std::ranges::find_if(host.calls(), [](const auto& entry) {
+                return entry.operation == "param_get" && entry.target == "PrintGammaFactor";
+            });
+            require(gamma != host.calls().end() && gamma->status == kOfxStatOK, "print gamma is read before print tones");
+            std::size_t index = 0;
+            for (const auto& entry : host.calls()) {
+                if (!print_tone_parameter(entry.target)) {
+                    continue;
+                }
+                require(entry.operation == "param_get" && index < expected.size() && entry.target == expected[index] &&
+                            &entry == &*gamma + 1 + index &&
+                            entry.status == (index + 1 == expected.size() ? lastStatus : kOfxStatOK),
+                        "print tone getter sequence or status");
+                ++index;
+            }
+            require(index == expected.size(), "print tone getter membership");
+        };
+        const auto checkRoute = [&](const char* route, bool print) {
+            host.set_value(effect, "ScanRoute", {std::string(route)});
+            capture("ScanRoute", kOfxStatReplyDefault);
+            const auto names = std::span(ofx_test::kPrintToneParameters);
+            checkReads(print ? names.first(2) : names.first(0));
+            for (const auto name : names) {
+                const auto presentation = std::string(name) + ".presentation";
+                require(std::ranges::count_if(host.calls(), [&](const auto& entry) {
+                            return entry.operation == "set_int" && entry.target == presentation &&
+                                   entry.property == kOfxParamPropEnabled && entry.values == std::vector<InstanceValue>{static_cast<int>(print)};
+                        }) == 1,
+                        "print tone enablement follows the route");
+            }
+            require(host.value(effect, shadow) == std::vector<InstanceValue>{0.625} &&
+                        host.value(effect, highlight) == std::vector<InstanceValue>{-0.625},
+                    "print tone values survive route changes");
+        };
+        for (const auto& [film, print, direct] : {std::array{"kodak_portra_400", "NegativePrintScan", "NegativeDirectScan"},
+                                                  std::array{"fujifilm_provia_100f", "PositivePrintScan", "PositiveDirectScan"}}) {
+            host.set_value(effect, "FilmProfileKey", {std::string(film)});
+            host.set_value(effect, "PrintProfileKey", {std::string("kodak_2383")});
+            checkRoute(print, true);
+            checkRoute(direct, false);
+            checkRoute(print, true);
+        }
+        const auto names = std::span(ofx_test::kPrintToneParameters);
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            host.fail_next("param_get/" + std::string(names[i]), kOfxStatErrMemory);
+            capture(names[i].data(), kOfxStatErrMemory);
+            checkReads(names.first(i + 1), kOfxStatErrMemory);
+            capture(names[i].data(), kOfxStatReplyDefault);
+            checkReads(names);
+        }
+        host.set_value(effect, "PrintGammaFactor", {0.25});
+        capture("PrintGammaFactor", kOfxStatReplyDefault);
+        checkReads({});
+        require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "destroy print tone instance");
+    }
+
     void gamma_control_getters(OfxPlugin* plugin, InstanceHost& host) {
         auto* effect = host.create_effect();
         host.set_value(effect, "ScanRoute", {std::string("NegativeDirectScan")});
@@ -1516,6 +1603,7 @@ namespace {
         saved_control_getters(plugin, host);
         gamma_control_getters(plugin, host);
         preflash_change_getters(plugin, host);
+        print_tone_controls(plugin, host);
         require(call(plugin, kOfxActionUnload) == kOfxStatOK && !host.callback_error(), "candidate unload");
         final_instance_check_rollback(plugin, host, reference);
     }

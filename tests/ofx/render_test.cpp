@@ -3,6 +3,7 @@
 #include <bit>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -185,6 +186,16 @@ namespace {
                 });
                 require(lastControl != expected.calls.end(), "archived render settles capture before the timed amount");
                 expected.calls.insert(std::next(lastControl), timed);
+                const auto gamma = std::ranges::find_if(expected.calls, [](const auto& call) {
+                    return call.operation == "param_get" && call.target == "PrintGammaFactor";
+                });
+                require(gamma != expected.calls.end() && gamma->status == kOfxStatOK, "archived Print gamma getter");
+                const auto index = gamma - expected.calls.begin();
+                const auto scope = gamma->scope;
+                for (std::size_t i = 0; i < ofx_test::kPrintToneParameters.size(); ++i) {
+                    expected.calls.insert(expected.calls.begin() + index + static_cast<std::ptrdiff_t>(i + 1),
+                                          {"param_get", std::string(ofx_test::kPrintToneParameters[i]), {}, 0, {0.0}, scope});
+                }
             }
             return expected;
         }
@@ -327,6 +338,8 @@ namespace {
         } cases[]{
             {"Unsupported input color space", "NegativeDirectScan", {{"InputColorSpace", 999}}, "Film-Juicer cannot use the selected input color space."},
             {"Negative Print, PrintExposure=1e40", "NegativePrintScan", {{"PrintExposure", 1.0e40}}, "The Print render has an invalid exposure, filter, glare, or scanner value."},
+            {"Out-of-range shadow compression", "NegativePrintScan", {{ofx_test::kPrintToneParameters[0].data(), -1.001}}, "Shadow comp and Highlight comp must be between -1 and +1."},
+            {"Nonfinite highlight compression", "NegativePrintScan", {{ofx_test::kPrintToneParameters[1].data(), std::numeric_limits<double>::quiet_NaN()}}, "Shadow comp and Highlight comp must be between -1 and +1."},
             {"Negative Direct, Camera Core Size=1e308", "NegativeDirectScan", {{"CameraDiffusionEnabled", 1}, {"CameraDiffusionCoreSize", 1.0e308}}, "Film-Juicer could not compute the camera diffusion group centers."},
         };
         for (const auto& test : cases) {

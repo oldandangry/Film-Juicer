@@ -119,7 +119,7 @@ pub(super) fn prepare(
     calibration: Calibration,
 ) -> Result<PrintAssembly, PrepareError> {
     let curves = profile
-        .sample_density_curves(params.print_gamma_factor)
+        .sample_density_curves(params.print_gamma_factor, params.print_tones)
         .map_err(PrepareError::PrintDevelopment)?;
     let neutral = match calibration {
         Calibration::Calibrated(cc) => cc,

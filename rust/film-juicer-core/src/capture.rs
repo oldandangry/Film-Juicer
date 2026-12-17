@@ -1,6 +1,6 @@
 //! Identity of completed host controls before preparation admission.
 use crate::film::{dir, grain, input::Method};
-use crate::{hash, optics, route::ScanRoute};
+use crate::{hash, optics, profile::PrintTones, route::ScanRoute};
 
 struct Mixer(u64);
 impl Mixer {
@@ -62,6 +62,7 @@ pub struct Params {
     pub print_exposure: f64,
     pub preflash: PreflashControls,
     pub print_gamma_factor: f64,
+    pub print_tones: PrintTones,
     pub glare_percent: f64,
     pub glare_roughness: f64,
     pub glare_blur_sigma_px: f64,
@@ -188,6 +189,40 @@ pub(crate) fn hash_params(p: &Params, film_key: &[u8], print_key: &[u8]) -> u64 
 
 #[cfg(test)]
 #[test]
+fn print_tones_participate_in_capture_identity_only_when_active_on_print() {
+    let mut params = defaults();
+    let identity =
+        |params: &Params| hash_params(params, b"kodak_portra_400", b"kodak_portra_endura");
+    for route in [
+        ScanRoute::NegativePrint,
+        ScanRoute::PositivePrint,
+        ScanRoute::NegativeDirect,
+        ScanRoute::PositiveDirect,
+    ] {
+        params.scan_route = route;
+        let neutral = identity(&params);
+        if route == ScanRoute::NegativePrint {
+            // Observed at 37ddaf93e500b8d8c3c3b4fcbf568534e33d30d4 with the defaults and keys above.
+            assert_eq!(neutral, 0x24fc_cd0f_dac9_a8b2);
+        }
+        for (shadow, highlight) in [(0.65, 0.0), (0.0, -0.35), (0.65, -0.35), (1.0e-100, 0.0)] {
+            params.print_tones = PrintTones::new(shadow, highlight).unwrap();
+            assert_eq!(
+                identity(&params) != neutral,
+                route.is_print(),
+                "{route:?} ({shadow}, {highlight})"
+            );
+        }
+        for (shadow, highlight) in [(-0.0, 0.0), (0.0, -0.0), (-0.0, -0.0), (0.0, 0.0)] {
+            params.print_tones = PrintTones::new(shadow, highlight).unwrap();
+            assert_eq!(identity(&params), neutral);
+        }
+        params.print_tones = PrintTones::default();
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn preflash_capture_mixes_cyan_only_at_nonzero_narrowed_print_values() {
     let mut params = defaults();
     let identity = |params: &Params| hash_params(params, b"film", b"paper");
@@ -217,6 +252,7 @@ fn capture_identity(
         print_exposure,
         preflash,
         print_gamma_factor,
+        print_tones,
         glare_percent,
         glare_roughness,
         glare_blur_sigma_px,
@@ -280,6 +316,11 @@ fn capture_identity(
         h.retained(print_exposure);
         h.retained(preflash.exposure);
         h.add(print_gamma_factor.to_bits());
+        if !print_tones.is_neutral() {
+            h.add(hash::bytes(b"print-tones"));
+            h.double(print_tones.shadow_compression());
+            h.double(print_tones.highlight_compression());
+        }
         h.int(normalize_print_exposure);
         h.int(print_exposure_compensation);
         for v in print_ui_ymc_cc {
@@ -630,6 +671,7 @@ pub fn defaults() -> Params {
         print_exposure: 1.0,
         preflash: PreflashControls::default(),
         print_gamma_factor: 1.0,
+        print_tones: PrintTones::default(),
         glare_percent: 0.03,
         glare_roughness: 0.7,
         glare_blur_sigma_px: 0.5,

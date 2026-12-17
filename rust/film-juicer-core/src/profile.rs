@@ -4,7 +4,7 @@ mod sampled;
 pub(crate) use sampled::is_legacy_halation;
 pub use sampled::{
     FilmProcessingDefaults, FilmProfile, PrintDensityCurves, PrintDensityError, PrintProfile,
-    ProfileCompletionError, ProfileCompletionErrorKind, ProfileTables,
+    PrintTones, ProfileCompletionError, ProfileCompletionErrorKind, ProfileTables,
 };
 
 use std::collections::HashSet;

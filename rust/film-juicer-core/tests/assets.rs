@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 use film_juicer_core::assets::{AssetError, Assets, CsvSource};
 use film_juicer_core::data_io::calibration::{ErrorKind as CalibrationErrorKind, Field};
 use film_juicer_core::data_io::noise::ErrorKind as NoiseErrorKind;
-use film_juicer_core::profile::{CatalogError, ProfileCompletionErrorKind, ProfileErrorKind, Role};
+use film_juicer_core::profile::{
+    PrintTones, CatalogError, ProfileCompletionErrorKind, ProfileErrorKind, Role,
+};
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -1051,7 +1053,10 @@ fn handles_survive_release_and_owner_drop_with_fresh_reacquisition() {
     assert_eq!(tokens, (film.asset_token(), print.asset_token()));
     assert_eq!(film.tables().authored_log_exposure(), &[-1.0, 0.0, 1.0]);
     assert_eq!(
-        print.sample_density_curves(1.0).unwrap().totals()[1],
+        print
+            .sample_density_curves(1.0, PrintTones::default())
+            .unwrap()
+            .totals()[1],
         [1.5; 3]
     );
 }
@@ -1156,7 +1161,10 @@ fn bundled_handles_preserve_c4_tokens_and_c5_samples_after_release_and_drop() {
             completed["profiles"][key]["asset_token"].as_u64().unwrap()
         );
         let curves = print
-            .sample_density_curves(f64::from_bits(case["gamma_bits"].as_u64().unwrap()))
+            .sample_density_curves(
+                f64::from_bits(case["gamma_bits"].as_u64().unwrap()),
+                PrintTones::default(),
+            )
             .unwrap();
         assert_eq!(
             curves.hash(),

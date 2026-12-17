@@ -15,6 +15,7 @@
 
 #include "context_host.h"
 #include "host_reference.h"
+#include "instance_host.h"
 
 #include "juicer_ofx_api.h"
 
@@ -253,6 +254,30 @@ namespace {
         require(actual.definitions.end() - amount > static_cast<std::ptrdiff_t>(preflashOffsets.size() + 1),
                 "preflash offset declaration position");
         const auto firstOffset = amount + 1;
+        const auto gamma = std::ranges::find_if(actual.definitions, [](const auto& d) {
+            return d.name == "PrintGammaFactor";
+        });
+        require(actual.definitions.end() - gamma > static_cast<std::ptrdiff_t>(ofx_test::kPrintToneParameters.size() + 1),
+                "print tone declaration position");
+        const auto firstTone = gamma + 1;
+        require(firstTone[2].name == "Couplers", "print tones are directly below print gamma");
+        constexpr std::array labels{"Shadow comp", "Highlight comp"};
+        for (std::size_t i = 0; i < labels.size(); ++i) {
+            const auto& d = firstTone[static_cast<std::ptrdiff_t>(i)];
+            const auto& p = d.properties;
+            require(d.name == ofx_test::kPrintToneParameters[i] && d.type == kOfxParamTypeDouble &&
+                        p.at(kOfxPropLabel) == std::vector<Value>{std::string(labels[i])} &&
+                        p.at(kOfxParamPropParent) == std::vector<Value>{std::string("TuningGroup")} &&
+                        p.at(kOfxParamPropDefault) == std::vector<Value>{0.0} &&
+                        p.at(kOfxParamPropMin) == std::vector<Value>{-1.0} &&
+                        p.at(kOfxParamPropMax) == std::vector<Value>{1.0} &&
+                        p.at(kOfxParamPropDisplayMin) == std::vector<Value>{-1.0} &&
+                        p.at(kOfxParamPropDisplayMax) == std::vector<Value>{1.0} &&
+                        p.at(kOfxParamPropIncrement) == std::vector<Value>{0.05} &&
+                        p.at(kOfxParamPropEvaluateOnChange) == std::vector<Value>{1} &&
+                        p.at(kOfxParamPropAnimates) == std::vector<Value>{0},
+                    "print tone descriptor properties");
+        }
         for (std::size_t i = 0; i < preflashOffsets.size(); ++i) {
             const auto& d = firstOffset[static_cast<std::ptrdiff_t>(i)];
             const auto& [name, label] = preflashOffsets[i];
@@ -406,8 +431,9 @@ namespace {
         legacy.definitions[activeIndex].properties[kOfxParamPropHint] = {std::string(previousHint)};
         std::erase_if(legacy.definitions, [&](const auto& d) {
             return std::ranges::any_of(preflashOffsets, [&](const auto& offset) {
-                return d.name == offset.first;
-            });
+                       return d.name == offset.first;
+                   }) ||
+                   std::ranges::find(ofx_test::kPrintToneParameters, d.name) != ofx_test::kPrintToneParameters.end();
         });
 
         // Normalize the mock's definition tokens after excluding the declared new controls.
@@ -420,6 +446,8 @@ namespace {
         const auto grainAfterToken = grainToken + static_cast<int>(grainV2.size());
         const auto offsetToken = static_cast<int>(firstOffset - actual.definitions.begin()) + firstDefinitionToken;
         const auto afterOffsetToken = offsetToken + static_cast<int>(preflashOffsets.size());
+        const auto toneToken = static_cast<int>(firstTone - actual.definitions.begin()) + firstDefinitionToken;
+        const auto afterToneToken = toneToken + static_cast<int>(ofx_test::kPrintToneParameters.size());
         for (auto call : actual.calls) {
             const auto defines = [&](const auto& d) {
                 return d.first == call.property;
@@ -427,6 +455,9 @@ namespace {
             if ((call.target >= firstToken && call.target < afterToken) ||
                 (call.target >= grainToken && call.target < grainAfterToken) ||
                 (call.target >= offsetToken && call.target < afterOffsetToken) ||
+                (call.target >= toneToken && call.target < afterToneToken) ||
+                (call.operation == "param_define" &&
+                 std::ranges::find(ofx_test::kPrintToneParameters, call.property) != ofx_test::kPrintToneParameters.end()) ||
                 (call.operation == "param_define" &&
                  (std::any_of(advanced.begin(), advanced.end(), defines) ||
                   std::any_of(grainV2.begin(), grainV2.end(), defines) ||
@@ -448,6 +479,9 @@ namespace {
             }
             if (target >= afterOffsetToken) {
                 call.target -= static_cast<int>(preflashOffsets.size());
+            }
+            if (target >= afterToneToken) {
+                call.target -= static_cast<int>(ofx_test::kPrintToneParameters.size());
             }
             legacy.calls.push_back(std::move(call));
         }

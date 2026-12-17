@@ -13,9 +13,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use film_juicer_core::profile::{
-    DensityCurveModel, DensitySampleError, FilmProcessingDefaults, FilmProfile, PrintProfile,
-    ProfileCompletionError, ProfileCompletionErrorKind, ProfileInfo, ProfileSource, ProfileTables,
-    Role, load_catalog, load_film_source, load_print_source,
+    PrintTones, DensityCurveModel, DensitySampleError, FilmProcessingDefaults, FilmProfile,
+    PrintProfile, ProfileCompletionError, ProfileCompletionErrorKind, ProfileInfo, ProfileSource,
+    ProfileTables, Role, load_catalog, load_film_source, load_print_source,
 };
 
 fn repository() -> PathBuf {
@@ -753,9 +753,15 @@ fn print_gamma_sampling_preserves_computed_failure_source() {
         "sigmas": ([[0.1; 3]; 3]),
     });
     let profile = PrintProfile::new(directory.source(&document, Role::Print)).unwrap();
-    assert!(profile.sample_density_curves(1.0).is_ok());
+    assert!(
+        profile
+            .sample_density_curves(1.0, PrintTones::default())
+            .is_ok()
+    );
 
-    let error = profile.sample_density_curves(0.5).unwrap_err();
+    let error = profile
+        .sample_density_curves(0.5, PrintTones::default())
+        .unwrap_err();
     let cause = DensitySampleError::NonfiniteTotal { channel: 1 };
     assert_eq!(
         error,

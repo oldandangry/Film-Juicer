@@ -1043,6 +1043,7 @@ pub(crate) mod test_support {
             print_exposure: 1.0,
             preflash: PreflashControls::default(),
             print_gamma_factor: 1.0,
+            print_tones: crate::profile::PrintTones::default(),
             glare_percent: 0.03,
             glare_roughness: 0.7,
             glare_blur_sigma_px: 0.5,
@@ -1665,6 +1666,138 @@ mod tests {
         assert_eq!(
             state.development().log_exposure().len(),
             state.development().normalized_curves_cmy().len()
+        );
+    }
+
+    #[test]
+    fn print_tones_prepare_the_same_stock_table_across_routes_and_preflash() {
+        use crate::profile::PrintTones;
+
+        let assets = assets();
+        let catalog = assets.catalog().unwrap();
+        assert_eq!(catalog.prints().len(), 8);
+        let frame = RenderFrame::Ordinary(grain::grain_v2::Raster {
+            rendered_long_edge_px: 3840,
+            candidate_full_grid: None,
+        });
+        let neutral_tones = PrintTones::default();
+        let edited_tones = PrintTones::new(0.65, -0.35).unwrap();
+        const GAMMA: f64 = 1.4;
+
+        let bits = |curves: &PrintDensityCurves| {
+            curves
+                .totals()
+                .iter()
+                .map(|row| row.map(f32::to_bits))
+                .collect::<Vec<_>>()
+        };
+        let flash_grades = [
+            PreflashControls::default(),
+            PreflashControls {
+                exposure: 0.05,
+                ymc_cc: [0.0, 0.0, 25.0],
+            },
+        ];
+        for stock in catalog.prints() {
+            let key = stock.key();
+            let profile = assets.print(key).unwrap();
+            let expected = profile.sample_density_curves(GAMMA, neutral_tones).unwrap();
+            let edited = profile.sample_density_curves(GAMMA, edited_tones).unwrap();
+            let unit_gamma = profile.sample_density_curves(1.0, edited_tones).unwrap();
+            assert_ne!(bits(&edited), bits(&expected), "{key} neutral");
+            assert_ne!(bits(&edited), bits(&unit_gamma), "{key} unit gamma");
+
+            for route in [ScanRoute::NegativePrint, ScanRoute::PositivePrint] {
+                let mut controls = params(route, 1);
+                key.clone_into(&mut controls.print_profile_key);
+                controls.print_gamma_factor = GAMMA;
+                controls.scanner_black_correction = 1;
+                controls.glare_active = true;
+                for preflash in flash_grades {
+                    controls.preflash = preflash;
+                    controls.print_tones = neutral_tones;
+                    let prepare = |controls: &Params| {
+                        prepare_for_frame(&assets, controls, frame).unwrap_or_else(|error| {
+                            panic!("{key} {route:?}, flash={}: {error}", preflash.exposure)
+                        })
+                    };
+                    let neutral = prepare(&controls);
+                    controls.print_tones = edited_tones;
+                    let changed = prepare(&controls);
+                    let (PreparedRoute::Print(neutral), PreparedRoute::Print(changed)) =
+                        (neutral.route(), changed.route())
+                    else {
+                        panic!("{key}: expected print states");
+                    };
+                    assert_eq!(bits(neutral.curves()), bits(&expected), "{key} {route:?}");
+                    assert_eq!(neutral.curves().hash(), expected.hash());
+                    assert_eq!(bits(changed.curves()), bits(&edited), "{key} {route:?}");
+                    assert_eq!(changed.curves().hash(), edited.hash());
+                    assert_eq!(changed.balance().hash(), neutral.balance().hash());
+                    assert_eq!(changed.calibration(), neutral.calibration());
+                    assert_eq!(changed.correction().hash(), neutral.correction().hash());
+                    assert!(neutral.correction().black_correction());
+                    let before = neutral.resource_descriptors();
+                    let after = changed.resource_descriptors();
+                    assert_eq!(after.main_illuminant_hash(), before.main_illuminant_hash());
+                    assert_eq!(
+                        after.preflash_illuminant_hash(),
+                        before.preflash_illuminant_hash()
+                    );
+                    assert_eq!(changed.glare_hash(), neutral.glare_hash());
+                    assert_ne!(neutral.glare_hash(), 0);
+                    let raw_bits = |print: &PrintState| {
+                        print
+                            .preflash()
+                            .map(|preflash| preflash.raw().cmy().map(f32::to_bits))
+                    };
+                    assert_eq!(raw_bits(changed), raw_bits(neutral));
+                    assert_eq!(neutral.preflash().is_some(), preflash.exposure > 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn print_tones_reuse_the_same_resource_when_only_the_capture_identity_changes() {
+        use crate::profile::PrintTones;
+
+        let assets = assets();
+        let mut controls = params(ScanRoute::NegativePrint, 1);
+        assert_eq!(controls.print_profile_key, "kodak_portra_endura");
+        let neutral = prepare(&assets, &controls).unwrap();
+        let identity = |params: &Params| {
+            crate::capture::hash_params(
+                params,
+                params.film_profile_key.as_bytes(),
+                params.print_profile_key.as_bytes(),
+            )
+        };
+        let neutral_identity = identity(&controls);
+        controls.print_tones = PrintTones::new(1.0e-100, 0.0).unwrap();
+        assert_ne!(identity(&controls), neutral_identity);
+        let changed = prepare(&assets, &controls).unwrap();
+        let (PreparedRoute::Print(neutral), PreparedRoute::Print(changed)) =
+            (neutral.route(), changed.route())
+        else {
+            panic!("expected Portra Endura Print states");
+        };
+        assert_eq!(changed.curves().hash(), neutral.curves().hash());
+        assert_eq!(
+            changed.resource_descriptors().profile_tables_hash(),
+            neutral.resource_descriptors().profile_tables_hash()
+        );
+        assert_eq!(
+            changed.curves().totals().len(),
+            neutral.curves().totals().len()
+        );
+        assert!(
+            changed
+                .curves()
+                .totals()
+                .iter()
+                .zip(neutral.curves().totals())
+                .all(|(edited, stock)| { edited.map(f32::to_bits) == stock.map(f32::to_bits) })
         );
     }
 
