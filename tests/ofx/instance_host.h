@@ -31,8 +31,10 @@ namespace ofx_test {
         bool operator==(const InstanceParamDefinition&) const = default;
     };
 
-    // Frozen from the independent C++ constructor, in handle acquisition order.
-    inline constexpr std::array<InstanceParamDefinition, 127> kInstanceParameters{{{"Exposure", InstanceParamKind::Double},
+    inline constexpr std::array<std::string_view, 2> kPrintToneParameters{"PrintShadowCompression", "PrintHighlightCompression"};
+
+    // Handle acquisition order follows the independent C++ constructor and later control additions.
+    inline constexpr std::array<InstanceParamDefinition, 129> kInstanceParameters{{{"Exposure", InstanceParamKind::Double},
                                                                                    {"CameraAutoExposure", InstanceParamKind::Boolean},
                                                                                    {"CameraFilmFormatPreset", InstanceParamKind::Choice},
                                                                                    {"CameraFilmFormatMm", InstanceParamKind::Double},
@@ -50,6 +52,8 @@ namespace ofx_test {
                                                                                    {"ScanRoute", InstanceParamKind::StringChoice},
                                                                                    {"FilmGammaFactor", InstanceParamKind::Double},
                                                                                    {"PrintGammaFactor", InstanceParamKind::Double},
+                                                                                   {kPrintToneParameters[0], InstanceParamKind::Double},
+                                                                                   {kPrintToneParameters[1], InstanceParamKind::Double},
                                                                                    {"OutputColorSpace", InstanceParamKind::Choice},
                                                                                    {"OutputCctfEncoding", InstanceParamKind::Boolean},
                                                                                    {"OutputGamutCompression", InstanceParamKind::Boolean},

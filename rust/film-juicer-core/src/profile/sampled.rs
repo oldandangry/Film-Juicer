@@ -158,19 +158,53 @@ impl PrintProfile {
         &self.profile.density_model
     }
     /// Same completed-profile identity contract as [`FilmProfile::asset_token`].
-    /// Gamma-adjusted output has its own [`PrintDensityCurves::hash`].
+    /// Adjusted output has its own [`PrintDensityCurves::hash`].
     pub fn asset_token(&self) -> u64 {
         self.profile.asset_token
     }
 
-    /// Sample gamma-adjusted print totals on the original authored f64 axis.
+    /// Sample the gamma-adjusted model with the print tone mapping on the
+    /// original axis.
     /// Gamma must be finite and positive; the recipe owns the user-control range.
     /// The immutable profile and its baseline samples remain unchanged.
     pub fn sample_density_curves(
         &self,
         gamma: f64,
+        tones: PrintTones,
     ) -> Result<PrintDensityCurves, PrintDensityError> {
-        sample_print_density(self, gamma, Vec::try_reserve_exact)
+        sample_print_density(self, gamma, tones, Vec::try_reserve_exact)
+    }
+}
+
+/// Signed compression of the shadows and highlights around the print midtone.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PrintTones {
+    shadow_compression: f64,
+    highlight_compression: f64,
+}
+
+impl PrintTones {
+    /// Each amount must be in [-1, 1] to preserve the order of mapped exposures.
+    pub fn new(shadow_compression: f64, highlight_compression: f64) -> Option<Self> {
+        let range = -1.0..=1.0;
+        (range.contains(&shadow_compression) && range.contains(&highlight_compression)).then_some(
+            Self {
+                shadow_compression,
+                highlight_compression,
+            },
+        )
+    }
+
+    pub(crate) fn shadow_compression(self) -> f64 {
+        self.shadow_compression
+    }
+
+    pub(crate) fn highlight_compression(self) -> f64 {
+        self.highlight_compression
+    }
+
+    pub(crate) fn is_neutral(self) -> bool {
+        self.shadow_compression == 0.0 && self.highlight_compression == 0.0
     }
 }
 
@@ -258,9 +292,51 @@ fn check_print_density_size(count: usize) -> Result<(), PrintDensityError> {
     Ok(())
 }
 
+struct PrintToneInterval {
+    lower: f32,
+    upper: f32,
+    pivot: f64,
+    span: f64,
+    amount: f64,
+}
+
+impl PrintToneInterval {
+    fn new(tables: &ProfileTables, inner: usize, outer: usize, amount: f64) -> Self {
+        let axis = &tables.interpolation_log_exposure;
+        let authored = &tables.authored_log_exposure;
+        let pivot = authored[inner];
+        Self {
+            lower: axis[inner].min(axis[outer]),
+            upper: axis[inner].max(axis[outer]),
+            pivot,
+            // Cap the reach at 1.2 log exposure so long profile tails stay fixed.
+            span: (authored[outer] - pivot).clamp(-1.2, 1.2),
+            amount,
+        }
+    }
+
+    fn map(&self, coordinate: f32, exposure: f64) -> f64 {
+        if self.amount == 0.0
+            || self.span == 0.0
+            || !(self.lower < coordinate && coordinate < self.upper)
+        {
+            return exposure;
+        }
+        let fraction = (exposure - self.pivot) / self.span;
+        if !(0.0 < fraction && fraction < 1.0) {
+            return exposure;
+        }
+        let weight = 4.0 * fraction * (1.0 - fraction);
+        // Peak displacement is 20% of the span. Squaring joins both ends
+        // with the slope of the untouched curve.
+        exposure - 0.2 * self.span * self.amount * (weight * weight)
+    }
+}
+
 fn sample_print_density(
     profile: &PrintProfile,
     gamma: f64,
+    tones: PrintTones,
     reserve: impl FnOnce(&mut Vec<[f32; 3]>, usize) -> Result<(), TryReserveError>,
 ) -> Result<PrintDensityCurves, PrintDensityError> {
     let adjusted = print_gamma_model(profile.density_model(), gamma)?;
@@ -269,9 +345,34 @@ fn sample_print_density(
     check_print_density_size(count)?;
     let mut totals = Vec::new();
     reserve(&mut totals, count).map_err(|_| PrintDensityError::Capacity)?;
+    let axis = &tables.interpolation_log_exposure;
+    let polarity = profile.info().polarity;
+    let intervals = (!tones.is_neutral()).then(|| {
+        let (low, high) = match polarity {
+            Polarity::Negative => (tones.highlight_compression, tones.shadow_compression),
+            Polarity::Positive => (tones.shadow_compression, tones.highlight_compression),
+        };
+        // Keep both knots that bracket zero, including any rows tied at their
+        // f32 lookup coordinates. Zero itself and both endpoints also stay fixed.
+        let negative = axis.partition_point(|&coordinate| coordinate < 0.0);
+        let positive = axis.partition_point(|&coordinate| coordinate <= 0.0);
+        [
+            negative
+                .checked_sub(1)
+                .map(|inner| PrintToneInterval::new(tables, inner, 0, low)),
+            (positive < count).then(|| PrintToneInterval::new(tables, positive, count - 1, high)),
+        ]
+    });
     for (index, &exposure) in tables.authored_log_exposure.iter().enumerate() {
+        let mut mapped = exposure;
+        if let Some(intervals) = &intervals {
+            let coordinate = axis[index];
+            if let Some(interval) = &intervals[usize::from(coordinate > 0.0)] {
+                mapped = interval.map(coordinate, exposure);
+            }
+        }
         let sample = adjusted
-            .sample(profile.info().polarity, exposure)
+            .sample(polarity, mapped)
             .map_err(|source| PrintDensityError::Density { index, source })?;
         totals.push(sample.total);
     }
@@ -1064,6 +1165,31 @@ mod tests {
     }
 
     #[test]
+    fn full_strength_print_tone_mapping_preserves_exposure_order() {
+        for (lower, upper, pivot, span) in [(-1.3, -0.1, -0.1, -1.2), (0.1, 1.3, 0.1, 1.2)] {
+            for amount in [-1.0, 1.0] {
+                let interval = PrintToneInterval {
+                    lower: lower as f32,
+                    upper: upper as f32,
+                    pivot,
+                    span,
+                    amount,
+                };
+                let mut previous = lower;
+                for step in 1..=4096 {
+                    let exposure = lower + (upper - lower) * f64::from(step) / 4096.0;
+                    let mapped = interval.map(exposure as f32, exposure);
+                    assert!(
+                        mapped > previous,
+                        "exposure={exposure} span={span} amount={amount}"
+                    );
+                    previous = mapped;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn print_gamma_size_and_capacity_failures_return_no_owner() {
         let cases_ids: Vec<_> = IntoIterator::into_iter([
             "minimum-valid-size",
@@ -1115,7 +1241,7 @@ mod tests {
         let profile = PrintProfile::new(source(Role::Print)).unwrap();
         let before = profile.tables().density_curves.as_ptr();
         let capacity_case = AsRef::<str>::as_ref(&("allocation-capacity-failure")).to_owned();
-        let error = sample_print_density(&profile, 1.1, |buffer, count| {
+        let error = sample_print_density(&profile, 1.1, PrintTones::default(), |buffer, count| {
             assert!(buffer.is_empty());
             assert_eq!(count, 3);
             buffer.try_reserve_exact(usize::MAX)
@@ -1123,7 +1249,11 @@ mod tests {
         .unwrap_err();
         assert_eq!(error, PrintDensityError::Capacity);
         assert_eq!(profile.tables().density_curves.as_ptr(), before);
-        assert!(profile.sample_density_curves(1.1).is_ok());
+        assert!(
+            profile
+                .sample_density_curves(1.1, PrintTones::default())
+                .is_ok()
+        );
         assert!(
             cases_remaining.remove(&capacity_case),
             "unexpected or repeated comparison: {capacity_case}"
@@ -1131,7 +1261,7 @@ mod tests {
         let invalid_gamma_case =
             AsRef::<str>::as_ref(&("invalid-gamma-skips-reservation")).to_owned();
         assert_eq!(
-            sample_print_density(&profile, 0.0, |_, _| panic!(
+            sample_print_density(&profile, 0.0, PrintTones::default(), |_, _| panic!(
                 "invalid gamma must not reserve"
             ))
             .unwrap_err(),
@@ -1232,7 +1362,9 @@ mod tests {
                 );
                 if role == Role::Print {
                     let print = PrintProfile { profile };
-                    let curves = print.sample_density_curves(1.1).unwrap();
+                    let curves = print
+                        .sample_density_curves(1.1, PrintTones::default())
+                        .unwrap();
                     println!(
                         "Rust gamma {}: inline={} logical={} capacity={}",
                         entry.key(),

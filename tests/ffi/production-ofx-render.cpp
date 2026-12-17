@@ -972,6 +972,22 @@ namespace {
                         repeated.slots == returned.slots && repeated.raw == returned.raw,
                     "repeating keyed flash changed the warm Print transfers");
         }
+        const auto& neutralTones = receipt("neutral print tones");
+        const auto* previous = &neutralTones;
+        for (const auto* operation : {"shadow compression", "highlight compression", "both print tones", "reset print tones"}) {
+            const auto& result = receipt(operation);
+            require(result.copies > 0 && result.keys[1] != previous->keys[1] &&
+                        result.keys[0] == neutralTones.keys[0] && result.keys[2] == neutralTones.keys[2] &&
+                        result.keys[3] == neutralTones.keys[3] && result.slots == neutralTones.slots && result.raw == neutralTones.raw,
+                    std::string(operation) + " must change only the resident print profile tables");
+            previous = &result;
+        }
+        require(previous->keys == neutralTones.keys, "reset must restore all neutral print keys");
+        const auto& both = receipt("both print tones");
+        const auto& repeat = receipt("repeat print tones");
+        require(repeat.copies == 0 && repeat.keys == both.keys && repeat.slots == both.slots && repeat.raw == both.raw,
+                "repeat of print tones must reuse all print resources");
+        std::cout << "Print tone edits changed only the profile table key and repeated with zero Print uploads\n";
         const auto& products = captured.at("products");
         const auto expected = std::ranges::find_if(products, [](const Json& row) {
             return row.at("route") == 1 && row.at("mode") == 1 && row.at("variant") == 1;
@@ -1285,6 +1301,14 @@ namespace {
                 return words;
             };
             const auto ordinary = render(&expected[route]);
+            const auto& [shadow, highlight] = ofx_test::kPrintToneParameters;
+            if (route % 2 == 0) {
+                edit(shadow.data(), {0.625});
+                edit(highlight.data(), {-0.625});
+                require(render() == ordinary, "Direct route used stored print tone controls");
+                edit(shadow.data(), {0.0});
+                edit(highlight.data(), {0.0});
+            }
             if (route == 0) {
                 edit("PrintPreflash", {0.05});
                 edit("PrintPreflashC", {100.0});
@@ -1482,6 +1506,47 @@ namespace {
                     edit("PrintPreflash", {0.05});
                     edit("Exposure", {0.0});
                     require(render() == preflashed, "restoring exposure did not restore preflashed pixels");
+
+                    edit("PrintGammaFactor", {1.4});
+                    edit("PrintPreflashC", {25.0});
+                    for (const bool diffuse : {false, true}) {
+                        edit("PrintDiffusionEnabled", {static_cast<int>(diffuse)});
+                        const auto grade = [&](std::string_view label) {
+                            return render(nullptr, false, diffuse ? std::string_view{} : label);
+                        };
+                        const auto neutral = grade("neutral print tones");
+                        edit(shadow.data(), {0.65});
+                        const auto shadowOnly = grade("shadow compression");
+                        edit(shadow.data(), {0.0});
+                        edit(highlight.data(), {-0.35});
+                        const auto highlightOnly = grade("highlight compression");
+                        edit(shadow.data(), {0.65});
+                        const auto combined = grade("both print tones");
+                        require(shadowOnly != neutral && highlightOnly != neutral && combined != neutral &&
+                                    combined != shadowOnly && combined != highlightOnly,
+                                "print tone edits must change ordinary and diffused grades with gamma and colored flash");
+                        require(grade("repeat print tones") == combined, "print tone repeat changed pixels");
+                        edit(shadow.data(), {0.0});
+                        edit(highlight.data(), {0.0});
+                        require(grade("reset print tones") == neutral, "print tone reset must restore its own neutral grade");
+
+                        if (!diffuse) {
+                            edit(shadow.data(), {1.001});
+                            const auto sourceBefore = host.image_release_count(effect, "Source");
+                            const auto outputBefore = host.image_release_count(effect, "Output");
+                            require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatErrFatal &&
+                                        host.image_release_count(effect, "Source") == sourceBefore + 1 &&
+                                        host.image_release_count(effect, "Output") == outputBefore + 1,
+                                    "invalid print tone must reject a warmed frame and release both images");
+                            edit(shadow.data(), {0.0});
+                            require(render() == neutral, "valid print tone must recover the warmed grade");
+                        }
+                        std::cout << (diffuse ? "Diffused" : "Ordinary") << " Print tone edits, repeat and reset passed with gamma 1.4 and cyan preflash\n";
+                    }
+                    edit("PrintDiffusionEnabled", {0});
+                    edit("PrintPreflashC", {0.0});
+                    edit("PrintGammaFactor", {1.0});
+                    require(render() == preflashed, "restoring gamma and flash must restore the prior grade");
                 }
                 check_keyed_preflash(host, effect, route == 1, edit, render);
                 require(render(nullptr, false, route == 1 ? "negative static flash restored" : "positive static flash restored") == preflashed,
@@ -1510,6 +1575,77 @@ namespace {
 #if JUICER_DIAGNOSTICS_COMPILED
         check_print_and_film_transfers(trace, printRenders, captured);
 #endif
+        constexpr Case ramp{"print-tones-ramp", "negative-print", "NegativePrintScan", 1, 4, 64, 8};
+        auto* rampEffect = host.create_effect();
+        author_parameters(host, rampEffect, ramp);
+        host.set_value(rampEffect, "GlareActive", {0});
+        host.set_value(rampEffect, "OutputCctfEncoding", {0});
+        require(lifecycle.call(kOfxActionCreateInstance, rampEffect) == kOfxStatOK, "create neutral ramp");
+        lifecycle.created(rampEffect);
+        auto rampSource = initial_source(ramp);
+        constexpr auto width = static_cast<std::size_t>(ramp.width);
+        constexpr auto components = static_cast<std::size_t>(ramp.components);
+        constexpr auto pitch = width * components + kPitchPadding;
+        for (int y = 0; y < ramp.height; ++y) {
+            for (int x = 0; x < ramp.width; ++x) {
+                const auto pixel = static_cast<std::size_t>(y) * pitch + static_cast<std::size_t>(x) * components;
+                const auto gray = std::exp2(-10.0f + 11.0f * static_cast<float>(x) / static_cast<float>(ramp.width - 1));
+                std::fill_n(rampSource.begin() + static_cast<std::ptrdiff_t>(pixel), 3, gray);
+            }
+        }
+        const auto rampBytes = rampSource.size() * sizeof(float);
+        require_cuda(cudaMalloc(&device.source, rampBytes), "allocate neutral ramp source");
+        require_cuda(cudaMalloc(&device.destination, rampBytes), "allocate neutral ramp destination");
+        configure(host, rampEffect, ramp, device);
+        const auto renderRamp = [&] {
+            std::vector<std::uint32_t> words;
+            (void)run_pass(driver, lifecycle, host, rampEffect, ramp, "cold", {rampSource}, device, words, true);
+            return words;
+        };
+        const auto neutralRamp = renderRamp();
+        const auto patchMean = [&](std::span<const std::uint32_t> words, int column) {
+            double sum = 0.0;
+            for (const int y : {3, 4}) {
+                for (int x = column - 1; x <= column + 1; ++x) {
+                    const auto pixel = (static_cast<std::size_t>(y) * width + static_cast<std::size_t>(x)) * components;
+                    for (std::size_t channel = 0; channel < 3; ++channel) {
+                        const float value = std::bit_cast<float>(words[pixel + channel]);
+                        require(value > 0.0f && value < 1.0f, "print-tone ramp patch must remain unclipped");
+                        sum += value;
+                    }
+                }
+            }
+            return sum / 18.0;
+        };
+        constexpr std::array patchColumns{35, 55};
+        for (std::size_t i = 0; i < ofx_test::kPrintToneParameters.size(); ++i) {
+            const auto name = ofx_test::kPrintToneParameters[i];
+            const auto edit = [&](double value) {
+                host.set_value(rampEffect, name, {value});
+                auto* const args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, name.data()});
+                require(lifecycle.call(kOfxActionInstanceChanged, rampEffect, args) == kOfxStatReplyDefault,
+                        "edit print-tone ramp control");
+            };
+            const auto patch = [&](double value) {
+                edit(value);
+                return patchMean(renderRamp(), patchColumns[i]);
+            };
+            const double neutral = patchMean(neutralRamp, patchColumns[i]);
+            const double negative = patch(-0.625);
+            const double low = patch(0.60);
+            const double fractional = patch(0.625);
+            const double high = patch(0.65);
+            const bool lighterToTheRight = i == 0;
+            require(lighterToTheRight ? negative < neutral && neutral < low && low < fractional && fractional < high
+                                      : negative > neutral && neutral > low && low > fractional && fractional > high,
+                    std::string(name) + " failed the direction or fractional input check");
+            edit(0.0);
+            require(renderRamp() == neutralRamp, "reset must restore the neutral ramp");
+            std::cout << name << " patch means (-0.625 / 0 / +0.60 / +0.625 / +0.65): "
+                      << negative << " / " << neutral << " / " << low << " / " << fractional << " / " << high << '\n';
+        }
+        require(lifecycle.destroy(rampEffect) == kOfxStatOK, "destroy neutral ramp");
+        device.release_images();
         check_timed_preflash_failures(driver, lifecycle, host, device);
         device.close();
         require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "unload edited-render module");

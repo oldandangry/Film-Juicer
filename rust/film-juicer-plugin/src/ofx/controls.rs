@@ -4,7 +4,7 @@
 
 use film_juicer_core::film::grain;
 use film_juicer_core::optics::highlight_boost;
-use film_juicer_core::profile::{self, Polarity, Role};
+use film_juicer_core::profile::{self, Polarity, PrintTones, Role};
 use film_juicer_core::capture::{HalationControls, HalationReflectionSource, PreflashControls};
 use film_juicer_core::{capture, exposure, film, optics, print};
 use film::dir::DirField;
@@ -275,6 +275,13 @@ pub(super) fn capture(
     p.film_gamma_factor = film::capture_gamma(film_gamma).map_err(invalid_diagnostic)?;
     p.print_gamma_factor =
         print::capture_gamma(print_gamma, p.scan_route.is_print()).map_err(invalid_diagnostic)?;
+    if p.scan_route.is_print() {
+        let shadow = controls.double(ParamId::PrintShadowCompression)?;
+        let highlight = controls.double(ParamId::PrintHighlightCompression)?;
+        p.print_tones = PrintTones::new(shadow, highlight).ok_or_else(|| {
+            invalid_diagnostic("Shadow comp and Highlight comp must be between -1 and +1.")
+        })?;
+    }
     p.camera_diffusion = diffusion(controls, false)?;
     p.enlarger_diffusion = diffusion(controls, true)?;
     let print_exposure = controls.double(ParamId::PrintExposure)?;
@@ -730,6 +737,8 @@ fn update_diffusion(controls: &Controls<'_>, print_route: bool) -> Result<(), St
 
 fn update_gamma(controls: &Controls<'_>, print_route: bool, positive: bool) -> Result<(), Status> {
     controls.set_enabled(ParamId::PrintGammaFactor, print_route)?;
+    controls.set_enabled(ParamId::PrintShadowCompression, print_route)?;
+    controls.set_enabled(ParamId::PrintHighlightCompression, print_route)?;
     let active = controls.integer(ParamId::CouplersActive)? != 0;
     let core = controls.double(ParamId::CouplersDiffusionSizeUm)?;
     let tail_weight = controls.double(ParamId::CouplersDiffusionTailWeight)?;
