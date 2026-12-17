@@ -453,19 +453,23 @@ fn stock_gain_guards(stock: GrainV2Stock, gain: f32) {
         );
     let mut span = 0.0_f64;
     let mut floor = 0.0_f64;
-    let mut count = 0;
+    let mut generated = 0;
+    let mut evaluated = 0;
     let mut distinct = BTreeSet::new();
     for width in widths {
+        generated += 1;
         let word = width.to_bits();
-        distinct.insert(word);
+        if !distinct.insert(word) {
+            continue;
+        }
         let tested = proof.exact(word);
         span = span.max(tested.span);
         floor = floor.min(tested.floor);
-        count += 1;
+        evaluated += 1;
     }
+    assert_eq!((generated, evaluated), (273, 256), "{stock:?} gain {gain}");
     println!(
-        "{stock:?} gain {gain}: {count} evaluations, {} distinct Float32 footprint words, max span {span} D, min spectrum {floor} D",
-        distinct.len(),
+        "{stock:?} gain {gain}: {generated} generated, {evaluated} evaluated, max span {span} D, min spectrum {floor} D",
     );
 }
 

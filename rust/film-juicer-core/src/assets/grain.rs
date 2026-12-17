@@ -1328,14 +1328,21 @@ mod tests {
         }
         let bank_directory = stock.source().directory;
         let rejected = scratch.0.join(bank_directory);
-        let check = || {
-            let assets = Assets::new(scratch.0.clone());
+        let reject = |assets: &Assets| {
             let Err(AssetError::GrainV2(failed_stock, error)) = assets.grain_v2_bank(stock) else {
                 panic!("{stock:?} asset failure lost its stock or kind");
             };
             assert_eq!(failed_stock, stock);
+            error
+        };
+        let check_portra = |assets: &Assets| {
             let bank = assets.grain_v2_bank(GrainV2Stock::Portra400).unwrap();
             assets.grain_v2_table(&bank, 9.375).unwrap();
+        };
+        let check = || {
+            let assets = Assets::new(scratch.0.clone());
+            let error = reject(&assets);
+            check_portra(&assets);
             error
         };
         assert!(matches!(check(), GrainV2Error::Io(error) if error.kind() == ErrorKind::NotFound));
@@ -1350,6 +1357,28 @@ mod tests {
             rejected.join("manifest.json"),
         )
         .unwrap();
+        if stock == GrainV2Stock::Ektar100 {
+            let sums = rejected.join("sums.f32");
+            fs::copy(
+                resources.join(bank_directory).join("records.f32"),
+                rejected.join("records.f32"),
+            )
+            .unwrap();
+            let assets = Assets::new(scratch.0.clone());
+            let (GrainV2Error::Io(first), GrainV2Error::Io(second)) =
+                (reject(&assets), reject(&assets))
+            else {
+                panic!("missing Ektar sums must produce two I/O errors");
+            };
+            assert_eq!(first.kind(), ErrorKind::NotFound);
+            assert_eq!(second.kind(), ErrorKind::NotFound);
+            assert!(Arc::ptr_eq(&first, &second));
+            check_portra(&assets);
+
+            drop(File::create_new(&sums).unwrap());
+            assert!(matches!(check(), GrainV2Error::Invalid("word count")));
+            fs::remove_file(sums).unwrap();
+        }
         fs::copy(portra.join("records.f32"), rejected.join("records.f32")).unwrap();
         fs::copy(
             resources.join(bank_directory).join("sums.f32"),

@@ -24,11 +24,6 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/ResourceStaging.cmake")
 juicer_stage_test_resources("${JUICER_TEST_RESOURCE_DIR}" "${JUICER_TEST_RESOURCE_STAGE_DIR}"
     "${JUICER_PRESET_BUILD_DIR}/tests/resources.stamp")
 
-add_custom_target(juicer_test_module
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${JUICER_TEST_BINARY_DIR}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:juicer>" "${JUICER_TEST_BINARY_DIR}/$<TARGET_FILE_NAME:juicer>"
-    DEPENDS juicer juicer_test_resources)
-
 if(JUICER_BUILD_BENCHMARKS)
     include(Benchmarks.cmake)
 endif()
@@ -173,7 +168,7 @@ add_dependencies(JuicerOfxContextTests juicer_test_resources)
 juicer_add_host_test(Ofx.Host.Context JuicerOfxContextTests --reference "${CMAKE_CURRENT_SOURCE_DIR}/ofx/fixtures/s6-d/context.json")
 set_tests_properties(Ofx.Host.Context PROPERTIES LABELS "host;boundary")
 
-add_executable(JuicerOfxInstanceTests ofx/instance_test.cpp ofx/instance_host.cpp)
+add_executable(JuicerOfxInstanceTests ofx/instance_test.cpp)
 target_compile_features(JuicerOfxInstanceTests PRIVATE cxx_std_20)
 target_include_directories(JuicerOfxInstanceTests PRIVATE "${JUICER_TEST_ROOT}/native" "${JUICER_TEST_ROOT}/third_party")
 target_link_libraries(JuicerOfxInstanceTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies juicer_ofx_headers)
@@ -184,7 +179,7 @@ juicer_add_host_test(Ofx.Host.Instance JuicerOfxInstanceTests
 juicer_add_host_test(Ofx.Host.GrainV2Instance JuicerOfxInstanceTests
     --grain-v2 --reference "${CMAKE_CURRENT_SOURCE_DIR}/ofx/fixtures/s6-d/instance.json")
 
-add_executable(JuicerOfxActionTests ofx/action_test.cpp ofx/instance_host.cpp)
+add_executable(JuicerOfxActionTests ofx/action_test.cpp)
 target_compile_features(JuicerOfxActionTests PRIVATE cxx_std_20)
 target_include_directories(JuicerOfxActionTests PRIVATE "${JUICER_TEST_ROOT}/native" "${JUICER_TEST_ROOT}/third_party")
 target_link_libraries(JuicerOfxActionTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies juicer_ofx_headers)
@@ -193,7 +188,7 @@ add_dependencies(JuicerOfxActionTests juicer_test_resources)
 juicer_add_host_test(Ofx.Host.Actions JuicerOfxActionTests --reference "${CMAKE_CURRENT_SOURCE_DIR}/ofx/fixtures/s6-d/actions.json")
 set_tests_properties(Ofx.Host.Actions PROPERTIES LABELS "host;boundary")
 
-add_executable(JuicerOfxRenderTests ofx/render_test.cpp ofx/instance_host.cpp)
+add_executable(JuicerOfxRenderTests ofx/render_test.cpp)
 target_compile_features(JuicerOfxRenderTests PRIVATE cxx_std_20)
 target_include_directories(JuicerOfxRenderTests PRIVATE "${JUICER_TEST_ROOT}/native" "${JUICER_TEST_ROOT}/third_party")
 target_link_libraries(JuicerOfxRenderTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies juicer_ofx_headers)
@@ -207,10 +202,27 @@ foreach(target IN ITEMS JuicerOfxModuleTests JuicerOfxContextTests JuicerOfxInst
     set_property(TARGET ${target} PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 endforeach()
 
+add_library(juicer_ofx_host_reference OBJECT ofx/host_reference.cpp)
+add_library(juicer_ofx_instance_host OBJECT ofx/instance_host.cpp)
+foreach(host_objects IN ITEMS juicer_ofx_host_reference juicer_ofx_instance_host)
+    target_compile_features(${host_objects} PRIVATE cxx_std_20)
+    target_include_directories(${host_objects} PRIVATE "${JUICER_TEST_ROOT}/native" "${JUICER_TEST_ROOT}/third_party")
+    target_compile_definitions(${host_objects} PRIVATE JUICER_TEST_PRESET_NAME="${JUICER_TEST_PRESET_NAME}")
+    target_link_libraries(${host_objects} PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies juicer_ofx_headers)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # These objects keep the PIE compile model of their executable consumers.
+        set_property(TARGET ${host_objects} PROPERTY POSITION_INDEPENDENT_CODE OFF)
+        target_compile_options(${host_objects} PRIVATE -fPIE)
+    endif()
+endforeach()
+
 foreach(reference_target IN ITEMS JuicerOfxContextTests JuicerOfxInstanceTests JuicerOfxActionTests JuicerOfxRenderTests)
-    target_sources(${reference_target} PRIVATE ofx/host_reference.cpp)
+    target_link_libraries(${reference_target} PRIVATE juicer_ofx_host_reference)
     target_compile_definitions(${reference_target} PRIVATE
         JUICER_TEST_PRESET_NAME="${JUICER_TEST_PRESET_NAME}")
+endforeach()
+foreach(instance_target IN ITEMS JuicerOfxInstanceTests JuicerOfxActionTests JuicerOfxRenderTests)
+    target_link_libraries(${instance_target} PRIVATE juicer_ofx_instance_host)
 endforeach()
 
 add_executable(JuicerScratchRequestTests resource/scratch_request_test.cpp)
@@ -369,9 +381,10 @@ add_test(NAME Grain.Gpu.DeltaFusion COMMAND JuicerGrainDeltaTests)
 set_tests_properties(Grain.Gpu.DeltaFusion PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
-add_dependencies(JuicerProductionOfxProbe juicer_test_module)
+# The C11 probe exercises discovery only. Loader scenarios cover sibling lookup.
+add_dependencies(JuicerProductionOfxProbe juicer)
 add_test(NAME Ffi.Host.ProductionOfx COMMAND JuicerProductionOfxProbe
-    "${JUICER_TEST_BINARY_DIR}/$<TARGET_FILE_NAME:juicer>")
+    "$<TARGET_FILE:juicer>")
 add_test(NAME Ffi.Host.ProductionCudaAbi COMMAND JuicerProductionCudaAbiProbe)
 set_tests_properties(Ffi.Host.ProductionOfx Ffi.Host.ProductionCudaAbi PROPERTIES
     LABELS "host" TIMEOUT 300 ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1")
