@@ -157,6 +157,13 @@ testing-enabled build supplies the registered binaries, modules and resources.
 CTest enforces a 300-second per-test timeout. See the executable commands in
 the [build](docs/building.md) and [test](tests/README.md) guides.
 
+For unrelated, low-risk changes that already warrant broad local validation,
+the [routine local selections](tests/README.md#routine-local-selections)
+retain 104 single-GPU cases and 44 Rust placement proof executions across
+the four presets. Use the full matrix when any of the listed qualification
+triggers apply. Run the focused consumers, all host checks and workspace
+doctests in either cadence. Hosted checks keep their full selections.
+
 Nextest runs each Rust test in its own process, with as many at once as the
 machine has processors. Include the process ID in the name of every file or
 folder a test writes.

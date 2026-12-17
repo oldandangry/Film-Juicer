@@ -16,12 +16,14 @@
 #include <iostream>
 #include <limits>
 #include <latch>
+#include <map>
 #include <set>
 #include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <tuple>
 #include <type_traits>
@@ -37,6 +39,8 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 #include "ofxCore.h"
@@ -256,6 +260,11 @@ namespace {
             throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(result));
         }
     }
+    void report_cuda_teardown(cudaError_t status, const char* operation) noexcept {
+        if (status != cudaSuccess) {
+            std::fprintf(stderr, "secondary CUDA teardown failure (%s): %s\n", operation, cudaGetErrorString(status));
+        }
+    }
     class Module final {
     public:
         explicit Module(const std::filesystem::path& path, std::string_view error = "unable to load production OFX module") {
@@ -268,9 +277,14 @@ namespace {
         }
         Module(const Module&) = delete;
         Module& operator=(const Module&) = delete;
-        ~Module() {
-            if (_handle) {
-                close_unchecked();
+        ~Module() noexcept {
+            if (_handle && !try_close()) {
+#ifdef _WIN32
+                std::fprintf(stderr, "secondary module close failure: FreeLibrary error %lu\n", GetLastError());
+#else
+                const char* error = dlerror();
+                std::fprintf(stderr, "secondary module close failure: %s\n", error ? error : "dlclose failed");
+#endif
             }
         }
         template <class T>
@@ -288,19 +302,28 @@ namespace {
             require(address != nullptr, std::string("missing module export: ") + name);
             return address;
         }
-        [[nodiscard]] bool loaded_from(const std::filesystem::path& path) const {
+        [[nodiscard]] std::filesystem::path loaded_path() const {
 #ifdef _WIN32
             std::array<wchar_t, 32768> filename{};
             const auto length = GetModuleFileNameW(_handle, filename.data(), static_cast<DWORD>(filename.size()));
-            return length > 0 && length < filename.size() && std::filesystem::equivalent(path, filename.data());
+            require(length > 0 && length < filename.size(), "locate mapped OFX module");
+            return filename.data();
 #else
             Dl_info info{};
-            return dladdr(symbol<void*>("OfxGetPlugin"), &info) != 0 && info.dli_fname &&
-                   std::filesystem::equivalent(path, info.dli_fname);
+            require(dladdr(symbol<void*>("OfxGetPlugin"), &info) != 0 && info.dli_fname, "locate mapped OFX module");
+            return info.dli_fname;
 #endif
+        }
+        [[nodiscard]] bool loaded_from(const std::filesystem::path& path) const {
+            return std::filesystem::equivalent(path, loaded_path());
         }
         void close() {
             require(_handle != nullptr, "production module already closed");
+            require(try_close(), "production module unload failed");
+        }
+
+    private:
+        [[nodiscard]] bool try_close() noexcept {
 #ifdef _WIN32
             const bool closed = FreeLibrary(_handle) != 0;
 #else
@@ -309,17 +332,7 @@ namespace {
             if (closed) {
                 _handle = nullptr;
             }
-            require(closed, "production module unload failed");
-        }
-
-    private:
-        void close_unchecked() noexcept {
-#ifdef _WIN32
-            (void)FreeLibrary(_handle);
-#else
-            (void)dlclose(_handle);
-#endif
-            _handle = nullptr;
+            return closed;
         }
 #ifdef _WIN32
         HMODULE _handle = nullptr;
@@ -360,9 +373,12 @@ namespace {
         ContextRestore(const CudaDriver& cudaDriver, CUcontext value) noexcept : driver(cudaDriver), original(value) {}
         ContextRestore(const ContextRestore&) = delete;
         ContextRestore& operator=(const ContextRestore&) = delete;
-        ~ContextRestore() {
+        ~ContextRestore() noexcept {
             if (!restored) {
-                (void)driver.setCurrent(original);
+                const auto status = driver.setCurrent(original);
+                if (status != CUDA_SUCCESS) {
+                    std::fprintf(stderr, "secondary CUDA context restore failure: driver status %d\n", static_cast<int>(status));
+                }
             }
         }
         void restore() {
@@ -377,18 +393,18 @@ namespace {
         DeviceBuffers() = default;
         DeviceBuffers(const DeviceBuffers&) = delete;
         DeviceBuffers& operator=(const DeviceBuffers&) = delete;
-        ~DeviceBuffers() {
+        ~DeviceBuffers() noexcept {
             if (stream) {
-                (void)cudaStreamSynchronize(stream);
+                report_cuda_teardown(cudaStreamSynchronize(stream), "complete production stream");
             }
             if (destination) {
-                (void)cudaFree(destination);
+                report_cuda_teardown(cudaFree(destination), "free destination buffer");
             }
             if (source) {
-                (void)cudaFree(source);
+                report_cuda_teardown(cudaFree(source), "free source buffer");
             }
             if (stream) {
-                (void)cudaStreamDestroy(stream);
+                report_cuda_teardown(cudaStreamDestroy(stream), "destroy production stream");
             }
         }
         void release_images() {
@@ -408,14 +424,14 @@ namespace {
         Lifecycle(OfxPlugin* plugin, InstanceHost& host) : _plugin(plugin), _host(host) {}
         Lifecycle(const Lifecycle&) = delete;
         Lifecycle& operator=(const Lifecycle&) = delete;
-        ~Lifecycle() {
+        ~Lifecycle() noexcept {
             for (auto* effect : _effects) {
                 if (effect) {
-                    (void)call(kOfxActionDestroyInstance, effect);
+                    teardown(kOfxActionDestroyInstance, effect);
                 }
             }
             if (_loaded) {
-                (void)call(kOfxActionUnload);
+                teardown(kOfxActionUnload);
             }
         }
         OfxStatus call(const char* action, const void* effect = nullptr, OfxPropertySetHandle in = nullptr) const {
@@ -431,9 +447,7 @@ namespace {
             try {
                 _effects.push_back(effect);
             } catch (...) {
-                if (call(kOfxActionDestroyInstance, effect) != kOfxStatOK) {
-                    std::fputs("secondary failure: unpublished production effect destruction failed\n", stderr);
-                }
+                teardown(kOfxActionDestroyInstance, effect);
                 throw;
             }
         }
@@ -453,6 +467,13 @@ namespace {
         }
 
     private:
+        void teardown(const char* action, const void* effect = nullptr) const noexcept {
+            const auto status = call(action, effect);
+            if (status != kOfxStatOK) {
+                std::fprintf(stderr, "secondary OFX teardown failure (%s): status %d\n", action, status);
+            }
+        }
+
         OfxPlugin* _plugin;
         InstanceHost& _host;
         std::vector<OfxImageEffectHandle> _effects;
@@ -591,11 +612,39 @@ namespace {
         const std::vector<float>* expected = nullptr;
         bool holdStream = false;
     };
-    Json run_pass(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, OfxImageEffectHandle effect, const Case& test, std::string_view pass, const PassImages& images, DeviceBuffers& device, std::vector<std::uint32_t>& coldWords, bool summary) {
+
+    class PassCompletion final {
+    public:
+        explicit PassCompletion(cudaStream_t stream) : _stream(stream) {}
+        PassCompletion(const PassCompletion&) = delete;
+        PassCompletion& operator=(const PassCompletion&) = delete;
+        ~PassCompletion() {
+            if (!_complete) {
+                const auto status = cudaStreamSynchronize(_stream);
+                if (status != cudaSuccess) {
+                    std::fprintf(stderr, "secondary render stream completion failure: %s\n", cudaGetErrorString(status));
+                }
+            }
+        }
+
+        void complete() {
+            require_cuda(cudaStreamSynchronize(_stream), "complete render stream");
+            _complete = true;
+        }
+
+    private:
+        cudaStream_t _stream;
+        bool _complete = false;
+    };
+
+    std::vector<std::uint32_t> run_pass(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, OfxImageEffectHandle effect, const Case& test, const PassImages& images, DeviceBuffers& device) {
         const auto& [source, expected, holdStream] = images;
         const auto bytes = source.size() * sizeof(float);
         std::vector<float> initial(source.size(), kDestinationCanary);
         std::vector<float> output(source.size(), kDestinationCanary);
+        // A held gate is destroyed first during unwinding. Drain before any
+        // host upload storage can leave this scope or its caller's scope.
+        PassCompletion completion(device.stream);
         require_cuda(cudaMemcpyAsync(device.source, source.data(), bytes, cudaMemcpyHostToDevice, device.stream), "upload deterministic source");
         require_cuda(cudaMemcpyAsync(device.destination, initial.data(), bytes, cudaMemcpyHostToDevice, device.stream), "reset destination canaries");
         require_cuda(cudaStreamSynchronize(device.stream), "complete image upload");
@@ -612,9 +661,15 @@ namespace {
                     "OFX returned with the supplied stream still gated");
             gate->open();
         }
-        Json messages = Json::array();
-        for (const auto& call : host.calls()) {
-            if (call.operation == "message") {
+        const auto hasMessage = [](const auto& call) {
+            return call.operation == "message";
+        };
+        if (status != kOfxStatOK || std::ranges::any_of(host.calls(), hasMessage) || host.callback_error()) {
+            Json messages = Json::array();
+            for (const auto& call : host.calls()) {
+                if (!hasMessage(call)) {
+                    continue;
+                }
                 Json values = Json::array();
                 for (const auto& value : call.values) {
                     const auto* text = std::get_if<std::string>(&value);
@@ -623,14 +678,13 @@ namespace {
                 }
                 messages.push_back(Json::array({call.target, call.property, std::move(values), call.status}));
             }
+            throw std::runtime_error("OFX render callback " + std::string(test.id) + " returned " + std::to_string(status) + ": " + messages.dump());
         }
         const auto sourceReleases = host.image_release_count(effect, "Source") - sourceBefore;
         const auto outputReleases = host.image_release_count(effect, "Output") - outputBefore;
-        require(status == kOfxStatOK && messages.empty() && !host.callback_error(),
-                "OFX render callback " + std::string(test.id) + " returned " + std::to_string(status) + ": " + messages.dump());
         require(sourceReleases == 1 && outputReleases == 1, "render did not release each acquired image once");
         require(before == after, "render changed current CUDA context");
-        require_cuda(cudaStreamSynchronize(device.stream), "complete render stream");
+        completion.complete();
         require_cuda(cudaMemcpy(output.data(), device.destination, bytes, cudaMemcpyDeviceToHost), "read rendered pixels");
         std::vector<float> sourceAfter(source.size());
         require_cuda(cudaMemcpy(sourceAfter.data(), device.source, bytes, cudaMemcpyDeviceToHost), "read source after render");
@@ -638,28 +692,28 @@ namespace {
         const bool padding = canaries_preserved(initial, output, test);
         const bool alpha = alpha_preserved(source, output, test);
         require(padding && alpha, "render changed alpha or destination padding");
-        const auto activeInput = active_pixels(source, test);
         const auto activeOutput = active_pixels(output, test);
         const bool finite = std::all_of(activeOutput.begin(), activeOutput.end(), [](float value) {
             return std::isfinite(value);
         });
         require(finite, "rendered pixels are nonfinite");
-        const Json fixtureMatch = expected ? Json(compare_fixture(activeOutput, *expected, test.components)) : Json(nullptr);
-        require(!expected || fixtureMatch == true, "rendered " + std::string(test.id) + (holdStream ? " with its stream gated" : "") + " differs from accepted fixture");
+        if (expected) {
+            require(compare_fixture(activeOutput, *expected, test.components), "rendered " + std::string(test.id) + (holdStream ? " with its stream gated" : "") + " differs from accepted fixture");
+        }
         std::vector<std::uint32_t> outputWords;
         outputWords.reserve(activeOutput.size());
         for (const float value : activeOutput) {
             outputWords.push_back(std::bit_cast<std::uint32_t>(value));
         }
-        if (pass == "cold") {
-            coldWords = outputWords;
-        } else {
-            require(coldWords == outputWords, "warm output differs from cold output");
-        }
-        Json row{{"case_id", std::string(test.id) + "/" + std::string(pass)}, {"route", test.routeName}, {"pass", std::string(pass)}, {"ofx_status", status}, {"messages", std::move(messages)}, {"input_shape", Json::array({test.height, test.width, test.components})}, {"output_shape", Json::array({test.height, test.width, test.components})}, {"accepted_fixture_match", fixtureMatch}, {"finite_output", finite}, {"alpha_preserved", alpha}, {"padding_preserved", padding}, {"source_preserved", true}, {"stream_completed", true}, {"readback_complete", true}, {"context_preserved", before == after}, {"context_restored", false}, {"source_image_releases", sourceReleases}, {"output_image_releases", outputReleases}, {"samples_compared", activeOutput.size()}};
+        return outputWords;
+    }
+
+    Json report_fixture_pass(const Case& test, const char* pass, const std::vector<float>& source, const std::vector<std::uint32_t>& output, bool summary) {
+        const auto shape = Json::array({test.height, test.width, test.components});
+        Json row{{"case_id", std::string(test.id) + "/" + pass}, {"route", test.routeName}, {"pass", pass}, {"ofx_status", kOfxStatOK}, {"messages", Json::array()}, {"input_shape", shape}, {"output_shape", shape}, {"accepted_fixture_match", true}, {"finite_output", true}, {"alpha_preserved", true}, {"padding_preserved", true}, {"source_preserved", true}, {"stream_completed", true}, {"readback_complete", true}, {"context_preserved", true}, {"context_restored", false}, {"source_image_releases", 1}, {"output_image_releases", 1}, {"samples_compared", output.size()}};
         if (!summary) {
-            row["input_f32_words"] = words_json(activeInput);
-            row["output_f32_words"] = words_json(activeOutput);
+            row["input_f32_words"] = words_json(active_pixels(source, test));
+            row["output_f32_words"] = output;
         }
         return row;
     }
@@ -689,20 +743,41 @@ namespace {
 
     class ScratchBundle final {
     public:
-        explicit ScratchBundle(const std::filesystem::path& artifacts, std::string_view label = "print-channel")
-            : _directory(artifacts / std::string(label)) {
+        enum class OnFailure : std::uint8_t {
+            Remove,
+            Retain
+        };
+
+        explicit ScratchBundle(const std::filesystem::path& artifacts, std::string_view label = "print-channel", OnFailure onFailure = OnFailure::Remove)
+            : _directory(artifacts / std::string(label)), _onFailure(onFailure) {
+            _directory += '-';
+#ifdef _WIN32
+            _directory += std::to_string(GetCurrentProcessId());
+#else
+            _directory += std::to_string(getpid());
+#endif
             _directory += '-';
             _directory += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
             std::filesystem::create_directories(artifacts);
-            require(std::filesystem::create_directory(_directory), "create isolated fixture bundle");
+            require(std::filesystem::create_directory(_directory), "fixture scratch collision: " + _directory.string());
         }
 
         ScratchBundle(const ScratchBundle&) = delete;
         ScratchBundle& operator=(const ScratchBundle&) = delete;
         ~ScratchBundle() noexcept {
+            if (_removed) {
+                return;
+            }
             try {
+                if (_onFailure == OnFailure::Retain) {
+                    std::fprintf(stderr, "retained fixture scratch: %s\n", _directory.string().c_str());
+                    return;
+                }
                 std::error_code error;
                 std::filesystem::remove_all(_directory, error);
+                if (error) {
+                    std::fprintf(stderr, "secondary scratch cleanup failure (%d): %s\n", error.value(), _directory.string().c_str());
+                }
             } catch (...) {
                 std::fputs("could not remove isolated fixture bundle\n", stderr);
             }
@@ -712,13 +787,16 @@ namespace {
             return _directory;
         }
 
-        void remove() const {
-            std::filesystem::remove_all(_directory);
-            require(!std::filesystem::exists(_directory), "isolated fixture bundle survived clean close");
+        void remove() {
+            require(std::filesystem::remove_all(_directory) > 0 && !std::filesystem::exists(_directory),
+                    "could not remove fixture scratch: " + _directory.string());
+            _removed = true;
         }
 
     private:
         std::filesystem::path _directory;
+        OnFailure _onFailure;
+        bool _removed = false;
     };
 
     Json captured_preflash(const EditedRenderInputs& input) {
@@ -1113,8 +1191,7 @@ namespace {
         };
         const auto render = [&](OfxImageEffectHandle effect, OfxTime time, std::span<const double> values) {
             setTime(time);
-            std::vector<std::uint32_t> words;
-            (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source, nullptr, false}, device, words, true);
+            auto words = run_pass(driver, lifecycle, host, effect, test, {source}, device);
             require_timed_preflash(host, time, values);
             return words;
         };
@@ -1291,8 +1368,7 @@ namespace {
                         std::string("edit ") + name);
             };
             const auto render = [&](const std::vector<float>* expectation = nullptr, bool hold = false, [[maybe_unused]] std::string_view operation = {}) {
-                std::vector<std::uint32_t> words;
-                (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source, expectation, hold}, device, words, true);
+                auto words = run_pass(driver, lifecycle, host, effect, test, {source, expectation, hold}, device);
 #if JUICER_DIAGNOSTICS_COMPILED
                 if (route % 2 != 0) {
                     printRenders.push_back(operation);
@@ -1598,9 +1674,7 @@ namespace {
         require_cuda(cudaMalloc(&device.destination, rampBytes), "allocate neutral ramp destination");
         configure(host, rampEffect, ramp, device);
         const auto renderRamp = [&] {
-            std::vector<std::uint32_t> words;
-            (void)run_pass(driver, lifecycle, host, rampEffect, ramp, "cold", {rampSource}, device, words, true);
-            return words;
+            return run_pass(driver, lifecycle, host, rampEffect, ramp, {rampSource}, device);
         };
         const auto neutralRamp = renderRamp();
         const auto patchMean = [&](std::span<const std::uint32_t> words, int column) {
@@ -1716,9 +1790,7 @@ namespace {
             require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create grain comparison effect");
             lifecycle.created(effect);
             configure(host, effect, test, device);
-            std::vector<std::uint32_t> initial;
-            std::vector<std::uint32_t> film;
-            (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source, nullptr, {}}, device, initial, true);
+            const auto initial = run_pass(driver, lifecycle, host, effect, test, {source}, device);
             host.set_value(effect, "GrainModel", {std::string("film_v1")});
             auto* args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "GrainModel"});
             require(lifecycle.call(kOfxActionInstanceChanged, effect, args) == kOfxStatReplyDefault, "select Grain v2");
@@ -1727,7 +1799,7 @@ namespace {
                 args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "GrainActive"});
                 require(lifecycle.call(kOfxActionInstanceChanged, effect, args) == kOfxStatReplyDefault, "enable positive grain");
             }
-            (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source, nullptr, {}}, device, film, true);
+            const auto film = run_pass(driver, lifecycle, host, effect, test, {source}, device);
             require(film != initial, "grain comparison produced equal words");
             for (const auto& [engine, words] : std::array{
                      std::pair{positive ? "clean" : "legacy", &initial}, std::pair{"grain-v2", &film}}) {
@@ -1753,30 +1825,227 @@ namespace {
         bool positive;
     };
 
+    std::filesystem::file_type plain_file_type(const std::filesystem::path& path) {
+        namespace fs = std::filesystem;
+        const auto type = fs::symlink_status(path).type();
+        if (type == fs::file_type::not_found) {
+            return type;
+        }
+        require(type == fs::file_type::regular || type == fs::file_type::directory,
+                "unexpected bundle member type: " + path.string());
+#ifdef _WIN32
+        const auto attributes = GetFileAttributesW(path.c_str());
+        require(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0,
+                "invalid or reparse-point bundle member: " + path.string());
+#endif
+        return type;
+    }
+
+    void check_directory_path(const std::filesystem::path& path, bool create) {
+        namespace fs = std::filesystem;
+        require(path.is_absolute() && path == path.lexically_normal(), "expected normalized absolute bundle path");
+        auto current = path.root_path();
+        for (const auto& part : path.relative_path()) {
+            current /= part;
+            const auto type = plain_file_type(current);
+            if (type == fs::file_type::not_found && create) {
+                require(fs::create_directory(current), "could not create fixture parent: " + current.string());
+            } else {
+                require(type == fs::file_type::directory, "expected fixture directory: " + current.string());
+            }
+        }
+    }
+
+    std::map<std::filesystem::path, std::filesystem::file_type> bundle_members(const std::filesystem::path& root) {
+        std::map<std::filesystem::path, std::filesystem::file_type> members;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+            const auto type = plain_file_type(entry.path());
+            const auto relative = entry.path().lexically_relative(root);
+            require(!relative.empty() && relative.is_relative() && *relative.begin() != ".." &&
+                        (type == std::filesystem::file_type::directory || type == std::filesystem::file_type::regular) &&
+                        members.emplace(relative, type).second,
+                    "invalid or duplicate bundle member: " + entry.path().string());
+        }
+        return members;
+    }
+
+    bool link_unavailable(const std::error_code& error) {
+        if (error == std::errc::cross_device_link || error == std::errc::operation_not_supported ||
+            error == std::errc::function_not_supported) {
+            return true;
+        }
+#ifdef _WIN32
+        return error.category() == std::system_category() &&
+               (error.value() == ERROR_NOT_SAME_DEVICE || error.value() == ERROR_NOT_SUPPORTED ||
+                error.value() == ERROR_INVALID_FUNCTION);
+#else
+        return false;
+#endif
+    }
+
+    void create_empty_bank(const std::filesystem::path& path) {
+#ifdef _WIN32
+        auto* const file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        require(file != INVALID_HANDLE_VALUE, "cannot exclusively create empty bank: " + path.string());
+        require(CloseHandle(file) != 0, "cannot close empty bank: " + path.string());
+#else
+        const int file = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        require(file >= 0, "cannot exclusively create empty bank: " + path.string());
+        require(close(file) == 0, "cannot close empty bank: " + path.string());
+#endif
+    }
+
+    bool matching_file_bytes(const std::filesystem::path& lhs, const std::filesystem::path& rhs) {
+        std::ifstream original(lhs, std::ios::binary);
+        std::ifstream duplicate(rhs, std::ios::binary);
+        require(original && duplicate, "open copied fixture file for verification: " + rhs.string());
+        std::array<char, 65536> originalBytes{}, duplicateBytes{};
+        for (;;) {
+            original.read(originalBytes.data(), originalBytes.size());
+            duplicate.read(duplicateBytes.data(), duplicateBytes.size());
+            if (original.gcount() != duplicate.gcount() ||
+                !std::equal(originalBytes.begin(), originalBytes.begin() + original.gcount(), duplicateBytes.begin())) {
+                return false;
+            }
+            if (!original || !duplicate) {
+                return original.eof() && duplicate.eof() && !original.bad() && !duplicate.bad();
+            }
+        }
+    }
+
+    std::filesystem::path isolate_grain_bank(const GrainBankFailureInputs& input, const ScratchBundle& scratch, bool missing) {
+        namespace fs = std::filesystem;
+        const auto module = fs::absolute(input.module).lexically_normal();
+        const auto product = module.parent_path().parent_path().parent_path();
+        const auto moduleMember = module.lexically_relative(product);
+        const auto bundle = scratch.directory() / product.filename();
+        const auto bank = fs::path("Contents/Resources/grain") / input.bankDirectory;
+        const auto omitted = bank / "sums.f32";
+        const auto records = bank / "records.f32";
+        const auto manifest = bank / "manifest.json";
+        auto expected = bundle_members(product);
+        for (const auto& file : {moduleMember, omitted, records, manifest}) {
+            require(expected.contains(file) && expected.at(file) == fs::file_type::regular,
+                    "missing regular file in staged bundle: " + file.string());
+        }
+        const auto catalog = Json::parse(std::ifstream(product / manifest));
+        require(catalog.at("version") == 1 && catalog.at("stock") == input.profile &&
+                    catalog.at("provenance").at("polarity") == (input.positive ? "positive" : "negative") &&
+                    catalog.at("records") == "records.f32" && catalog.at("sums") == "sums.f32" &&
+                    std::string_view(input.profile) != "kodak_portra_400",
+                "bank fault registration differs from the staged stock catalog");
+        // Grain v2 has three records, each with three density words and 17 levels.
+        constexpr std::uintmax_t kRecordsBytes = sizeof(float) * 3 * (3 + 17);
+        require(fs::file_size(product / records) == kRecordsBytes &&
+                    std::ifstream(product / records, std::ios::binary).peek() != std::char_traits<char>::eof(),
+                "invalid staged grain bank records");
+        require(fs::create_directory(bundle), "create private bank bundle root: " + bundle.string());
+        std::set<fs::path> copied;
+        std::uintmax_t copyBytes = 0;
+        for (const auto& [relative, type] : expected) {
+            if (relative == omitted) {
+                continue;
+            }
+            const auto source = product / relative;
+            const auto target = bundle / relative;
+            if (type == fs::file_type::directory) {
+                require(fs::create_directory(target), "fixture directory collision: " + target.string());
+                continue;
+            }
+            require(!fs::equivalent(source, product / omitted), "staged file aliases the fault target: " + source.string());
+            std::error_code error;
+#ifdef _WIN32
+            constexpr bool privateModule = false;
+#else
+            // Linux can retain the first mapping after dlclose. The second Load
+            // needs a new inode so dlopen cannot return the first module path.
+            const bool privateModule = !missing && relative == moduleMember;
+#endif
+            if (!privateModule) {
+                fs::create_hard_link(source, target, error);
+                if (!error) {
+                    continue;
+                }
+                if (!link_unavailable(error)) {
+                    throw fs::filesystem_error("link immutable fixture member", source, target, error);
+                }
+            }
+            require(fs::copy_file(source, target), "copy private fixture member: " + target.string());
+            const auto bytes = fs::file_size(target);
+            copyBytes += bytes;
+            copied.insert(relative);
+            std::cout << "Bank private copy " << relative << " bytes=" << bytes
+                      << " reason=" << (privateModule ? "distinct OFX loader identity" : error.message()) << '\n';
+        }
+        if (missing) {
+            expected.erase(omitted);
+        } else {
+            create_empty_bank(bundle / omitted);
+        }
+        require(bundle_members(bundle) == expected, "scratch membership differs beyond the bank fault");
+        for (const auto& [relative, type] : expected) {
+            if (type != fs::file_type::regular) {
+                continue;
+            }
+            const auto target = bundle / relative;
+            const bool linked = fs::equivalent(product / relative, target);
+            if (relative == omitted) {
+                require(!linked && fs::hard_link_count(target) == 1 && fs::file_size(target) == 0,
+                        "empty bank fault must be private");
+            } else if (copied.contains(relative)) {
+                require(!linked && matching_file_bytes(product / relative, target),
+                        "private copy differs from staged member: " + target.string());
+            } else {
+                require(linked, "fixture link identity changed: " + target.string());
+            }
+        }
+        require(Json::parse(std::ifstream(bundle / manifest)) == catalog &&
+                    std::ifstream(bundle / records, std::ios::binary).peek() != std::char_traits<char>::eof(),
+                "scratch manifest and records must remain readable");
+        std::cout << "Bank scratch " << bundle << " private copy bytes=" << copyBytes << '\n';
+        return bundle / moduleMember;
+    }
+
+    void check_bank_module_path(const Module& module, const std::filesystem::path& expected) {
+        const auto actual = std::filesystem::absolute(module.loaded_path()).lexically_normal();
+        const auto resources = [](const std::filesystem::path& path) {
+            return path.parent_path().parent_path() / "Resources";
+        };
+        const auto samePath = [](const std::filesystem::path& left, const std::filesystem::path& right) {
+#ifdef _WIN32
+            return CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_EQUAL;
+#else
+            return left == right;
+#endif
+        };
+        require(samePath(actual, expected) && samePath(resources(actual), resources(expected)),
+                "bank fixture mapped " + actual.string() + " instead of " + expected.string());
+    }
+
     int grain_bank_failure(const GrainBankFailureInputs& input) {
         const std::string_view directory = input.bankDirectory;
         require(!directory.empty() && directory.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string_view::npos,
                 "expected a grain bank directory name");
+        const auto product = std::filesystem::absolute(input.module).lexically_normal().parent_path().parent_path().parent_path();
+        const auto artifacts = std::filesystem::absolute(input.artifacts).lexically_normal();
+        check_directory_path(product, false);
+        const auto stage = product.parent_path();
+        const auto relative = std::filesystem::relative(artifacts, stage);
+        require((!relative.empty() && *relative.begin() == "..") ||
+                    (relative.empty() && artifacts.root_name() != stage.root_name()),
+                "bank fixture scratch must be outside the staged bundle");
+        check_directory_path(artifacts, true);
         const CudaDriver driver;
         driver.check(driver.init(0), "initialize CUDA driver");
         CUcontext original = nullptr;
         driver.check(driver.getCurrent(&original), "read original CUDA context");
         ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select CUDA device");
-        const auto product = input.module.parent_path().parent_path().parent_path();
         for (const bool missing : {true, false}) {
-            const ScratchBundle scratch(input.artifacts, input.bankDirectory);
-            const auto bundle = scratch.directory() / product.filename();
-            std::filesystem::copy(product, bundle, std::filesystem::copy_options::recursive);
-            const auto bank = bundle / "Contents/Resources/grain" / input.bankDirectory / "sums.f32";
-            if (missing) {
-                require(std::filesystem::remove(bank), "remove bank from fixture copy");
-            } else {
-                const std::ofstream invalid(bank, std::ios::binary | std::ios::trunc);
-                require(static_cast<bool>(invalid), "truncate bank in fixture copy");
-            }
-            const auto modulePath = bundle / input.module.lexically_relative(product);
+            ScratchBundle scratch(artifacts, input.bankDirectory, ScratchBundle::OnFailure::Retain);
+            const auto modulePath = isolate_grain_bank(input, scratch, missing);
             Module module(modulePath);
+            check_bank_module_path(module, modulePath);
             InstanceHost host;
             Lifecycle lifecycle(check_discovery(module, modulePath, "com.juicer.Juicer"), host);
             require(lifecycle.load() == kOfxStatOK, "load grain bank failure fixture");
@@ -1802,9 +2071,7 @@ namespace {
                 require_cuda(cudaMalloc(&device.destination, bytes), "allocate grain bank failure destination");
                 configure(host, effect, test, device);
                 auto render = [&] {
-                    std::vector<std::uint32_t> words;
-                    (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source, nullptr, {}}, device, words, true);
-                    return words;
+                    return run_pass(driver, lifecycle, host, effect, test, {source}, device);
                 };
                 auto change = [&](const char* name, std::vector<InstanceValue> value) {
                     host.set_value(effect, name, std::move(value));
@@ -1815,8 +2082,10 @@ namespace {
                 const auto portra = render();
                 change("FilmProfileKey", {std::string(input.profile)});
                 change("ScanRoute", {std::string(failingRoute)});
-                require(host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(failingRoute)},
-                        "bank failure did not select the intended route");
+                require(host.value(effect, "FilmProfileKey") == std::vector<InstanceValue>{std::string(input.profile)} &&
+                            host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(failingRoute)} &&
+                            !host.callback_error(),
+                        "bank fault did not select the intended profile and route");
                 host.clear_calls();
                 const auto sourceBefore = host.image_release_count(effect, "Source");
                 const auto outputBefore = host.image_release_count(effect, "Output");
@@ -1827,19 +2096,26 @@ namespace {
                         "invalid grain bank render did not release each image once");
                 const auto expected = std::string("Grain v2 for ") + input.profile +
                                       (missing ? ": resource:" : ": invalid word count");
-                require(std::ranges::any_of(host.calls(), [&expected](const auto& call) {
-                            return call.operation == "message" && call.values.size() == 2 &&
-                                   call.values[0] == InstanceValue{std::string("FilmJuicerRenderAdmission")} &&
-                                   std::get<std::string>(call.values[1]).find(expected) != std::string::npos;
-                        }),
-                        "grain bank failure lost the stock or asset error");
+                const auto messages = std::ranges::count_if(host.calls(), [&expected](const auto& call) {
+                    if (call.operation != "message") {
+                        return false;
+                    }
+                    require(call.property == kOfxMessageError && call.status == kOfxStatOK && call.values.size() == 2 &&
+                                call.values[0] == InstanceValue{std::string("FilmJuicerRenderAdmission")} &&
+                                std::get<std::string>(call.values[1]).find(expected) != std::string::npos,
+                            "grain bank failure lost the stock or asset error");
+                    return true;
+                });
+                require(messages == 1 && !host.callback_error(), "expected one grain bank admission error");
                 change("FilmProfileKey", {std::string("kodak_portra_400")});
                 change("ScanRoute", {std::string(test.route)});
-                require(host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(test.route)},
-                        "bank recovery did not restore the Portra route");
+                require(host.value(effect, "FilmProfileKey") == std::vector<InstanceValue>{std::string("kodak_portra_400")} &&
+                            host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(test.route)},
+                        "bank recovery did not restore the Portra profile and route");
                 require(render() == portra, "Portra did not recover its exact pixels after grain bank failure");
                 require(lifecycle.destroy(effect) == kOfxStatOK, "destroy grain bank failure effect");
                 device.close();
+                device.release_images();
                 std::cout << (missing ? "Missing " : "Truncated ") << input.profile << " bank rejected on "
                           << failingRoute << "; Portra pixels restored\n";
             }
@@ -1898,9 +2174,7 @@ namespace {
                     std::string("edit Portra diffusion control ") + name);
         };
         const auto render = [&] {
-            std::vector<std::uint32_t> words;
-            (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source, nullptr, {}}, device, words, true);
-            return words;
+            return run_pass(driver, lifecycle, host, effect, test, {source}, device);
         };
         const auto ordinary = render();
         edit("PrintDiffusionEnabled", 1);
@@ -1956,8 +2230,7 @@ namespace {
         configure(host, effect, warmTest, device);
         host.set_property(host.action_args(), kOfxPropTime, {37.375});
         const auto warmSource = initial_source(warmTest);
-        std::vector<std::uint32_t> warmWords;
-        (void)run_pass(driver, lifecycle, host, effect, warmTest, "cold", {warmSource}, device, warmWords, true);
+        (void)run_pass(driver, lifecycle, host, effect, warmTest, {warmSource}, device);
         {
             StreamGate gate(device.stream);
             require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatOK,
@@ -2031,6 +2304,182 @@ namespace {
         return false;
     }
 
+    struct ExpectedGrainCase {
+        std::string id;
+        std::string route;
+        std::string_view routeControl;
+        GrainScenario scenario;
+        int width, height;
+    };
+
+    std::vector<ExpectedGrainCase> expected_grain_cases(GrainV2Witness witness, std::string_view thumbnailRoute) {
+        struct Raster {
+            GrainScenario scenario;
+            int width, height;
+            std::string_view direct, print;
+        };
+        // This order and these dimensions are independent of the case catalog
+        // and its scenario selector. Empty suffixes omit a single route.
+        constexpr std::array rasters{
+            Raster{GrainScenario::ProxySequence, 1208, 504, "quarter-size-half", "proxy-sequence"},
+            Raster{GrainScenario::Hd, 1920, 1080, "hd", "hd"},
+            Raster{GrainScenario::FullRaster, 3840, 2160, "uhd", "uhd"},
+            Raster{GrainScenario::FullRaster, 4832, 2016, "4832", "4832"},
+            Raster{GrainScenario::Portrait, 5299, 7418, "", "portrait"},
+            Raster{GrainScenario::SmallerFormats, 4832, 2016, "smaller-formats", "smaller-formats"},
+            Raster{GrainScenario::LargerFormats, 92, 46, "larger-formats", "larger-formats"},
+            Raster{GrainScenario::Thumbnails, 92, 46, "thumbnails", "thumbnails"},
+            Raster{GrainScenario::EightMmProxy, 32, 16, "8mm-proxy", "8mm-proxy"},
+            Raster{GrainScenario::ClippedQuarter, 1208, 2, "clipped-quarter", "clipped-quarter"},
+            Raster{GrainScenario::TimeEndpoint, 1920, 1080, "time-endpoint", "time-endpoint"},
+            Raster{GrainScenario::SmallFormatHighGain, 4832, 96, "small-format-high-gain", "small-format-high-gain"},
+            Raster{GrainScenario::UnitFootprintHighGain, 16000, 96, "unit-footprint-high-gain", "unit-footprint-high-gain"},
+        };
+        std::vector<ExpectedGrainCase> cases;
+        const auto append = [&](const Raster& raster, bool positive) {
+            for (const bool print : {false, true}) {
+                const auto suffix = print ? raster.print : raster.direct;
+                const auto route = std::string(positive ? "positive-" : "negative-") + (print ? "print" : "direct");
+                if (!suffix.empty() && (thumbnailRoute.empty() || thumbnailRoute == route)) {
+                    constexpr std::array<std::string_view, 4> controls{
+                        "NegativeDirectScan", "NegativePrintScan", "PositiveDirectScan", "PositivePrintScan"};
+                    cases.push_back({route + "-" + std::string(suffix), route, controls[2 * static_cast<unsigned>(positive) + static_cast<unsigned>(print)], raster.scenario, raster.width, raster.height});
+                }
+            }
+        };
+        const auto add = [&](std::initializer_list<GrainScenario> scenarios, bool positive = false) {
+            for (const auto scenario : scenarios) {
+                for (const auto& raster : rasters) {
+                    if (raster.scenario == scenario) {
+                        append(raster, positive);
+                    }
+                }
+            }
+        };
+        switch (witness) {
+            case GrainV2Witness::Baseline:
+                add({GrainScenario::ProxySequence, GrainScenario::Hd, GrainScenario::FullRaster, GrainScenario::Portrait, GrainScenario::SmallerFormats, GrainScenario::LargerFormats, GrainScenario::EightMmProxy, GrainScenario::ClippedQuarter, GrainScenario::TimeEndpoint, GrainScenario::SmallFormatHighGain});
+                break;
+            case GrainV2Witness::Thumbnails:
+                add({GrainScenario::Thumbnails});
+                break;
+            case GrainV2Witness::XtraAndUltraMax:
+                add({GrainScenario::Hd, GrainScenario::SmallFormatHighGain});
+                break;
+            case GrainV2Witness::VeritaAndVision3:
+            case GrainV2Witness::Vision3Daylight50AndTungsten200:
+                add({GrainScenario::Hd, GrainScenario::SmallFormatHighGain, GrainScenario::UnitFootprintHighGain});
+                break;
+            case GrainV2Witness::Portra160:
+            case GrainV2Witness::Portra800:
+                add({GrainScenario::Hd, GrainScenario::EightMmProxy, GrainScenario::UnitFootprintHighGain});
+                break;
+            case GrainV2Witness::Portra800Pushes:
+                add({GrainScenario::Hd, GrainScenario::UnitFootprintHighGain});
+                break;
+            case GrainV2Witness::Provia:
+            case GrainV2Witness::Ektachrome:
+            case GrainV2Witness::Kodachrome:
+            case GrainV2Witness::Velvia:
+                add({GrainScenario::Hd, GrainScenario::SmallFormatHighGain, GrainScenario::UnitFootprintHighGain, GrainScenario::EightMmProxy}, true);
+                break;
+        }
+        return cases;
+    }
+
+    struct GrainSelection {
+        std::string_view stock;
+        std::string_view route = ""; // Empty uses the case's route control.
+    };
+
+    std::vector<GrainSelection> expected_grain_selections(GrainV2Witness witness, const ExpectedGrainCase& test, bool captureFrames) {
+        constexpr auto* portra = "kodak_portra_400";
+        constexpr auto* gold = "kodak_gold_200";
+        constexpr auto* ektar = "kodak_ektar_100";
+        constexpr auto* provia = "fujifilm_provia_100f";
+        constexpr auto* ektachrome = "kodak_ektachrome_100";
+        constexpr auto* kodachrome = "kodak_kodachrome_64";
+        constexpr auto* velvia = "fujifilm_velvia_100";
+        const bool print = test.route.ends_with("-print");
+        const auto* negativeRoute = print ? "NegativePrintScan" : "NegativeDirectScan";
+        const auto* positiveRoute = print ? "PositivePrintScan" : "PositiveDirectScan";
+        const bool hd = test.scenario == GrainScenario::Hd;
+        // Include each recovery and saved-route edit in order. The expected
+        // controls come from the case table, independently of the edit callers.
+        switch (witness) {
+            case GrainV2Witness::Baseline:
+                switch (test.scenario) {
+                    case GrainScenario::Hd:
+                        return {{ektar}, {gold}, {velvia}, {gold}, {ektachrome, positiveRoute}, {ektachrome}, {gold}, {ektar}, {"fujifilm_c200"}, {"fujifilm_pro_400h"}, {"fujifilm_c200"}, {"fujifilm_pro_400h"}, {ektar}, {gold}, {portra}};
+                    case GrainScenario::SmallFormatHighGain:
+                        return {{gold}, {ektar}, {portra}};
+                    case GrainScenario::EightMmProxy:
+                        return {{gold}, {ektar}};
+                    case GrainScenario::LargerFormats:
+                        return {{ektar}, {portra}};
+                    default:
+                        return {};
+                }
+            case GrainV2Witness::Thumbnails:
+                return {};
+            case GrainV2Witness::XtraAndUltraMax:
+                if (hd) {
+                    return {{"fujifilm_xtra_400"}, {"kodak_ultramax_400"}, {"fujifilm_xtra_400"}, {portra}};
+                }
+                return {{"fujifilm_xtra_400"}, {"kodak_ultramax_400"}, {"fujifilm_xtra_400"}};
+            case GrainV2Witness::VeritaAndVision3:
+                if (hd) {
+                    return {{portra}, {"kodak_verita_200d"}, {"kodak_vision3_250d"}, {"kodak_vision3_500t"}, {"kodak_verita_200d"}, {portra}};
+                }
+                return {{"kodak_verita_200d"}, {"kodak_vision3_250d"}, {"kodak_vision3_500t"}};
+            case GrainV2Witness::Vision3Daylight50AndTungsten200:
+                if (hd) {
+                    return {{"kodak_vision3_250d"}, {"kodak_vision3_50d"}, {"kodak_vision3_200t"}, {"kodak_vision3_50d"}, {"kodak_vision3_250d"}};
+                }
+                return {{"kodak_vision3_50d"}, {"kodak_vision3_200t"}};
+            case GrainV2Witness::Portra160:
+            case GrainV2Witness::Portra800: {
+                const auto* trial = witness == GrainV2Witness::Portra160 ? "kodak_portra_160" : "kodak_portra_800";
+                if (test.scenario == GrainScenario::EightMmProxy) {
+                    return {{trial}, {gold}, {ektar}};
+                }
+                if (!hd) {
+                    return {{trial}};
+                }
+                if (captureFrames) {
+                    return {{portra}, {trial}, {portra}, {trial}, {portra}};
+                }
+                return {{portra}, {trial}, {portra}, {trial}};
+            }
+            case GrainV2Witness::Portra800Pushes:
+                if (hd) {
+                    return {{"kodak_portra_800"}, {"kodak_portra_800_push1"}, {"kodak_portra_800_push2"}, {"kodak_portra_800_push1"}, {"kodak_portra_800"}};
+                }
+                return {{"kodak_portra_800_push1"}, {"kodak_portra_800_push2"}};
+            case GrainV2Witness::Provia:
+                if (hd) {
+                    return {{portra, negativeRoute}, {provia}, {portra, negativeRoute}, {provia}, {velvia}, {provia}};
+                }
+                return {{provia}};
+            case GrainV2Witness::Ektachrome:
+                if (hd) {
+                    return {{provia}, {ektachrome}, {provia}, {ektachrome}, {portra, negativeRoute}, {velvia}, {ektachrome}};
+                }
+                return {{ektachrome}};
+            case GrainV2Witness::Kodachrome:
+                if (hd) {
+                    return {{ektachrome}, {kodachrome}, {ektachrome}, {kodachrome}, {kodachrome, negativeRoute}, {kodachrome}, {portra, negativeRoute}, {velvia}, {kodachrome}};
+                }
+                return {{kodachrome}};
+            case GrainV2Witness::Velvia:
+                if (hd) {
+                    return {{provia}, {velvia}, {provia}, {velvia}, {velvia, negativeRoute}, {velvia}, {portra, negativeRoute}, {velvia}};
+                }
+                return {{velvia}};
+        }
+        return {};
+    }
+
     void check_legacy_thumbnail_host(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device) {
         const Case test{"legacy-thumbnail-host", "negative-print", "NegativePrintScan", 0, 4, 604, 252};
         auto* effect = host.create_effect();
@@ -2059,9 +2508,7 @@ namespace {
             host.set_clip_property(effect, "Source", kOfxImageClipPropThumbnail, std::move(values));
         };
         const auto render = [&] {
-            std::vector<std::uint32_t> words;
-            (void)run_pass(driver, lifecycle, host, effect, test, "cold", {source}, device, words, true);
-            return words;
+            return run_pass(driver, lifecycle, host, effect, test, {source}, device);
         };
         using Read = std::pair<std::string_view, std::string_view>;
         const auto checkReads = [&](bool initial, std::initializer_list<Read> expected) {
@@ -2330,10 +2777,21 @@ namespace {
         const bool velvia = witness == GrainV2Witness::Velvia;
         const bool positiveWitness = provia || ektachrome || kodachrome || velvia;
         const auto cases = positiveWitness ? std::span<const GrainCase>(kPositiveGrainCases) : std::span<const GrainCase>(kGrainV2Cases);
+        const auto expectedCases = expected_grain_cases(witness, thumbnailRoute);
+        std::vector<std::size_t> selectionsCompleted;
         for (const auto& [test, scenario] : cases) {
             if (!runs_grain_scenario(witness, scenario) || (!thumbnailRoute.empty() && thumbnailRoute != test.routeName)) {
                 continue;
             }
+            const auto caseIndex = selectionsCompleted.size();
+            require(caseIndex < expectedCases.size(), "extra Grain v2 witness case");
+            const auto& expected = expectedCases[caseIndex];
+            require(expected.id == test.id && expected.route == test.routeName &&
+                        expected.routeControl == test.route && expected.scenario == scenario &&
+                        expected.width == test.width && expected.height == test.height && test.components == 4,
+                    "unexpected Grain v2 selection at " + expected.id);
+            const auto expectedSelections = expected_grain_selections(witness, expected, !captures.empty());
+            auto& selectionsSeen = selectionsCompleted.emplace_back(0);
             const bool hd = scenario == GrainScenario::Hd;
             const bool smallFormatHighGain = scenario == GrainScenario::SmallFormatHighGain;
             const bool unitFootprintHighGain = scenario == GrainScenario::UnitFootprintHighGain;
@@ -2347,6 +2805,9 @@ namespace {
                         colourDefault == std::vector<InstanceValue>{1.0},
                     "preview descriptor slider defaults");
             author_parameters(host, effect, test);
+            require(host.value(effect, "FilmProfileKey") == std::vector<InstanceValue>{std::string("kodak_portra_400")} &&
+                        host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(expected.routeControl)},
+                    "unexpected initial Grain v2 stock or route: " + expected.id);
             const bool proxySequence = scenario == GrainScenario::ProxySequence;
             const bool smallerFormats = scenario == GrainScenario::SmallerFormats;
             const bool largerFormats = scenario == GrainScenario::LargerFormats;
@@ -2373,26 +2834,45 @@ namespace {
                 auto* args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, name});
                 require(lifecycle.call(kOfxActionInstanceChanged, effect, args) == kOfxStatReplyDefault,
                         "preview control change");
+                // A route edit completes a profile/route request or changes
+                // the saved route of the current stock on its own.
+                if (std::string_view(name) == "ScanRoute") {
+                    require(selectionsSeen < expectedSelections.size(), "extra Grain v2 stock/route transition: " + expected.id);
+                    const auto stock = host.value(effect, "FilmProfileKey");
+                    const auto route = host.value(effect, "ScanRoute");
+                    require(stock.size() == 1 && route.size() == 1, "Grain v2 stock/route readback: " + expected.id);
+                    const auto& actualStock = std::get<std::string>(stock.front());
+                    const auto& actualRoute = std::get<std::string>(route.front());
+                    const auto& selection = expectedSelections[selectionsSeen];
+                    const auto expectedRoute = selection.route.empty() ? expected.routeControl : selection.route;
+                    if (actualStock != selection.stock || actualRoute != expectedRoute) {
+                        std::string error = "unexpected Grain v2 stock/route transition ";
+                        error.append(std::to_string(selectionsSeen + 1)).append(" for ").append(expected.id);
+                        error.append(": expected ").append(selection.stock).append("/").append(expectedRoute);
+                        error.append(", got ").append(actualStock).append("/").append(actualRoute);
+                        throw std::runtime_error(error);
+                    }
+                    ++selectionsSeen;
+                }
             };
             const auto selectStock = [&](const char* key, const char* route) {
                 change("FilmProfileKey", {std::string(key)});
                 // The profile edit sets the stock's default scan route.
                 change("ScanRoute", {std::string(route)});
-                require(host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(route)},
-                        "stock switch did not restore the requested route");
+                require(host.value(effect, "FilmProfileKey") == std::vector<InstanceValue>{std::string(key)} &&
+                            host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(route)},
+                        "stock switch did not select the requested profile and route");
             };
             const auto changeStock = [&](const char* key) {
                 selectStock(key, test.route);
             };
             auto render = [&](double time) {
                 host.set_property(host.action_args(), kOfxPropTime, {time});
-                std::vector<std::uint32_t> words;
                 try {
-                    (void)run_pass(driver, lifecycle, host, effect, renderTest, "cold", {source, nullptr, {}}, device, words, true);
+                    return run_pass(driver, lifecycle, host, effect, renderTest, {source}, device);
                 } catch (const std::exception& error) {
                     throw std::runtime_error(lastEdit + " at frame " + std::to_string(time) + ": " + error.what());
                 }
-                return words;
             };
             const auto thumbnailReference = [&](double time) {
                 return render_thumbnail_reference(host, effect, change, [&] {
@@ -3875,9 +4355,14 @@ namespace {
         require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "preview unload");
         module.close();
         restore.restore();
-        std::set<std::string> compared;
-        for (const auto& row : routes) {
-            require(compared.insert(row.at("case_id").get<std::string>()).second, "duplicate Grain v2 witness case");
+        require(!expectedCases.empty() && routes.size() == expectedCases.size() && selectionsCompleted.size() == expectedCases.size(),
+                "incomplete Grain v2 witness cases");
+        for (std::size_t i = 0; i < expectedCases.size(); ++i) {
+            const auto& expected = expectedCases[i];
+            require(routes.at(i).at("case_id") == expected.id && routes.at(i).at("route") == expected.route,
+                    "missing or misordered Grain v2 witness row: " + expected.id);
+            require(selectionsCompleted[i] == expected_grain_selections(witness, expected, !captures.empty()).size(),
+                    "missing Grain v2 stock/route transition: " + expected.id);
         }
         if (positiveWitness) {
             for (const auto& [route, scenario] : completedPositiveCases) {
@@ -3892,18 +4377,10 @@ namespace {
                 }
             }
         } else if (witness == GrainV2Witness::Thumbnails) {
-            require(thumbnailRows && compared == std::set<std::string>{std::string(thumbnailRoute) + "-thumbnails"},
+            require(thumbnailRows && expectedCases.size() == 1 && !thumbnailRoute.empty(),
                     "incomplete thumbnail recipe witness cases");
             thumbnailRows->push_back(std::move(routes.front()));
             return allPassed ? 0 : 1;
-        } else {
-            std::size_t expectedCases = 21U;
-            if (veritaAndVision3 || vision3Trial || portraTrial) {
-                expectedCases = 6U;
-            } else if (xtraAndUltraMax || portra800Pushes) {
-                expectedCases = 4U;
-            }
-            require(compared.size() == expectedCases, "incomplete Grain v2 witness cases");
         }
         std::cout << "CTEST_FULL_OUTPUT\n";
         std::cout << Json{{"schema", "film-v1-witness-v1"}, {"routes", routes}, {"context_restored", true}}.dump() << '\n';
@@ -4056,10 +4533,12 @@ int main(int argc, char** argv) {
             require_cuda(cudaMalloc(&device.source, bytes), "allocate source buffer");
             require_cuda(cudaMalloc(&device.destination, bytes), "allocate destination buffer");
             configure(host, effect, test, device);
-            std::vector<std::uint32_t> coldWords;
-            for (const auto* pass : {"cold", "warm"}) {
-                rows.push_back(run_pass(driver, lifecycle, host, effect, test, pass, {.source = source, .expected = &expected[index]}, device, coldWords, summary));
-            }
+            const PassImages images{.source = source, .expected = &expected[index]};
+            const auto cold = run_pass(driver, lifecycle, host, effect, test, images, device);
+            rows.push_back(report_fixture_pass(test, "cold", source, cold, summary));
+            const auto warm = run_pass(driver, lifecycle, host, effect, test, images, device);
+            require(warm == cold, "warm output differs from cold output");
+            rows.push_back(report_fixture_pass(test, "warm", source, warm, summary));
             const auto destroy = lifecycle.destroy(effect);
             destroyStatuses.push_back(destroy);
             require(destroy == kOfxStatOK, "production instance destruction failed");

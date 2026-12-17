@@ -109,6 +109,13 @@ mathematical domain, parent ranges and guard limits apply to both banks.
 [Contributor checks](../../CONTRIBUTING.md#required-checks)
 
 Workspace nextest runs the placement, periodic bank and calibration checks.
+For eligible low-risk local changes, both Debug presets retain the Portra 400
+and Velvia 100 placement proofs. Both Release presets run all 20 placement
+proofs. All gain, calibration, signed-sampler, spectral and fixture checks stay
+in the workspace selection. Use the full four-preset matrix for certificate,
+grain, harness and other qualification work. The exact filter and triggers
+are in the [routine local test selections](../README.md#routine-local-selections).
+
 For a maintenance run, put `portra-certificate-request.json` in its output
 directory and point `FJ_PORTRA_CERTIFICATE` at that directory.
 

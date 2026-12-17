@@ -56,6 +56,58 @@ a device and driver. `multi-gpu` marks coverage for hosts with two devices.
 `reference` describes fixture provenance. No current CTest registration uses
 that label. Retain the CTest and Cargo output and exit status for review.
 
+### Routine local selections
+
+These selections apply to unrelated, low-risk changes that already warrant
+broad local validation. Run focused consumers while editing and all host
+checks and workspace doctests at cutover. The GPU selection continues to
+exclude the optional MultiDevice case. Hosted jobs use the full selections.
+
+Use the full four-preset matrix for changes to the harness, toolchains,
+packaging, resources, decoding, scientific or numerical behavior, stocks,
+grain, spectral or Print math, rendering, geometry, seeds, OFX admission,
+ownership, lifetimes or CUDA. Use it for changed expectations, uncertain
+impact, failure investigations and release qualification.
+
+| Preset | Single-GPU cases | Rust placement proofs |
+| --- | ---: | ---: |
+| Windows Release | 42 | 20 |
+| WSL Release | 26 | 20 |
+| Windows Debug | 18 | 2 |
+| WSL Debug | 18 | 2 |
+
+Use the full GPU command for Windows Release. WSL Release omits 16 bank
+tests. Both Debug presets omit the same banks and eight staged witnesses.
+The reduced selections retain Ektar and Velvia100 bank faults and all 13
+non-bank, non-staged single-GPU cases. The Debug selections also retain
+the baseline, VeritaAndVision3 and Velvia staged witnesses. Use the second
+command with the corresponding Debug preset.
+
+```sh
+ctest --preset linux-release -L '^gpu$' -LE '^multi-gpu$' -E '^Ffi[.]Gpu[.](C200|Pro400H|Xtra400|UltraMax400|Verita200D|Vision3250D|Vision3500T|Provia100F|Ektachrome100|Kodachrome64|Vision350D|Vision3200T|Portra160|Portra800|Portra800Push1|Portra800Push2)BankFailure$' --no-tests=error --output-on-failure
+ctest --preset linux-debug -L '^gpu$' -LE '^multi-gpu$' -E '^Ffi[.]Gpu[.]((C200|Pro400H|Xtra400|UltraMax400|Verita200D|Vision3250D|Vision3500T|Provia100F|Ektachrome100|Kodachrome64|Vision350D|Vision3200T|Portra160|Portra800|Portra800Push1|Portra800Push2)BankFailure|GrainV2(XtraAndUltraMax|Provia|Ektachrome|Kodachrome|Vision350DAnd200T|Portra160|Portra800|Portra800Push)Staged)$' --no-tests=error --output-on-failure
+```
+
+In both Debug workspaces, keep the Portra 400 and Velvia 100 placement
+proofs and every other ordinary workspace test. Run all placement proofs
+on both Release toolchains. Keep the existing ignored-test policy.
+
+```sh
+cargo nextest run --workspace --locked -E 'default() - (package(=film-juicer-core) & kind(lib) & test(/^film::density::grain_v2::tests::(c200|ektar|ektachrome_100|gold|kodachrome_64|portra_160|portra_800|portra_800_push1|portra_800_push2|pro_400h|provia_100f|ultramax_400|verita_200d|vision3_50d|vision3_200t|vision3_250d|vision3_500t|xtra_400)_continuous_footprint_certificate$/))'
+```
+
+Before using a reduced selection, compare full and filtered `ctest -N -V`
+on the same preset and flags. Compare test names and arguments, including
+stock, polarity and witness mode. Compare `cargo nextest list` with and
+without `-E` using the same workspace and profile as the run. Check the
+binary IDs and full test names. Require exactly the named omissions and
+retain newly added unrelated cases. Use the full matrix on unexplained
+drift or an empty selection. Confirm completions against discovery.
+
+The local trade-off is later detection of stock-specific Linux path defects,
+Debug-only render and recovery failures, or Debug-only placement and
+rounding regressions.
+
 ### Comparing external optics captures
 
 Ordinary Gaussian and halation capture tests use the checked-in payload for
