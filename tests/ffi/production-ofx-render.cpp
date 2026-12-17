@@ -692,14 +692,27 @@ namespace {
         const bool padding = canaries_preserved(initial, output, test);
         const bool alpha = alpha_preserved(source, output, test);
         require(padding && alpha, "render changed alpha or destination padding");
+        if (!expected) {
+            const auto rowSamples = static_cast<std::size_t>(test.width) * test.components;
+            const auto pitch = rowSamples + kPitchPadding;
+            const auto rows = static_cast<std::size_t>(test.height);
+            const std::span<const float> readback(output);
+            std::vector<std::uint32_t> outputWords;
+            outputWords.reserve(rows * rowSamples);
+            for (std::size_t row = 0; row < rows; ++row) {
+                for (const float value : readback.subspan(row * pitch, rowSamples)) {
+                    require(std::isfinite(value), "rendered pixels are nonfinite");
+                    outputWords.push_back(std::bit_cast<std::uint32_t>(value));
+                }
+            }
+            return outputWords;
+        }
         const auto activeOutput = active_pixels(output, test);
         const bool finite = std::all_of(activeOutput.begin(), activeOutput.end(), [](float value) {
             return std::isfinite(value);
         });
         require(finite, "rendered pixels are nonfinite");
-        if (expected) {
-            require(compare_fixture(activeOutput, *expected, test.components), "rendered " + std::string(test.id) + (holdStream ? " with its stream gated" : "") + " differs from accepted fixture");
-        }
+        require(compare_fixture(activeOutput, *expected, test.components), "rendered " + std::string(test.id) + (holdStream ? " with its stream gated" : "") + " differs from accepted fixture");
         std::vector<std::uint32_t> outputWords;
         outputWords.reserve(activeOutput.size());
         for (const float value : activeOutput) {
