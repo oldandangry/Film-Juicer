@@ -112,7 +112,7 @@ fn complete_reconstruction(
                     .map_err(|_| PrepareError::Tc(reconstruction::TcError::AllocationFailure))?
             }
         };
-        let xyz = color::project_linear_rgb_to_xyz(
+        let xyz = color::linear_rgb_to_adapted_xyz(
             [0.184; 3],
             *input.color().rgb_to_xyz(),
             *input.color().xyz_adapt(),
