@@ -156,8 +156,15 @@ python scripts/check.py bundle --stage $stage --build-dir out/build/windows-clan
 
 Check each exit status before proceeding. Rebuild and audit with testing
 enabled before reusing the preset for staged CTest. The Windows-only
-`Ofx.Host.WindowsLoad.*` cases run one process each and use disposable
-copies of the OFX and cuFFT. For clean-machine acceptance run the host from
+`Ofx.Host.WindowsLoad.*` cases run one process each. Scratch layouts use a
+private OFX copy. Lifecycle, Rebind, Suite, Property and Catalog hard-link
+the staged cuFFT sibling and unlink the scratch name before recursive cleanup.
+They use a private copy if the DLL has the Windows read-only attribute so
+cleanup cannot clear it on the staged file. They also copy across volumes
+or on filesystems without hard links. Each copy reports the reason and byte
+count. Other link errors fail setup. Preload, Missing and Unicode keep private
+cuFFT copies, and Export uses a separate OFX copy as the invalid sibling.
+For clean-machine acceptance run the host from
 `tests/windows-load/` with `Vendor <absolute-dll>` and with
 `Lifecycle <absolute-ofx> <scratch-root>` and `Missing <absolute-ofx> <scratch-root>`.
 Use an unrelated working directory and writable scratch. The host hard-links
