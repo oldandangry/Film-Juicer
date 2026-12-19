@@ -436,7 +436,7 @@ pub fn dwg_to_xyz(rgb: [f32; 3]) -> [f32; 3] {
     multiply(DWG_TO_XYZ, rgb)
 }
 
-pub fn project_linear_rgb_to_xyz(
+pub fn linear_rgb_to_adapted_xyz(
     rgb: [f32; 3],
     rgb_to_xyz: [f32; 9],
     xyz_adapt: [f32; 9],

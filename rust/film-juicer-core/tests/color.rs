@@ -448,7 +448,7 @@ fn input_color_native_parent_bits() {
     );
     for (row, id) in projection_rows.iter().zip(&projection_ids) {
         let case = AsRef::<str>::as_ref(&(id)).to_owned();
-        let actual = color::project_linear_rgb_to_xyz(
+        let actual = color::linear_rgb_to_adapted_xyz(
             triplet(&row["rgb"]),
             matrix(&row["rgb_to_xyz"]),
             matrix(&row["xyz_adapt"]),
