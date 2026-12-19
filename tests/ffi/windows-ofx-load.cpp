@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -84,6 +85,14 @@ namespace {
             }
         }
         return nullptr;
+    }
+
+    void require_mapped(const fs::path& path, const fs::path& alias = {}) {
+        auto* const image = mapped(path);
+        require(image != nullptr, "expected scratch image identity is not mapped");
+        const auto actual = mapped_path(image);
+        require(actual.is_absolute() && (extended(actual) == extended(path) || (!alias.empty() && extended(actual) == extended(alias))),
+                "mapped image path differs from the requested scratch path");
     }
 
     class Image final {
@@ -164,14 +173,13 @@ namespace {
         return plugin.mainEntry(name, effect, in, nullptr);
     }
 
-    void load(const OfxPlugin& plugin, ofx_test::ContextHost& host, const fs::path& dll) {
+    void load(const OfxPlugin& plugin, ofx_test::ContextHost& host, const fs::path& dll, const fs::path& alias = {}) {
         host.startup.clear();
         require(action(plugin, kOfxActionLoad) == kOfxStatOK, "OFX Load");
         require(host.startup.size() == 4 && host.startup.front().property == kOfxPropertySuite &&
                     host.startup.back().property == kOfxMessageSuite && !host.callbackError,
                 "Load fetches the four required V1 suites");
-        auto* const selected = mapped(dll);
-        require(selected && mapped_path(selected).is_absolute(), "Load selected the absolute sibling");
+        require_mapped(dll, alias);
     }
 
     void descriptions(const OfxPlugin& plugin, ofx_test::ContextHost& host, std::wstring_view test) {
@@ -189,6 +197,37 @@ namespace {
         const auto status = action(plugin, kOfxImageEffectActionDescribeInContext, host.effect_handle(), host.context_handle());
         require(status == (test == L"Catalog" ? kOfxStatErrFatal : kOfxStatOK), "OFX Filter DescribeInContext");
         require(!host.definitions.empty() && !host.callbackError, "description reaches host callbacks");
+    }
+
+    void copy_private(const fs::path& source, const fs::path& target) {
+        require(fs::copy_file(source, target) && !fs::equivalent(source, target), "expected a private scratch image");
+    }
+
+    [[nodiscard]] bool link_cufft(const fs::path& source, const fs::path& target) {
+        // Legacy Windows deletion can require clearing the shared read-only attribute.
+        const DWORD attributes = GetFileAttributesW(source.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            const DWORD error = GetLastError();
+            throw std::system_error(static_cast<int>(error), std::system_category(), "read staged cuFFT attributes");
+        }
+        if ((attributes & FILE_ATTRIBUTE_READONLY) != 0) {
+            copy_private(source, target);
+            std::fprintf(stderr, "Read-only cuFFT, copied %ju bytes into scratch\n", fs::file_size(target));
+            return false;
+        }
+        std::error_code error;
+        fs::create_hard_link(source, target, error);
+        if (!error) {
+            require(fs::equivalent(source, target), "scratch cuFFT link must name the staged DLL");
+            return true;
+        }
+        if (error.category() != std::system_category() ||
+            (error.value() != ERROR_NOT_SAME_DEVICE && error.value() != ERROR_NOT_SUPPORTED && error.value() != ERROR_INVALID_FUNCTION)) {
+            throw fs::filesystem_error("link staged cuFFT sibling", source, target, error);
+        }
+        copy_private(source, target);
+        std::fprintf(stderr, "cuFFT hard link unavailable (Win32 %d), copied %ju bytes into scratch\n", error.value(), fs::file_size(target));
+        return false;
     }
 
     void stage_resources(const fs::path& source, const fs::path& target) {
@@ -289,21 +328,24 @@ namespace {
         const auto modulePath = bin / L"juicer.ofx";
         const auto dll = bin / kCufftName;
         fs::create_directories(extended(bin));
-        fs::copy_file(staged, extended(modulePath));
+        copy_private(staged, extended(modulePath));
         if (!scan && test != L"Catalog") {
             stage_resources(staged.parent_path().parent_path() / "Resources", extended(contents / "Resources"));
         }
-        if (!scan && test != L"Missing") {
+        bool linkedCufft = false;
+        if (test == L"Lifecycle" || test == L"Rebind" || test == L"Suite" || test == L"Property" || test == L"Catalog") {
+            linkedCufft = link_cufft(staged.parent_path() / kCufftName, extended(dll));
+        } else if (!scan && test != L"Missing") {
             const auto source = test == L"Export" ? staged : staged.parent_path() / kCufftName;
-            fs::copy_file(source, extended(dll));
+            copy_private(source, extended(dll));
         }
         const auto preloadPath = root / "preload" / kCufftName;
         std::unique_ptr<Image> preload;
         if (test == L"Preload" || test == L"Missing") {
             fs::create_directory(preloadPath.parent_path());
-            fs::copy_file(staged.parent_path() / kCufftName, preloadPath);
+            copy_private(staged.parent_path() / kCufftName, preloadPath);
             preload = std::make_unique<Image>(preloadPath);
-            require(mapped(preloadPath) != nullptr, "distinct namesake preloaded");
+            require_mapped(preloadPath);
         }
         require(test == L"Missing" || scan || !mapped(dll), "sibling mapped before discovery");
         auto* const initialDriver = GetModuleHandleW(L"nvcuda.dll");
@@ -311,7 +353,7 @@ namespace {
         ofx_test::ContextHost second;
         ofx_test::Host failureHost;
         Image image(test == L"Unicode" ? extended(modulePath) : modulePath);
-        require(mapped(modulePath) != nullptr, "mapped absolute OFX");
+        require_mapped(modulePath);
         const auto& plugin = discover(image, test);
         if (scan) {
             plugin.setHost(first->binding());
@@ -325,8 +367,10 @@ namespace {
             descriptions(plugin, *first, test);
             require(action(plugin, kOfxActionUnload) == kOfxStatOK, "OFX Unload");
             if (test == L"Rebind") {
+                require(!mapped(dll), "sibling retained before same-host reload");
                 load(plugin, *first, dll);
                 require(action(plugin, kOfxActionUnload) == kOfxStatOK, "same-host reload close");
+                require(!mapped(dll), "sibling retained before host replacement");
                 plugin.setHost(nullptr);
                 require(action(plugin, kOfxActionLoad) == kOfxStatErrBadHandle, "invalid idle host clears binding");
                 plugin.setHost(first->binding());
@@ -349,7 +393,8 @@ namespace {
             fs::create_hard_link(dll, preloadPath);
             require(fs::equivalent(dll, preloadPath), "preloaded alias must name the same file");
             Image alias(preloadPath);
-            load(plugin, *first, dll);
+            require_mapped(preloadPath);
+            load(plugin, *first, dll, preloadPath);
             require(action(plugin, kOfxActionUnload) == kOfxStatOK && mapped(preloadPath),
                     "hard-link alias did not survive the owner's release");
             alias.close();
@@ -366,6 +411,7 @@ namespace {
         if (test == L"Rebind") {
             first.reset();
             Image remapped(modulePath);
+            require_mapped(modulePath);
             const auto& fresh = discover(remapped, L"IndexFirst");
             require(action(fresh, kOfxActionLoad) == kOfxStatErrBadHandle, "remap requires fresh setHost");
             fresh.setHost(second.binding());
@@ -373,6 +419,14 @@ namespace {
             require(action(fresh, kOfxActionUnload) == kOfxStatOK, "close remapped host");
             remapped.close();
             require(!mapped(modulePath) && !mapped(dll), "remapped image counts did not balance");
+        }
+        // Never let recursive cleanup change attributes through the shared name.
+        if (linkedCufft) {
+            const auto path = extended(dll);
+            if (!DeleteFileW(path.c_str())) {
+                const DWORD error = GetLastError();
+                throw std::system_error(static_cast<int>(error), std::system_category(), "unlink scratch cuFFT");
+            }
         }
     }
 
