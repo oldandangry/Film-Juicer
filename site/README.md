@@ -130,7 +130,8 @@ python scripts/check.py tooling
 
 The landing page opens with a before-and-after comparison, and the specimen
 sheets and the landing page show four reference scenes, rendered through
-every stock. The README banner frames one more photograph.
+every stock. The README banner and the social preview each frame one more
+photograph.
 `renders/manifest.json` records them:
 
 - `film_juicer_version`: the release that rendered them.
@@ -139,8 +140,8 @@ every stock. The README banner frames one more photograph.
   and `development`, a development the profile's name does not give, such as
   "pull 1 stop" (`null` when there is none). The caption names both sides.
   Like the scenes, the two images carry no description.
-- `banner`: the photograph in the README banner's frame, as a path under
-  `renders/`.
+- `banner` and `social_preview`: the photographs in the frames of the
+  README banner and the social preview, as paths under `renders/`.
 - `scenes`: in order, each scene's `file` name and `title`. The renders
   carry no description: their empty `alt` marks them as decorative, so screen
   readers read the visible caption, "Scene 01 · Skin", and skip the image.
@@ -179,16 +180,21 @@ To render the comparison:
   the largest size the landing page shows, about 1000 px.
 - Encode as for the scenes: 8-bit sRGB JPEG with the profile embedded.
 
-To change the banner photograph:
+To change the banner or social preview photograph:
 
-- Export it at 4:3, about 840 × 632, twice the banner's 420 × 316 frame.
+- Export the banner's at 4:3, about 840 × 632, twice its 420 × 316 frame.
   GitHub shows the banner at 830 px or narrower, where the frame is
-  272 px wide, so this stays sharp on high-density screens. The photograph
-  is scaled to cover the frame, centred, and trimmed where it overflows.
-- Encode it as for the scenes, and keep it small: both banner files embed
-  it, about a third larger than the JPEG.
-- Run `--readme-assets` afterwards, as below. The site's pages do not show
-  it, so the build does not copy it.
+  272 px wide, so this stays sharp on high-density screens.
+- Export the social preview's at exactly 512 × 528 (32:33). Its PNG is
+  1280 × 640, so the frame there is always 512 × 528 pixels, and more
+  resolution would only be scaled away.
+- A photograph is scaled to cover its frame, centred, and trimmed where
+  it overflows.
+- Encode as for the scenes, and keep the files small: the figures embed
+  them, about a third larger than the JPEG.
+- Run `--readme-assets` afterwards, and export the social preview's PNG
+  again, as below. The site's pages show neither photograph, so the build
+  copies neither.
 
 These stop the build:
 
@@ -206,8 +212,7 @@ Directory and file names use lower-case letters, digits, `-` and `_`,
 because they appear unescaped in paths and URLs. The build copies the files
 the pages show unchanged to `out/site/renders/`.
 
-The manual's exhibits and the social preview's frame stay labelled empty
-frames until their renders exist.
+The manual's exhibits stay labelled empty frames until their renders exist.
 
 ## README assets
 
@@ -220,7 +225,7 @@ release facts as the site:
 | `banner-light.svg`, `banner-dark.svg` | The README banner, 1280 × 420, with the manifest's banner photograph embedded |
 | `process-light.svg`, `process-dark.svg` | The four stages and both families of scan route, 830 px wide |
 | `<key>-light.svg`, `<key>-dark.svg` | The three specimen-sheet charts of each README stock, 830 px wide |
-| `social-preview.svg`, `social-preview.png` | The repository's 1280 × 640 link-card image, light only |
+| `social-preview.svg`, `social-preview.png` | The repository's 1280 × 640 link-card image, light only, with the manifest's social preview photograph embedded |
 
 GitHub loads no fonts into README images, so their text is outlined from
 `assets/fonts/Jost-Variable.ttf`: each glyph is defined once per file and
@@ -229,9 +234,8 @@ The README shows the light or dark file through `<picture>`, following the
 reader's GitHub theme. The light theme repeats the palette tokens of
 `assets/css/site.css`, and a tooling test fails when they differ; the dark
 theme has its own colours. A browser draws an SVG used as an image without
-loading any file it links to, so the banner embeds its photograph as base64
-data. The social preview keeps a labelled frame for the hero render until
-that render exists.
+loading any file it links to, so the banner and social preview embed their
+photographs as base64 data.
 
 Outlining needs fonttools, pinned in the same requirements file. Because
 `--check` compares the figures byte for byte, `--readme-assets` and

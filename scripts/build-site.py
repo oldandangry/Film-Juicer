@@ -593,6 +593,7 @@ class Renders(NamedTuple):
     version: str  # the Film-Juicer release that rendered them
     comparison: Comparison
     banner: RenderImage  # the photograph in the README banner's frame
+    social_preview: RenderImage  # the photograph in the social preview's frame
     scenes: tuple[Scene, ...]
     by_sheet: dict[str, RenderSet]  # the set each stock's sheet shows, by profile key
 
@@ -749,6 +750,7 @@ def load_renders(stocks, directory=RENDERS):
         version = manifest_text(manifest["film_juicer_version"], f"{name}: film_juicer_version")
         comparison = load_comparison(manifest["comparison"], by_key, directory, f"{name}: comparison")
         banner = listed_render(directory, manifest["banner"], f"{name}: banner")
+        social_preview = listed_render(directory, manifest["social_preview"], f"{name}: social_preview")
         scenes = tuple(
             Scene(entry["file"], manifest_text(entry["title"], f"{name}: scene {number} title"))
             for number, entry in enumerate(manifest["scenes"], 1)
@@ -790,8 +792,8 @@ def load_renders(stocks, directory=RENDERS):
     unshown = sorted(folders[pair] for pair in sets.keys() - {sheet_renders(stock, film_default) for stock in stocks})
     if unshown:
         raise RenderError(f"{name}: set {unshown[0]!r} is on no sheet")
-    renders = Renders(version, comparison, banner, scenes, by_sheet)
-    listed = {name, banner.path} | render_paths(renders)
+    renders = Renders(version, comparison, banner, social_preview, scenes, by_sheet)
+    listed = {name, banner.path, social_preview.path} | render_paths(renders)
     present = sorted(file.relative_to(directory).as_posix() for file in directory.rglob("*") if file.is_file())
     for path in present:
         if path not in listed:
@@ -800,8 +802,8 @@ def load_renders(stocks, directory=RENDERS):
 
 
 def render_paths(renders):
-    """Every image the pages show, under site/renders. The banner photograph is not one: the
-    README banner embeds it."""
+    """Every image the pages show, under site/renders. The banner and social preview
+    photographs are not among them: the README figures embed them."""
     shown = {renders.comparison.before.path, renders.comparison.after.path}
     return shown | {image.path for one in renders.by_sheet.values() for image in one.images}
 
@@ -2072,7 +2074,6 @@ SOCIAL_PREVIEW_PNG = ("social-preview.png", 1280, 640)
 README_PROFILES = ("kodak_portra_800", "kodak_ektacolor_edge")
 README_PANEL_PLOT_HEIGHT = 180.0
 RUST = "#c44b2b"
-SLOT, SLOT_INK = "#2a2926", "#b9b3ab"  # the empty picture frame, until the hero render exists
 
 
 class Theme(NamedTuple):
@@ -2412,16 +2413,6 @@ def ruler(theme, x, top, width):
     ]
 
 
-def picture_slot(setter, x, y, width, height):
-    """The frame a hero render will fill, labelled until that render exists."""
-    face = setter.faces[400]
-    baseline = face.baseline(y + height / 2 - face.line_height(28) / 2, 28)
-    return [
-        f'<path fill="{SLOT}" d="{corner_rect(x, y, width, height, 12)}"/>',
-        setter.line("HERO RENDER", x + width / 2, baseline, 28, 400, SLOT_INK, 0.1, "middle"),
-    ]
-
-
 def framed_photo(photo, x, y, width, height):
     """A JPEG photograph in a continuous-corner frame, scaled to cover it, centred, and trimmed
     where it overflows. A browser draws an SVG used as an image without loading any file it
@@ -2454,8 +2445,9 @@ def banner(faces, theme, photo):
     return svg_document(width, height, "Film-Juicer", description, setter, parts)
 
 
-def social_preview(faces, theme):
-    """The repository's link-card image, 1280 × 640: nothing in it is under 28 px."""
+def social_preview(faces, theme, photo):
+    """The repository's link-card image, 1280 × 640, with photo in its frame: nothing in it is
+    under 28 px."""
     setter = Typesetter(faces)
     width, height, margin, column = 1280, 640, 56, 600
     parts = backdrop(theme, width, height, 0.46 * width, 330, -240, 600)
@@ -2474,8 +2466,8 @@ def social_preview(faces, theme):
     parts.append(
         setter.line("BUILT ON SPEKTRAFILM", margin, faces[600].baseline(credit_top, 28), 28, 600, theme.muted, 0.08)
     )
-    slot_left = margin + column + 56
-    parts += picture_slot(setter, slot_left, margin, width - margin - slot_left, height - 2 * margin)
+    frame_left = margin + column + 56
+    parts += framed_photo(photo, frame_left, margin, width - margin - frame_left, height - 2 * margin)
     description = f"Film-Juicer, OpenFX for DaVinci Resolve. {TAGLINE} Built on spektrafilm."
     return svg_document(width, height, "Film-Juicer", description, setter, parts)
 
@@ -2693,25 +2685,23 @@ def profile_figure(faces, theme, stock):
     return svg_document(width, height, title, description, setter, [frame, *parts], attributes)
 
 
-def readme_assets(stocks, faces, photo):
-    """Every generated README asset by file name under Resources/readme/, with photo, the
-    banner photograph's JPEG bytes."""
+def readme_assets(stocks, faces, renders):
+    """Every generated README asset by file name under Resources/readme/, with the banner and
+    social preview photographs that renders names."""
     by_key = {stock.key: stock for stock in stocks}
     missing = [key for key in README_PROFILES if key not in by_key]
     if missing:
         raise ProfileError(f"README_PROFILES names {', '.join(missing)}, which Resources/profiles does not hold")
-    files = {"social-preview.svg": social_preview(faces, THEMES[0])}
+    banner_photo, preview_photo = (
+        (RENDERS / image.path).read_bytes() for image in (renders.banner, renders.social_preview)
+    )
+    files = {"social-preview.svg": social_preview(faces, THEMES[0], preview_photo)}
     for theme in THEMES:
-        files[f"banner-{theme.name}.svg"] = banner(faces, theme, photo)
+        files[f"banner-{theme.name}.svg"] = banner(faces, theme, banner_photo)
         files[f"process-{theme.name}.svg"] = process_figure(faces, theme)
         for key in README_PROFILES:
             files[f"{key}-{theme.name}.svg"] = profile_figure(faces, theme, by_key[key])
     return files
-
-
-def banner_photo(stocks):
-    """The JPEG bytes of the photograph the render manifest names for the README banner."""
-    return (RENDERS / load_renders(stocks).banner.path).read_bytes()
 
 
 def readme_markers(name):
@@ -2769,7 +2759,7 @@ def check_readme(readme=README, assets=README_ASSETS):
     when they match."""
     stocks = load_stocks()
     by_key = {stock.key: stock for stock in stocks}
-    expected = readme_assets(stocks, jost_faces(), banner_photo(stocks))
+    expected = readme_assets(stocks, jost_faces(), load_renders(stocks))
     problems = []
     for name, text in expected.items():
         path = assets / name
@@ -2806,7 +2796,7 @@ def check_readme(readme=README, assets=README_ASSETS):
 def write_readme(readme=README, assets=README_ASSETS):
     """Rewrite the generated README assets and the README's generated sections."""
     stocks = load_stocks()
-    files = readme_assets(stocks, jost_faces(), banner_photo(stocks))
+    files = readme_assets(stocks, jost_faces(), load_renders(stocks))
     text = replace_readme_sections(readme.read_text(encoding="utf-8"), readme_sections(stocks))
     for name, content in files.items():
         write_text(assets / name, content)

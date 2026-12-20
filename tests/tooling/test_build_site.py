@@ -376,8 +376,8 @@ def jpeg_header(width, height, profile):
 
 def synthetic_renders(directory, change):
     """The committed render manifest in directory, with an sRGB JPEG header at each path it lists,
-    960 × 640 for the scenes, 2048 × 1152 for the comparison and 840 × 630 for the banner, after
-    change(manifest, files)
+    960 × 640 for the scenes, 2048 × 1152 for the comparison, 840 × 630 for the banner and 512 × 528
+    for the social preview, after change(manifest, files)
     edits the manifest or the {path: bytes} files."""
     manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
     srgb = icc_profile(parametric_curve(3, SRGB_PARAMETERS))
@@ -386,6 +386,7 @@ def synthetic_renders(directory, change):
     for side in ("before", "after"):
         files[manifest["comparison"][side]] = jpeg_header(2048, 1152, srgb)
     files[manifest["banner"]] = jpeg_header(840, 630, srgb)
+    files[manifest["social_preview"]] = jpeg_header(512, 528, srgb)
     change(manifest, files)
     directory = Path(directory)
     (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -704,10 +705,12 @@ class RenderTests(unittest.TestCase):
         self.assertEqual((comparison.before.width, comparison.before.height), (2048, 1152))
         self.assertNotEqual(comparison.before.path, comparison.after.path)
 
-    def test_the_banner_photograph_is_listed_but_on_no_page(self):
+    def test_readme_photographs_are_listed_but_on_no_page(self):
         renders = self.load()
         self.assertEqual(renders.banner, BUILD_SITE["RenderImage"]("hero/banner.jpg", 840, 630))
-        self.assertNotIn(renders.banner.path, BUILD_SITE["render_paths"](renders))
+        self.assertEqual(renders.social_preview, BUILD_SITE["RenderImage"]("hero/social-preview.jpg", 512, 528))
+        readme = {renders.banner.path, renders.social_preview.path}
+        self.assertFalse(readme & BUILD_SITE["render_paths"](renders))
 
     def test_a_table_of_the_srgb_curve_is_srgb(self):
         # The common sRGB IEC61966-2.1 profile tabulates the curve in 1024 entries.
@@ -734,6 +737,9 @@ class RenderTests(unittest.TestCase):
 
         def drop_banner(manifest, files):
             del manifest["banner"]
+
+        def drop_social_preview(manifest, files):
+            del manifest["social_preview"]
 
         def move_banner(manifest, files):
             manifest["banner"] = "../outside.jpg"
@@ -831,6 +837,11 @@ class RenderTests(unittest.TestCase):
             (r"^manifest\.json: KeyError\('banner'\)$", drop_banner),
             (r"^manifest\.json: banner: '\.\./outside\.jpg' is not a path", move_banner),
             (r"^hero/banner\.jpg: no embedded colour profile", replace("hero/banner.jpg", jpeg_header(840, 630, None))),
+            (r"^manifest\.json: KeyError\('social_preview'\)$", drop_social_preview),
+            (
+                r"^hero/social-preview\.jpg: no embedded colour profile",
+                replace("hero/social-preview.jpg", jpeg_header(512, 528, None)),
+            ),
         ]
         for message, change in cases:
             with self.subTest(message=message), self.assertRaisesRegex(BUILD_SITE["RenderError"], message):
@@ -1476,8 +1487,8 @@ class ReadmeAssetTests(unittest.TestCase):
     def setUpClass(cls):
         cls.stocks = BUILD_SITE["load_stocks"]()
         cls.faces = BUILD_SITE["jost_faces"]()
-        cls.photo = BUILD_SITE["banner_photo"](cls.stocks)
-        cls.assets = BUILD_SITE["readme_assets"](cls.stocks, cls.faces, cls.photo)
+        cls.renders = BUILD_SITE["load_renders"](cls.stocks)
+        cls.assets = BUILD_SITE["readme_assets"](cls.stocks, cls.faces, cls.renders)
 
     def test_committed_assets_match_a_fresh_render(self):
         self.assertEqual(BUILD_SITE["check_readme"](), [])
@@ -1598,8 +1609,8 @@ class ReadmeAssetTests(unittest.TestCase):
         for name, text in self.assets.items():
             minimum = 28 if name.startswith(("banner-", "social-preview")) else 14
             self.assertNotRegex(text, r"<text\b|font-family|@font-face", name)
-            # The banner's photograph is the one picture; test_banner_frames_the_manifest_photograph checks it.
-            self.assertEqual(text.count("<image"), int(name.startswith("banner-")), name)
+            # The only pictures are the photographs that test_photographs_fill_their_frames checks.
+            self.assertEqual(text.count("<image"), int(name.startswith(("banner-", "social-preview"))), name)
             lines = OUTLINED_LINE.findall(text)
             self.assertTrue(lines, name)
             used = set()
@@ -1611,21 +1622,24 @@ class ReadmeAssetTests(unittest.TestCase):
                 used |= set(glyphs)
             self.assertEqual(set(GLYPH_DEFINITION.findall(text)), used, name)
 
-    def test_banner_frames_the_manifest_photograph(self):
-        manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(self.photo, (SITE / "renders" / manifest["banner"]).read_bytes())
-        frame = BUILD_SITE["corner_rect"](804, 52, 420, 316, 12)
-        for theme in ("light", "dark"):
-            text = self.assets[f"banner-{theme}.svg"]
+    def test_photographs_fill_their_frames(self):
+        banner, preview = self.renders.banner, self.renders.social_preview
+        frames = {
+            "banner-light.svg": (banner, (804, 52, 420, 316)),
+            "banner-dark.svg": (banner, (804, 52, 420, 316)),
+            "social-preview.svg": (preview, (712, 56, 512, 528)),
+        }
+        for name, (image, (x, y, width, height)) in frames.items():
+            text = self.assets[name]
+            frame = BUILD_SITE["corner_rect"](x, y, width, height, 12)
             self.assertIn(f'<clipPath id="photo-frame"><path d="{frame}"/></clipPath>', text)
             embedded = re.findall(
-                r'<image href="data:image/jpeg;base64,([A-Za-z0-9+/]+=*)" x="804" y="52" width="420" height="316" '
-                r'preserveAspectRatio="xMidYMid slice" clip-path="url\(#photo-frame\)"/>',
+                rf'<image href="data:image/jpeg;base64,([A-Za-z0-9+/]+=*)" x="{x}" y="{y}" width="{width}" '
+                rf'height="{height}" preserveAspectRatio="xMidYMid slice" clip-path="url\(#photo-frame\)"/>',
                 text,
             )
-            self.assertEqual([base64.b64decode(one) for one in embedded], [self.photo], theme)
-            self.assertNotIn('data-text="HERO RENDER"', text)
-        self.assertIn('data-text="HERO RENDER"', self.assets["social-preview.svg"])
+            photo = (SITE / "renders" / image.path).read_bytes()
+            self.assertEqual([base64.b64decode(one) for one in embedded], [photo], name)
 
     def test_assets_use_continuous_corners(self):
         for name, text in self.assets.items():
@@ -1736,7 +1750,7 @@ class ReadmeAssetTests(unittest.TestCase):
             BUILD_SITE["readme_assets"].__globals__, {"README_PROFILES": ("kodak_gold_100",)}
         ):
             with self.assertRaisesRegex(ValueError, "^README_PROFILES names kodak_gold_100, which Resources/profiles"):
-                BUILD_SITE["readme_assets"](self.stocks, self.faces, self.photo)
+                BUILD_SITE["readme_assets"](self.stocks, self.faces, self.renders)
 
     def test_missing_fonttools_names_the_requirements(self):
         with unittest.mock.patch.dict(sys.modules, {"fontTools.ttLib": None}):

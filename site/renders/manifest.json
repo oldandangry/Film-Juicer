@@ -9,6 +9,7 @@
     "route": "Negative print scan"
   },
   "banner": "hero/banner.jpg",
+  "social_preview": "hero/social-preview.jpg",
   "scenes": [
     {"file": "01-skin.jpg", "title": "Skin"},
     {"file": "02-foliage.jpg", "title": "Foliage"},
