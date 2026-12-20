@@ -72,6 +72,9 @@
     });
     bar.hidden = false;
     apply();
+    // From here on a screen reader announces the count when a filter changes
+    // it, but not on every page load.
+    count.setAttribute("role", "status");
   }
 
   function setupTabs(controls) {
