@@ -17,7 +17,7 @@ pub struct Window<'a> {
 pub enum Method<'a> {
     Hanatos { window: Option<Window<'a>> },
     Mallett,
-    Arctic,
+    Reflectance,
 }
 pub struct Input<'a> {
     pub linear_sensitivity_rgb: &'a [[f32; 3]; 81],

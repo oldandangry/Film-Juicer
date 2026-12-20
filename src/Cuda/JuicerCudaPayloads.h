@@ -15,6 +15,7 @@ namespace JuicerCuda {
     inline constexpr int kFilmRawMethodHanatos2025 = 0;
     inline constexpr int kFilmRawMethodMallett2019 = 1;
     inline constexpr int kFilmRawMethodArctic2026beta04 = 2;
+    inline constexpr int kFilmRawMethodAthanor2027 = 3;
     inline constexpr int kFilmTcLutExtent = 192;
 
 #if !defined(JUICER_RESTRICT)

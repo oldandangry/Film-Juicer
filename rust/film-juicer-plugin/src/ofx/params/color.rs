@@ -58,8 +58,8 @@ Descriptor::parameter(ParamId::FilmProfileKey, c"Film stock", &[
     Int(EVALUATE_ON_CHANGE, 1),
 ]),
 Descriptor::parameter(ParamId::SpectralUpsampling, c"Spectral upsampling", &[
-    Choices(&[c"Hanatos", c"Mallett", c"Arctic"]),
-    Hint(c"Choose the spectral reconstruction method used for film exposure. Hanatos uses the Hanatos 2025 LUT when available; Mallett uses the Mallett 2019 sRGB basis reconstruction; Arctic uses the Arctic 2026 beta04 reflectance LUT."),
+    Choices(&[c"Hanatos", c"Mallett", c"Arctic", c"Athanor"]),
+    Hint(c"Choose the spectral reconstruction method used for film exposure. Hanatos uses the Hanatos 2025 LUT when available; Mallett uses the Mallett 2019 sRGB basis reconstruction; Arctic and Athanor use the Arctic 2026 beta04 and Athanor 2027 reflectance LUTs respectively."),
     Int(DEFAULT, 0),
     Parent(c"InputGroup"),
     Int(EVALUATE_ON_CHANGE, 1),

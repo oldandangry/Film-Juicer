@@ -1335,6 +1335,60 @@ namespace {
         std::cout << "Timed preflash four selection paths passed all 16 getter failures and recovered; reentry and write failures passed\n";
     }
 
+    template <typename Edit, typename Render>
+    void check_athanor_meter(const Case& test, const Edit& edit, const Render& render) {
+        // Portra 400 (D55), linear BT.2020, center-weighted meter, scanner corrections off.
+        auto red = initial_source(test);
+        const int pitch = test.width * test.components + kPitchPadding;
+        for (int row = 0; row < test.height; ++row) {
+            for (int column = 0; column < test.width; ++column) {
+                const auto pixel = static_cast<std::size_t>(row) * pitch + static_cast<std::size_t>(column) * test.components;
+                red[pixel] = 0.25F;
+                red[pixel + 1] = 0.0F;
+                red[pixel + 2] = 0.0F;
+            }
+        }
+
+        edit("InputColorSpace", {1});
+        edit("InputCompression", {0});
+        const auto uncompressed = render(red);
+        edit("InputCompression", {1});
+        const auto compressed = render(red);
+        edit("CameraAutoExposure", {1});
+        const auto automatic = render(red);
+        edit("CameraAutoExposure", {0});
+
+        // Independent CAT16 + Mitchell reference. A uniform meter targets raw 1,
+        // so manual EV = log2(3 / sum(raw)). Compressed raw is
+        // (1.2442758, 0.0298475, 0.0545820). Keep compression on for both controls.
+        edit("Exposure", {1.1749413});
+        const auto expected = render(red);
+        edit("Exposure", {1.3662205}); // Scale from the uncompressed table.
+        const auto wrongScale = render(red);
+        edit("Exposure", {0.0});
+        edit("InputColorSpace", {0});
+
+        // run_pass returns finite active words without row padding.
+        const auto maxRgbDelta = [&](const auto& a, const auto& b) {
+            float delta = 0.0F;
+            require(a.size() == b.size() && !a.empty(), "Athanor render dimensions");
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                if (i % test.components < 3) {
+                    delta = std::max(delta, std::abs(std::bit_cast<float>(a[i]) - std::bit_cast<float>(b[i])));
+                }
+            }
+            return delta;
+        };
+        const float compressionDelta = maxRgbDelta(uncompressed, compressed);
+        const float meterError = maxRgbDelta(automatic, expected);
+        const float wrongScaleDelta = maxRgbDelta(automatic, wrongScale);
+        std::cout << "Athanor max absolute RGB differences: compression=" << compressionDelta
+                  << " meter=" << meterError << " wrongScale=" << wrongScaleDelta << '\n';
+        require(compressionDelta > 1.0e-3F, "Athanor compression did not change saturated BT.2020 red");
+        require(meterError <= 2.0e-5F, "Athanor meter disagrees with compressed reference exposure");
+        require(wrongScaleDelta > 1.0e-3F, "Athanor meter cannot distinguish the uncompressed exposure scale");
+    }
+
     int frame_and_print_edits(const EditedRenderInputs& input) {
         const auto expected = expected_pixels(input.fixture, input.preset);
         const ScratchBundle scratch(input.artifacts);
@@ -1495,6 +1549,19 @@ namespace {
                 edit("GrainActive", {0});
                 edit("GrainModel", {std::string("current")});
                 require(render(&expected[route]) == ordinary, "ordinary render after the thumbnail did not recover");
+
+                // Keep the first three curve refills exclusive to the Portra/Ektar/Portra check.
+                edit("SpectralUpsampling", {2});
+                const auto arctic = render();
+                edit("SpectralUpsampling", {3});
+                const auto athanor = render();
+                require(athanor != arctic && athanor != ordinary, "Athanor must use its own table");
+                check_athanor_meter(test, edit, [&](const std::vector<float>& red) {
+                    return run_pass(driver, lifecycle, host, effect, test, {red, nullptr, false}, device);
+                });
+                require(render() == athanor, "Athanor did not recover after compression and metering edits");
+                edit("SpectralUpsampling", {0});
+                require(render(&expected[route]) == ordinary, "Hanatos changed after switching from Athanor");
             }
             if (route % 2 != 0) {
                 edit("PrintPreflash", {0.05});

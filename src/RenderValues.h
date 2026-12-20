@@ -21,7 +21,8 @@ namespace Spektrafilm {
     enum class RgbToRawMethod : std::uint8_t {
         Hanatos2025,
         Mallett2019,
-        Arctic2026beta04
+        Arctic2026beta04,
+        Athanor2027
     };
 
     enum class AutoExposureMethod : std::uint8_t {

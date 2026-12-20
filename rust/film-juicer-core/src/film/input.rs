@@ -10,6 +10,7 @@ pub enum Method {
     Hanatos2025,
     Mallett2019,
     Arctic2026Beta04,
+    Athanor2027,
 }
 
 impl Method {
@@ -18,6 +19,7 @@ impl Method {
             0 => Some(Self::Hanatos2025),
             1 => Some(Self::Mallett2019),
             2 => Some(Self::Arctic2026Beta04),
+            3 => Some(Self::Athanor2027),
             _ => None,
         }
     }
@@ -89,6 +91,7 @@ impl fmt::Display for Error {
             Self::InvalidHanatosBlur => "The film profile has an invalid spectral Gaussian blur setting.",
             Self::MissingProjectionWhite => "MissingRequiredResource component=film_tc_lut requirement=integrated_projection_white",
             Self::MissingTcSource(Method::Hanatos2025) => "MissingRequiredResource resource=hanatos_2025_spectra_lut.npy requirement=finite_192x192x81",
+            Self::MissingTcSource(Method::Athanor2027) => "MissingRequiredResource resource=athanor2027_reflectance_xy_tc.npy requirement=c_order_192x192x81",
             Self::MissingTcSource(Method::Arctic2026Beta04) => "MissingRequiredResource resource=arctic2026beta04_reflectance_xy_tc.npy requirement=finite_float16_c_order_192x192x81",
             Self::MissingTcSource(Method::Mallett2019) => "film input boundary integrity failure",
             Self::MissingInputHull => "MissingRequiredResource component=film_tc_lut requirement=input_compression_hull",
@@ -162,6 +165,7 @@ fn method_byte(method: Method) -> u8 {
         Method::Hanatos2025 => 0,
         Method::Mallett2019 => 1,
         Method::Arctic2026Beta04 => 2,
+        Method::Athanor2027 => 3,
     }
 }
 fn meter_byte(meter: Meter) -> u8 {
@@ -232,7 +236,7 @@ impl Recipe {
             Method::Hanatos2025 => *resources
                 .reference_white_xyz
                 .ok_or(Error::MissingProjectionWhite)?,
-            Method::Arctic2026Beta04 => *resources
+            Method::Arctic2026Beta04 | Method::Athanor2027 => *resources
                 .integrated_d65_xyz
                 .ok_or(Error::MissingProjectionWhite)?,
             Method::Mallett2019 => matrices.d65_white_xyz,
@@ -280,7 +284,7 @@ impl Recipe {
                         }),
                     },
                     Method::Mallett2019 => exposure::Method::Mallett,
-                    Method::Arctic2026Beta04 => exposure::Method::Arctic,
+                    Method::Arctic2026Beta04 | Method::Athanor2027 => exposure::Method::Reflectance,
                 },
             })
         })?

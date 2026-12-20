@@ -557,6 +557,7 @@ static FACTS: &[usize] = &[
     FJ_RAW_HANATOS_2025 as usize,
     FJ_RAW_MALLETT_2019 as usize,
     FJ_RAW_ARCTIC_2026_BETA04 as usize,
+    FJ_RAW_ATHANOR_2027 as usize,
     FJ_INPUT_DWG as usize,
     FJ_INPUT_BT2020 as usize,
     FJ_INPUT_ACES2065_1 as usize,
@@ -736,7 +737,7 @@ mod tests {
             })
             .map(|value| value.trim().parse().unwrap())
             .collect();
-        assert_eq!(expected.len(), 684);
+        assert_eq!(expected.len(), 685);
         assert_eq!(FACTS, expected);
     }
 

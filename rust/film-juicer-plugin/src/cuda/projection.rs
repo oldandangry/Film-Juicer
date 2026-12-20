@@ -81,6 +81,7 @@ fn method_tag(method: film_juicer_core::film::input::Method) -> u32 {
         Method::Hanatos2025 => sys::FJ_RAW_HANATOS_2025,
         Method::Mallett2019 => sys::FJ_RAW_MALLETT_2019,
         Method::Arctic2026Beta04 => sys::FJ_RAW_ARCTIC_2026_BETA04,
+        Method::Athanor2027 => sys::FJ_RAW_ATHANOR_2027,
     }
 }
 
@@ -293,7 +294,8 @@ pub(super) fn host_data(
             film_exposure.mallett_basis = float_span(basis.as_flattened());
         }
         film_juicer_core::film::input::Method::Hanatos2025
-        | film_juicer_core::film::input::Method::Arctic2026Beta04 => {
+        | film_juicer_core::film::input::Method::Arctic2026Beta04
+        | film_juicer_core::film::input::Method::Athanor2027 => {
             let lut = state.reconstruction().tc_lut().ok_or("missing TC LUT")?;
             film_exposure.tc_lut_rgba = float_span(lut.samples());
         }

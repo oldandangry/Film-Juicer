@@ -145,11 +145,15 @@ pub(super) fn acquire_foundation(
             tc_source = Some(source);
         }
         Some(Method::Mallett2019) => mallett = Some(assets.mallett()?),
-        Some(Method::Arctic2026Beta04) => {
+        Some(method @ (Method::Arctic2026Beta04 | Method::Athanor2027)) => {
             integrated_d65 = illuminants
                 .d65()
                 .and_then(|samples| optional_white(observer.borrow(), samples));
-            tc_source = Some(assets.arctic()?);
+            tc_source = Some(if matches!(method, Method::Athanor2027) {
+                assets.athanor()?
+            } else {
+                assets.arctic()?
+            });
         }
         None => (),
     }

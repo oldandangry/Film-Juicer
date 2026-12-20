@@ -538,7 +538,8 @@ namespace JuicerCuda {
             filmRaw.rgbToRawMethod ==
                 Spektrafilm::RgbToRawMethod::Hanatos2025 ||
             filmRaw.rgbToRawMethod ==
-                Spektrafilm::RgbToRawMethod::Arctic2026beta04;
+                Spektrafilm::RgbToRawMethod::Arctic2026beta04 ||
+            filmRaw.rgbToRawMethod == Spektrafilm::RgbToRawMethod::Athanor2027;
         constexpr std::size_t kFilmTcValueCount =
             static_cast<std::size_t>(Spectral::kFilmTcLutExtent) *
             static_cast<std::size_t>(Spectral::kFilmTcLutExtent) *
