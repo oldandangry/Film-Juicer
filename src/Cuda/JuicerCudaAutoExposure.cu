@@ -222,6 +222,7 @@ namespace {
         switch (sourceFormat.filmRaw.rgbToRawMethod) {
             case JuicerCuda::kFilmRawMethodHanatos2025:
             case JuicerCuda::kFilmRawMethodArctic2026beta04:
+            case JuicerCuda::kFilmRawMethodAthanor2027:
                 return reconstruction.filmTcLut &&
                        reconstruction.filmTcLutExtent ==
                            JuicerCuda::kFilmTcLutExtent;

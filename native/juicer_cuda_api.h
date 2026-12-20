@@ -199,6 +199,7 @@ typedef struct FjAbortCallback {
 #define FJ_RAW_HANATOS_2025 0U
 #define FJ_RAW_MALLETT_2019 1U
 #define FJ_RAW_ARCTIC_2026_BETA04 2U
+#define FJ_RAW_ATHANOR_2027 3U
 #define FJ_INPUT_DWG 0U
 #define FJ_INPUT_BT2020 1U
 #define FJ_INPUT_ACES2065_1 2U

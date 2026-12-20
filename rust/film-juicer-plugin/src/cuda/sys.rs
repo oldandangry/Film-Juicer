@@ -41,6 +41,7 @@ pub const FJ_POLARITY_UNSUPPORTED: u32 = 2;
 pub const FJ_RAW_HANATOS_2025: u32 = 0;
 pub const FJ_RAW_MALLETT_2019: u32 = 1;
 pub const FJ_RAW_ARCTIC_2026_BETA04: u32 = 2;
+pub const FJ_RAW_ATHANOR_2027: u32 = 3;
 pub const FJ_INPUT_DWG: u32 = 0;
 pub const FJ_INPUT_BT2020: u32 = 1;
 pub const FJ_INPUT_ACES2065_1: u32 = 2;

@@ -573,6 +573,20 @@ namespace {
             }
         }
     }
+    void expect_athanor_choice(ContextHost& reference) {
+        const auto index = &definition(reference, "SpectralUpsampling") - reference.definitions.data();
+        auto& properties = reference.definitions[static_cast<std::size_t>(index)].properties;
+        auto& choices = properties.at(kOfxParamPropChoiceOption);
+        require(choices == std::vector<ofx_test::Value>{std::string("Hanatos"), std::string("Mallett"), std::string("Arctic")}, "archived spectral choices");
+        constexpr int firstDefinitionToken = 7;
+        const auto target = static_cast<int>(index) + firstDefinitionToken;
+        const ofx_test::ContextCall previous{"string", kOfxParamPropHint, {}, 0, target, properties.at(kOfxParamPropHint).at(0)};
+        const auto hint = std::find(reference.calls.begin(), reference.calls.end(), previous);
+        require(hint != reference.calls.end(), "archived spectral hint");
+        choices.emplace_back(std::string("Athanor"));
+        hint->value = properties.at(kOfxParamPropHint).at(0) = std::string("Choose the spectral reconstruction method used for film exposure. Hanatos uses the Hanatos 2025 LUT when available; Mallett uses the Mallett 2019 sRGB basis reconstruction; Arctic and Athanor use the Arctic 2026 beta04 and Athanor 2027 reflectance LUTs respectively.");
+        reference.calls.insert(hint, {{"dimension", kOfxParamPropChoiceOption, {}, 0, target, 0}, {"string", kOfxParamPropChoiceOption, {}, 3, target, std::string("Athanor")}});
+    }
     void expect_retained_control_hints(ContextHost& reference) {
         constexpr auto hint = "This setting is saved with the project and currently has no effect on the rendered image.";
         constexpr int firstDefinitionToken = 7;
@@ -929,6 +943,7 @@ int main(int argc, char** argv) try {
             "archived duplicate descriptor acquisition count");
     reference_case(oracle, oracle.startup);
     expect_retained_control_hints(oracle);
+    expect_athanor_choice(oracle);
     ContextHost binding;
     candidate->setHost(binding.binding());
     require(call(candidate, kOfxActionLoad) == kOfxStatOK, "candidate load");

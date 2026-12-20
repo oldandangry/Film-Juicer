@@ -60,8 +60,11 @@ fn tc_input<'a>(
         sensitivity_rgb: input.sensitivity().values_rgb(),
         reference_illuminant: tables.illuminant(),
         projection_white_xyz: *input.color().projection_white_xyz(),
-        method: if matches!(input.method(), input::Method::Arctic2026Beta04) {
-            reconstruction::Method::Arctic
+        method: if matches!(
+            input.method(),
+            input::Method::Arctic2026Beta04 | input::Method::Athanor2027
+        ) {
+            reconstruction::Method::Reflectance
         } else {
             reconstruction::Method::Hanatos {
                 spectral_blur: input.hanatos_spectral_blur(),
@@ -90,6 +93,10 @@ fn complete_reconstruction(
     } else {
         let source = tc_source.expect("TC source acquired before composition");
         let request = tc_input(input, tables, &source, hull);
+        let tc_error = |error| PrepareError::Tc {
+            method: input.method(),
+            error,
+        };
         let reusable = previous.and_then(|previous| {
             let ReconstructionStorage::Tc { source, lut, .. } = &previous.reconstruction().storage
             else {
@@ -107,9 +114,9 @@ fn complete_reconstruction(
         let lut = match reusable {
             Some(lut) => triomphe::Arc::clone(lut),
             None => {
-                let lut = reconstruction::build_tc_lut(request).map_err(PrepareError::Tc)?;
+                let lut = reconstruction::build_tc_lut(request).map_err(tc_error)?;
                 triomphe::Arc::try_new(lut)
-                    .map_err(|_| PrepareError::Tc(reconstruction::TcError::AllocationFailure))?
+                    .map_err(|_| tc_error(reconstruction::TcError::AllocationFailure))?
             }
         };
         let xyz = color::linear_rgb_to_adapted_xyz(
@@ -118,7 +125,7 @@ fn complete_reconstruction(
             *input.color().xyz_adapt(),
         );
         // Admit the projected midgray coordinate even when the LUT was reused.
-        reconstruction::sample_tc_lut(lut.samples(), xyz).map_err(PrepareError::Tc)?;
+        reconstruction::sample_tc_lut(lut.samples(), xyz).map_err(tc_error)?;
         ReconstructionStorage::Tc { source, lut }
     };
     Ok(FilmReconstruction { storage })

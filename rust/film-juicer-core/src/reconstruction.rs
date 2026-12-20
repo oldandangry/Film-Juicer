@@ -295,7 +295,7 @@ pub enum Method<'a> {
         spectral_blur: f32,
         surface_rgb: Option<&'a [[f32; 15]; 3]>,
     },
-    Arctic,
+    Reflectance,
 }
 pub struct Input<'a> {
     pub spectra: &'a [f32; SPECTRA_SAMPLE_COUNT],
@@ -315,7 +315,7 @@ impl Input<'_> {
         }
 
         let same_method = match (&self.method, &other.method) {
-            (Method::Arctic, Method::Arctic) => true,
+            (Method::Reflectance, Method::Reflectance) => true,
             (
                 Method::Hanatos {
                     spectral_blur: left,
@@ -374,7 +374,7 @@ pub enum TcError {
     InvalidKernel,
     ImpossibleKernelSize,
     AllocationFailure,
-    InvalidArcticWhite,
+    InvalidReflectanceWhite,
     InvalidNeutralResponse,
     InvalidSurfaceWhite,
     NonfiniteIntegratedSample,
@@ -392,29 +392,29 @@ impl TcError {
                 "MalformedRequiredResource component=film_tc_lut requirement=finite_nonnegative_reference_illuminant"
             }
             Self::InvalidBlur => {
-                "MalformedRequiredResource component=film_tc_lut method=hanatos2025 requirement=finite_blur"
+                "MalformedRequiredResource component=film_tc_lut requirement=finite_blur"
             }
             Self::InvalidKernel => {
-                "MalformedRequiredResource component=film_tc_lut method=hanatos2025 requirement=finite_blur_kernel"
+                "MalformedRequiredResource component=film_tc_lut requirement=finite_blur_kernel"
             }
             Self::ImpossibleKernelSize => {
                 "MalformedRequiredResource component=film_tc_lut requirement=representable_blur_kernel"
             }
             Self::AllocationFailure => "film_tc_lut allocation failure",
-            Self::InvalidArcticWhite => {
-                "MalformedRequiredResource component=film_tc_lut method=arctic2026beta04 requirement=finite_d65_projection_white"
+            Self::InvalidReflectanceWhite => {
+                "MalformedRequiredResource component=film_tc_lut requirement=finite_d65_projection_white"
             }
             Self::InvalidNeutralResponse => {
-                "MalformedRequiredResource component=film_tc_lut method=arctic2026beta04 requirement=finite_positive_neutral_response"
+                "MalformedRequiredResource component=film_tc_lut requirement=finite_positive_neutral_response"
             }
             Self::InvalidSurfaceWhite => {
-                "MalformedRequiredResource component=film_tc_lut method=hanatos2025 requirement=finite_surface_reference_white"
+                "MalformedRequiredResource component=film_tc_lut requirement=finite_surface_reference_white"
             }
             Self::NonfiniteIntegratedSample => {
                 "MalformedRequiredResource component=film_tc_lut requirement=finite_integrated_samples"
             }
             Self::NonfiniteBlurredSample => {
-                "MalformedRequiredResource component=film_tc_lut method=hanatos2025 requirement=finite_blurred_spectra"
+                "MalformedRequiredResource component=film_tc_lut requirement=finite_blurred_spectra"
             }
             Self::MissingInputHull => {
                 "MissingRequiredResource component=film_tc_lut requirement=input_compression_hull"
@@ -591,13 +591,13 @@ pub fn build_tc_lut(input: Input<'_>) -> Result<FilmTcLut, TcError> {
             spectral_blur: sigma,
             ..
         } if sigma > 0.0 => Some(blur_spectra(input.spectra, sigma)?),
-        Method::Hanatos { .. } | Method::Arctic => None,
+        Method::Hanatos { .. } | Method::Reflectance => None,
     };
     let selected = blurred.as_deref().unwrap_or(input.spectra);
     let mut denominator = [1.0; 3];
-    if matches!(input.method, Method::Arctic) {
-        let tc =
-            projected_white(input.projection_white_xyz).map_err(|_| TcError::InvalidArcticWhite)?;
+    if matches!(input.method, Method::Reflectance) {
+        let tc = projected_white(input.projection_white_xyz)
+            .map_err(|_| TcError::InvalidReflectanceWhite)?;
         denominator = [0.0; 3];
         for sample in 0..81 {
             let reflectance = sample_mitchell(selected, tc, 81, sample)?;
@@ -620,7 +620,7 @@ pub fn build_tc_lut(input: Input<'_>) -> Result<FilmTcLut, TcError> {
             projected_white(input.projection_white_xyz)
                 .map_err(|_| TcError::InvalidSurfaceWhite)?,
         )),
-        Method::Hanatos { .. } | Method::Arctic => None,
+        Method::Hanatos { .. } | Method::Reflectance => None,
     };
     for c in 0..192 {
         let tc_c = c as f32 / 191.0;
@@ -630,7 +630,7 @@ pub fn build_tc_lut(input: Input<'_>) -> Result<FilmTcLut, TcError> {
             let spectral_base = (c * 192 + m) * 81;
             for sample in 0..81 {
                 let mut energy = selected[spectral_base + sample];
-                if matches!(input.method, Method::Arctic) {
+                if matches!(input.method, Method::Reflectance) {
                     energy *= input.reference_illuminant[sample];
                 }
                 for (channel, out) in raw.iter_mut().enumerate() {

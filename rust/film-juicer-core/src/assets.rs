@@ -177,6 +177,7 @@ pub struct Assets {
     catalog: OnceLock<Result<CatalogSnapshot, Arc<CatalogError>>>,
     hanatos: OnceLock<Result<Arc<SpectraLut>, Arc<ReadError>>>,
     arctic: OnceLock<Result<Arc<SpectraLut>, Arc<ReadError>>>,
+    athanor: OnceLock<Result<Arc<SpectraLut>, Arc<ReadError>>>,
     mallett: OnceLock<Result<Arc<MallettBasis>, Arc<ReadError>>>,
     cmf: OnceLock<Result<Arc<CmfRows>, Arc<ReadError>>>,
     csv_sources: [Mutex<Option<Arc<CsvPairs>>>; 7],
@@ -196,6 +197,7 @@ impl Assets {
             catalog: OnceLock::new(),
             hanatos: OnceLock::new(),
             arctic: OnceLock::new(),
+            athanor: OnceLock::new(),
             mallett: OnceLock::new(),
             cmf: OnceLock::new(),
             csv_sources: std::array::from_fn(|_| Mutex::new(None)),
@@ -253,7 +255,19 @@ impl Assets {
 
     /// Requested independently of Hanatos, Mallett and catalog discovery.
     pub fn arctic(&self) -> Result<Arc<SpectraLut>, AssetError> {
-        self.arctic_with(load_spectra)
+        self.spectra_with(
+            &self.arctic,
+            "arctic2026beta04_reflectance_xy_tc.npy",
+            load_spectra,
+        )
+    }
+
+    pub fn athanor(&self) -> Result<Arc<SpectraLut>, AssetError> {
+        self.spectra_with(
+            &self.athanor,
+            "athanor2027_reflectance_xy_tc.npy",
+            load_spectra,
+        )
     }
 
     /// Wavelength-major RGB basis; no standalone resource identity is needed.
@@ -417,19 +431,21 @@ impl Assets {
             .map_err(|source| AssetError::Reconstruction(Arc::clone(source)))
     }
 
-    fn arctic_with(
+    fn spectra_with(
         &self,
+        slot: &OnceLock<Result<Arc<SpectraLut>, Arc<ReadError>>>,
+        file: &str,
         load: impl FnOnce(&Path) -> Result<Arc<SpectraLut>, ReadError>,
     ) -> Result<Arc<SpectraLut>, AssetError> {
-        if self.arctic.get().is_none() {
+        if slot.get().is_none() {
             let path = self
                 .resource_dir
-                .join("luts/spectral_upsampling/arctic2026beta04_reflectance_xy_tc.npy");
+                .join("luts/spectral_upsampling")
+                .join(file);
             let prepared = load(&path).map_err(Arc::new);
-            drop(self.arctic.set(prepared));
+            drop(slot.set(prepared));
         }
-        self.arctic
-            .get()
+        slot.get()
             .expect("a complete reconstruction outcome has been published")
             .as_ref()
             .map(Arc::clone)
@@ -1437,12 +1453,16 @@ mod tests {
         thread::scope(|scope| {
             let assets = &assets;
             let attempt = scope.spawn(move || {
-                assets.arctic_with(|path| {
-                    let candidate = load_spectra(path)?;
-                    ready_tx.send(Arc::downgrade(&candidate)).unwrap();
-                    resume_rx.recv_timeout(WAIT).unwrap();
-                    Ok(candidate)
-                })
+                assets.spectra_with(
+                    &assets.arctic,
+                    "arctic2026beta04_reflectance_xy_tc.npy",
+                    |path| {
+                        let candidate = load_spectra(path)?;
+                        ready_tx.send(Arc::downgrade(&candidate)).unwrap();
+                        resume_rx.recv_timeout(WAIT).unwrap();
+                        Ok(candidate)
+                    },
+                )
             });
             let loser = ready_rx.recv_timeout(WAIT).unwrap();
             assert!(assets.hanatos.get().is_none());
@@ -1553,13 +1573,17 @@ mod tests {
         thread::scope(|scope| {
             let assets = &assets;
             let attempt = scope.spawn(move || {
-                assets.arctic_with(|path| {
-                    let failure = load_spectra(&path.join("missing"));
-                    assert!(failure.is_err());
-                    ready_tx.send(()).unwrap();
-                    resume_rx.recv_timeout(WAIT).unwrap();
-                    failure
-                })
+                assets.spectra_with(
+                    &assets.arctic,
+                    "arctic2026beta04_reflectance_xy_tc.npy",
+                    |path| {
+                        let failure = load_spectra(&path.join("missing"));
+                        assert!(failure.is_err());
+                        ready_tx.send(()).unwrap();
+                        resume_rx.recv_timeout(WAIT).unwrap();
+                        failure
+                    },
+                )
             });
             ready_rx.recv_timeout(WAIT).unwrap();
             let winner = assets.arctic().unwrap();

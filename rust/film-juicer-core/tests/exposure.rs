@@ -84,7 +84,7 @@ fn sensitivity_matches_frozen_leaves_and_actual_producer_inputs() {
                     }),
             },
             1 => exposure::Method::Mallett,
-            2 => exposure::Method::Arctic,
+            2 => exposure::Method::Reflectance,
             _ => unreachable!(),
         };
         let input = exposure::Input {

@@ -495,7 +495,8 @@ static __device__ __forceinline__ void reconstruct_film_raw_device(
     float filmRaw[3]) {
     switch (config.rgbToRawMethod) {
         case JuicerCuda::kFilmRawMethodHanatos2025:
-        case JuicerCuda::kFilmRawMethodArctic2026beta04: {
+        case JuicerCuda::kFilmRawMethodArctic2026beta04:
+        case JuicerCuda::kFilmRawMethodAthanor2027: {
             float workingXYZ[3] = {};
             convert_input_to_working_xyz_device(config, rgbIn, workingXYZ);
             film_tc_layer_exposures_device(

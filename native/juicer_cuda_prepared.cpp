@@ -18,6 +18,7 @@ namespace {
     static_assert(static_cast<std::uint32_t>(Spektrafilm::RgbToRawMethod::Hanatos2025) == FJ_RAW_HANATOS_2025);
     static_assert(static_cast<std::uint32_t>(Spektrafilm::RgbToRawMethod::Mallett2019) == FJ_RAW_MALLETT_2019);
     static_assert(static_cast<std::uint32_t>(Spektrafilm::RgbToRawMethod::Arctic2026beta04) == FJ_RAW_ARCTIC_2026_BETA04);
+    static_assert(static_cast<std::uint32_t>(Spektrafilm::RgbToRawMethod::Athanor2027) == FJ_RAW_ATHANOR_2027);
     static_assert(static_cast<std::uint32_t>(DirNonlinearMode::Inactive) == FJ_DIR_INACTIVE);
     static_assert(static_cast<std::uint32_t>(DirNonlinearMode::NegativeDonorLangmuir) == FJ_DIR_NEGATIVE_DONOR_LANGMUIR);
     static_assert(static_cast<std::uint32_t>(DirNonlinearMode::PositiveReceiverLangmuir) == FJ_DIR_POSITIVE_RECEIVER_LANGMUIR);
@@ -65,7 +66,7 @@ namespace {
         const auto& exposure = source.film_exposure;
         const auto& development = source.film_development;
         const auto& dir = source.dir_couplers;
-        if (exposure.method > FJ_RAW_ARCTIC_2026_BETA04 || exposure.input_color_space > FJ_INPUT_SRGB_REC709 ||
+        if (exposure.method > FJ_RAW_ATHANOR_2027 || exposure.input_color_space > FJ_INPUT_SRGB_REC709 ||
             (exposure.flags & ~(FJ_FILM_DECODE_CCTF | FJ_FILM_ADAPT_INPUT | FJ_FILM_AUTO_EXPOSURE)) != 0 ||
             dir.mode > FJ_DIR_POSITIVE_RECEIVER_LANGMUIR ||
             source.auto_exposure.method > FJ_METER_HIGHLIGHT_WEIGHTED ||

@@ -77,7 +77,8 @@ namespace JuicerCuda {
         }
         const bool tcMethod =
             input.method == Spektrafilm::RgbToRawMethod::Hanatos2025 ||
-            input.method == Spektrafilm::RgbToRawMethod::Arctic2026beta04;
+            input.method == Spektrafilm::RgbToRawMethod::Arctic2026beta04 ||
+            input.method == Spektrafilm::RgbToRawMethod::Athanor2027;
         if (tcMethod) {
             if (!prepared.filmTcLut ||
                 prepared.filmTcLutExtent != kFilmTcLutExtent) {
@@ -124,6 +125,7 @@ namespace JuicerCuda {
         static_assert(
             static_cast<int>(Spektrafilm::RgbToRawMethod::Arctic2026beta04) ==
             kFilmRawMethodArctic2026beta04);
+        static_assert(static_cast<int>(Spektrafilm::RgbToRawMethod::Athanor2027) == kFilmRawMethodAthanor2027);
         out.filmRaw.rgbToRawMethod = static_cast<int>(input.method);
         out.filmRaw.mallettGreenMidgrayScale = input.mallettGreenMidgrayScale;
         copy_film_floats(out.filmRaw.inputRGBToXYZ, prepared.inputRGBToXYZ, 9);

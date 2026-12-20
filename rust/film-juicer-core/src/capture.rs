@@ -367,7 +367,10 @@ fn capture_identity(
         h.int(hanatos2025_adaptation_window);
         h.int(hanatos2025_adaptation_surface);
     }
-    if matches!(method, Some(Method::Hanatos2025 | Method::Arctic2026Beta04)) {
+    if matches!(
+        method,
+        Some(Method::Hanatos2025 | Method::Arctic2026Beta04 | Method::Athanor2027)
+    ) {
         h.int(input_compression_enabled);
     }
     h.add(u64::from(camera_filter_override));

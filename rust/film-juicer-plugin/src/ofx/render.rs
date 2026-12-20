@@ -261,7 +261,10 @@ fn is_allocation(error: &state::Error) -> bool {
                     error: film::dir::Error::Allocation | film::dir::Error::Size,
                     ..
                 }
-                | PrepareError::Tc(reconstruction::TcError::AllocationFailure)
+                | PrepareError::Tc {
+                    error: reconstruction::TcError::AllocationFailure,
+                    ..
+                }
                 | PrepareError::PrintDevelopment(profile::PrintDensityError::Capacity)
         ),
         state::Error::Uninitialized
@@ -573,7 +576,10 @@ mod tests {
             PrepareError::ReferenceWhite(reconstruction::Error::AllocationFailure),
             dir(film::dir::Error::Allocation),
             dir(film::dir::Error::Size),
-            PrepareError::Tc(reconstruction::TcError::AllocationFailure),
+            PrepareError::Tc {
+                method: film::input::Method::Athanor2027,
+                error: reconstruction::TcError::AllocationFailure,
+            },
             PrepareError::PrintDevelopment(profile::PrintDensityError::Capacity),
         ]
         .into_iter()

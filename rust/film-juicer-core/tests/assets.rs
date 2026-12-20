@@ -1232,6 +1232,65 @@ fn reconstruction_error(error: AssetError) -> Arc<film_juicer_core::data_io::Rea
 }
 
 #[test]
+fn neutral_response_failure_identifies_the_selected_reflectance_method() {
+    use film_juicer_core::recipe::{self, PrepareError};
+    use film_juicer_core::reconstruction::TcError;
+    use film_juicer_core::{capture, route::ScanRoute};
+    use std::error::Error;
+
+    let directory = Directory::new();
+    let resources = repository().join("Resources");
+    for name in [
+        "profiles/kodak_portra_400.json",
+        "profiles/kodak_portra_endura.json",
+        "cie1931_2deg.csv",
+    ]
+    .into_iter()
+    .chain(CSV_SOURCES.iter().map(|&(_, name, _, _)| name))
+    {
+        write_resource(&directory, name, fs::read(resources.join(name)).unwrap());
+    }
+    let assets = Assets::new(directory.0.clone());
+    for (choice, name) in [(2, "arctic2026beta04"), (3, "athanor2027")] {
+        npy(
+            &directory,
+            &format!("{name}_reflectance_xy_tc.npy"),
+            "{'descr': '<f2', 'fortran_order': False, 'shape': (192,192,81)}\n",
+            &[0, 0],
+            LUT_COUNT,
+        );
+        let mut params = capture::defaults();
+        params.film_profile_key = "kodak_portra_400".into();
+        params.scan_route = ScanRoute::NegativeDirect;
+        params.grain.active = false;
+        params.spectral_upsampling_mode = choice;
+        let Err(failure) = recipe::prepare(&assets, &params) else {
+            panic!("zero {name} table unexpectedly succeeded");
+        };
+        assert!(
+            matches!(
+                failure,
+                PrepareError::Tc {
+                    error: TcError::InvalidNeutralResponse,
+                    ..
+                }
+            ),
+            "{failure}"
+        );
+        assert!(matches!(
+            failure.source().and_then(|e| e.downcast_ref::<TcError>()),
+            Some(TcError::InvalidNeutralResponse)
+        ));
+        assert_eq!(
+            failure.to_string(),
+            format!(
+                "MalformedRequiredResource component=film_tc_lut requirement=finite_positive_neutral_response method={name}"
+            )
+        );
+    }
+}
+
+#[test]
 fn reconstruction_selection_is_lazy_and_independent_of_profiles_and_other_families() {
     let directory = Directory::new();
     let assets = Assets::new(directory.0.clone());

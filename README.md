@@ -35,7 +35,7 @@ If Film-Juicer is useful to you and you'd like to support its development: [☕ 
 
 - 20 capture-film profiles and 8 paper or print-film profiles, derived from spektrafilm.
 - Direct and optical-print scanning for negative and positive capture film.
-- Hanatos 2025, Mallett 2019, and Arctic 2026 beta04 spectral reconstruction.
+- Hanatos 2025, Mallett 2019, Arctic 2026 beta04, and Athanor 2027 spectral reconstruction.
 - Input gamut compression for TC reconstruction and white-aware OkLch output compression.
 - Stock-specific sensitivity, development curves, and spectral dye density.
 - Separate film and print gamma controls for development contrast.
@@ -174,7 +174,7 @@ The order matters. Camera diffusion spreads exposure before film development; sc
 
 RGB gives us three values. Photographic layers respond to a range of wavelengths, so the model needs a spectral representation of the incoming light before it can expose them.
 
-**Hanatos 2025**, the default, uses a precomputed spectral reconstruction LUT. **Arctic 2026 beta04** uses a reflectance reconstruction LUT. The default-on **Input gamut compression** control applies to these TC reconstruction methods. **Mallett 2019** instead uses a compact set of spectral basis functions defined for linear sRGB and does not use TC input compression. That sRGB basis makes Mallett a more constrained model for wide-gamut colours; Hanatos is the default starting point for those workflows.
+**Hanatos 2025**, the default, uses a precomputed spectral reconstruction LUT. **Arctic 2026 beta04** and **[Athanor 2027](Resources/luts/spectral_upsampling/ATHANOR-NOTICE.md)** use separate reflectance tables with the same D65 projection and film sensitivity integration. The default-on **Input gamut compression** control applies to these TC reconstruction methods. **Mallett 2019** instead uses a compact set of spectral basis functions defined for linear sRGB and does not use TC input compression. That sRGB basis makes Mallett a more constrained model for wide-gamut colours; Hanatos is the default starting point for those workflows.
 
 No reconstruction method can recover the original scene spectrum from RGB. Many different spectra can produce the same three values. Reconstruction supplies a plausible spectrum that the film model can work with, and its assumptions are part of the result.
 
@@ -418,6 +418,8 @@ More features from spektrafilm may be added as the plug-in develops. Metal suppo
 **Andrea Volpato** created [spektrafilm](https://github.com/andreavolpato/spektrafilm), whose photographic model, profiles, and reference implementation make Film-Juicer possible. The reconstruction methods also draw on the work of **Johannes Hanika (Hanatos)** and **Ian Mallett and Cem Yuksel**.
 
 The profile figures above are Film-Juicer visualisations of spektrafilm data. If the plug-in is useful to you, please visit and support the original project. A considerable amount of the work you are benefiting from happened there.
+
+The Athanor 2027 table by Paulo Cunha Martins - Alchemy Color is distributed unchanged under [CC BY-SA 4.0](Resources/luts/spectral_upsampling/ATHANOR-NOTICE.md).
 
 Film-Juicer software is licensed under **GPL-3.0-only**; see [LICENSE](LICENSE). Spektrafilm software is licensed under GPLv3. Spektrafilm profiles, LUTs, and their direct derivatives are separately licensed under **CC BY-SA 4.0**, with their upstream attribution and modification notices retained. See the [spektrafilm asset licence](https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt).
 

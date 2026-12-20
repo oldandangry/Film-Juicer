@@ -167,7 +167,10 @@ pub enum PrepareError {
     },
     Bounds(density::Error),
     ReferenceWhite(reconstruction::Error),
-    Tc(reconstruction::TcError),
+    Tc {
+        method: input::Method,
+        error: reconstruction::TcError,
+    },
     Reference(reference::Error),
     PrintDevelopment(crate::profile::PrintDensityError),
     PrintComposition(print::CompositionError),
@@ -259,7 +262,15 @@ impl fmt::Display for PrepareError {
                 f.write_str("Film-Juicer could not determine the usable film density range.")
             }
             Self::ReferenceWhite(error) => error.fmt(f),
-            Self::Tc(error) => error.fmt(f),
+            Self::Tc { method, error } => {
+                let name = match method {
+                    input::Method::Hanatos2025 => "hanatos2025",
+                    input::Method::Mallett2019 => "mallett2019",
+                    input::Method::Arctic2026Beta04 => "arctic2026beta04",
+                    input::Method::Athanor2027 => "athanor2027",
+                };
+                write!(f, "{error} method={name}")
+            }
             Self::Reference(error) => error.fmt(f),
             Self::PrintDevelopment(_) => {
                 f.write_str("Film-Juicer could not build the print development table.")
@@ -318,7 +329,7 @@ impl StdError for PrepareError {
             Self::Grain(error) => Some(error),
             Self::Effects(error) => Some(error),
             Self::ReferenceWhite(error) => Some(error),
-            Self::Tc(error) => Some(error),
+            Self::Tc { error, .. } => Some(error),
             Self::Reference(error) => Some(error),
             Self::PrintDevelopment(error) => Some(error),
             Self::PrintComposition(error) => Some(error),
@@ -1504,6 +1515,34 @@ mod tests {
     }
 
     #[test]
+    fn athanor_uses_its_own_reflectance_and_compression_identity() {
+        let assets = assets();
+        let lut = assets.athanor().unwrap();
+        assert_eq!(lut.asset_hash(), 0x9637_6c31_a799_95ca);
+        assert!(Arc::ptr_eq(&lut, &assets.athanor().unwrap()));
+        let mut controls = params(ScanRoute::NegativeDirect, 3);
+        controls.input_compression_enabled = 1;
+        let compressed = prepare(&assets, &controls).unwrap();
+        assert_eq!(compressed.input().tc_source_hash(), lut.asset_hash());
+        assert!(compressed.input().input_compression_active());
+        controls.input_compression_enabled = 0;
+        let uncompressed = prepare(&assets, &controls).unwrap();
+        assert!(!uncompressed.input().input_compression_active());
+        assert_ne!(compressed.input().tc_hash(), uncompressed.input().tc_hash());
+        controls.spectral_upsampling_mode = 2;
+        let arctic = prepare(&assets, &controls).unwrap();
+        assert_eq!(
+            arctic.input().color().projection_white_xyz(),
+            uncompressed.input().color().projection_white_xyz()
+        );
+        assert_ne!(arctic.input().tc_hash(), uncompressed.input().tc_hash());
+        assert_ne!(
+            arctic.reconstruction().tc_lut().unwrap().samples(),
+            uncompressed.reconstruction().tc_lut().unwrap().samples()
+        );
+    }
+
+    #[test]
     fn all_routes_and_methods_complete_with_active_spatial_dir() {
         let assets = assets();
         let mut count = 0;
@@ -1515,7 +1554,7 @@ mod tests {
         ];
         let cases_ids: Vec<_> =
             IntoIterator::into_iter(routes.iter().flat_map(|route| {
-                (0..3).map(move |method| format!("{}/{method}", route_key(*route)))
+                (0..4).map(move |method| format!("{}/{method}", route_key(*route)))
             }))
             .map(|id| AsRef::<str>::as_ref(&id).to_owned())
             .collect();
@@ -1526,7 +1565,7 @@ mod tests {
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(cases_remaining.len(), cases_count, "recipe-route-methods");
         for route in routes {
-            for method in 0..3 {
+            for method in 0..4 {
                 let case =
                     AsRef::<str>::as_ref(&(format!("{}/{method}", route_key(route)))).to_owned();
                 let state = prepare(&assets, &params(route, method)).unwrap_or_else(|error| {
@@ -1563,7 +1602,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(count, 12);
+        assert_eq!(count, 16);
         assert!(
             cases_remaining.is_empty(),
             "missing comparisons: {cases_remaining:?}"

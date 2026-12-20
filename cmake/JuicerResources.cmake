@@ -75,6 +75,8 @@ set(JUICER_RUNTIME_RESOURCES
     illuminants/T.csv
     luts/spectral_upsampling/irradiance_xy_tc.npy
     luts/spectral_upsampling/arctic2026beta04_reflectance_xy_tc.npy
+    luts/spectral_upsampling/athanor2027_reflectance_xy_tc.npy
+    luts/spectral_upsampling/ATHANOR-NOTICE.md
     luts/spectral_upsampling/mallett2019_basis.npy
     profiles/fujifilm_c200.json
     profiles/fujifilm_crystal_archive_typeii.json
