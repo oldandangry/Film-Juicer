@@ -281,7 +281,9 @@ class BundleInputTests(unittest.TestCase):
 
     def test_resource_inventory(self):
         resources = CHECK["runtime_resources"]()
-        self.assertEqual(len(resources), 104)
+        self.assertEqual(len(resources), 106)
+        self.assertIn("luts/spectral_upsampling/athanor2027_reflectance_xy_tc.npy", resources)
+        self.assertIn("luts/spectral_upsampling/ATHANOR-NOTICE.md", resources)
         bank_files = {"manifest.json", "records.f32", "sums.f32"}
         self.assertEqual(
             {resource for resource in resources if resource.startswith("grain/")},
