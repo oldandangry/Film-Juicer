@@ -128,10 +128,16 @@ python scripts/check.py tooling
 
 ## Reference renders
 
-The specimen sheets and the landing page show four reference scenes,
-rendered through every stock. `renders/manifest.json` records them:
+The landing page opens with a before-and-after comparison, and the specimen
+sheets and the landing page show four reference scenes, rendered through
+every stock. `renders/manifest.json` records them:
 
 - `film_juicer_version`: the release that rendered them.
+- `comparison`: the `before` and `after` files, as paths under `renders/`,
+  and what rendered the after: `film`, `print` and `route` as in a set below,
+  and `development`, a development the profile's name does not give, such as
+  "pull 1 stop" (`null` when there is none). The caption names both sides.
+  Like the scenes, the two images carry no description.
 - `scenes`: in order, each scene's `file` name and `title`. The renders
   carry no description: their empty `alt` marks them as decorative, so screen
   readers read the visible caption, "Scene 01 · Skin", and skip the image.
@@ -156,26 +162,37 @@ To render a set:
 - Keep Film-Juicer's default output, encoded sRGB, and export 8-bit JPEG
   with an sRGB ICC profile embedded. Browsers decode an image through its
   embedded profile, so a profile that names another curve, such as Rec.709
-  gamma 2.4, changes how the render looks.
+  gamma 2.4, changes how the render looks. The common "sRGB IEC61966-2.1"
+  profile that image editors embed is sRGB too.
+
+To render the comparison:
+
+- Export both sides from the same frame and crop, at one size. The before
+  side goes through Resolve's Color Space Transform to Rec.709 primaries
+  with sRGB gamma, so both halves are encoded alike.
+- The frame on the page takes the before render's shape, so any aspect
+  ratio works; the current pair is 16:9. Export about 2048 px wide, twice
+  the largest size the landing page shows, about 1000 px.
+- Encode as for the scenes: 8-bit sRGB JPEG with the profile embedded.
 
 These stop the build:
 
 - a listed file that is missing;
 - a sheet without its set, or a set that no sheet shows;
 - a file under `renders/` that the manifest does not list;
-- an empty scene title;
+- an empty scene title or comparison development;
 - renders of one scene in different sizes;
+- comparison sides that share a file or differ in size;
 - a file that is not a JPEG, has no embedded profile, or has a profile
-  without sRGB's colorants and its parametric tone curve.
+  without sRGB's colorants and tone curve. The curve may be the ICC
+  parametric form or a table that stays within 0.001 of it.
 
 Directory and file names use lower-case letters, digits, `-` and `_`,
 because they appear unescaped in paths and URLs. The build copies the listed
 files unchanged to `out/site/renders/`.
 
-The landing comparison, the manual's exhibits and the README hero frames
-stay labelled empty frames until their renders exist. The comparison's
-before side will use Resolve's Color Space Transform to Rec.709 primaries
-with sRGB gamma, so both halves are encoded alike.
+The manual's exhibits and the README hero frames stay labelled empty frames
+until their renders exist.
 
 ## README assets
 

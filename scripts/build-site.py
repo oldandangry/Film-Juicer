@@ -538,15 +538,18 @@ def load_stocks(profiles=PROFILES, banks_directory=GRAIN_BANKS, profile_source=P
 # Render paths are used unescaped in markup, URLs and output paths.
 RENDER_DIRECTORY = re.compile(r"[a-z0-9_-]+(?:/[a-z0-9_-]+)*")
 RENDER_FILE = re.compile(r"[a-z0-9-]+\.jpg")
+RENDER_PATH = re.compile(rf"(?:{RENDER_DIRECTORY.pattern}/)?{RENDER_FILE.pattern}")
 # Renders are sRGB-encoded. An embedded profile must give sRGB's colorants, adapted to the ICC
-# connection space's D50 white, and the sRGB tone curve as an ICC parametric curve of type 3
-# (g, a, b, c, d).
+# connection space's D50 white, and the sRGB tone curve: as an ICC parametric curve of type 3
+# (g, a, b, c, d), or as a table that follows it, as in the common sRGB IEC61966-2.1 profile.
 SRGB_COLORANTS = {
     "rXYZ": (0.4360747, 0.2225045, 0.0139322),
     "gXYZ": (0.3850649, 0.7168786, 0.0971045),
     "bXYZ": (0.1430804, 0.0606169, 0.7141733),
 }
 SRGB_CURVE = (2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045)
+# A 16-bit table of the sRGB curve is within 0.00001 of it; gamma 2.2 is 0.0085 away.
+SRGB_TABLE_TOLERANCE = 0.001
 
 
 class RenderError(ValueError):
@@ -573,8 +576,21 @@ class RenderSet(NamedTuple):
     images: tuple[RenderImage, ...]  # in scene order
 
 
+class Comparison(NamedTuple):
+    """The landing page's one frame before Film-Juicer, through the display transform of D6 in
+    the site README, and after it."""
+
+    before: RenderImage
+    after: RenderImage
+    film: Stock
+    development: str | None  # a development the profile's name does not give, such as "pull 1 stop"
+    paper: Stock | None  # None on a direct route
+    route: str  # the plug-in's scan route label
+
+
 class Renders(NamedTuple):
     version: str  # the Film-Juicer release that rendered them
+    comparison: Comparison
     scenes: tuple[Scene, ...]
     by_sheet: dict[str, RenderSet]  # the set each stock's sheet shows, by profile key
 
@@ -605,6 +621,34 @@ def icc_number(field):
     return int.from_bytes(field, signed=True) / 65536
 
 
+def srgb_decoded(value):
+    """The linear value of an sRGB-encoded one, by SRGB_CURVE."""
+    g, a, b, c, d = SRGB_CURVE
+    return (a * value + b) ** g if value >= d else c * value
+
+
+def is_srgb_curve(tag):
+    """Whether an ICC tone curve tag is the sRGB curve: the parametric curve of type 3, or a table
+    of two or more entries that follows it."""
+    if tag[:4] == b"para":
+        values = [icc_number(tag[12 + 4 * index : 16 + 4 * index]) for index in range(5)] if len(tag) >= 32 else []
+        return (
+            tag[8:10] == b"\x00\x03"
+            and bool(values)
+            and all(abs(value - want) <= 0.001 for value, want in zip(values, SRGB_CURVE, strict=True))
+        )
+    count = int.from_bytes(tag[8:12]) if tag[:4] == b"curv" and len(tag) >= 12 else 0
+    return (
+        count >= 2
+        and len(tag) >= 12 + 2 * count
+        and all(
+            abs(int.from_bytes(tag[12 + 2 * index : 14 + 2 * index]) / 65535 - srgb_decoded(index / (count - 1)))
+            <= SRGB_TABLE_TOLERANCE
+            for index in range(count)
+        )
+    )
+
+
 def srgb_problem(profile):
     """What keeps an ICC profile from describing sRGB, or None when it does."""
     tags = {}
@@ -618,15 +662,8 @@ def srgb_problem(profile):
         if tag[:4] != b"XYZ " or any(abs(value - want) > 0.002 for value, want in zip(values, expected, strict=True)):
             return f"its {name} colorant is not sRGB's"
     for name in ("rTRC", "gTRC", "bTRC"):
-        tag = tags.get(name, b"")
-        values = [icc_number(tag[12 + 4 * index : 16 + 4 * index]) for index in range(5)] if len(tag) >= 32 else []
-        if (
-            tag[:4] != b"para"
-            or tag[8:10] != b"\x00\x03"
-            or not values
-            or any(abs(value - want) > 0.001 for value, want in zip(values, SRGB_CURVE, strict=True))
-        ):
-            return f"its {name} tone curve is not the sRGB parametric curve"
+        if not is_srgb_curve(tags.get(name, b"")):
+            return f"its {name} tone curve is not sRGB's"
     return None
 
 
@@ -649,6 +686,44 @@ def manifest_text(value, where):
     return value
 
 
+def render_stocks(by_key, film_key, print_key, route, where):
+    """The film and print (None on a direct route) that a render names, once the film is a capture
+    profile, the print a print profile, and the route one of the film's that prints exactly when a
+    print is named."""
+    film = by_key.get(film_key) if isinstance(film_key, str) else None
+    paper = by_key.get(print_key) if isinstance(print_key, str) else None
+    if film is None or film.material == "print":
+        raise RenderError(f"{where}: film {film_key!r} is not a capture profile")
+    if print_key is not None and (paper is None or paper.material != "print"):
+        raise RenderError(f"{where}: print {print_key!r} is not a print profile")
+    if not isinstance(route, str) or route not in MATERIALS[film.material].routes:
+        raise RenderError(f"{where}: {route!r} is not a scan route of {film.name}")
+    if (route in MATERIALS["print"].routes) != (paper is not None):
+        raise RenderError(f"{where}: a print route names its print, and a direct route none")
+    return film, paper
+
+
+def load_comparison(entry, by_key, directory, where):
+    """The before-and-after pair: two files of one size, and the stocks and route of the after."""
+    before_path, after_path = entry["before"], entry["after"]
+    for path in (before_path, after_path):
+        if not isinstance(path, str) or not RENDER_PATH.fullmatch(path):
+            raise RenderError(f"{where}: {path!r} is not a path of lower-case letters, digits, - and _, ending .jpg")
+    if before_path == after_path:
+        raise RenderError(f"{where}: before and after need distinct files")
+    development = entry["development"]
+    if development is not None:
+        manifest_text(development, f"{where} development")
+    film, paper = render_stocks(by_key, entry["film"], entry["print"], entry["route"], where)
+    before, after = render_image(directory, before_path), render_image(directory, after_path)
+    if (before.width, before.height) != (after.width, after.height):
+        raise RenderError(
+            f"{where}: before is {before.width} × {before.height} and after {after.width} × {after.height}; "
+            "both sides show one frame and crop"
+        )
+    return Comparison(before, after, film, development, paper, entry["route"])
+
+
 def sheet_renders(stock, film_default):
     """(film key, print key or None) of the renders a stock's sheet shows: a capture film printed
     onto its target print, or scanned directly where it names none; a print medium with the
@@ -660,12 +735,14 @@ def sheet_renders(stock, film_default):
 
 def load_renders(stocks, directory=RENDERS):
     """The manifest's renders and the set each sheet shows. A missing file, size, title or set, a
-    set no sheet shows, a file the manifest does not list, renders of one scene in different sizes,
-    or an image that is not sRGB stops the build."""
+    set no sheet shows, a file the manifest does not list, renders of one scene or both sides of
+    the comparison in different sizes, or an image that is not sRGB stops the build."""
     name = "manifest.json"
+    by_key = {stock.key: stock for stock in stocks}
     try:
         manifest = json.loads((directory / name).read_text(encoding="utf-8"))
         version = manifest_text(manifest["film_juicer_version"], f"{name}: film_juicer_version")
+        comparison = load_comparison(manifest["comparison"], by_key, directory, f"{name}: comparison")
         scenes = tuple(
             Scene(entry["file"], manifest_text(entry["title"], f"{name}: scene {number} title"))
             for number, entry in enumerate(manifest["scenes"], 1)
@@ -680,22 +757,12 @@ def load_renders(stocks, directory=RENDERS):
             raise RenderError(f"{name}: scene file {scene.file!r} is not lower-case letters, digits and hyphens, .jpg")
     if not scenes or len({scene.file for scene in scenes}) != len(scenes):
         raise RenderError(f"{name}: scenes need distinct files")
-    by_key = {stock.key: stock for stock in stocks}
     sets, folders = {}, {}
     for folder, film_key, print_key, route in entries:
         where = f"{name}: set {folder!r}"
         if not isinstance(folder, str) or not RENDER_DIRECTORY.fullmatch(folder) or folder in folders.values():
             raise RenderError(f"{where}: needs a distinct directory of lower-case letters, digits, - and _")
-        film = by_key.get(film_key) if isinstance(film_key, str) else None
-        paper = by_key.get(print_key) if isinstance(print_key, str) else None
-        if film is None or film.material == "print":
-            raise RenderError(f"{where}: film {film_key!r} is not a capture profile")
-        if print_key is not None and (paper is None or paper.material != "print"):
-            raise RenderError(f"{where}: print {print_key!r} is not a print profile")
-        if not isinstance(route, str) or route not in MATERIALS[film.material].routes:
-            raise RenderError(f"{where}: {route!r} is not a scan route of {film.name}")
-        if (route in MATERIALS["print"].routes) != (paper is not None):
-            raise RenderError(f"{where}: a print route names its print, and a direct route none")
+        film, paper = render_stocks(by_key, film_key, print_key, route, where)
         if (film_key, print_key) in sets:
             raise RenderError(f"{where}: repeats the renders of set {folders[(film_key, print_key)]!r}")
         images = tuple(render_image(directory, f"{folder}/{scene.file}") for scene in scenes)
@@ -717,12 +784,19 @@ def load_renders(stocks, directory=RENDERS):
     unshown = sorted(folders[pair] for pair in sets.keys() - {sheet_renders(stock, film_default) for stock in stocks})
     if unshown:
         raise RenderError(f"{name}: set {unshown[0]!r} is on no sheet")
-    listed = {name} | {image.path for one in sets.values() for image in one.images}
+    renders = Renders(version, comparison, scenes, by_sheet)
+    listed = {name} | render_paths(renders)
     present = sorted(file.relative_to(directory).as_posix() for file in directory.rglob("*") if file.is_file())
     for path in present:
         if path not in listed:
             raise RenderError(f"{path}: not in {name}")
-    return Renders(version, scenes, by_sheet)
+    return renders
+
+
+def render_paths(renders):
+    """Every image the pages show, under site/renders."""
+    shown = {renders.comparison.before.path, renders.comparison.after.path}
+    return shown | {image.path for one in renders.by_sheet.values() for image in one.images}
 
 
 # Charts: stored samples joined by straight lines, nothing else.
@@ -1616,6 +1690,33 @@ def render_credit(renders, render_set):
     )
 
 
+def comparison_side(image, side, root):
+    """One side of the comparison. Like the scenes, it carries no description: the caption names
+    both sides."""
+    hook = " data-comparison-after" if side == "after" else ""
+    return (
+        f'<img class="comparison-{side}"{hook} src="{root}renders/{image.path}" width="{image.width}" '
+        f'height="{image.height}" alt="" decoding="async">'
+    )
+
+
+def comparison_caption(renders):
+    """What each side of the comparison shows: the before transform of D6, and what rendered the
+    after, from the manifest."""
+    comparison = renders.comparison
+    after = [comparison.film.name]
+    if comparison.development:
+        after.append(comparison.development)
+    if comparison.paper:
+        after.append(f"printed onto {comparison.paper.name}")
+    after.append(comparison.route)
+    return html.escape(
+        "Before: the same frame through Resolve's Color Space Transform to Rec.709 primaries with sRGB "
+        f"gamma. After: rendered in Film-Juicer {renders.version} with {', '.join(after)}.",
+        quote=False,
+    )
+
+
 def route_groups():
     """(name, the plug-in's route labels, whether they print) for the direct and print routes."""
     printing = MATERIALS["print"].routes
@@ -1712,6 +1813,9 @@ def home_page(stocks, renders, releases, summaries, latest):
         "glibc": latest.requirements["glibc"],
         "spektrafilm_url": SPEKTRAFILM_URL,
         "author_url": AUTHOR_URL,
+        "comparison_before": comparison_side(renders.comparison.before, "before", root),
+        "comparison_after": comparison_side(renders.comparison.after, "after", root),
+        "comparison_caption": comparison_caption(renders),
         "scenes_note": render_credit(renders, shown),
         "scenes": scene_figures(renders, shown, root),
         "stock_count": str(len(stocks)),
@@ -1932,7 +2036,7 @@ def build(output=DEFAULT_OUTPUT):
         files[page.path] = render_page(page)
     prepare_output(output)
     shutil.copytree(SITE / "assets", output / "assets", copy_function=shutil.copyfile)
-    for image in sorted({image.path for one in renders.by_sheet.values() for image in one.images}):
+    for image in sorted(render_paths(renders)):
         (output / "renders" / image).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(RENDERS / image, output / "renders" / image)
     for path, text in files.items():

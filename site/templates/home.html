@@ -6,21 +6,20 @@
 <div class="ruler" aria-hidden="true"><span>{{ruler_low}}</span><span class="ruler-scale" style="--sample-step: {{sample_step}}"></span><span>{{ruler_high}}</span></div>
 <figure class="comparison" aria-labelledby="comparison-caption" data-comparison>
 <div class="comparison-frame on-dark">
-<div class="comparison-before"></div>
-<div class="comparison-after" data-comparison-after></div>
+{{comparison_before}}
+{{comparison_after}}
 <div class="comparison-divider" aria-hidden="true" data-comparison-divider></div>
 <input class="comparison-range" type="range" min="0" max="100" step="1" value="50" aria-label="Before and after divider" aria-valuetext="50% before, 50% after" data-comparison-range hidden>
 <span class="comparison-handle" aria-hidden="true" data-comparison-handle hidden><svg width="22" height="12" viewBox="0 0 22 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 1 1 6l5 5M16 1l5 5-5 5"/></svg></span>
 <p class="frame-tag frame-tag-start">Before</p>
 <p class="frame-tag frame-tag-end">After / Film-Juicer</p>
-<p class="frame-tag frame-tag-foot">Not rendered yet</p>
 </div>
 <dl class="register-strip on-dark">
 <div><dt>Release</dt><dd>v{{version}} · Windows · x86-64 Linux</dd></div>
 <div><dt>Host</dt><dd>DaVinci Resolve · OpenFX plug-in</dd></div>
 <div><dt>Renderer</dt><dd>NVIDIA CUDA · {{gpu}} or newer</dd></div>
 </dl>
-<figcaption id="comparison-caption">Not rendered yet: the same frame and crop, before and after Film-Juicer, will appear here.<span data-comparison-hint hidden> Drag the divider, or focus it and use the arrow keys.</span></figcaption>
+<figcaption id="comparison-caption">{{comparison_caption}}<span data-comparison-hint hidden> Drag the divider, or focus it and use the arrow keys.</span></figcaption>
 </figure>
 </div>
 

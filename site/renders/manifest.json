@@ -1,5 +1,13 @@
 {
   "film_juicer_version": "2.0.0",
+  "comparison": {
+    "before": "hero/comparison-before.jpg",
+    "after": "hero/comparison-after.jpg",
+    "film": "kodak_portra_800",
+    "development": "pull 1 stop",
+    "print": "kodak_2383",
+    "route": "Negative print scan"
+  },
   "scenes": [
     {"file": "01-skin.jpg", "title": "Skin"},
     {"file": "02-foliage.jpg", "title": "Foliage"},

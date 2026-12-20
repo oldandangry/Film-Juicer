@@ -163,6 +163,12 @@ SCENE_FIGURE = re.compile(
     r'<li><figure class="scene"><img src="([^"]+)" width="(\d+)" height="(\d+)" alt="" '
     r'loading="lazy" decoding="async"><figcaption>([^<]+)</figcaption></figure></li>'
 )
+# One side of the landing comparison: side, the divider's hook on the after side, source, width
+# and height. Like the scenes, the sides carry no description.
+COMPARISON_SIDE = re.compile(
+    r'<img class="comparison-(before|after)"( data-comparison-after)? src="([^"]+)" width="(\d+)" '
+    r'height="(\d+)" alt="" decoding="async">'
+)
 # The sRGB tone curve as an ICC parametric curve of type 3: g, a, b, c, d (IEC 61966-2-1).
 SRGB_PARAMETERS = (2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045)
 README = ROOT / "README.md"
@@ -319,19 +325,35 @@ def jpeg_size(path):
     )
 
 
-def icc_profile(function, parameters):
-    """An RGB profile with sRGB's colorants, adapted to D50, and a parametric tone curve."""
+def icc_number(value):
+    """An ICC s15Fixed16Number."""
+    return round(value * 65536).to_bytes(4, "big", signed=True)
 
-    def number(value):
-        return round(value * 65536).to_bytes(4, "big", signed=True)
 
+def parametric_curve(function, parameters):
+    """An ICC parametric tone curve tag."""
+    return b"para" + bytes(4) + function.to_bytes(2, "big") + bytes(2) + b"".join(map(icc_number, parameters))
+
+
+def table_curve(values):
+    """An ICC tone curve tag tabulating values in 0 to 1 as 16-bit entries."""
+    entries = b"".join(round(value * 65535).to_bytes(2, "big") for value in values)
+    return b"curv" + bytes(4) + len(values).to_bytes(4, "big") + entries
+
+
+def srgb_decoded(value):
+    """The sRGB tone curve (IEC 61966-2-1): an encoded value's linear value."""
+    return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+
+def icc_profile(curve):
+    """An RGB profile with sRGB's colorants, adapted to D50, and the tone curve tag curve."""
     colorants = {
         b"rXYZ": (0.4361, 0.2225, 0.0139),
         b"gXYZ": (0.3851, 0.7169, 0.0971),
         b"bXYZ": (0.1431, 0.0606, 0.7141),
     }
-    tags = [(name, b"XYZ " + bytes(4) + b"".join(map(number, xyz))) for name, xyz in colorants.items()]
-    curve = b"para" + bytes(4) + function.to_bytes(2, "big") + bytes(2) + b"".join(map(number, parameters))
+    tags = [(name, b"XYZ " + bytes(4) + b"".join(map(icc_number, xyz))) for name, xyz in colorants.items()]
     tags += [(name, curve) for name in (b"rTRC", b"gTRC", b"bTRC")]
     table, body = b"", b""
     for name, data in tags:
@@ -352,13 +374,15 @@ def jpeg_header(width, height, profile):
 
 
 def synthetic_renders(directory, change):
-    """The committed render manifest in directory, with an sRGB 960 × 640 JPEG header at each path
-    it lists, after change(manifest, files) edits the manifest or the {path: bytes} files."""
+    """The committed render manifest in directory, with an sRGB JPEG header at each path it lists,
+    960 × 640 for the scenes and 2048 × 1152 for the comparison, after change(manifest, files)
+    edits the manifest or the {path: bytes} files."""
     manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
-    header = jpeg_header(960, 640, icc_profile(3, SRGB_PARAMETERS))
-    files = {
-        f"{entry['directory']}/{scene['file']}": header for entry in manifest["sets"] for scene in manifest["scenes"]
-    }
+    srgb = icc_profile(parametric_curve(3, SRGB_PARAMETERS))
+    scene = jpeg_header(960, 640, srgb)
+    files = {f"{entry['directory']}/{one['file']}": scene for entry in manifest["sets"] for one in manifest["scenes"]}
+    for side in ("before", "after"):
+        files[manifest["comparison"][side]] = jpeg_header(2048, 1152, srgb)
     change(manifest, files)
     directory = Path(directory)
     (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -670,15 +694,35 @@ class RenderTests(unittest.TestCase):
             [scene.title for scene in renders.scenes], ["Skin", "Foliage", "Saturated light", "Highlights"]
         )
 
+    def test_the_comparison_names_what_rendered_its_after_side(self):
+        comparison = self.load().comparison
+        self.assertEqual((comparison.film.key, comparison.paper.key), ("kodak_portra_800", "kodak_2383"))
+        self.assertEqual((comparison.development, comparison.route), ("pull 1 stop", "Negative print scan"))
+        self.assertEqual((comparison.before.width, comparison.before.height), (2048, 1152))
+        self.assertNotEqual(comparison.before.path, comparison.after.path)
+
+    def test_a_table_of_the_srgb_curve_is_srgb(self):
+        # The common sRGB IEC61966-2.1 profile tabulates the curve in 1024 entries.
+        table = icc_profile(table_curve([srgb_decoded(index / 1023) for index in range(1024)]))
+        path = "scenes/kodak_gold_200/01-skin.jpg"
+        renders = self.load(lambda manifest, files: files.update({path: jpeg_header(960, 640, table)}))
+        self.assertEqual(renders.by_sheet["kodak_gold_200"].images[0].path, path)
+
     def test_incomplete_or_unfaithful_renders_stop_the_build(self):
         gold = "scenes/kodak_gold_200"
-        srgb = icc_profile(3, SRGB_PARAMETERS)
+        srgb = icc_profile(parametric_curve(3, SRGB_PARAMETERS))
 
         def replace(path, data):
             return lambda manifest, files: files.update({path: data})
 
         def edit_set(film, paper, **fields):
             return lambda manifest, files: render_set(manifest, film, paper).update(fields)
+
+        def edit_comparison(**fields):
+            return lambda manifest, files: manifest["comparison"].update(fields)
+
+        def drop_comparison(manifest, files):
+            del manifest["comparison"]
 
         def drop_2393(manifest, files):
             manifest["sets"].remove(render_set(manifest, "kodak_portra_400", "kodak_2393"))
@@ -701,6 +745,10 @@ class RenderTests(unittest.TestCase):
             del files[f"{gold}/03-saturated-light.jpg"]
 
         not_srgb = rf"^{gold}/01-skin\.jpg: the embedded colour profile is not sRGB: its rTRC tone curve"
+        gamma_24 = icc_profile(parametric_curve(0, (2.4,)))
+        gamma_24_type_3 = icc_profile(parametric_curve(3, (2.4, 1, 0, 0, 0)))
+        gamma_22_table = icc_profile(table_curve([(index / 1023) ** 2.2 for index in range(1024)]))
+        gamma_22_entry = icc_profile(b"curv" + bytes(4) + (1).to_bytes(4, "big") + round(2.2 * 256).to_bytes(2, "big"))
         cases = [
             (rf"^{gold}/03-saturated-light\.jpg: missing$", drop_file),
             (r"^manifest\.json: scene 2 title: needs text$", blank_title),
@@ -717,8 +765,11 @@ class RenderTests(unittest.TestCase):
                 replace(f"{gold}/01-skin.jpg", jpeg_header(960, 640, None)),
             ),
             # Gamma 2.4 as the delivered renders were first tagged, a type 0 curve, and as type 3.
-            (not_srgb, replace(f"{gold}/01-skin.jpg", jpeg_header(960, 640, icc_profile(0, (2.4,))))),
-            (not_srgb, replace(f"{gold}/01-skin.jpg", jpeg_header(960, 640, icc_profile(3, (2.4, 1, 0, 0, 0))))),
+            (not_srgb, replace(f"{gold}/01-skin.jpg", jpeg_header(960, 640, gamma_24))),
+            (not_srgb, replace(f"{gold}/01-skin.jpg", jpeg_header(960, 640, gamma_24_type_3))),
+            # Gamma 2.2, as a 1024-entry table and as a one-entry curve, which holds a gamma.
+            (not_srgb, replace(f"{gold}/01-skin.jpg", jpeg_header(960, 640, gamma_22_table))),
+            (not_srgb, replace(f"{gold}/01-skin.jpg", jpeg_header(960, 640, gamma_22_entry))),
             (
                 r"^Foliage: the renders differ in size \(960 × 632, 960 × 640\)",
                 replace(f"{gold}/02-foliage.jpg", jpeg_header(960, 632, srgb)),
@@ -739,6 +790,29 @@ class RenderTests(unittest.TestCase):
             (
                 r"^manifest\.json: set '\.\./outside': needs a distinct directory",
                 edit_set("kodak_gold_200", "kodak_portra_endura", directory="../outside"),
+            ),
+            (r"^manifest\.json: KeyError\('comparison'\)$", drop_comparison),
+            (
+                r"^manifest\.json: comparison: before is 2048 × 1152 and after 2048 × 1280; both sides show one "
+                r"frame and crop$",
+                replace("hero/comparison-after.jpg", jpeg_header(2048, 1280, srgb)),
+            ),
+            (
+                r"^manifest\.json: comparison: before and after need distinct files$",
+                edit_comparison(after="hero/comparison-before.jpg"),
+            ),
+            (
+                r"^manifest\.json: comparison: '\.\./outside\.jpg' is not a path",
+                edit_comparison(before="../outside.jpg"),
+            ),
+            (r"^manifest\.json: comparison development: needs text$", edit_comparison(development="")),
+            (
+                r"^manifest\.json: comparison: a print route names its print, and a direct route none$",
+                edit_comparison(print=None),
+            ),
+            (
+                r"^hero/comparison-after\.jpg: no embedded colour profile",
+                replace("hero/comparison-after.jpg", jpeg_header(2048, 1280, None)),
             ),
         ]
         for message, change in cases:
@@ -1305,6 +1379,27 @@ class BuiltSiteTests(unittest.TestCase):
                 stocks = names[pair[0]] + (f" printed onto {names[pair[1]]}" if pair[1] else "")
                 credit = f"Rendered in Film-Juicer {manifest['film_juicer_version']}: {stocks}, {entry['route']},"
                 self.assertIn(f'<p class="scenes-note">{credit}', text)
+
+    def test_landing_comparison_shows_the_manifest_pair(self):
+        manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
+        comparison = manifest["comparison"]
+        home = (self.output / "index.html").read_text(encoding="utf-8")
+        sides = COMPARISON_SIDE.findall(home)
+        self.assertEqual([side for side, *_ in sides], ["before", "after"])
+        for side, hook, source, width, height in sides:
+            path = comparison[side]
+            self.assertEqual(source, f"renders/{path}")
+            self.assertEqual(bool(hook), side == "after")
+            self.assertEqual((int(width), int(height)), jpeg_size(SITE / "renders" / path))
+            self.assertEqual((self.output / "renders" / path).read_bytes(), (SITE / "renders" / path).read_bytes())
+        film, paper = (stored_profile(comparison[key])["info"]["name"] for key in ("film", "print"))
+        after = f"{film}, {comparison['development']}, printed onto {paper}, {comparison['route']}"
+        self.assertIn(
+            '<figcaption id="comparison-caption">Before: the same frame through Resolve\'s Color Space Transform '
+            "to Rec.709 primaries with sRGB gamma. After: rendered in Film-Juicer "
+            f"{manifest['film_juicer_version']} with {after}.<span data-comparison-hint hidden>",
+            home,
+        )
 
     def test_navigation_marks_the_current_section(self):
         expected = {
