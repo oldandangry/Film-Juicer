@@ -36,7 +36,7 @@
   --rust-on-dark: #e0704f;
   --mono: ui-monospace, Consolas, monospace;
   --font: "Jost", "Avenir Next", "Century Gothic", Futura, sans-serif;
-  --max: 1480px;
+  --max: 1600px;
   --gutter: clamp(1.25rem, 4vw, 4.5rem);
   /* The reference scenes' grid: its gap, which is also its padding, and the
      narrowest column before the grid drops to one. */
@@ -958,9 +958,14 @@ code {
 
 /* Landing page */
 
+/* The modules take a third of the row, less the gap, until they reach 27rem;
+   past that the lead takes the rest. So on wide screens the comparison grows
+   and the modules keep their width. With the page at its cap the comparison
+   is about 1000 px wide, the most its 2048 px renders show sharply on a
+   high-density screen. */
 .landing-mosaic {
   display: grid;
-  grid-template-columns: minmax(0, 8fr) minmax(20rem, 4fr);
+  grid-template-columns: minmax(0, 1fr) minmax(20rem, min(27rem, calc((100% - 1.5rem) / 3)));
   gap: 1.5rem;
   align-items: start;
 }

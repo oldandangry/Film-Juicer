@@ -155,8 +155,9 @@ To render a set:
 
 - Use the same four frames and crops for every stock. Change only the film,
   print and route; leave every other control at its default.
-- Export at 960 px wide and 3:2. Each render then stays sharp at twice the
-  largest size the pages show, about 460 px. All stocks' renders of one scene
+- Export at 960 px wide and 3:2, about twice the largest size the pages
+  show: about 505 px on a specimen sheet in a window of 1600 px or wider,
+  and 465 px on the landing page. All stocks' renders of one scene
   share one size. The pages trim a frame a few pixels off 3:2 at its edges,
   and never stretch it.
 - Keep Film-Juicer's default output, encoded sRGB, and export 8-bit JPEG
