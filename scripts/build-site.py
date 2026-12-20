@@ -5,6 +5,7 @@ figures and generated sections from the same sources; never invoked by product b
 from __future__ import annotations
 
 import argparse
+import base64
 import collections
 import datetime
 import hashlib
@@ -591,6 +592,7 @@ class Comparison(NamedTuple):
 class Renders(NamedTuple):
     version: str  # the Film-Juicer release that rendered them
     comparison: Comparison
+    banner: RenderImage  # the photograph in the README banner's frame
     scenes: tuple[Scene, ...]
     by_sheet: dict[str, RenderSet]  # the set each stock's sheet shows, by profile key
 
@@ -680,6 +682,13 @@ def render_image(directory, path):
     return RenderImage(path, width, height)
 
 
+def listed_render(directory, path, where):
+    """A render the manifest names by its path under site/renders."""
+    if not isinstance(path, str) or not RENDER_PATH.fullmatch(path):
+        raise RenderError(f"{where}: {path!r} is not a path of lower-case letters, digits, - and _, ending .jpg")
+    return render_image(directory, path)
+
+
 def manifest_text(value, where):
     if not isinstance(value, str) or not value.strip():
         raise RenderError(f"{where}: needs text")
@@ -705,17 +714,13 @@ def render_stocks(by_key, film_key, print_key, route, where):
 
 def load_comparison(entry, by_key, directory, where):
     """The before-and-after pair: two files of one size, and the stocks and route of the after."""
-    before_path, after_path = entry["before"], entry["after"]
-    for path in (before_path, after_path):
-        if not isinstance(path, str) or not RENDER_PATH.fullmatch(path):
-            raise RenderError(f"{where}: {path!r} is not a path of lower-case letters, digits, - and _, ending .jpg")
-    if before_path == after_path:
+    before, after = (listed_render(directory, entry[side], where) for side in ("before", "after"))
+    if before.path == after.path:
         raise RenderError(f"{where}: before and after need distinct files")
     development = entry["development"]
     if development is not None:
         manifest_text(development, f"{where} development")
     film, paper = render_stocks(by_key, entry["film"], entry["print"], entry["route"], where)
-    before, after = render_image(directory, before_path), render_image(directory, after_path)
     if (before.width, before.height) != (after.width, after.height):
         raise RenderError(
             f"{where}: before is {before.width} × {before.height} and after {after.width} × {after.height}; "
@@ -743,6 +748,7 @@ def load_renders(stocks, directory=RENDERS):
         manifest = json.loads((directory / name).read_text(encoding="utf-8"))
         version = manifest_text(manifest["film_juicer_version"], f"{name}: film_juicer_version")
         comparison = load_comparison(manifest["comparison"], by_key, directory, f"{name}: comparison")
+        banner = listed_render(directory, manifest["banner"], f"{name}: banner")
         scenes = tuple(
             Scene(entry["file"], manifest_text(entry["title"], f"{name}: scene {number} title"))
             for number, entry in enumerate(manifest["scenes"], 1)
@@ -784,8 +790,8 @@ def load_renders(stocks, directory=RENDERS):
     unshown = sorted(folders[pair] for pair in sets.keys() - {sheet_renders(stock, film_default) for stock in stocks})
     if unshown:
         raise RenderError(f"{name}: set {unshown[0]!r} is on no sheet")
-    renders = Renders(version, comparison, scenes, by_sheet)
-    listed = {name} | render_paths(renders)
+    renders = Renders(version, comparison, banner, scenes, by_sheet)
+    listed = {name, banner.path} | render_paths(renders)
     present = sorted(file.relative_to(directory).as_posix() for file in directory.rglob("*") if file.is_file())
     for path in present:
         if path not in listed:
@@ -794,7 +800,8 @@ def load_renders(stocks, directory=RENDERS):
 
 
 def render_paths(renders):
-    """Every image the pages show, under site/renders."""
+    """Every image the pages show, under site/renders. The banner photograph is not one: the
+    README banner embeds it."""
     shown = {renders.comparison.before.path, renders.comparison.after.path}
     return shown | {image.path for one in renders.by_sheet.values() for image in one.images}
 
@@ -2415,8 +2422,21 @@ def picture_slot(setter, x, y, width, height):
     ]
 
 
-def banner(faces, theme):
-    """The README banner, 1280 × 420: nothing in it is under 28 px."""
+def framed_photo(photo, x, y, width, height):
+    """A JPEG photograph in a continuous-corner frame, scaled to cover it, centred, and trimmed
+    where it overflows. A browser draws an SVG used as an image without loading any file it
+    links to, so the photograph is embedded."""
+    data = base64.b64encode(photo).decode("ascii")
+    box = f'x="{svg_number(x)}" y="{svg_number(y)}" width="{svg_number(width)}" height="{svg_number(height)}"'
+    return [
+        f'<clipPath id="photo-frame"><path d="{corner_rect(x, y, width, height, 12)}"/></clipPath>',
+        f'<image href="data:image/jpeg;base64,{data}" {box} preserveAspectRatio="xMidYMid slice" '
+        'clip-path="url(#photo-frame)"/>',
+    ]
+
+
+def banner(faces, theme, photo):
+    """The README banner, 1280 × 420, with photo in its frame: nothing in it is under 28 px."""
     setter = Typesetter(faces)
     width, height, left, top, column = 1280, 420, 56, 52, 700
     parts = backdrop(theme, width, height, 0.52 * width, 470, -300, 560)
@@ -2428,8 +2448,8 @@ def banner(faces, theme):
     parts += ruler(theme, left, ruler_top, column)
     tagline_top = ruler_top + 13 + 20
     parts.append(setter.line(TAGLINE, left, faces[300].baseline(tagline_top, 30, 1.2), 30, 300, theme.ink))
-    slot_left = left + column + 48
-    parts += picture_slot(setter, slot_left, top, width - left - slot_left, height - 2 * top)
+    frame_left = left + column + 48
+    parts += framed_photo(photo, frame_left, top, width - left - frame_left, height - 2 * top)
     description = f"Film-Juicer, OpenFX for DaVinci Resolve. {TAGLINE}"
     return svg_document(width, height, "Film-Juicer", description, setter, parts)
 
@@ -2673,19 +2693,25 @@ def profile_figure(faces, theme, stock):
     return svg_document(width, height, title, description, setter, [frame, *parts], attributes)
 
 
-def readme_assets(stocks, faces):
-    """Every generated README asset by file name under Resources/readme/."""
+def readme_assets(stocks, faces, photo):
+    """Every generated README asset by file name under Resources/readme/, with photo, the
+    banner photograph's JPEG bytes."""
     by_key = {stock.key: stock for stock in stocks}
     missing = [key for key in README_PROFILES if key not in by_key]
     if missing:
         raise ProfileError(f"README_PROFILES names {', '.join(missing)}, which Resources/profiles does not hold")
     files = {"social-preview.svg": social_preview(faces, THEMES[0])}
     for theme in THEMES:
-        files[f"banner-{theme.name}.svg"] = banner(faces, theme)
+        files[f"banner-{theme.name}.svg"] = banner(faces, theme, photo)
         files[f"process-{theme.name}.svg"] = process_figure(faces, theme)
         for key in README_PROFILES:
             files[f"{key}-{theme.name}.svg"] = profile_figure(faces, theme, by_key[key])
     return files
+
+
+def banner_photo(stocks):
+    """The JPEG bytes of the photograph the render manifest names for the README banner."""
+    return (RENDERS / load_renders(stocks).banner.path).read_bytes()
 
 
 def readme_markers(name):
@@ -2743,7 +2769,7 @@ def check_readme(readme=README, assets=README_ASSETS):
     when they match."""
     stocks = load_stocks()
     by_key = {stock.key: stock for stock in stocks}
-    expected = readme_assets(stocks, jost_faces())
+    expected = readme_assets(stocks, jost_faces(), banner_photo(stocks))
     problems = []
     for name, text in expected.items():
         path = assets / name
@@ -2780,7 +2806,7 @@ def check_readme(readme=README, assets=README_ASSETS):
 def write_readme(readme=README, assets=README_ASSETS):
     """Rewrite the generated README assets and the README's generated sections."""
     stocks = load_stocks()
-    files = readme_assets(stocks, jost_faces())
+    files = readme_assets(stocks, jost_faces(), banner_photo(stocks))
     text = replace_readme_sections(readme.read_text(encoding="utf-8"), readme_sections(stocks))
     for name, content in files.items():
         write_text(assets / name, content)
