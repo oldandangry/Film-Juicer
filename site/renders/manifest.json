@@ -1,0 +1,38 @@
+{
+  "film_juicer_version": "2.0.0",
+  "scenes": [
+    {"file": "01-skin.jpg", "title": "Skin"},
+    {"file": "02-foliage.jpg", "title": "Foliage"},
+    {"file": "03-saturated-light.jpg", "title": "Saturated light"},
+    {"file": "04-highlights.jpg", "title": "Highlights"}
+  ],
+  "sets": [
+    {"directory": "scenes/fujifilm_c200", "film": "fujifilm_c200", "print": "fujifilm_crystal_archive_typeii", "route": "Negative print scan"},
+    {"directory": "scenes/fujifilm_pro_400h", "film": "fujifilm_pro_400h", "print": "fujifilm_crystal_archive_typeii", "route": "Negative print scan"},
+    {"directory": "scenes/fujifilm_provia_100f", "film": "fujifilm_provia_100f", "print": null, "route": "Positive direct scan"},
+    {"directory": "scenes/fujifilm_velvia_100", "film": "fujifilm_velvia_100", "print": null, "route": "Positive direct scan"},
+    {"directory": "scenes/fujifilm_xtra_400", "film": "fujifilm_xtra_400", "print": "fujifilm_crystal_archive_typeii", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_ektachrome_100", "film": "kodak_ektachrome_100", "print": null, "route": "Positive direct scan"},
+    {"directory": "scenes/kodak_ektar_100", "film": "kodak_ektar_100", "print": "kodak_portra_endura", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_gold_200", "film": "kodak_gold_200", "print": "kodak_portra_endura", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_kodachrome_64", "film": "kodak_kodachrome_64", "print": null, "route": "Positive direct scan"},
+    {"directory": "scenes/kodak_portra_160", "film": "kodak_portra_160", "print": "kodak_portra_endura", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_portra_400", "film": "kodak_portra_400", "print": "kodak_portra_endura", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_portra_800", "film": "kodak_portra_800", "print": "kodak_portra_endura", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_portra_800_push1", "film": "kodak_portra_800_push1", "print": "kodak_portra_endura", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_portra_800_push2", "film": "kodak_portra_800_push2", "print": "kodak_portra_endura", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_ultramax_400", "film": "kodak_ultramax_400", "print": "kodak_portra_endura", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_verita_200d", "film": "kodak_verita_200d", "print": "kodak_2383", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_vision3_50d", "film": "kodak_vision3_50d", "print": "kodak_2383", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_vision3_200t", "film": "kodak_vision3_200t", "print": "kodak_2383", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_vision3_250d", "film": "kodak_vision3_250d", "print": "kodak_2383", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_vision3_500t", "film": "kodak_vision3_500t", "print": "kodak_2383", "route": "Negative print scan"},
+    {"directory": "scenes/fujifilm_crystal_archive_typeii", "film": "kodak_portra_400", "print": "fujifilm_crystal_archive_typeii", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_ektacolor_edge", "film": "kodak_portra_400", "print": "kodak_ektacolor_edge", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_endura_premier", "film": "kodak_portra_400", "print": "kodak_endura_premier", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_supra_endura", "film": "kodak_portra_400", "print": "kodak_supra_endura", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_ultra_endura", "film": "kodak_portra_400", "print": "kodak_ultra_endura", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_2383", "film": "kodak_portra_400", "print": "kodak_2383", "route": "Negative print scan"},
+    {"directory": "scenes/kodak_2393", "film": "kodak_portra_400", "print": "kodak_2393", "route": "Negative print scan"}
+  ]
+}

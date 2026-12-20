@@ -157,6 +157,14 @@ SCAN_ROUTE_CHOICES = re.compile(
     r'Descriptor::parameter\(ParamId::ScanRoute, c"Scan route", &\[\s*StringChoices\(&\[(.*?)\]\)', re.DOTALL
 )
 PIXEL_TOLERANCE = 0.01
+# A reference render on a sheet or the landing page: source, width, height and caption. The
+# renders carry no description, by the owner's decision; the empty alt marks them as decorative.
+SCENE_FIGURE = re.compile(
+    r'<li><figure class="scene"><img src="([^"]+)" width="(\d+)" height="(\d+)" alt="" '
+    r'loading="lazy" decoding="async"><figcaption>([^<]+)</figcaption></figure></li>'
+)
+# The sRGB tone curve as an ICC parametric curve of type 3: g, a, b, c, d (IEC 61966-2-1).
+SRGB_PARAMETERS = (2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045)
 README = ROOT / "README.md"
 README_ASSETS = ROOT / "Resources" / "readme"
 # README asset markup, as build-site.py writes it.
@@ -299,6 +307,70 @@ def synthetic_profiles(directory, change):
     empty_banks = Path(directory) / "banks"
     empty_banks.mkdir()
     return BUILD_SITE["load_stocks"](Path(directory), empty_banks)
+
+
+def jpeg_size(path):
+    """A JPEG's width and height from its frame header, walking the segments before the image data."""
+    data, position = path.read_bytes(), 2
+    while data[position + 1] not in (0xC0, 0xC1, 0xC2):
+        position += 2 + int.from_bytes(data[position + 2 : position + 4], "big")
+    return int.from_bytes(data[position + 7 : position + 9], "big"), int.from_bytes(
+        data[position + 5 : position + 7], "big"
+    )
+
+
+def icc_profile(function, parameters):
+    """An RGB profile with sRGB's colorants, adapted to D50, and a parametric tone curve."""
+
+    def number(value):
+        return round(value * 65536).to_bytes(4, "big", signed=True)
+
+    colorants = {
+        b"rXYZ": (0.4361, 0.2225, 0.0139),
+        b"gXYZ": (0.3851, 0.7169, 0.0971),
+        b"bXYZ": (0.1431, 0.0606, 0.7141),
+    }
+    tags = [(name, b"XYZ " + bytes(4) + b"".join(map(number, xyz))) for name, xyz in colorants.items()]
+    curve = b"para" + bytes(4) + function.to_bytes(2, "big") + bytes(2) + b"".join(map(number, parameters))
+    tags += [(name, curve) for name in (b"rTRC", b"gTRC", b"bTRC")]
+    table, body = b"", b""
+    for name, data in tags:
+        table += name + (132 + 12 * len(tags) + len(body)).to_bytes(4, "big") + len(data).to_bytes(4, "big")
+        body += data
+    return bytes(128) + len(tags).to_bytes(4, "big") + table + body
+
+
+def jpeg_header(width, height, profile):
+    """The segments of a JPEG up to its image data: an embedded ICC profile unless profile is
+    None, and the frame header with the size. The render checks read no further."""
+    data = b"\xff\xd8"
+    if profile is not None:
+        payload = b"ICC_PROFILE\x00\x01\x01" + profile
+        data += b"\xff\xe2" + (len(payload) + 2).to_bytes(2, "big") + payload
+    frame = bytes([8]) + height.to_bytes(2, "big") + width.to_bytes(2, "big") + bytes([1, 1, 0x11, 0])
+    return data + b"\xff\xc0" + (len(frame) + 2).to_bytes(2, "big") + frame + b"\xff\xda\xff\xd9"
+
+
+def synthetic_renders(directory, change):
+    """The committed render manifest in directory, with an sRGB 960 × 640 JPEG header at each path
+    it lists, after change(manifest, files) edits the manifest or the {path: bytes} files."""
+    manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
+    header = jpeg_header(960, 640, icc_profile(3, SRGB_PARAMETERS))
+    files = {
+        f"{entry['directory']}/{scene['file']}": header for entry in manifest["sets"] for scene in manifest["scenes"]
+    }
+    change(manifest, files)
+    directory = Path(directory)
+    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for path, data in files.items():
+        (directory / path).parent.mkdir(parents=True, exist_ok=True)
+        (directory / path).write_bytes(data)
+    return directory
+
+
+def render_set(manifest, film, paper):
+    """The manifest entry for film printed onto paper, or scanned directly when paper is None."""
+    return next(entry for entry in manifest["sets"] if (entry["film"], entry["print"]) == (film, paper))
 
 
 class ContinuousCornerTests(unittest.TestCase):
@@ -575,6 +647,105 @@ class StockDataTests(unittest.TestCase):
         self.assertEqual(names & forbidden, set())
 
 
+class RenderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.stocks = BUILD_SITE["load_stocks"]()
+
+    def load(self, change=lambda manifest, files: None):
+        with tempfile.TemporaryDirectory() as directory:
+            return BUILD_SITE["load_renders"](self.stocks, synthetic_renders(directory, change))
+
+    def test_every_sheet_shows_one_set(self):
+        renders = self.load()
+        self.assertEqual(set(renders.by_sheet), {stock.key for stock in self.stocks})
+        shown = {key: (one.film.key, one.paper.key if one.paper else None) for key, one in renders.by_sheet.items()}
+        self.assertEqual(shown["kodak_vision3_500t"], ("kodak_vision3_500t", "kodak_2383"))
+        self.assertEqual(shown["kodak_2383"], ("kodak_portra_400", "kodak_2383"))
+        self.assertEqual(shown["fujifilm_velvia_100"], ("fujifilm_velvia_100", None))
+        # The default print's sheet shows the default film's own renders.
+        self.assertIs(renders.by_sheet["kodak_portra_endura"], renders.by_sheet["kodak_portra_400"])
+        self.assertEqual(renders.version, "2.0.0")
+        self.assertEqual(
+            [scene.title for scene in renders.scenes], ["Skin", "Foliage", "Saturated light", "Highlights"]
+        )
+
+    def test_incomplete_or_unfaithful_renders_stop_the_build(self):
+        gold = "scenes/kodak_gold_200"
+        srgb = icc_profile(3, SRGB_PARAMETERS)
+
+        def replace(path, data):
+            return lambda manifest, files: files.update({path: data})
+
+        def edit_set(film, paper, **fields):
+            return lambda manifest, files: render_set(manifest, film, paper).update(fields)
+
+        def drop_2393(manifest, files):
+            manifest["sets"].remove(render_set(manifest, "kodak_portra_400", "kodak_2393"))
+
+        def add_unshown(manifest, files):
+            folder = "scenes/gold_on_2383"
+            manifest["sets"].append(
+                {"directory": folder, "film": "kodak_gold_200", "print": "kodak_2383", "route": "Negative print scan"}
+            )
+            for scene in manifest["scenes"]:
+                files[f"{folder}/{scene['file']}"] = jpeg_header(960, 640, srgb)
+
+        def drop_version(manifest, files):
+            del manifest["film_juicer_version"]
+
+        def blank_title(manifest, files):
+            manifest["scenes"][1]["title"] = " "
+
+        def drop_file(manifest, files):
+            del files[f"{gold}/03-saturated-light.jpg"]
+
+        not_srgb = rf"^{gold}/01-skin\.jpg: the embedded colour profile is not sRGB: its rTRC tone curve"
+        cases = [
+            (rf"^{gold}/03-saturated-light\.jpg: missing$", drop_file),
+            (r"^manifest\.json: scene 2 title: needs text$", blank_title),
+            (r"^manifest\.json: KeyError\('film_juicer_version'\)$", drop_version),
+            (
+                r"^kodak_2393: no renders of Kodak Portra 400 printed onto Kodak Vision Premier 2393 for its sheet$",
+                drop_2393,
+            ),
+            (r"^manifest\.json: set 'scenes/gold_on_2383' is on no sheet$", add_unshown),
+            (r"^scenes/stray\.jpg: not in manifest\.json$", replace("scenes/stray.jpg", jpeg_header(960, 640, srgb))),
+            (rf"^{gold}/01-skin\.jpg: not a JPEG file$", replace(f"{gold}/01-skin.jpg", b"GIF89a")),
+            (
+                rf"^{gold}/01-skin\.jpg: no embedded colour profile",
+                replace(f"{gold}/01-skin.jpg", jpeg_header(960, 640, None)),
+            ),
+            # Gamma 2.4 as the delivered renders were first tagged, a type 0 curve, and as type 3.
+            (not_srgb, replace(f"{gold}/01-skin.jpg", jpeg_header(960, 640, icc_profile(0, (2.4,))))),
+            (not_srgb, replace(f"{gold}/01-skin.jpg", jpeg_header(960, 640, icc_profile(3, (2.4, 1, 0, 0, 0))))),
+            (
+                r"^Foliage: the renders differ in size \(960 × 632, 960 × 640\)",
+                replace(f"{gold}/02-foliage.jpg", jpeg_header(960, 632, srgb)),
+            ),
+            (
+                rf"^manifest\.json: set '{gold}': a print route names its print, and a direct route none$",
+                edit_set("kodak_gold_200", "kodak_portra_endura", print=None),
+            ),
+            (
+                rf"^manifest\.json: set '{gold}': print 'kodak_gold_200' is not a print profile$",
+                edit_set("kodak_gold_200", "kodak_portra_endura", print="kodak_gold_200"),
+            ),
+            (
+                r"^manifest\.json: set 'scenes/fujifilm_velvia_100': 'Negative print scan' is not a scan route of "
+                r"Fujifilm Velvia 100$",
+                edit_set("fujifilm_velvia_100", None, route="Negative print scan"),
+            ),
+            (
+                r"^manifest\.json: set '\.\./outside': needs a distinct directory",
+                edit_set("kodak_gold_200", "kodak_portra_endura", directory="../outside"),
+            ),
+        ]
+        for message, change in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(BUILD_SITE["RenderError"], message):
+                self.load(change)
+
+
 class ContentTests(unittest.TestCase):
     """The content loader and the Markdown renderer, on small synthetic sources."""
 
@@ -787,7 +958,8 @@ class BuiltSiteTests(unittest.TestCase):
         return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()}
 
     def test_every_page_is_built(self):
-        pages = BUILD_SITE["site_pages"](BUILD_SITE["load_stocks"]())
+        stocks = BUILD_SITE["load_stocks"]()
+        pages = BUILD_SITE["site_pages"](stocks, BUILD_SITE["load_renders"](stocks))
         # The landing page, the register, 28 sheets, the manual index, four chapters and the release notes.
         self.assertEqual(len(pages), 36)
         for page in pages:
@@ -1100,6 +1272,39 @@ class BuiltSiteTests(unittest.TestCase):
         wavelengths = {len(stock.wavelengths) for stock in stocks}
         self.assertEqual(len(wavelengths), 1)
         self.assertIn(f"780 nm · {wavelengths.pop()} samples", home)
+
+    def test_sheets_and_landing_page_show_the_manifest_renders(self):
+        manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
+        sets = {(entry["film"], entry["print"]): entry for entry in manifest["sets"]}
+        names = {path.stem: stored_profile(path.stem)["info"]["name"] for path in PROFILES.glob("*.json")}
+        pages = {key: (f"stocks/{key}.html", "../") for key in names} | {None: ("index.html", "")}
+        for key, (page, root) in pages.items():
+            with self.subTest(page=page):
+                info = stored_profile(key)["info"] if key else None
+                # A capture film on its target print, a print medium under the default capture
+                # film, and the landing page that film's own renders.
+                if key is None:
+                    pair = ("kodak_portra_400", "kodak_portra_endura")
+                elif info["stage"] == "printing":
+                    pair = ("kodak_portra_400", key)
+                else:
+                    pair = (key, info.get("target_print"))
+                entry = sets[pair]
+                text = (self.output / page).read_text(encoding="utf-8")
+                figures = SCENE_FIGURE.findall(text)
+                self.assertEqual(len(figures), len(manifest["scenes"]))
+                for number, (scene, figure) in enumerate(zip(manifest["scenes"], figures, strict=True), 1):
+                    source, width, height, label = figure
+                    path = f"{entry['directory']}/{scene['file']}"
+                    self.assertEqual(source, f"{root}renders/{path}")
+                    self.assertEqual((int(width), int(height)), jpeg_size(SITE / "renders" / path))
+                    self.assertEqual(label, f"Scene {number:02d} · {scene['title']}")
+                    self.assertEqual(
+                        (self.output / "renders" / path).read_bytes(), (SITE / "renders" / path).read_bytes()
+                    )
+                stocks = names[pair[0]] + (f" printed onto {names[pair[1]]}" if pair[1] else "")
+                credit = f"Rendered in Film-Juicer {manifest['film_juicer_version']}: {stocks}, {entry['route']},"
+                self.assertIn(f'<p class="scenes-note">{credit}', text)
 
     def test_navigation_marks_the_current_section(self):
         expected = {

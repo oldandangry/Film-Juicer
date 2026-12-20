@@ -38,6 +38,10 @@
   --font: "Jost", "Avenir Next", "Century Gothic", Futura, sans-serif;
   --max: 1480px;
   --gutter: clamp(1.25rem, 4vw, 4.5rem);
+  /* The reference scenes' grid: its gap, which is also its padding, and the
+     narrowest column before the grid drops to one. */
+  --scene-gap: 0.75rem;
+  --scene-column: 13rem;
 }
 
 *,
@@ -868,17 +872,25 @@ code {
   text-transform: uppercase;
 }
 
+/* Below the charts, the reference scenes span the sheet, with the grain card
+   under them. This grid repeats the scenes' columns, one scene padding wider
+   each, so the card's right edge meets the renders of the left column. It
+   drops to one column at the same width as the scenes, and the card then
+   spans it. */
 .sheet-extras {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1.25rem 2rem;
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(max(calc(var(--scene-column) + var(--scene-gap)), calc((100% - var(--scene-gap)) / 2)), 1fr)
+  );
+  gap: 1.25rem var(--scene-gap);
   margin-top: 1.5rem;
   padding-top: 1.2rem;
   border-top: 1px solid var(--line);
 }
 
 .scenes {
-  flex: 1 1 360px;
+  grid-column: 1 / -1;
   min-width: 0;
 }
 
@@ -889,33 +901,49 @@ code {
   line-height: 1.4;
 }
 
-.scene-slots {
+/* The reference scenes sit on the neutral surround, r12, with each render r8
+   inside it. A column is at least half the grid, less the gap, so there are
+   never more than two, and one where two would be narrower than
+   --scene-column. The landing page sets its own columns. */
+.scene-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
-  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fill, minmax(max(var(--scene-column), calc((100% - var(--scene-gap)) / 2)), 1fr));
+  gap: var(--scene-gap);
   margin: 0;
-  padding: 0;
+  padding: var(--scene-gap);
+  border-radius: var(--continuous-corner-r12);
+  clip-path: var(--continuous-corner-r12-clip);
+  background: var(--surround);
   list-style: none;
 }
 
-/* An empty reference frame: r8 inside the sheet's r12. */
-.scene-slot {
-  display: grid;
-  place-items: center;
+.scene {
+  margin: 0;
+}
+
+/* Every render fills the same 3:2 frame. One a few pixels off 3:2 is
+   trimmed at its edges, never stretched. */
+.scene img {
+  display: block;
+  width: 100%;
+  height: auto;
   aspect-ratio: 3 / 2;
-  padding: 0.5rem;
+  object-fit: cover;
   border-radius: var(--continuous-corner-r8);
   clip-path: var(--continuous-corner-r8-clip);
-  background: var(--slot);
+}
+
+.scene figcaption {
+  margin-top: 0.45rem;
+  color: var(--rust-on-dark);
   font-size: 0.7rem;
-  letter-spacing: 0.12em;
-  text-align: center;
+  font-weight: 600;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
 }
 
+/* The grain card fills the first column of .sheet-extras, under the scenes. */
 .grain {
-  flex: 1 1 260px;
-  align-self: flex-start;
   min-width: 0;
   padding: 1rem 1.2rem;
   border: 1px solid var(--line);
@@ -1249,7 +1277,7 @@ code {
   margin: 1rem 0 0.75rem;
 }
 
-.landing-module .scene-slots {
+.landing-module .scene-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
@@ -1587,7 +1615,7 @@ code {
   line-height: 1.35;
 }
 
-/* Renders: an empty frame on the surround until reference renders exist. */
+/* Renders: an empty frame on the surround until its render exists. */
 .render-slot {
   display: grid;
   place-items: center;

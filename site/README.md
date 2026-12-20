@@ -10,6 +10,7 @@ outside the CMake product build and is not part of the shipping archive.
 | `content/manual/` | The manual chapters, `<number>-<page>.md` |
 | `content/releases/` | One file of release notes per GitHub release |
 | `content/readme/` | Sections of the repository `README.md` that come from the release facts |
+| `renders/` | The [reference renders](#reference-renders) and `manifest.json`, which records what rendered them |
 | `assets/css/site.css` | Colour, type and component styles |
 | `assets/js/stocks.js` | Register filters, chart tabs, the compare overlay and the chart value readout |
 | `assets/js/site.js` | The landing page's comparison divider and the manual's exhibit switches |
@@ -114,8 +115,8 @@ and its first column holds row headers. Fenced blocks are code (`sh`,
 | `exhibit` | `caption`, `variants`; `switch` when there is more than one variant | Exhibit `<chapter>-1`, `-2` … on the surround: a frame and a 100 % crop per variant, with a switch between variants |
 
 Notes and exhibits are numbered by chapter and appear only in chapters.
-Field text may use the same inline Markdown as the body. Until reference
-renders exist, exhibit frames are labelled empty frames.
+Field text may use the same inline Markdown as the body. Until their renders
+exist, exhibit frames are labelled empty frames.
 
 [`tests/tooling/test_build_site.py`](../tests/tooling/test_build_site.py)
 builds the site into a temporary directory and checks the rules below. It runs
@@ -124,6 +125,57 @@ with the other tooling checks:
 ```sh
 python scripts/check.py tooling
 ```
+
+## Reference renders
+
+The specimen sheets and the landing page show four reference scenes,
+rendered through every stock. `renders/manifest.json` records them:
+
+- `film_juicer_version`: the release that rendered them.
+- `scenes`: in order, each scene's `file` name and `title`. The renders
+  carry no description: their empty `alt` marks them as decorative, so screen
+  readers read the visible caption, "Scene 01 · Skin", and skip the image.
+- `sets`: one entry per rendering. `directory` holds its four files, `film`
+  is the capture profile, `print` the print profile (`null` on a direct
+  route), and `route` the plug-in's Scan route label.
+
+Each sheet shows one set. A capture film is printed onto its
+`target_print`, or scanned directly when it names none. A print medium shows
+the default capture film printed onto it. So the default print's sheet
+shows the default film's own set, as does the landing page. The credit
+above the scenes comes from the manifest.
+
+To render a set:
+
+- Use the same four frames and crops for every stock. Change only the film,
+  print and route; leave every other control at its default.
+- Export at 960 px wide and 3:2. Each render then stays sharp at twice the
+  largest size the pages show, about 460 px. All stocks' renders of one scene
+  share one size. The pages trim a frame a few pixels off 3:2 at its edges,
+  and never stretch it.
+- Keep Film-Juicer's default output, encoded sRGB, and export 8-bit JPEG
+  with an sRGB ICC profile embedded. Browsers decode an image through its
+  embedded profile, so a profile that names another curve, such as Rec.709
+  gamma 2.4, changes how the render looks.
+
+These stop the build:
+
+- a listed file that is missing;
+- a sheet without its set, or a set that no sheet shows;
+- a file under `renders/` that the manifest does not list;
+- an empty scene title;
+- renders of one scene in different sizes;
+- a file that is not a JPEG, has no embedded profile, or has a profile
+  without sRGB's colorants and its parametric tone curve.
+
+Directory and file names use lower-case letters, digits, `-` and `_`,
+because they appear unescaped in paths and URLs. The build copies the listed
+files unchanged to `out/site/renders/`.
+
+The landing comparison, the manual's exhibits and the README hero frames
+stay labelled empty frames until their renders exist. The comparison's
+before side will use Resolve's Color Space Transform to Rec.709 primaries
+with sRGB gamma, so both halves are encoded alike.
 
 ## README assets
 
@@ -145,7 +197,7 @@ The README shows the light or dark file through `<picture>`, following the
 reader's GitHub theme. The light theme repeats the palette tokens of
 `assets/css/site.css`, and a tooling test fails when they differ; the dark
 theme has its own colours. The banner and social preview keep a labelled
-frame for the hero render until the reference renders exist.
+frame for the hero render until that render exists.
 
 Outlining needs fonttools, pinned in the same requirements file. Because
 `--check` compares the figures byte for byte, `--readme-assets` and
