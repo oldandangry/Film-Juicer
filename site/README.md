@@ -43,12 +43,9 @@ The stock pages come from repository data, never a hand list:
   the profile's `stage`, then `type`; use from `use`.
 - The default marks come from `DEFAULT_FILM_KEY` and `DEFAULT_PRINT_KEY` in
   `rust/film-juicer-core/src/profile.rs`, each matched exactly once.
-- Scan routes on a sheet use the labels of the plug-in's Scan route
-  parameter in `rust/film-juicer-plugin/src/ofx/params/color.rs`; a test
-  keeps the two in step.
-- A capture sheet links its `target_print` and, where a
-  `Resources/grain/<bank>/manifest.json` names the stock, that bank's
-  calibration notice. Links to repository files name the `testing` branch,
+- A film's sheet links its `target_print` as the suggested print and, where
+  a `Resources/grain/<bank>/manifest.json` names the stock, that bank's
+  notice, which holds the sources and licences of its grain data. Links to repository files name the `testing` branch,
   which carries the grain banks, until publication settles the public branch.
 - `assets/data/curves/<key>.json` holds each stock's lines for the compare
   overlay, drawn by the same code as the sheets.
@@ -76,20 +73,20 @@ The manual and the release notes are Markdown with TOML front matter between
   `windows` and `linux` (the release's asset file names) and
   `[requirements]`. Versions, tags and dates are unique; the date orders the
   notes. The notes open with a paragraph, the summary the landing page's
-  case notes show.
+  release cards show.
 - The newest release that is not a pre-release is the latest. It must give
-  `windows`, `linux` and `[requirements]` (`gpu`, `compute_capability`,
-  `cuda`, `cuda_notes`, `linux_driver`, `glibc`). The landing page, the
+  `windows`, `linux` and `[requirements]` (`gpu`, `cuda`, `cuda_notes`,
+  `linux_driver`, `glibc`). The landing page, the
   install chapter and the README take the version, download links and
   requirements from it, so a release changes them in one place. Download
   links are GitHub release asset URLs, built from `tag` and the file names;
   the build calls no API.
 - The placeholders change the numbers, not the statements around them. When
-  a new release becomes the latest, reread the Linux section of
-  `content/manual/01-install.md` and `content/readme/install.md`. Their
-  statements about the bundle, such as what it links statically and where
-  Resolve on Linux has been reported working, describe the release they were
-  written for.
+  a new release becomes the latest, reread `content/manual/01-install.md`
+  and `content/readme/install.md`. Their statements about the bundle, such as
+  where Resolve on Linux has been reported working, describe the release they
+  were written for. The GeForce series in `content/manual/01-install.md` and
+  `templates/home.html` are fixed text for the Turing generation.
 
 Text in content files may use these placeholders, filled before the Markdown
 is read: `version`, `release_url`, `windows_asset`, `windows_url`,
@@ -110,11 +107,11 @@ and its first column holds row headers. Fenced blocks are code (`sh`,
 
 | Fence | Fields | Renders as |
 | --- | --- | --- |
-| `note` | `title`, `observation`, `consequence`; optional `status` | Technical note `<chapter>-A`, `-B` … with a rust edge |
-| `warning` | `title`, `observation`, `action` | Warning with an ink edge |
+| `note` | `title`, `text` | "Note / `title`" above one paragraph, with a rust edge |
+| `warning` | `title`, `text` | "Warning / `title`" above one paragraph, with an ink edge |
 | `exhibit` | `caption`, `renders`; `switch` when there is more than one variant | Exhibit `<chapter>-1`, `-2` … on the surround: each variant's frame above its 100 % crop, with a switch between variants and the renders' credit after the caption |
 
-Notes and exhibits are numbered by chapter and appear only in chapters.
+Components appear only in chapters, and exhibits are numbered by chapter.
 Field text may use the same inline Markdown as the body. An exhibit's
 `renders` names its entry in the render manifest, below.
 
@@ -128,9 +125,10 @@ python scripts/check.py tooling
 
 ## Reference renders
 
-The landing page opens with a before-and-after comparison, and the specimen
-sheets and the landing page show four reference scenes, rendered through
-every stock. The manual's exhibits show one frame through each setting of
+The landing page opens with a before-and-after comparison, and its process
+section shows one frame as the negative and as the finished print. The
+specimen sheets and the landing page show four reference scenes, rendered
+through every stock. The manual's exhibits show one frame through each setting of
 a control. The README banner and the social preview each frame one more
 photograph.
 `renders/manifest.json` records them:
@@ -138,9 +136,14 @@ photograph.
 - `film_juicer_version`: the release that rendered them.
 - `comparison`: the `before` and `after` files, as paths under `renders/`,
   and what rendered the after: `film`, `print` and `route` as in a set below,
-  and `development`, a development the profile's name does not give, such as
-  "pull 1 stop" (`null` when there is none). The caption names both sides.
-  Like the scenes, the two images carry no description.
+  and `development`, a development the profile's name does not give, worded
+  for the caption, such as "pulled one stop" (`null` when there is none). The
+  caption names both sides. Like the scenes, the two images carry no
+  description.
+- `process`: the `negative` and `finished` files, as paths under `renders/`,
+  and the negative film, print and route behind them, as `film`, `print` and
+  `route`. The two are labelled "Negative" and "Finished print", and like the
+  scenes they carry no description.
 - `banner` and `social_preview`: the photographs in the frames of the
   README banner and the social preview, as paths under `renders/`.
 - `scenes`: in order, each scene's `file` name and `title`. The renders
@@ -148,7 +151,10 @@ photograph.
   readers read the visible caption, "Scene 01 · Skin", and skip the image.
 - `sets`: one entry per rendering. `directory` holds its four files, `film`
   is the capture profile, `print` the print profile (`null` on a direct
-  route), and `route` the plug-in's Scan route label.
+  route), and `route` the plug-in's Scan route label. The build checks that
+  the route suits the film and print; no page shows it. The labels come from
+  `rust/film-juicer-plugin/src/ofx/params/color.rs`, and a test keeps the two
+  in step.
 - `exhibits`: one entry per manual exhibit. `name` is what the exhibit's
   fence gives as `renders`, and `film`, `print` and `route` are as in a set.
   `variants`, in the switch's order, give each setting's `title`, as the
@@ -186,6 +192,16 @@ To render the comparison:
   the largest size the landing page shows, about 1000 px.
 - Encode as for the scenes: 8-bit sRGB JPEG with the profile embedded.
 
+To render the process photographs:
+
+- Render one frame twice through the manifest's film: once as the negative,
+  without printing it, and once printed onto the manifest's print.
+- Cut the same region from both, so the subject is in each half. Export it at
+  16:9 and 1456 px wide, twice the largest size the landing page shows, about
+  728 px. On a narrow screen the halves are 16:15, trimmed at the sides, so
+  keep the subject near the middle.
+- Encode as for the scenes.
+
 To change the banner or social preview photograph:
 
 - Export the banner's at 4:3, about 840 × 632, twice its 420 × 316 frame.
@@ -222,7 +238,8 @@ These stop the build:
 - a file under `renders/` that the manifest does not list;
 - an empty scene title, comparison development or exhibit variant title;
 - renders of one scene in different sizes;
-- comparison sides that share a file or differ in size;
+- comparison sides or process photographs that share a file or differ in size;
+- process photographs whose film is not a negative or that name no print;
 - an exhibit with no variants, two variants of one title, a file used
   twice, or frames or crops in different sizes;
 - an exhibit no chapter shows, or a chapter's exhibit the manifest does
@@ -244,7 +261,7 @@ release facts as the site:
 | File | Contents |
 | --- | --- |
 | `banner-light.svg`, `banner-dark.svg` | The README banner, 1280 × 420, with the manifest's banner photograph embedded |
-| `process-light.svg`, `process-dark.svg` | The four stages and both families of scan route, 830 px wide |
+| `process-light.svg`, `process-dark.svg` | The four stages, 830 px wide |
 | `<key>-light.svg`, `<key>-dark.svg` | The three specimen-sheet charts of each README stock, 830 px wide |
 | `social-preview.svg`, `social-preview.png` | The repository's 1280 × 640 link-card image, light only, with the manifest's social preview photograph embedded |
 
@@ -295,6 +312,20 @@ nothing in the README loads it.
 ## Site rules
 
 These rules bind the site, the README assets, figures and later design work.
+
+### Text
+
+- Write for someone deciding whether to use the plug-in, or looking something
+  up. Say what a thing is or does, in plain words, without jokes or slogans.
+- A label says what its section contains.
+- Scan routes stay in the background: a negative film is printed and a
+  reversal film is scanned, and the plug-in sets the route when the film
+  changes. The manual says so once, in its Printing section.
+- Call the materials negative film, reversal film and print material. A
+  chapter's first mention is "reversal (slide) film". "Positive" is only for
+  the plug-in's own route labels.
+- Test records, internal names, file paths and file hashes stay off the pages.
+  Credits, sources and licences stay on them.
 
 ### Continuous corners
 
@@ -374,9 +405,11 @@ curve.
   sensitivity columns take the same order from spektrafilm unchecked: a
   sensitivity maximum does not identify its layer (Kodak 2383's
   red-sensitive layer peaks at 385 nm).
-- Each chart names its profile key, profile version and file SHA-256. It
-  credits spektrafilm by Andrea Volpato under CC BY-SA 4.0, which also governs
-  the chart.
+- Each chart credits spektrafilm by Andrea Volpato, with the profile's
+  version, under CC BY-SA 4.0, which also governs the chart. The page and the
+  README figures show no file path or hash. Their SVGs carry the profile key,
+  version and file SHA-256 as `data-` attributes, which the tests and `--check`
+  compare with the profile.
 - Profiles are trusted scientific inputs: plot them as they are. Figures are
   regenerated only by the explicit maintenance command; ordinary tests check
   them against the current profiles without writing.
@@ -401,4 +434,5 @@ curve.
   for keyboard focus only and never removed. On darkroom and the surround it
   switches to rust on dark.
 - The theme is light only, like atq-graphics.com. Renders sit on the neutral
-  surround so they read the same in any system theme.
+  surround so they read the same in any system theme; the process photographs
+  instead fill the top of their card.

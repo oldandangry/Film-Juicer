@@ -336,47 +336,6 @@ code {
   font-size: 0.92rem;
 }
 
-.register-status {
-  min-width: 13rem;
-  padding-top: 0.8rem;
-  border-top: 1px solid var(--line);
-}
-
-.register-status-title {
-  margin: 0 0 0.7rem;
-  color: var(--rust-dark);
-  font-size: 0.68rem;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
-.register-status dl {
-  display: grid;
-  gap: 0.35rem;
-  margin: 0;
-  font-size: 0.7rem;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.register-status dl div {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 1.5rem;
-  padding-top: 0.35rem;
-  border-top: 1px solid rgba(216, 211, 204, 0.7);
-}
-
-.register-status dt {
-  color: var(--muted);
-}
-
-.register-status dd {
-  margin: 0;
-  font-weight: 600;
-}
-
 /* A zero minimum lets wide charts scroll in their frame instead of widening the page. */
 .register-area {
   display: grid;
@@ -587,11 +546,12 @@ code {
   font-weight: 600;
 }
 
-.sheet-facts a,
-.grain a {
+/* A full-height target whose text stays on the line of the other facts. */
+.sheet-facts a {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
+  margin: calc((1lh - 44px) / 2) 0;
 }
 
 .sheet-controls {
@@ -860,36 +820,14 @@ code {
 
 .sheet-provenance p {
   margin: 0.25rem 0 0;
-  overflow-wrap: anywhere;
 }
 
-.sheet-provenance b {
-  color: var(--ink);
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-/* Below the charts, the reference scenes span the sheet, with the grain card
-   under them. This grid repeats the scenes' columns, one scene padding wider
-   each, so the card's right edge meets the renders of the left column. It
-   drops to one column at the same width as the scenes, and the card then
-   spans it. */
-.sheet-extras {
-  display: grid;
-  grid-template-columns: repeat(
-    auto-fill,
-    minmax(max(calc(var(--scene-column) + var(--scene-gap)), calc((100% - var(--scene-gap)) / 2)), 1fr)
-  );
-  gap: 1.25rem var(--scene-gap);
-  margin-top: 1.5rem;
-  padding-top: 1.2rem;
-  border-top: 1px solid var(--line);
-}
-
+/* The reference scenes come first on a sheet, set off from the charts below. */
 .scenes {
-  grid-column: 1 / -1;
   min-width: 0;
+  margin-bottom: 1.5rem;
+  padding: 1.2rem 0 1.5rem;
+  border-bottom: 1px solid var(--line);
 }
 
 .scenes-note {
@@ -940,9 +878,9 @@ code {
   text-transform: uppercase;
 }
 
-/* The grain card fills the first column of .sheet-extras, under the scenes. */
 .grain {
-  min-width: 0;
+  max-width: 27rem;
+  margin-top: 1.25rem;
   padding: 1rem 1.2rem;
   border: 1px solid var(--line);
   border-left: 0.45rem solid var(--rust);
@@ -950,7 +888,7 @@ code {
 }
 
 .grain p {
-  margin: 0.25rem 0;
+  margin: 0;
   font-size: 0.86rem;
 }
 
@@ -1393,109 +1331,65 @@ code {
   list-style: none;
 }
 
-.stage-handoff {
-  margin: auto 0 0;
-  padding-top: 0.9rem;
-  color: var(--rust-dark);
-  font-size: 0.62rem;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.chain-routes {
+/* One frame as the negative, above Capture and Develop, and as the finished
+   print, above Print and Scan. The gap continues the line between the stages. */
+.chain-frame {
   display: grid;
-  gap: 1.1rem;
-  padding: 1.1rem 1.1rem 1.3rem;
-  border-top: 1px solid var(--line);
-}
-
-.route-name {
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  aspect-ratio: 32 / 9;
   margin: 0;
-  font-size: 0.7rem;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
-.route-print .route-name {
-  color: var(--rust-dark);
-}
-
-.route-list {
-  color: var(--muted);
-  font-weight: 500;
-  letter-spacing: 0.06em;
-  text-transform: none;
-}
-
-.route-track {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin: 0.55rem 0 0;
   padding: 0;
+  border-bottom: 1px solid var(--line);
   list-style: none;
 }
 
-.route-track li {
+.chain-frame li {
   position: relative;
-  display: grid;
-  place-items: center;
-  height: 2.2rem;
+  min-width: 0;
+  min-height: 0;
 }
 
-/* The track line, from the first stop's centre to the last's. */
-.route-track li::before {
-  content: "";
+.chain-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.chain-frame span {
   position: absolute;
-  top: 50%;
-  right: 0;
-  left: 0;
-  height: 2px;
-  margin-top: -1px;
-  background: var(--ink);
-}
-
-.route-track li:first-child::before {
-  left: 50%;
-}
-
-.route-track li:last-child::before {
-  right: 50%;
-}
-
-.route-dot {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 2rem;
-  height: 2rem;
-  border-radius: 50%;
-  background: var(--ink);
+  bottom: 0.7rem;
+  left: 0.7rem;
+  padding: 0.3rem 0.6rem;
+  background: var(--surround);
   color: var(--paper);
-  font-size: 0.66rem;
-  font-weight: 600;
-}
-
-.route-print .route-track li::before,
-.route-print .route-dot {
-  background: var(--rust);
-}
-
-.route-print .route-dot {
-  color: #ffffff;
-}
-
-/* A skipped stage: the label covers the line on the card's composited colour. */
-.route-skip span {
-  position: relative;
-  padding: 0 0.45rem;
-  background: #f9f8f4;
-  color: var(--muted);
   font-size: 0.62rem;
   font-weight: 600;
   letter-spacing: 0.12em;
+  line-height: 1.4;
   text-transform: uppercase;
+}
+
+@media (max-width: 600px) {
+  .chain-frame {
+    aspect-ratio: 32 / 15;
+  }
+
+  .chain-frame span {
+    bottom: 0.3rem;
+    left: 0.3rem;
+    padding: 0.2rem 0.35rem;
+    font-size: 0.55rem;
+    letter-spacing: 0.04em;
+  }
+}
+
+.chain-credit {
+  margin: 0.7rem 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.4;
 }
 
 .records,
@@ -1515,7 +1409,6 @@ code {
 
 .records-table {
   width: 100%;
-  min-width: 30rem;
   border-collapse: collapse;
   font-size: 0.92rem;
 }
@@ -1558,7 +1451,7 @@ code {
   color: var(--muted);
 }
 
-.case-notes {
+.release-cards {
   display: grid;
   gap: 0.9rem;
   margin: 1.1rem 0 0;
@@ -1566,7 +1459,7 @@ code {
   list-style: none;
 }
 
-.case-note {
+.release-card {
   padding: 0.9rem 1rem;
   border: 1px solid var(--line);
   border-left: 0.45rem solid var(--rust);
@@ -1575,7 +1468,7 @@ code {
   background: rgba(255, 255, 255, 0.28);
 }
 
-.case-note-meta {
+.release-card-meta {
   margin: 0;
   color: var(--rust-dark);
   font-size: 0.62rem;
@@ -1584,7 +1477,7 @@ code {
   text-transform: uppercase;
 }
 
-.case-note-title {
+.release-card-title {
   margin: 0.45rem 0 0.35rem;
   font-size: 1.2rem;
   font-weight: 300;
@@ -1593,7 +1486,7 @@ code {
 }
 
 /* Padding makes the title a full-height target without moving the text. */
-.case-note-title a {
+.release-card-title a {
   display: inline-block;
   margin: -0.8rem 0;
   padding: 0.8rem 0;
@@ -1601,11 +1494,11 @@ code {
   text-decoration: none;
 }
 
-.case-note-title a:hover {
+.release-card-title a:hover {
   color: var(--rust-dark);
 }
 
-.case-note-summary {
+.release-card-summary {
   margin: 0;
   color: var(--muted);
   font-size: 0.8rem;
@@ -1873,28 +1766,10 @@ code {
   color: var(--rust-dark);
 }
 
-.note-lines {
+.note-text,
+.warning-text {
   margin: 0;
-}
-
-.note-lines div {
-  margin: 0.3rem 0;
   font-size: 0.9rem;
-}
-
-.note-lines dt {
-  display: inline;
-  font-weight: 600;
-  text-transform: uppercase;
-}
-
-.note-lines dt::after {
-  content: ": ";
-}
-
-.note-lines dd {
-  display: inline;
-  margin: 0;
 }
 
 /* As wide as the text: renders exported 1320 px wide show at about half their

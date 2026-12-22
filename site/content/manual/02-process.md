@@ -1,40 +1,30 @@
 +++
 title = "The photographic process"
-lede = "The order matters. Camera diffusion spreads exposure before film development; scanner blur acts on the developed image near the end."
+lede = "What Film-Juicer does to an image, in order: exposure, development, printing and scanning."
 +++
 
-Light is sampled at {{wavelength_count}} wavelengths, from {{wavelength_low}} to {{wavelength_high}} nm. The model uses the stock's spectral sensitivity to calculate exposure, develops that exposure into dye density, and calculates how light passes through the resulting material. LUTs accelerate parts of the process, including spectral reconstruction and scanning.
+Film-Juicer works with the spectrum of light, at {{wavelength_count}} wavelengths from {{wavelength_low}} to {{wavelength_high}} nm. It exposes the film using the stock's own sensitivity, develops that exposure into dye, and calculates how light passes through the result.
 
-Grain becomes part of the film density and is carried through printing and scanning. Operations that seem to soften or texture the same image can therefore give different results, depending on where they act.
+Each stage acts on the one before, so similar controls can look different depending on where they work. Camera diffusion softens the light before the film is developed. Scanner blur softens the finished image. Grain is part of the film, so it is printed and scanned along with the picture.
 
 ## Spectral exposure
 
-RGB gives us three values. Photographic layers respond to a range of wavelengths, so the model needs a spectral representation of the incoming light before it can expose them.
+An RGB image has three values for each pixel, but film responds to the whole spectrum. Film-Juicer therefore has to estimate a spectrum for each colour before it can expose the film. **Spectral upsampling** sets how.
 
-**Spectral upsampling** chooses the reconstruction. **Hanatos**, the default, uses the precomputed Hanatos 2025 spectral reconstruction LUT. **Arctic** and **Athanor** use the Arctic 2026 beta04 and Athanor 2027 reflectance reconstruction LUTs, with the same D65 projection and film sensitivity integration. The default-on **Input gamut compression** control applies to these TC reconstruction methods. **Mallett** instead uses the Mallett 2019 set of spectral basis functions defined for linear sRGB and does not use TC input compression. That sRGB basis makes Mallett a more constrained model for wide-gamut colours; Hanatos is the starting point for those workflows.
+**Hanatos** is the default and a good starting point, especially for wide-gamut footage. **Arctic** and **Athanor** are alternatives that work in a similar way with different data. **Mallett** is built on the sRGB primaries, so it is less suited to wide-gamut colours. **Input gamut compression** is on by default and applies to every method except Mallett.
 
 ```note
 title = "Reconstruction"
-observation = "Many different spectra produce the same three RGB values, so no method can recover the original scene spectrum."
-consequence = "Reconstruction supplies a plausible spectrum for the film model to work with. Its assumptions are part of the result."
-status = "Unrecoverable. Choose a method, not a truth."
+text = "Many different spectra give the same RGB values, so the original one cannot be recovered. Each method makes a different estimate, which is why they give slightly different colours."
 ```
 
 ```exhibit
-caption = "One frame through each reconstruction. The crop shows the same region at 100 %."
+caption = "The same frame with each spectral upsampling method, and a 100% crop."
 switch = "Spectral upsampling"
 renders = "spectral-upsampling"
 ```
 
-The selected stock's spectral sensitivities determine the exposure of the red-, green- and blue-sensitive layers. Camera UV/IR filtration modifies that sensitivity, while the exposure controls set how much light reaches the model.
-
-### Controls at this stage
-
-| Control | Default | Note |
-| --- | --- | --- |
-| Spectral upsampling | Hanatos | Starting point for wide-gamut work |
-| Input gamut compression | On | TC methods only; not Mallett |
-| Camera auto exposure | On | Turn off to set exposure by hand |
+**Exposure Compensation Ev** and **Camera auto exposure** set how much light reaches the film.
 
 ## Profiles and development
 
@@ -44,24 +34,26 @@ A stock profile describes several stages of photographic behaviour. Each [specim
 - **Characteristic curves** relate exposure to developed density, including the toe, contrast and shoulder.
 - **Spectral dye density** describes how the developed material absorbs light at different wavelengths.
 
-The density chart shows the cyan, magenta and yellow contributions (**C**, **M**, **Y**), the processed unexposed material (**Min**) and a neutral midscale reference (**Mid**). Min and Mid are reference spectra, not two extra dye layers. The chart keeps the negative dye contributions of the profile's masking-coupler model and leaves missing samples blank. The characteristic curves are the stored curves, not a reconstruction of the separate fitted layer model. The [Kodak Portra 800](../stocks/kodak_portra_800.html) data makes the distinction easier to see.
+The dye density chart shows the cyan, magenta and yellow dyes (**C**, **M**, **Y**), the unexposed film after processing (**Min**) and a neutral mid-tone (**Mid**).
 
-During development, layer exposures become dye densities. **DIR**, short for developer-inhibitor-releasing couplers, models how development in one layer inhibits development within that layer and in the others. Negative stocks use a saturating donor response; positive stocks apply a saturating receiver response after the spatial contributions have arrived. The spatial component mixes a core and an optional tail across neighbouring areas, affecting colour separation, local contrast and apparent sharpness.
+During development, exposure becomes dye density. As one layer of the film develops, it also holds back development in itself and in the other layers. The chemicals responsible are called **DIR** couplers (developer-inhibitor-releasing). The effect spreads slightly into neighbouring areas of the image, and it changes colour separation, local contrast and apparent sharpness.
 
-For grading, this means an exposure change can alter more than brightness. It moves the image through the stock's response and changes the densities handed to the next stage.
+An exposure change therefore alters more than brightness. It moves the image along the stock's curves, so contrast and colour change too.
 
 ### Development tuning
 
-The collapsed **Tuning** group above **Output encoding** holds two development-contrast controls:
+The **Tuning** group, after **Print**, adjusts the contrast of development:
 
-| Control | Applies to | Range | Default |
+| Control | What it changes | Range | Default |
 | --- | --- | --- | --- |
-| Film gamma factor | Capture-film development on every route | 0.05–4.0 | 1.0 |
-| Print gamma factor | Print-medium development on print routes | 0.5–2.0 | 1.0 |
+| Film gamma factor | Contrast of the film | 0.05 to 4.0 | 1.0 |
+| Print gamma factor | Contrast of the print | 0.5 to 2.0 | 1.0 |
+| Shadow comp | Opens the print's shadows (right) or deepens them (left) | −1.0 to 1.0 | 0 |
+| Highlight comp | Darkens the print's highlights (right) or brightens them (left) | −1.0 to 1.0 | 0 |
 
-Values below 1 reduce development contrast; values above 1 increase it. Both sliders show 0.5–2.0; type a value to use the wider film-gamma range. Neither control is animated. Switching to a direct route disables print gamma and keeps its value for when you return to printing.
+Gamma values below 1 reduce contrast, and values above 1 increase it. The film slider stops at 0.5 and 2.0, but you can type a value outside that range. Shadow comp and Highlight comp leave the mid-tones where they are. None of these controls can be animated.
 
-The DIR **Advanced** group holds the negative-film donor K, positive-film receiver K, tail scale and tail weight. K values must stay positive, and every control the renderer uses must stay finite and representable as an FP32 value. Some otherwise finite combinations cannot produce monotonic corrected density curves; they are rejected before rendering with a detailed error, rather than falling back to an older state.
+The **Advanced** group under **DIR couplers** sets how the effect levels off and how far it spreads. **Langmuir donor K** applies to negative films and **Langmuir receiver K** to reversal (slide) films. **Diffusion tail** and **Diffusion tail weight** control the wider part of the spread. Some extreme combinations do not give a usable density curve. Juicer then shows an error instead of rendering.
 
 ## Scatter, halation and diffusion
 
@@ -71,67 +63,54 @@ Emulsion scatter spreads light within the film. Halation models light returning 
 
 **Advanced Halation** exposes RGB scatter core widths, tail scales and tail weights. With **Reflection Source** set to **Profile**, reflection follows the selected film stock; **Custom** uses your saved RGB reflection strengths and first-bounce widths. Custom starts from fixed defaults, so switching from Profile can change the image immediately. Switching stocks or returning to Profile keeps the saved Custom values. Widths are in micrometres and scale with the camera film format. **Bounces** and **Bounce Decay** control the reflection spread; **Renormalize** preserves uniform exposure, while turning it off makes the reflection additive.
 
-**Highlight Reconstruction** works independently of **Add halation**. **Highlight Boost (EV)** sets the maximum boost in stops; zero disables it. **Highlight Protection (EV)** sets the onset above a film-linear exposure of 0.184. **Highlight Boost Range** concentrates the response near the peak at zero and spreads it more broadly above the onset at one. The response uses the brightest film-linear RGB sample in the rendered frame, after exposure and before camera diffusion and spatial halation, so preview resolution can affect the measured peak and the result.
+**Highlight Reconstruction** boosts the brightest parts of the image before diffusion and halation. It works even when **Add halation** is off. **Highlight Boost (EV)** sets the largest boost in stops, and zero turns it off. **Highlight Protection (EV)** sets how many stops above mid-grey the boost begins. With **Highlight Boost Range** at 0, the boost stays close to the brightest point. At 1, it reaches further down. The boost is measured from the brightest pixel in the frame, so a low-resolution preview can differ slightly from the final render.
 
 Camera and print diffusion are separate stages, each with Glimmerglass, Black Pro-Mist, Pro-Mist and CineBloom families. Camera diffusion acts before film development; print diffusion acts on the enlarger exposure before print development. Core, halo, bloom, warmth and scale controls adjust the selected family's response.
 
-Start by choosing where you want the diffusion to happen. That decision usually matters more than another small adjustment to its radius.
+Decide first whether the diffusion belongs on the camera or on the print. That choice usually matters more than small changes to its size.
 
 ## Grain, format and physical artifacts
 
-Grain is generated in film-density space. Its appearance depends on exposure and density, particle statistics, layer structure and the print and scan that follow. Fine, Medium and Coarse presets provide starting points; **Grain Amount (EV)**, **Grain Size (px)**, **Grain Sharpness**, **Grain Chroma** and **Grain Texture** are the main creative controls. Advanced settings expose particle area, sublayers, uniformity, dye-cloud blur, size mixtures and micro-structure.
+Grain is part of the film's density, so it varies with exposure and is printed and scanned with the picture. It is off by default. Turn on **Add grain** to use it.
 
-**Camera film format (mm)** sets the longest dimension of the simulated capture area. It is a physical length, not a stock or gauge selector: 35 means a 35 mm long image area. The range is 8–120 mm. This scale feeds grain, DIR, diffusion and halation, so set it before refining their appearance.
+The default model is **Legacy**. Start from a **Grain Preset** (Fine, Medium or Coarse), then adjust **Grain Amount (EV)**, **Grain Size (px)**, **Grain Sharpness**, **Grain Chroma** and **Grain Texture**. The **Advanced** group has finer control over particle size, uniformity and clumping.
 
-Film dust and scratches are attached to the virtual strip. Gate artifacts are attached to the gate, with weave moving the two against each other. Keeping them separate makes their behaviour under motion more convincing. Gate weave defaults to zero.
+**Camera film format preset** offers common sizes such as Super 16, 35 mm and 6x7. You can also type the longest side of the image area into **Camera film format (mm)**, from 8 to 120 mm. The size affects grain, DIR, diffusion and halation, so set it before you adjust them.
 
-Dust and scratches remain under refinement. You can already add enough dirt to suggest that the archive was stored in a cement mixer, but restraint tends to survive client review better.
+Film dust and film scratches move with the film. Gate dust and gate scratches stay still while the picture moves behind them. **Gate weave** adds that movement, and is off by default. Dust and scratches are still being improved.
 
 ### Grain v2 (beta)
 
-Grain v2 supports all 20 bundled capture profiles in the standard **Juicer** effect. Use **Positive direct scan** or **Positive print scan** for [Fujifilm Velvia 100](../stocks/fujifilm_velvia_100.html), [Fujifilm Provia 100F](../stocks/fujifilm_provia_100f.html), [Kodak Ektachrome 100](../stocks/kodak_ektachrome_100.html) and [Kodak Kodachrome 64](../stocks/kodak_kodachrome_64.html), and **Negative direct scan** or **Negative print scan** for the bundled negative stocks.
+Grain v2 is a newer grain model with its own data for all 20 films. In **Grain**, turn on **Add grain** and change **Model** from **Legacy** to **Grain v2 (beta)**. It has three controls:
 
-In **Grain**, enable **Add grain** and switch **Model** from **Legacy** to **Grain v2 (beta)**. The starting values are **Amount (EV)** 0, **Size (µm)** 1 and **Colour** 1. Grain v2 uses the selected 8–120 mm camera format and supports finite frame times from −1,000,000 to +1,000,000 frames, inclusive. Legacy remains the default grain model.
+| Control | Range | Default |
+| --- | --- | --- |
+| Amount (EV) | −3 to +3 | 0 |
+| Size (µm) | 0.5 to 4 | 1 |
+| Colour | 0 to 1 | 1 |
 
-Each grain bank's notice gives its calibration settings and sources:
+With a small film format, a high **Amount (EV)** and a small **Size (µm)**, the grain can go beyond what the model can represent. Juicer then shows a range error instead of rendering. Lower **Amount (EV)** by up to one stop, or use a larger film format.
 
-- [Portra 160](../stocks/kodak_portra_160.html) uses its own developed density curves with a **0.0075 D trial RMS target** at a 48 µm aperture. Kodak's Print Grain Index supports the relative ordering of Ektar 100, Portra 160 and Portra 400. The strength is a bounded family estimate, with grain size and dye weights inherited from the Portra 400 model. [Calibration notice]({{repository_files}}Resources/grain/portra-160/NOTICE.md)
-- Normal [Portra 800](../stocks/kodak_portra_800.html) uses its own developed density curves and a **0.011 D trial RMS target** at the same aperture, estimated from the Portra and Ultramax family comparison. [Calibration notice]({{repository_files}}Resources/grain/portra-800/NOTICE.md)
-- Portra 800 Push 1 and Push 2 use the same **0.011 D trial RMS target**. Each bank fits its own pushed development curve, so grain varies with dye density and process. [Push 1 notice]({{repository_files}}Resources/grain/portra-800-push1/NOTICE.md) · [Push 2 notice]({{repository_files}}Resources/grain/portra-800-push2/NOTICE.md)
-- Velvia 100 uses a stock-specific strength fitted to Fujifilm's gross diffuse visual granularity at a 48 µm aperture. [Calibration notice]({{repository_files}}Resources/grain/velvia-100/NOTICE.md)
+Resolve's thumbnails can appear without Grain v2. The timeline always shows it.
 
-Grain v2 follows each positive stock's reversal density response. With the starting controls, the positive stocks have higher grain RMS at 2.0 D than at 0.25 D of net developed dye density.
+Each film's page in [Stocks](../stocks/index.html) links to the sources for its grain data.
 
-At high gain and a narrow sampling footprint, a stock can reach the density, spectral or projection limit of the model, and Juicer then reports a range error instead of rendering. The table lists the tested cases, all at an 8 mm camera format and Size 0.5 µm on Full frames, with the routes where the test record names them. Reduce **Amount (EV)** or use a larger camera film format if Juicer reports a density or transmission range error.
+## Printing
 
-| Stock | Frame width | Colour | Routes | Limit | Stopped at | Renders at |
-| --- | --- | --- | --- | --- | --- | --- |
-| Kodak Ultramax 400 | 4,832 px | 0.35 | Both negative | Density or spectral | +3 EV | +2.5 EV |
-| Kodak Vision3 500T | 4,832 px | 0.35 | Not recorded | Spectral | +3 EV | +2.5 EV |
-| Kodak Vision3 250D | 16,000 px | 0.35 | Not recorded | Spectral | +3 EV | +2.5 EV |
-| Kodak Vision3 500T | 16,000 px | 0.35 | Not recorded | Spectral | +3 EV | +2 EV |
-| Kodak Vision3 200T | 16,000 px | 0.35 | Not recorded | Spectral | +3 EV | +2.75 EV |
-| Kodak Portra 800 Push 1 | 16,000 px | 0 | Both negative | Spectral | +3 EV | +2.75 EV |
-| Kodak Ektachrome 100 | 4,832 and 16,000 px | 0, 0.35 and 1 | Both positive | CMY projection | +3 EV | +2.25 EV |
-| Kodak Kodachrome 64 | 4,832 and 16,000 px | 0, 0.35 and 1 | Both positive | Projection or spectral | +3 EV | +2.50 to +2.75 EV |
-| Fujifilm Velvia 100 | 4,832 and 16,000 px | 0, 0.35 and 1 | Both positive | Projection or spectral | +3 EV | +2.20 to +2.45 EV |
+**Print paper** lists photographic papers and motion-picture print films. It stays the same when you change the film, so check the film's page in [Stocks](../stocks/index.html) for a suggested print.
 
-The archived Grain Preview effect failed at Full resolution on small film formats with Portra 400 at Amount +3 EV, Size 0.5 µm and Colour 1. Grain v2 in the standard Juicer effect passed those settings on Negative direct scan and Negative print scan at 8 mm and 11.66 mm, on 3,840 × 96, 4,832 × 96 and 4,832 × 2,016 Full frames in native Windows and Linux CUDA tests.
-
-Resolve thumbnails that the host explicitly flags render the film look and any enabled dust and scratches with Grain v2 suppressed. Timeline and proxy frames keep the selected grain, including at the same small dimensions. The owner tested and accepted the Windows flagged-thumbnail package in DaVinci Resolve on 19 November 2026, at [`4e7f533`]({{repository_url}}/commit/4e7f533d2bf649d629e8dd1ca1a2a70391f213d6). The individual flag, thumbnail-size and timeline recovery cases come from staged OFX tests. Later wide-proxy behaviour was checked with staged OFX and linked OFX/CUDA tests and awaits its own Resolve assessment. The [building guide]({{repository_files}}docs/building.md#grain-v2-banks) covers building the grain banks and migrating projects.
-
-## Enlarger and print medium
-
-The enlarger combines its illuminant with spektrafilm's Custom dichroic filter model. **Enlarger Y offset**, **Enlarger M offset** and **Enlarger C offset** are in Kodak CC units around the neutral calibration for the selected combination. At zero, the calibration's filtration is still in place.
+**Enlarger Y offset**, **Enlarger M offset** and **Enlarger C offset** adjust the colour of the enlarger's light in Kodak CC units. Zero is a neutral balance calibrated for the film and paper you chose, so you only add your own correction. Expect to rebalance when you change either one.
 
 **Print exposure** is a multiplier: 1.0 is the baseline and 2.0 doubles the exposure. It differs from the camera's exposure compensation, which is in stops. **Print preflash** adds a uniform exposure before print development, changing the response most where the image contributes little exposure. **Print exposure compensation** uses a simulated mid-grey reference to compensate for the camera exposure adjustment when calculating print exposure.
 
-The selected print medium then develops that exposure according to its own response. Its [specimen sheet](../stocks/kodak_ektacolor_edge.html) plots the same three properties as a capture film's, for the receiving material; together, the two profiles describe both sides of the printing process. There is an appealingly stupid amount of work involved in recreating the act of shining a lamp through a negative. At least you can turn the room lights on.
+**Preflash Y offset**, **Preflash M offset** and **Preflash C offset** adjust the colour of the preflash only.
+
+You do not need to set **Scan route**. It follows the film: negative films are printed, and reversal (slide) films are scanned directly. You can change it to experiment, for example to scan a negative without printing it.
 
 ## Scanning and finishing
 
-The scanner calculates the colour of the developed film or print under its viewing illuminant, converts it through CIE XYZ, and returns RGB in the selected output space. CUDA integrates the prepared {{wavelength_count}}-wavelength spectra for each developed pixel.
+The scanner calculates the colour of the developed film or print under its viewing light, and converts it to the output colour space.
 
-**Scanner black correction** and **Scanner white correction** set the route's black and white normalisation. Print routes can also add **Glare**, which introduces veiling light at the scan stage. **Scanner lens blur** and **Scanner unsharp mask** provide the final softness and sharpening before output encoding.
+**Scanner black correction** and **Scanner white correction** set the black and white points, and are off by default. **Glare** adds a little stray light to prints, and is on by default. **Scanner lens blur** and **Scanner unsharp mask** set the final softness and sharpness. Some sharpening is on by default.
 
-These controls finish the scan. If you are trying to change how the film was exposed or how the print was balanced, return to those earlier stages first.
+Use these controls to finish the scan. To change how the film was exposed or how the print was balanced, go back to those stages.

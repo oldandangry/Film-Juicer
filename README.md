@@ -43,23 +43,23 @@ Film-Juicer is under active development. Changes to the photographic model can c
 ## Getting started
 
 1. Feed a scene-linear signal and set **Input color space** to its primaries.
-2. Pick a **Film stock** and **Scan route**. The defaults are Portra 400 and Negative print scan, printing onto Portra Endura.
+2. Choose a **Film stock** and a **Print paper**. The defaults are Portra 400 and Portra Endura.
 3. Set exposure with **Exposure Compensation Ev**. **Camera auto exposure** is on by default; turn it off to set exposure by hand, without the meter responding to changes in the image.
-4. On a print route, choose **Print paper** and balance the print with **Print exposure** and the enlarger offsets.
+4. Balance the print with **Print exposure** and the enlarger offsets.
 5. Set **Output color space** and **Apply output CCTF** for the next node. The default output is encoded sRGB.
 
-Get stock, exposure, route and colour management right before grain, diffusion and halation.
+Get the exposure, print balance and colour management right before you add grain, diffusion and halation.
 
 ## The process
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Resources/readme/process-dark.svg">
-  <img src="Resources/readme/process-light.svg" alt="Film-Juicer pipeline. 01 Capture: spectral exposure, diffusion, halation. 02 Develop: dye density, DIR couplers, grain. 03 Print, on print routes only: enlarger, print exposure, print medium. 04 Scan: XYZ, output RGB, finishing. Direct routes go 01, 02, 04; print routes go 01, 02, 03, 04.">
+  <img src="Resources/readme/process-light.svg" alt="Film-Juicer pipeline. 01 Capture: spectral exposure, diffusion, halation. 02 Develop: dye density, DIR couplers, grain. 03 Print: enlarger, print exposure, print material. 04 Scan: XYZ, output RGB, finishing.">
 </picture>
 
 Light is sampled at 81 wavelengths from 380 to 780 nm. The model uses the stock's spectral sensitivity to calculate exposure, develops that exposure into dye density, and calculates how light passes through the resulting material.
 
-A direct route scans the capture film itself. A print route first exposes a paper or print film through the enlarger, which adds that material's own sensitivity, development and dyes. Change the capture stock, the filtration or the print medium and you change the print, so expect to rebalance.
+Negatives are printed before they are scanned. The enlarger exposes a paper or print film, which adds its own sensitivity, development and dyes. Change the film, the filtration or the print material and the print changes too, so expect to rebalance.
 
 ## Stocks
 

@@ -135,7 +135,7 @@ Kodak Ektachrome 100 and Kodak Kodachrome 64. It uses the
 established OFX identifier, `com.juicer.Juicer`. The grain model defaults to
 **Legacy**.
 Use the Release preset and `bundle-archive`. See the
-[Grain v2 settings and limits](../README.md#grain-v2-beta).
+[Grain v2 settings and limits](../site/content/manual/02-process.md#grain-v2-beta).
 
 Archived Grain Preview projects use `com.juicer.Juicer.GrainPreview`. On a
 project copy, open the project with its archived plug-in available and record

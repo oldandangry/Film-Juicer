@@ -164,12 +164,18 @@ SCENE_FIGURE = re.compile(
     r'<li><figure class="scene"><img src="([^"]+)" width="(\d+)" height="(\d+)" alt="" '
     r'loading="lazy" decoding="async"><figcaption>([^<]+)</figcaption></figure></li>'
 )
-# One side of the landing comparison: side, the divider's hook on the after side, source, width
-# and height. Like the scenes, the sides carry no description.
+# An exhibit's frame or crop: part, source, width and height.
 EXHIBIT_IMAGE = re.compile(
     r'<img class="exhibit-(frame|crop)" src="([^"]+)" width="(\d+)" height="(\d+)" alt="" '
     r'loading="lazy" decoding="async">'
 )
+# A process photograph: source, width, height and label.
+PROCESS_PHOTOGRAPH = re.compile(
+    r'<li><img src="([^"]+)" width="(\d+)" height="(\d+)" alt="" loading="lazy" decoding="async">'
+    r"<span>([^<]+)</span></li>"
+)
+# One side of the landing comparison: side, the divider's hook on the after side, source, width
+# and height. Like the scenes, the sides carry no description.
 COMPARISON_SIDE = re.compile(
     r'<img class="comparison-(before|after)"( data-comparison-after)? src="([^"]+)" width="(\d+)" '
     r'height="(\d+)" alt="" decoding="async">'
@@ -380,8 +386,8 @@ def jpeg_header(width, height, profile):
 
 def synthetic_renders(directory, change):
     """The committed render manifest in directory, with an sRGB JPEG header at each path it lists,
-    960 × 640 for the scenes, 2048 × 1152 for the comparison, 840 × 630 for the banner, 512 × 528
-    for the social preview, and 1320 × 879 for exhibit frames and 1320 × 880 for their crops, after
+    960 × 640 for the scenes, 2048 × 1152 for the comparison, 1456 × 819 for the process
+    photographs, 840 × 630 for the banner, 512 × 528 for the social preview, and 1320 × 879 for exhibit frames and 1320 × 880 for their crops, after
     change(manifest, files) edits the manifest or the {path: bytes} files."""
     manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
     srgb = icc_profile(parametric_curve(3, SRGB_PARAMETERS))
@@ -389,6 +395,8 @@ def synthetic_renders(directory, change):
     files = {f"{entry['directory']}/{one['file']}": scene for entry in manifest["sets"] for one in manifest["scenes"]}
     for side in ("before", "after"):
         files[manifest["comparison"][side]] = jpeg_header(2048, 1152, srgb)
+    for side in ("negative", "finished"):
+        files[manifest["process"][side]] = jpeg_header(1456, 819, srgb)
     files[manifest["banner"]] = jpeg_header(840, 630, srgb)
     files[manifest["social_preview"]] = jpeg_header(512, 528, srgb)
     for exhibit in manifest["exhibits"]:
@@ -616,8 +624,7 @@ class StockDataTests(unittest.TestCase):
     def test_grain_bank_names_are_escaped(self):
         stock = next(stock for stock in self.stocks if stock.key == "kodak_portra_400")
         aside = BUILD_SITE["grain_aside"](stock._replace(grain_bank='bank "a"&<b>'))
-        self.assertIn("<code>bank &quot;a&quot;&amp;&lt;b&gt;</code>", aside)
-        self.assertIn("Resources/grain/bank%20%22a%22%26%3Cb%3E/NOTICE.md", aside)
+        self.assertIn('Resources/grain/bank%20%22a%22%26%3Cb%3E/NOTICE.md">Sources and licences</a>', aside)
 
     def test_scan_routes_use_the_plug_in_labels(self):
         source = (ROOT / "rust/film-juicer-plugin/src/ofx/params/color.rs").read_text(encoding="utf-8")
@@ -709,9 +716,40 @@ class RenderTests(unittest.TestCase):
     def test_the_comparison_names_what_rendered_its_after_side(self):
         comparison = self.load().comparison
         self.assertEqual((comparison.film.key, comparison.paper.key), ("kodak_portra_800", "kodak_2383"))
-        self.assertEqual((comparison.development, comparison.route), ("pull 1 stop", "Negative print scan"))
+        self.assertEqual(comparison.development, "pulled one stop")
         self.assertEqual((comparison.before.width, comparison.before.height), (2048, 1152))
         self.assertNotEqual(comparison.before.path, comparison.after.path)
+
+    def test_the_comparison_caption_follows_the_manifest(self):
+        cases = {
+            (
+                "pulled one stop",
+                "kodak_2383",
+            ): "Kodak Portra 800, pulled one stop and printed onto Kodak Vision 2383, in",
+            (None, "kodak_2383"): "Kodak Portra 800, printed onto Kodak Vision 2383, in",
+            ("pulled one stop", None): "Kodak Portra 800, pulled one stop, in",
+            (None, None): "Kodak Portra 800 in",
+        }
+        for (development, paper), after in cases.items():
+
+            def change(manifest, files, development=development, paper=paper):
+                route = "Negative print scan" if paper else "Negative direct scan"
+                manifest["comparison"].update(development=development, print=paper, route=route)
+
+            with self.subTest(development=development, paper=paper):
+                self.assertEqual(
+                    BUILD_SITE["comparison_caption"](self.load(change)),
+                    "Before: the frame converted for display with Resolve’s Color Space Transform. "
+                    f"After: {after} Film-Juicer 2.0.0.",
+                )
+
+    def test_the_process_photographs_are_a_negative_and_its_print(self):
+        renders = self.load()
+        process, image = renders.process, BUILD_SITE["RenderImage"]
+        self.assertEqual(process.negative, image("process/negative.jpg", 1456, 819))
+        self.assertEqual(process.finished, image("process/print.jpg", 1456, 819))
+        self.assertEqual((process.film.key, process.paper.key), ("kodak_portra_400", "kodak_endura_premier"))
+        self.assertLessEqual({process.negative.path, process.finished.path}, BUILD_SITE["render_paths"](renders))
 
     def test_readme_photographs_are_listed_but_on_no_page(self):
         renders = self.load()
@@ -724,8 +762,8 @@ class RenderTests(unittest.TestCase):
         renders = self.load()
         exhibit = renders.exhibits["spectral-upsampling"]
         self.assertEqual(
-            (exhibit.film.key, exhibit.paper.key, exhibit.route),
-            ("kodak_portra_400", "kodak_ektacolor_edge", "Negative print scan"),
+            (exhibit.film.key, exhibit.paper.key),
+            ("kodak_portra_400", "kodak_ektacolor_edge"),
         )
         self.assertEqual([variant.title for variant in exhibit.variants], ["Hanatos", "Arctic", "Athanor", "Mallett"])
         image = BUILD_SITE["RenderImage"]
@@ -763,6 +801,12 @@ class RenderTests(unittest.TestCase):
 
         def drop_comparison(manifest, files):
             del manifest["comparison"]
+
+        def edit_process(**fields):
+            return lambda manifest, files: manifest["process"].update(fields)
+
+        def drop_process(manifest, files):
+            del manifest["process"]
 
         def drop_banner(manifest, files):
             del manifest["banner"]
@@ -877,6 +921,28 @@ class RenderTests(unittest.TestCase):
                 r"^hero/comparison-after\.jpg: no embedded colour profile",
                 replace("hero/comparison-after.jpg", jpeg_header(2048, 1280, None)),
             ),
+            (r"^manifest\.json: KeyError\('process'\)$", drop_process),
+            (
+                r"^manifest\.json: process: negative and finished need distinct files$",
+                edit_process(finished="process/negative.jpg"),
+            ),
+            (
+                r"^manifest\.json: process: negative is 1456 × 819 and finished 1456 × 800; both sides show one "
+                r"frame and crop$",
+                replace("process/print.jpg", jpeg_header(1456, 800, srgb)),
+            ),
+            (
+                r"^manifest\.json: process: shows a negative film and its print$",
+                edit_process(print=None, route="Negative direct scan"),
+            ),
+            (
+                r"^manifest\.json: process: shows a negative film and its print$",
+                edit_process(film="fujifilm_velvia_100", route="Positive print scan"),
+            ),
+            (
+                r"^process/negative\.jpg: no embedded colour profile",
+                replace("process/negative.jpg", jpeg_header(1456, 819, None)),
+            ),
             (r"^manifest\.json: KeyError\('banner'\)$", drop_banner),
             (r"^manifest\.json: banner: '\.\./outside\.jpg' is not a path", move_banner),
             (r"^hero/banner\.jpg: no embedded colour profile", replace("hero/banner.jpg", jpeg_header(840, 630, None))),
@@ -954,8 +1020,8 @@ class ContentTests(unittest.TestCase):
 
     def test_components_check_their_fields(self):
         cases = {
-            '```note\ntitle = "T"\nobservation = "O"\n```\n': "missing consequence",
-            '```warning\ntitle = "T"\nobservation = "O"\naction = "A"\nextra = 1\n```\n': "unknown field extra",
+            '```note\ntitle = "T"\n```\n': "missing text",
+            '```warning\ntitle = "T"\ntext = "X"\nextra = 1\n```\n': "unknown field extra",
             '```exhibit\ncaption = "C"\nrenders = "spectral-upsampling"\n```\n': "needs a switch label",
             '```exhibit\nrenders = "spectral-upsampling"\n```\n': "missing caption",
             '```exhibit\ncaption = "C"\nswitch = "S"\nrenders = "unlisted"\n```\n': (
@@ -964,29 +1030,38 @@ class ContentTests(unittest.TestCase):
             '```exhibit\ncaption = "C"\nswitch = "S"\nrenders = "spectral-upsampling"\nvariants = ["A"]\n```\n': (
                 "unknown field variants"
             ),
-            '```note\ntitle = "T"\nobservation = "<b>raw</b>"\nconsequence = "C"\n```\n': "html_inline",
+            '```note\ntitle = "T"\ntext = "<b>raw</b>"\n```\n': "html_inline",
             '```note\ntitle = "T\n```\n': "note: ",
         }
         for body, message in cases.items():
             with self.subTest(body=body), self.assertRaisesRegex(BUILD_SITE["ContentError"], re.escape(message)):
                 self.render(body, chapter="09", renders=self.renders)
         with self.assertRaisesRegex(BUILD_SITE["ContentError"], "belongs in a manual chapter"):
-            self.render('```warning\ntitle = "T"\nobservation = "O"\naction = "A"\n```\n')
+            self.render('```warning\ntitle = "T"\ntext = "X"\n```\n')
 
-    def test_components_are_numbered_by_chapter(self):
-        note = '```note\ntitle = "Range"\nobservation = "O"\nconsequence = "C"\n```\n\n'
+    def test_components_have_labels_and_ids_of_their_own(self):
+        note = '```note\ntitle = "Range"\ntext = "Held at *one*."\n```\n\n'
+        warning = '```warning\ntitle = "GPU"\ntext = "Set it first."\n```\n\n'
         exhibit = (
             '```exhibit\ncaption = "Held *all* controls."\nswitch = "Method"\nrenders = "spectral-upsampling"\n```\n\n'
         )
         rendered = self.render(
-            f"## Section\n\n{note}{note}{exhibit}{exhibit}", chapter="09", renders=self.renders, root="../"
+            f"## Section\n\n{note}{note}{warning}{exhibit}{exhibit}", chapter="09", renders=self.renders, root="../"
         )
         self.assertEqual(rendered.exhibits, ("spectral-upsampling", "spectral-upsampling"))
         rendered = rendered.html
-        self.assertIn('<p class="note-label" id="note-09-1">Technical note 09-A / Range</p>', rendered)
-        self.assertIn('<p class="note-label" id="note-09-2">Technical note 09-B / Range</p>', rendered)
+        for label in ("note-09-1", "note-09-2"):
+            self.assertIn(
+                f'<aside class="note" aria-labelledby="{label}">\n<p class="note-label" id="{label}">Note / Range</p>\n'
+                '<p class="note-text">Held at <em>one</em>.</p>\n</aside>',
+                rendered,
+            )
+        self.assertIn('<p class="warning-label" id="warning-09-1">Warning / GPU</p>', rendered)
+        self.assertIn('<p class="warning-text">Set it first.</p>', rendered)
         self.assertIn('<figure class="exhibit" id="exhibit-09-2" data-exhibit>', rendered)
-        self.assertIn("<figcaption><b>Exhibit 09-1</b> / Held <em>all</em> controls. Rendered in Film-Juicer", rendered)
+        self.assertIn(
+            "<figcaption><b>Exhibit 09-1</b> / Held <em>all</em> controls. Kodak Portra 400 printed", rendered
+        )
         self.assertIn(
             '<div class="exhibit-switch" role="group" aria-label="Method" data-exhibit-switch hidden>', rendered
         )
@@ -1251,7 +1326,7 @@ class BuiltSiteTests(unittest.TestCase):
                                 float(pixel_y), exact_point(chart, xs[index], value)[1], delta=PIXEL_TOLERANCE
                             )
 
-    def test_every_chart_names_its_profile_file(self):
+    def test_every_chart_credits_its_profile_without_its_file_or_hash(self):
         for key, text in self.stock_pages().items():
             if key == "index":
                 continue
@@ -1264,16 +1339,14 @@ class BuiltSiteTests(unittest.TestCase):
                     (key, version, digest),
                     f"{key} {slug}",
                 )
-            self.assertEqual(
-                text.count(f"SHA-256 {digest}. Data: spektrafilm by Andrea Volpato, CC BY-SA 4.0."), 3, key
-            )
-            self.assertIn(f"<code>{digest}</code>", text)
-            self.assertIn("plotted unmodified", text)
-            curves = json.loads((self.output / f"assets/data/curves/{key}.json").read_text(encoding="utf-8"))
-            self.assertEqual(
-                (curves["file"], curves["version"], curves["digest"]),
-                (f"Resources/profiles/{key}.json", version, digest),
-            )
+            credit = f"Data: spektrafilm profile {version} by Andrea Volpato, CC BY-SA 4.0."
+            self.assertEqual(text.count(f"<desc>{credit}</desc>"), 3, key)
+            provenance = re.search(r'<div class="sheet-provenance">\n<p>(.*?)</p>', text).group(1)
+            self.assertTrue(re.sub(r"<[^>]+>", "", provenance).startswith(credit), key)
+            for address in ("SPEKTRAFILM_URL", "AUTHOR_URL", "CC_BY_SA_URL"):
+                self.assertIn(f'href="{BUILD_SITE[address]}"', provenance, key)
+            self.assertEqual(text.count(digest), 3, key)  # the charts' data attributes only
+            self.assertNotIn("Resources/profiles", text, key)
 
     def test_compare_data_draws_the_same_lines(self):
         pages = self.stock_pages()
@@ -1294,6 +1367,7 @@ class BuiltSiteTests(unittest.TestCase):
             self.assertEqual(text.count('<p class="chart-readout" data-chart-readout hidden>'), 3, key)
             self.assertEqual(text.count('<p class="visually-hidden" data-chart-announce aria-live="polite">'), 3, key)
             self.assertEqual(text.count('<figcaption><h2 class="chart-title">'), 3, key)
+            self.assertLess(text.index('<ul class="scene-grid">'), text.index('<figure class="chart"'), key)
             self.assertEqual(
                 len(re.findall(r'<figure class="chart" id="chart-[a-z]+" data-chart="[a-z]+">', text)), 3, key
             )
@@ -1308,15 +1382,16 @@ class BuiltSiteTests(unittest.TestCase):
             text = (self.output / f"stocks/{stock.key}.html").read_text(encoding="utf-8")
             notice = f"Resources/grain/{stock.grain_bank}/NOTICE.md"
             if stock.grain_bank is None:
-                self.assertNotIn("Grain v2 / Calibration", text)
+                self.assertNotIn('<aside class="grain"', text)
             else:
                 self.assertIn(f'href="{BUILD_SITE["REPOSITORY_FILES"]}{notice}"', text)
                 self.assertTrue((ROOT / notice).is_file())
             if stock.target_print is not None:
-                self.assertIn(f'<a href="{stock.target_print}.html">', text)
+                self.assertIn(f'<dt>Suggested print</dt><dd><a href="{stock.target_print}.html">', text)
         index = (self.output / "stocks/index.html").read_text(encoding="utf-8")
         for label, count in (("Negative", 16), ("Reversal", 4), ("Print", 8), ("Stills", 21), ("Motion picture", 7)):
-            self.assertIn(f"<dt>{label}</dt><dd>{count}</dd>", index)
+            self.assertIn(f'aria-pressed="false">{label} <span class="facet-count">{count}</span>', index)
+        self.assertIn("</span>20 films / 8 print materials</p>", index)
 
     def manual_pages(self):
         return {
@@ -1409,12 +1484,13 @@ class BuiltSiteTests(unittest.TestCase):
         self.assertIn(f"<dd>v{latest.version} · Windows · x86-64 Linux</dd>", home)
         self.assertIn(f"glibc {latest.requirements['glibc']}+", home)
         self.assertIn(
-            f"NVIDIA {latest.requirements['gpu']} GPU or newer with a driver supporting CUDA {latest.requirements['cuda']}",
+            f"NVIDIA {latest.requirements['gpu']} GPU (GeForce GTX 16 or RTX 20 series) or newer, and a driver that "
+            f"supports CUDA {latest.requirements['cuda']}.",
             home,
         )
         install = (self.output / "manual/install.html").read_text(encoding="utf-8")
         self.assertIn(f"<code>tar -xzf {latest.linux}", install)
-        notes_links = re.findall(r'<h3 class="case-note-title"><a href="releases/index.html#(v[^"]+)">', home)
+        notes_links = re.findall(r'<h3 class="release-card-title"><a href="releases/index.html#(v[^"]+)">', home)
         self.assertEqual(notes_links, [f"v{release.version}" for release in releases[:3]])
 
     def test_repository_links_name_existing_files(self):
@@ -1431,24 +1507,28 @@ class BuiltSiteTests(unittest.TestCase):
                 checked += 1
         self.assertGreater(checked, 5)
 
-    def test_landing_page_draws_the_process_and_register(self):
+    def test_landing_page_shows_the_process_and_a_selection_of_stocks(self):
         stocks = BUILD_SITE["load_stocks"]()
         home = (self.output / "index.html").read_text(encoding="utf-8")
         stages = BUILD_SITE["PROCESS_STAGES"]
         self.assertEqual(
             re.findall(r'<h3 class="stage-title">([A-Za-z]+)</h3>', home), [stage.title for stage in stages]
         )
-        tracks = dict(
-            re.findall(
-                r'<p class="route-name" id="[a-z-]+">([A-Za-z ]+) <span.*?<ol class="route-track" [^>]*>(.*?)</ol>',
-                home,
-            )
+        manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
+        process = manifest["process"]
+        photographs = PROCESS_PHOTOGRAPH.findall(home)
+        self.assertEqual(
+            [(source, label) for source, *_, label in photographs],
+            [(f"renders/{process['negative']}", "Negative"), (f"renders/{process['finished']}", "Finished print")],
         )
-        printed = re.findall(r'<span class="visually-hidden">([A-Za-z]+)</span>', tracks["Print routes"])
-        direct = re.findall(r'<span class="visually-hidden">([A-Za-z]+)</span>', tracks["Direct routes"])
-        self.assertEqual(printed, [stage.title for stage in stages])
-        self.assertEqual(direct, [stage.title for stage in stages if not stage.print_only])
-        self.assertEqual(tracks["Direct routes"].count('<li class="route-skip"><span>No print</span></li>'), 1)
+        for source, width, height, _ in photographs:
+            self.assertEqual((int(width), int(height)), jpeg_size(SITE / source))
+            self.assertEqual((self.output / source).read_bytes(), (SITE / source).read_bytes())
+        film, paper = (stored_profile(process[key])["info"]["name"] for key in ("film", "print"))
+        self.assertIn(
+            f'<p class="chain-credit">{film} printed onto {paper} in Film-Juicer {manifest["film_juicer_version"]}.</p>',
+            home,
+        )
         rows = re.findall(r'<tr><th scope="row"><a href="stocks/([a-z0-9_]+)\.html">', home)
         by_key = {stock.key: stock for stock in stocks}
         pairs = [(by_key[key].material, by_key[key].use) for key in rows]
@@ -1457,9 +1537,7 @@ class BuiltSiteTests(unittest.TestCase):
         for stock in stocks:
             if stock.default:
                 self.assertIn(stock.key, rows)
-        wavelengths = {len(stock.wavelengths) for stock in stocks}
-        self.assertEqual(len(wavelengths), 1)
-        self.assertIn(f"780 nm · {wavelengths.pop()} samples", home)
+        self.assertIn("</span><span>780 nm</span></div>", home)
 
     def test_sheets_and_landing_page_show_the_manifest_renders(self):
         manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
@@ -1491,7 +1569,8 @@ class BuiltSiteTests(unittest.TestCase):
                         (self.output / "renders" / path).read_bytes(), (SITE / "renders" / path).read_bytes()
                     )
                 stocks = names[pair[0]] + (f" printed onto {names[pair[1]]}" if pair[1] else "")
-                credit = f"Rendered in Film-Juicer {manifest['film_juicer_version']}: {stocks}, {entry['route']},"
+                version = manifest["film_juicer_version"]
+                credit = f"{stocks} in Film-Juicer {version}, with all other settings at their defaults."
                 self.assertIn(f'<p class="scenes-note">{credit}', text)
 
     def test_landing_comparison_shows_the_manifest_pair(self):
@@ -1507,11 +1586,10 @@ class BuiltSiteTests(unittest.TestCase):
             self.assertEqual((int(width), int(height)), jpeg_size(SITE / "renders" / path))
             self.assertEqual((self.output / "renders" / path).read_bytes(), (SITE / "renders" / path).read_bytes())
         film, paper = (stored_profile(comparison[key])["info"]["name"] for key in ("film", "print"))
-        after = f"{film}, {comparison['development']}, printed onto {paper}, {comparison['route']}"
         self.assertIn(
-            '<figcaption id="comparison-caption">Before: the same frame through Resolve\'s Color Space Transform '
-            "to Rec.709 primaries with sRGB gamma. After: rendered in Film-Juicer "
-            f"{manifest['film_juicer_version']} with {after}.<span data-comparison-hint hidden>",
+            '<figcaption id="comparison-caption">Before: the frame converted for display with Resolve’s Color Space '
+            f"Transform. After: {film}, {comparison['development']} and printed onto {paper}, in Film-Juicer "
+            f"{manifest['film_juicer_version']}.<span data-comparison-hint hidden>",
             home,
         )
 
@@ -1533,8 +1611,8 @@ class BuiltSiteTests(unittest.TestCase):
             self.assertEqual((self.output / "renders" / path).read_bytes(), (SITE / "renders" / path).read_bytes())
         film, paper = (stored_profile(exhibit[key])["info"]["name"] for key in ("film", "print"))
         credit = (
-            f"Rendered in Film-Juicer {manifest['film_juicer_version']}: {film} printed onto {paper}, "
-            f"{exhibit['route']}, other controls at their defaults.</figcaption>"
+            f"{film} printed onto {paper} in Film-Juicer {manifest['film_juicer_version']}, "
+            "with all other settings at their defaults.</figcaption>"
         )
         self.assertIn(credit, process)
 
@@ -1682,10 +1760,8 @@ class ReadmeAssetTests(unittest.TestCase):
                 self.assertIn(f'data-profile="{key}"', text)
                 self.assertIn(f'data-profile-digest="{digest}"', text)
                 version = profile["metadata"]["version"]
-                self.assertIn(
-                    f'data-text="Plotted unmodified from Resources/profiles/{key}.json · profile {version}"', text
-                )
-                self.assertIn(f'data-text="SHA-256 {digest}"', text)
+                self.assertIn(f'data-text="Data: spektrafilm profile {version} by Andrea Volpato, CC BY-SA 4.0."', text)
+                self.assertEqual(text.count(digest), 1, name)  # the data attribute only
                 axes = {
                     slug: BUILD_SITE["Plot"](float(left), float(right), float(top), float(bottom))
                     for slug, left, bottom, right, top in README_AXES.findall(text)
@@ -1780,21 +1856,12 @@ class ReadmeAssetTests(unittest.TestCase):
         self.assertEqual(shown, set(self.assets) - {"social-preview.svg"})
         self.assertEqual(text.count("Resources/readme/"), 2 * len(pictures))
 
-    def test_direct_routes_skip_the_print_stage(self):
-        stages = BUILD_SITE["PROCESS_STAGES"]
-        print_stages = [number for number, stage in enumerate(stages, 1) if stage.print_only]
-        self.assertEqual([stage.title for stage in stages if stage.print_only], ["Print"])
+    def test_the_process_figure_shows_each_stage(self):
         for theme in ("light", "dark"):
-            name = f"process-{theme}.svg"
-            text = self.assets[name]
-            tracks = collections.defaultdict(list)
-            for centre, middle in re.findall(r'<circle cx="([\d.]+)" cy="([\d.]+)" r="17"', text):
-                tracks[float(middle)].append(float(centre))
-            direct, printed = (tracks[middle] for middle in sorted(tracks))
-            self.assertEqual(len(printed), len(stages), name)
-            self.assertEqual(direct, [x for number, x in enumerate(printed, 1) if number not in print_stages], name)
-            self.assertEqual(text.count('data-text="NO PRINT"'), len(print_stages), name)
-            self.assertIn('data-text="03 · PRINT ROUTES"', text, name)
+            text = self.assets[f"process-{theme}.svg"]
+            for number, stage in enumerate(BUILD_SITE["PROCESS_STAGES"], 1):
+                self.assertIn(f'data-text="{number:02d}"', text, theme)
+                self.assertIn(f'data-text="{stage.title.upper()}"', text, theme)
 
     def test_readme_links_resolve(self):
         text = README.read_text(encoding="utf-8")

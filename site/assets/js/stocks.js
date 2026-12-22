@@ -53,7 +53,7 @@
           shown += 1;
         }
       }
-      count.textContent = `${shown} of ${items.length} records shown`;
+      count.textContent = `${shown} of ${items.length} stocks shown`;
       empty.hidden = shown > 0;
       remember("material", state.material);
       remember("use", state.use);
@@ -100,7 +100,7 @@
   }
 
   function setupCompare(select) {
-    const provenance = document.querySelector("[data-compare-provenance]");
+    const error = document.querySelector("[data-compare-error]");
     const figures = [...document.querySelectorAll("figure[data-chart]")];
     let latest = 0;
     const clear = () => {
@@ -110,16 +110,8 @@
         }
         figure.querySelector("[data-compare-legend]").hidden = true;
       }
-      provenance.hidden = true;
-      provenance.replaceChildren();
-    };
-    const showProvenance = (data) => {
-      const label = document.createElement("b");
-      label.textContent = "Dashed";
-      const digest = document.createElement("code");
-      digest.textContent = data.digest;
-      provenance.replaceChildren(label, ` ${data.file} · profile ${data.version} · SHA-256 `, digest);
-      provenance.hidden = false;
+      error.hidden = true;
+      error.textContent = "";
     };
     const load = async () => {
       const key = select.value;
@@ -146,11 +138,10 @@
           figure.querySelector("[data-compare-name]").textContent = data.name;
           figure.querySelector("[data-compare-legend]").hidden = false;
         }
-        showProvenance(data);
       } catch {
         if (request === latest) {
-          provenance.textContent = `The comparison with ${select.selectedOptions[0].text} could not be loaded.`;
-          provenance.hidden = false;
+          error.textContent = `The comparison with ${select.selectedOptions[0].text} could not be loaded.`;
+          error.hidden = false;
         }
       }
     };
@@ -176,7 +167,7 @@
       label: row.cells[0].textContent,
       cells: [...row.cells].slice(1).map((cell) => ({ text: cell.textContent, y: cell.dataset.y })),
     }));
-    const hint = "Point at the chart, or focus it and use the arrow keys, to read the stored samples.";
+    const hint = "Point at the chart, or focus it and use the arrow keys, to read its values.";
     let index = 0;
 
     const show = (next, spoken = false) => {

@@ -1,13 +1,9 @@
 <section class="register-hero" aria-labelledby="page-title">
 <div>
-<p class="kicker"><span class="marker" aria-hidden="true"></span>Photographic materials / From spektrafilm</p>
+<p class="kicker"><span class="marker" aria-hidden="true"></span>{{stock_counts}}</p>
 <h1 class="register-title" id="page-title">Stocks</h1>
 </div>
-<p class="register-lede">Each profile gives a stock a defined response within the simulation. Real rolls, processing lines and scanners vary, so a stock name cannot promise an exact match.</p>
-<aside class="register-status" aria-labelledby="register-status-title">
-<h2 class="register-status-title" id="register-status-title">Register</h2>
-<dl>{{register_counts}}</dl>
-</aside>
+<p class="register-lede">Each stock is a simulation of the film or paper it is named after. Real rolls, processing and scanners vary, so expect its character, not an exact match.</p>
 </section>
 
 <div class="register-area">
@@ -16,8 +12,8 @@
 {{register}}
 <section class="module register-about" aria-labelledby="about-title">
 <h2 class="module-title" id="about-title"><span class="marker" aria-hidden="true"></span>Specimen sheets</h2>
-<p>Each sheet plots the stock's profile in three charts: spectral sensitivity, characteristic curves, and spectral dye density with the minimum and midscale densities. Every sheet uses the same axes, so any two stocks can be compared, and each chart lists its stored samples in a table.</p>
-<p>Film-Juicer's defaults are {{film_default}} for capture and {{print_default}} for print.</p>
+<p>Choose a stock to see four reference scenes rendered with it, and its sensitivity, contrast and dye curves. You can overlay a second stock on the charts to compare them.</p>
+<p>Film-Juicer starts with {{film_default}} printed onto {{print_default}}.</p>
 <p class="module-note">Profile data: <a href="{{spektrafilm_url}}">spektrafilm</a> by <a href="{{author_url}}">Andrea Volpato</a>, <a href="{{license_url}}">CC BY-SA 4.0</a>.</p>
 </section>
 </div>

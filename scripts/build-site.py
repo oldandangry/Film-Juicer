@@ -93,73 +93,63 @@ class Material(NamedTuple):
 # Material comes from the profile's stage, then type: Kodak 2383 and 2393 are
 # film supports at the printing stage.
 MATERIALS = {
-    "negative": Material("Negative", "NEG", "Capture film", ("Negative direct scan", "Negative print scan")),
-    "reversal": Material("Reversal", "REV", "Capture film", ("Positive direct scan", "Positive print scan")),
-    "print": Material("Print", "PRT", "Print medium", ("Negative print scan", "Positive print scan")),
+    "negative": Material("Negative", "NEG", "Negative film", ("Negative direct scan", "Negative print scan")),
+    "reversal": Material("Reversal", "REV", "Reversal film", ("Positive direct scan", "Positive print scan")),
+    "print": Material("Print", "PRT", "Print material", ("Negative print scan", "Positive print scan")),
 }
 USES = {"still": "Stills", "cine": "Motion picture"}
 
 
 class ProcessStage(NamedTuple):
     """One stage of the process, numbered by its place in PROCESS_STAGES. The README process
-    figure and the landing page's chain of custody both draw it."""
+    figure and the landing page's process section both draw it."""
 
     title: str
     details: str  # the README figure's summary, as its description writes it; the figure capitalises it
-    print_only: bool  # only print routes pass through it; direct routes leave a gap
     subtitle: str  # the landing page's line under the title
     steps: tuple[str, ...]  # what happens at this stage, as the landing page lists it
-    handoff: str  # what the stage acts on, or what it hands on
 
 
 PROCESS_STAGES = (
     ProcessStage(
         "Capture",
         "spectral exposure, diffusion, halation",
-        False,
-        "Spectral exposure",
+        "Light reaches the film",
         (
-            "Hanatos, Arctic, Athanor or Mallett reconstruction",
-            "Stock sensitivity, UV/IR filtration",
-            "Camera diffusion, scatter, halation",
+            "RGB converted to a spectrum of light",
+            "Each stock’s own sensitivity to colour",
+            "Camera diffusion, scatter and halation",
         ),
-        "Acts on / layer exposure",
     ),
     ProcessStage(
         "Develop",
         "dye density, DIR couplers, grain",
-        False,
-        "Dye density",
+        "Exposure becomes dye",
         (
-            "Characteristic curves, film gamma",
-            "DIR couplers within and between layers",
-            "Grain in density space, film dust",
+            "Each stock’s characteristic curves",
+            "Interaction between the colour layers",
+            "Grain, film dust and scratches",
         ),
-        "Acts on / dye density",
     ),
     ProcessStage(
         "Print",
-        "enlarger, print exposure, print medium",
-        True,
-        "Optical print",
+        "enlarger, print exposure, print material",
+        "The enlarger exposes the print",
         (
-            "Spectral enlarger, Y/M/C in CC units",
-            "Print exposure, preflash, print diffusion",
+            "Colour balance with Y, M and C filters",
+            "Print exposure, preflash and diffusion",
             "Photographic papers and print films",
         ),
-        "Acts on / print exposure",
     ),
     ProcessStage(
         "Scan",
         "XYZ, output RGB, finishing",
-        False,
-        "Scanner and finishing",
+        "The result returns to RGB",
         (
-            "Viewing illuminant → CIE XYZ → RGB",
-            "Black/white correction, print glare",
-            "Lens blur, unsharp mask, gate weave",
+            "Colour under the right viewing light",
+            "Black and white correction, glare",
+            "Softness and sharpening",
         ),
-        "Hands off / RGB to Resolve",
     ),
 )
 # Profile columns follow spektrafilm's order: the red-, green- and blue-sensitive
@@ -573,7 +563,6 @@ class RenderSet(NamedTuple):
 
     film: Stock
     paper: Stock | None  # None on a direct route
-    route: str  # the plug-in's scan route label
     images: tuple[RenderImage, ...]  # in scene order
 
 
@@ -584,9 +573,17 @@ class Comparison(NamedTuple):
     before: RenderImage
     after: RenderImage
     film: Stock
-    development: str | None  # a development the profile's name does not give, such as "pull 1 stop"
+    development: str | None  # a development the profile's name does not give, such as "pulled one stop"
     paper: Stock | None  # None on a direct route
-    route: str  # the plug-in's scan route label
+
+
+class ProcessPhotographs(NamedTuple):
+    """The landing page's one frame as the developed negative and as the finished print."""
+
+    negative: RenderImage
+    finished: RenderImage
+    film: Stock
+    paper: Stock
 
 
 class ExhibitVariant(NamedTuple):
@@ -601,13 +598,13 @@ class ExhibitRenders(NamedTuple):
 
     film: Stock
     paper: Stock | None  # None on a direct route
-    route: str  # the plug-in's scan route label
     variants: tuple[ExhibitVariant, ...]
 
 
 class Renders(NamedTuple):
     version: str  # the Film-Juicer release that rendered them
     comparison: Comparison
+    process: ProcessPhotographs
     banner: RenderImage  # the photograph in the README banner's frame
     social_preview: RenderImage  # the photograph in the social preview's frame
     scenes: tuple[Scene, ...]
@@ -730,21 +727,37 @@ def render_stocks(by_key, film_key, print_key, route, where):
     return film, paper
 
 
+def render_pair(entry, names, directory, where):
+    """The two renders of one frame and crop that a manifest entry names, in different files of one
+    size."""
+    first, second = (listed_render(directory, entry[name], where) for name in names)
+    if first.path == second.path:
+        raise RenderError(f"{where}: {names[0]} and {names[1]} need distinct files")
+    if (first.width, first.height) != (second.width, second.height):
+        raise RenderError(
+            f"{where}: {names[0]} is {first.width} × {first.height} and {names[1]} {second.width} × {second.height}; "
+            "both sides show one frame and crop"
+        )
+    return first, second
+
+
 def load_comparison(entry, by_key, directory, where):
-    """The before-and-after pair: two files of one size, and the stocks and route of the after."""
-    before, after = (listed_render(directory, entry[side], where) for side in ("before", "after"))
-    if before.path == after.path:
-        raise RenderError(f"{where}: before and after need distinct files")
+    """The before-and-after pair, and the stocks and development of the after."""
+    before, after = render_pair(entry, ("before", "after"), directory, where)
     development = entry["development"]
     if development is not None:
         manifest_text(development, f"{where} development")
     film, paper = render_stocks(by_key, entry["film"], entry["print"], entry["route"], where)
-    if (before.width, before.height) != (after.width, after.height):
-        raise RenderError(
-            f"{where}: before is {before.width} × {before.height} and after {after.width} × {after.height}; "
-            "both sides show one frame and crop"
-        )
-    return Comparison(before, after, film, development, paper, entry["route"])
+    return Comparison(before, after, film, development, paper)
+
+
+def load_process(entry, by_key, directory, where):
+    """The process photographs: a negative film before printing, and its print."""
+    negative, finished = render_pair(entry, ("negative", "finished"), directory, where)
+    film, paper = render_stocks(by_key, entry["film"], entry["print"], entry["route"], where)
+    if film.material != "negative" or paper is None:
+        raise RenderError(f"{where}: shows a negative film and its print")
+    return ProcessPhotographs(negative, finished, film, paper)
 
 
 def load_exhibit(entry, by_key, directory, where):
@@ -769,7 +782,7 @@ def load_exhibit(entry, by_key, directory, where):
         if len(sizes) > 1:
             listed = ", ".join(f"{width} × {height}" for width, height in sizes)
             raise RenderError(f"{where}: the {part}s differ in size ({listed}); every variant shows the same {part}")
-    return ExhibitRenders(film, paper, entry["route"], variants)
+    return ExhibitRenders(film, paper, variants)
 
 
 def sheet_renders(stock, film_default):
@@ -784,14 +797,15 @@ def sheet_renders(stock, film_default):
 def load_renders(stocks, directory=RENDERS):
     """The manifest's renders, the set each sheet shows and each exhibit's variants. A missing file,
     size, title or set, a set no sheet shows, a file the manifest does not list, renders of one
-    scene, both sides of the comparison or one exhibit's frames or crops in different sizes, or an
-    image that is not sRGB stops the build."""
+    scene, of the comparison, of the process photographs or of one exhibit's frames or crops in
+    different sizes, or an image that is not sRGB stops the build."""
     name = "manifest.json"
     by_key = {stock.key: stock for stock in stocks}
     try:
         manifest = json.loads((directory / name).read_text(encoding="utf-8"))
         version = manifest_text(manifest["film_juicer_version"], f"{name}: film_juicer_version")
         comparison = load_comparison(manifest["comparison"], by_key, directory, f"{name}: comparison")
+        process = load_process(manifest["process"], by_key, directory, f"{name}: process")
         banner = listed_render(directory, manifest["banner"], f"{name}: banner")
         social_preview = listed_render(directory, manifest["social_preview"], f"{name}: social_preview")
         scenes = tuple(
@@ -823,7 +837,7 @@ def load_renders(stocks, directory=RENDERS):
         if (film_key, print_key) in sets:
             raise RenderError(f"{where}: repeats the renders of set {folders[(film_key, print_key)]!r}")
         images = tuple(render_image(directory, f"{folder}/{scene.file}") for scene in scenes)
-        sets[(film_key, print_key)] = RenderSet(film, paper, route, images)
+        sets[(film_key, print_key)] = RenderSet(film, paper, images)
         folders[(film_key, print_key)] = folder
     for number, scene in enumerate(scenes):
         sizes = sorted({(one.images[number].width, one.images[number].height) for one in sets.values()})
@@ -841,7 +855,7 @@ def load_renders(stocks, directory=RENDERS):
     unshown = sorted(folders[pair] for pair in sets.keys() - {sheet_renders(stock, film_default) for stock in stocks})
     if unshown:
         raise RenderError(f"{name}: set {unshown[0]!r} is on no sheet")
-    renders = Renders(version, comparison, banner, social_preview, scenes, by_sheet, exhibits)
+    renders = Renders(version, comparison, process, banner, social_preview, scenes, by_sheet, exhibits)
     listed = {name, banner.path, social_preview.path} | render_paths(renders)
     present = sorted(file.relative_to(directory).as_posix() for file in directory.rglob("*") if file.is_file())
     for path in present:
@@ -853,7 +867,8 @@ def load_renders(stocks, directory=RENDERS):
 def render_paths(renders):
     """Every image the pages show, under site/renders. The banner and social preview
     photographs are not among them: the README figures embed them."""
-    shown = {renders.comparison.before.path, renders.comparison.after.path}
+    comparison, process = renders.comparison, renders.process
+    shown = {image.path for image in (comparison.before, comparison.after, process.negative, process.finished)}
     shown |= {
         image.path
         for exhibit in renders.exhibits.values()
@@ -989,20 +1004,17 @@ def chart_summary(chart, stock, xs, series):
     detail = "; ".join(parts)
     x_range = f"{axis_number(xs[0])} to {axis_number(xs[-1])}" + (f" {chart.x.unit}" if chart.x.unit else "")
     text = (
-        f"{chart.title} of {stock.name}: stored {chart.y.name.lower()} against {chart.x.name.lower()}, {x_range}. "
+        f"{chart.title} of {stock.name}: {chart.y.name.lower()} against {chart.x.name.lower()}, {x_range}. "
         f"{detail[0].upper()}{detail[1:]}."
     )
     missing = sum(value is None for one in series for value in one.values)
     if missing:
-        text += f" The profile stores no value for {missing} samples, so those lines stop or break there."
+        text += f" The profile has no data for {missing} samples, so those lines stop or break there."
     return text
 
 
 def provenance(stock):
-    return (
-        f"Plotted unmodified from Resources/profiles/{stock.key}.json, profile {stock.version}, "
-        f"SHA-256 {stock.digest}. Data: spektrafilm by Andrea Volpato, CC BY-SA 4.0."
-    )
+    return f"Data: spektrafilm profile {stock.version} by Andrea Volpato, CC BY-SA 4.0."
 
 
 def grid_path(chart, plot):
@@ -1089,10 +1101,10 @@ def chart_table(chart, stock, xs, series):
         rows.append(f'<tr data-x="{px}"><th scope="row">{stored_text(x)}</th>{"".join(cells)}</tr>')
     return (
         '<details class="chart-table">'
-        "<summary>Table of stored samples</summary>"
-        f'<div class="table-scroll" tabindex="0" role="region" aria-label="{chart.title}, stored samples">'
-        f"<table><caption>{chart.title} of {html.escape(stock.name)}, as stored in its profile. "
-        "A dash marks a sample the profile does not store.</caption>"
+        "<summary>Table of values</summary>"
+        f'<div class="table-scroll" tabindex="0" role="region" aria-label="{chart.title}, values">'
+        f"<table><caption>{chart.title} of {html.escape(stock.name)}. "
+        "A dash means the profile has no data there.</caption>"
         f'<thead><tr><th scope="col">{chart.x.title}</th>{head}</tr></thead>'
         f"<tbody>{''.join(rows)}</tbody></table></div></details>"
     )
@@ -1118,18 +1130,12 @@ def chart_figure(chart, stock):
 
 
 def curve_data(stock):
-    """The compare overlay for one stock: its dye-layer lines on the shared axes, and provenance."""
+    """The compare overlay for one stock: its name and its dye-layer lines on the shared axes."""
     paths = {}
     for chart in CHARTS:
         xs, series = chart_series(chart, stock)
         paths[chart.slug] = {one.slug: series_path(chart, xs, one.values, SHEET_PLOT) for one in series[: len(LAYERS)]}
-    return {
-        "name": stock.name,
-        "file": f"Resources/profiles/{stock.key}.json",
-        "version": stock.version,
-        "digest": stock.digest,
-        "paths": paths,
-    }
+    return {"name": stock.name, "paths": paths}
 
 
 # Content: the manual chapters and release notes are Markdown under site/content/, each with TOML
@@ -1148,7 +1154,6 @@ FIELD_PATTERNS = {
     "windows": URL_WORD,
     "linux": URL_WORD,
     "gpu": re.compile(r"[A-Z][a-z]+"),
-    "compute_capability": DOTTED_NUMBER,
     "cuda": DOTTED_NUMBER,
     "linux_driver": DOTTED_NUMBER,
     "glibc": DOTTED_NUMBER,
@@ -1161,7 +1166,6 @@ RELEASE_OPTIONAL_FIELDS = {"prerelease": bool, "windows": str, "linux": str, "re
 LATEST_RELEASE_FIELDS = ("windows", "linux", "requirements")
 REQUIREMENT_FIELDS = {
     "gpu": str,
-    "compute_capability": str,
     "cuda": str,
     "cuda_notes": str,
     "linux_driver": str,
@@ -1169,8 +1173,8 @@ REQUIREMENT_FIELDS = {
 }
 # Fenced components: their TOML fields, required and optional.
 COMPONENT_FIELDS = {
-    "note": ({"title": str, "observation": str, "consequence": str}, {"status": str}),
-    "warning": ({"title": str, "observation": str, "action": str}, {}),
+    "note": ({"title": str, "text": str}, {}),
+    "warning": ({"title": str, "text": str}, {}),
     "exhibit": ({"caption": str, "renders": str}, {"switch": str}),
 }
 CODE_LANGUAGES = {"sh", "powershell", "text"}
@@ -1493,7 +1497,7 @@ class MarkdownPage:
                 f"{at}: a fence is a code block ({', '.join(sorted(CODE_LANGUAGES))}) or a component ({', '.join(COMPONENT_FIELDS)}), not {language!r}"
             )
         if self.chapter is None:
-            raise ContentError(f"{at}: a {language} is numbered by chapter, so it belongs in a manual chapter")
+            raise ContentError(f"{at}: a {language} belongs in a manual chapter")
         try:
             fields = tomllib.loads(token.content)
         except tomllib.TOMLDecodeError as error:
@@ -1503,19 +1507,11 @@ class MarkdownPage:
         count = self.counts[language]
         if language == "exhibit":
             return self.exhibit(fields, count, token, at)
-        number = f"{self.chapter}-{chr(ord('A') + count - 1)}" if language == "note" else ""
         element = self.unique_id(f"{language}-{self.chapter}-{count}", token)
-        label = f"Technical note {number}" if language == "note" else "Warning"
-        terms = ("observation", "consequence", "status") if language == "note" else ("observation", "action")
-        lines = "".join(
-            f"<div><dt>{term.capitalize()}</dt><dd>{self.inline(fields[term], at)}</dd></div>"
-            for term in terms
-            if term in fields
-        )
         return (
             f'<aside class="{language}" aria-labelledby="{element}">\n'
-            f'<p class="{language}-label" id="{element}">{label} / {html.escape(fields["title"])}</p>\n'
-            f'<dl class="note-lines">{lines}</dl>\n'
+            f'<p class="{language}-label" id="{element}">{language.capitalize()} / {html.escape(fields["title"])}</p>\n'
+            f'<p class="{language}-text">{self.inline(fields["text"], at)}</p>\n'
             "</aside>"
         )
 
@@ -1633,11 +1629,11 @@ def register(stocks, current):
             f'<span class="record-name">{html.escape(stock.name)}<span class="record-sub">{sub}</span></span></a></li>'
         )
     return (
-        '<nav class="register" aria-label="Stock register">\n'
+        '<nav class="register" aria-label="Stocks">\n'
         '<ul class="register-list">\n' + "\n".join(items) + "\n</ul>\n"
         '<p class="register-empty" data-register-empty hidden>No stock matches both filters. '
         '<button type="button" class="facet-option" data-facet-reset>Show all stocks</button></p>\n'
-        f'<p class="register-count" data-register-count>{len(stocks)} records</p>\n'
+        f'<p class="register-count" data-register-count>{len(stocks)} stocks</p>\n'
         "</nav>"
     )
 
@@ -1653,15 +1649,17 @@ def stock_link(stock):
     return f'<a href="{stock.key}.html">{html.escape(stock.name)}</a>'
 
 
+def stock_counts(stocks):
+    prints = sum(stock.material == "print" for stock in stocks)
+    return f"{len(stocks) - prints} films / {prints} print materials"
+
+
 def register_page(stocks):
     path = "stocks/index.html"
     film_default, print_default = default_stocks(stocks)
-    versions = sorted({stock.version for stock in stocks})
-    counts = "".join(f"<div><dt>{label}</dt><dd>{count}</dd></div>" for _, _, label, count in facet_counts(stocks))
-    counts += f"<div><dt>Profile data</dt><dd>{html.escape(', '.join(versions))}</dd></div>"
     values = {
         "root": root_of(path),
-        "register_counts": counts,
+        "stock_counts": stock_counts(stocks),
         "facets": facet_bar(stocks),
         "register": register(stocks, None),
         "film_default": stock_link(film_default),
@@ -1673,7 +1671,7 @@ def register_page(stocks):
     return Page(
         path,
         "Stocks · Film-Juicer",
-        f"The {len(stocks)} capture films and print media in Film-Juicer, each with a specimen sheet "
+        f"The {len(stocks)} films and print materials in Film-Juicer, each with a specimen sheet "
         "plotted from its profile.",
         "stocks",
         render(read_template("stocks.html"), values),
@@ -1686,10 +1684,8 @@ def grain_aside(stock):
     notice = f"{REPOSITORY_FILES}Resources/grain/{quote(stock.grain_bank)}/NOTICE.md"
     return (
         '<aside class="grain" aria-labelledby="grain-title">\n'
-        '<h2 class="sheet-label" id="grain-title">Grain v2 / Calibration</h2>\n'
-        f"<p>Bank <code>{html.escape(stock.grain_bank)}</code>. Its notice gives the calibration settings, "
-        "their sources and the licences.</p>\n"
-        f'<p><a href="{notice}">Calibration notice</a></p>\n'
+        '<h2 class="sheet-label" id="grain-title">Grain v2</h2>\n'
+        f'<p><a href="{notice}">Sources and licences</a> for this stock’s grain data.</p>\n'
         "</aside>"
     )
 
@@ -1698,9 +1694,9 @@ def sheet_page(stock, stocks, renders):
     path = f"stocks/{stock.key}.html"
     by_key = {one.key: one for one in stocks}
     material = MATERIALS[stock.material]
-    facts = [("Material", material.label), ("Use", USES[stock.use]), ("Scan routes", "<br>".join(material.routes))]
+    facts = [("Material", material.label), ("Use", USES[stock.use])]
     if stock.target_print is not None:
-        facts.append(("Target print", stock_link(by_key[stock.target_print])))
+        facts.append(("Suggested print", stock_link(by_key[stock.target_print])))
     tabs = "".join(
         f'<button type="button" class="facet-option" data-chart-tab="{chart.slug}" '
         f'aria-pressed="{"true" if index == 0 else "false"}">{chart.tab}</button>'
@@ -1714,7 +1710,7 @@ def sheet_page(stock, stocks, renders):
             if one.key != stock.key and (one.material == "print") == printing
         )
         + "</optgroup>"
-        for label, printing in (("Capture film", False), ("Print media", True))
+        for label, printing in (("Films", False), ("Print materials", True))
     )
     values = {
         "root": root_of(path),
@@ -1726,11 +1722,7 @@ def sheet_page(stock, stocks, renders):
         "chart_tabs": tabs,
         "compare_options": options,
         "charts": "\n".join(chart_figure(chart, stock) for chart in CHARTS),
-        "profile_url": f"{REPOSITORY_FILES}Resources/profiles/{stock.key}.json",
-        "profile_file": f"Resources/profiles/{stock.key}.json",
         "version": html.escape(stock.version),
-        "digest": stock.digest,
-        "stock_count": str(len(stocks)),
         "spektrafilm_url": SPEKTRAFILM_URL,
         "author_url": AUTHOR_URL,
         "license_url": CC_BY_SA_URL,
@@ -1761,14 +1753,16 @@ def scene_figures(renders, render_set, root):
     return f'<ul class="scene-grid">{items}</ul>'
 
 
-def render_credit(renders, render_set):
+def rendered_stocks(renders, one):
+    """The film, and the print where there is one, of a render, and the release that rendered it."""
+    film = html.escape(one.film.name)
+    stocks = f"{film} printed onto {html.escape(one.paper.name)}" if one.paper else film
+    return f"{stocks} in Film-Juicer {html.escape(renders.version)}"
+
+
+def render_credit(renders, one):
     """What rendered a set or an exhibit, from the manifest."""
-    film = html.escape(render_set.film.name)
-    stocks = f"{film} printed onto {html.escape(render_set.paper.name)}" if render_set.paper else film
-    return (
-        f"Rendered in Film-Juicer {html.escape(renders.version)}: {stocks}, {render_set.route}, "
-        "other controls at their defaults."
-    )
+    return f"{rendered_stocks(renders, one)}, with all other settings at their defaults."
 
 
 def comparison_side(image, side, root):
@@ -1782,63 +1776,39 @@ def comparison_side(image, side, root):
 
 
 def comparison_caption(renders):
-    """What each side of the comparison shows: the before transform of D6, and what rendered the
-    after, from the manifest."""
+    """What each side of the comparison shows, from the manifest."""
     comparison = renders.comparison
-    after = [comparison.film.name]
-    if comparison.development:
-        after.append(comparison.development)
+    steps = [comparison.development] if comparison.development else []
     if comparison.paper:
-        after.append(f"printed onto {comparison.paper.name}")
-    after.append(comparison.route)
+        steps.append(f"printed onto {comparison.paper.name}")
+    after = f"{comparison.film.name}, {' and '.join(steps)}," if steps else comparison.film.name
     return html.escape(
-        "Before: the same frame through Resolve's Color Space Transform to Rec.709 primaries with sRGB "
-        f"gamma. After: rendered in Film-Juicer {renders.version} with {', '.join(after)}.",
+        "Before: the frame converted for display with Resolve’s Color Space Transform. "
+        f"After: {after} in Film-Juicer {renders.version}.",
         quote=False,
     )
 
 
-def route_groups():
-    """(name, the plug-in's route labels, whether they print) for the direct and print routes."""
-    printing = MATERIALS["print"].routes
-    routes = dict.fromkeys(route for material in MATERIALS.values() for route in material.routes)
-    direct = tuple(route for route in routes if route not in printing)
-    return (("Direct routes", direct, False), ("Print routes", printing, True))
+def process_photographs(renders, root):
+    """The process photographs with their labels. Like the scenes, they carry no description."""
+    process = renders.process
+    return "\n".join(
+        f'<li><img src="{root}renders/{image.path}" width="{image.width}" height="{image.height}" alt="" '
+        f'loading="lazy" decoding="async"><span>{label}</span></li>'
+        for image, label in ((process.negative, "Negative"), (process.finished, "Finished print"))
+    )
 
 
 def chain_stages():
     items = []
     for number, stage in enumerate(PROCESS_STAGES, 1):
-        subtitle = stage.subtitle + (" · print routes only" if stage.print_only else "")
         steps = "".join(f"<li>{html.escape(step)}</li>" for step in stage.steps)
         items.append(
             f'<li class="stage"><span class="stage-number" aria-hidden="true">{number:02d}</span>'
-            f'<h3 class="stage-title">{stage.title}</h3><p class="stage-sub">{subtitle}</p>'
-            f'<ul class="stage-steps">{steps}</ul><p class="stage-handoff">{stage.handoff}</p></li>'
+            f'<h3 class="stage-title">{stage.title}</h3><p class="stage-sub">{stage.subtitle}</p>'
+            f'<ul class="stage-steps">{steps}</ul></li>'
         )
     return "\n".join(items)
-
-
-def route_tracks():
-    """Each route group as a track of the stages it passes through, with a gap where it skips one."""
-    blocks = []
-    for name, routes, printing in route_groups():
-        label = f"route-{heading_id(name)}"
-        stops = []
-        for number, stage in enumerate(PROCESS_STAGES, 1):
-            if stage.print_only and not printing:
-                stops.append(f'<li class="route-skip"><span>No {stage.title.lower()}</span></li>')
-            else:
-                stops.append(
-                    f'<li class="route-stop"><span class="route-dot" aria-hidden="true">{number:02d}</span>'
-                    f'<span class="visually-hidden">{stage.title}</span></li>'
-                )
-        blocks.append(
-            f'<div class="route{" route-print" if printing else ""}">'
-            f'<p class="route-name" id="{label}">{name} <span class="route-list">· {" · ".join(routes)}</span></p>'
-            f'<ol class="route-track" aria-labelledby="{label}">{"".join(stops)}</ol></div>'
-        )
-    return "\n".join(blocks)
 
 
 def register_sample(stocks, root):
@@ -1852,8 +1822,7 @@ def register_sample(stocks, root):
     order = [(material, use) for material in MATERIALS for use in USES]
     return "\n".join(
         f'<tr><th scope="row"><a href="{root}stocks/{stock.key}.html">{html.escape(stock.name)}</a></th>'
-        f"<td>{MATERIALS[stock.material].label}</td><td>{USES[stock.use]}</td>"
-        f"<td>{' · '.join(MATERIALS[stock.material].routes)}</td></tr>"
+        f"<td>{MATERIALS[stock.material].label}</td><td>{USES[stock.use]}</td></tr>"
         for stock in sorted(chosen.values(), key=lambda stock: order.index((stock.material, stock.use)))
     )
 
@@ -1862,13 +1831,13 @@ def release_anchor(release):
     return f"v{release.version}"
 
 
-def case_notes(releases, summaries, root):
+def release_cards(releases, summaries, root):
     """The newest three releases as cards linking to their notes."""
     return "\n".join(
-        f'<li class="case-note"><p class="case-note-meta">v{release.version} · {html.escape(release.kind)}</p>'
-        f'<h3 class="case-note-title"><a href="{root}releases/index.html#{release_anchor(release)}">'
+        f'<li class="release-card"><p class="release-card-meta">v{release.version} · {html.escape(release.kind)}</p>'
+        f'<h3 class="release-card-title"><a href="{root}releases/index.html#{release_anchor(release)}">'
         f"{html.escape(release.title)}</a></h3>"
-        f'<p class="case-note-summary">{summaries[release.version]}</p></li>'
+        f'<p class="release-card-summary">{summaries[release.version]}</p></li>'
         for release in releases[:3]
     )
 
@@ -1877,13 +1846,11 @@ def home_page(stocks, renders, releases, summaries, latest):
     path = "index.html"
     root = root_of(path)
     wavelengths = spectral_samples(stocks)
-    captured = sum(stock.material != "print" for stock in stocks)
-    route_count = sum(len(routes) for _, routes, _ in route_groups())
     shown = renders.by_sheet[default_stocks(stocks)[0].key]  # the default capture film's own renders
     values = {
         "root": root,
         "ruler_low": f"{axis_number(wavelengths[0])} nm",
-        "ruler_high": f"{axis_number(wavelengths[-1])} nm · {len(wavelengths)} samples",
+        "ruler_high": f"{axis_number(wavelengths[-1])} nm",
         "sample_step": f"{css_number(100 / (len(wavelengths) - 1))}%",  # one short tick per sample
         "version": latest.version,
         "release_anchor": release_anchor(latest),
@@ -1900,18 +1867,18 @@ def home_page(stocks, renders, releases, summaries, latest):
         "scenes_note": render_credit(renders, shown),
         "scenes": scene_figures(renders, shown, root),
         "stock_count": str(len(stocks)),
-        "chain_meta": f"{len(PROCESS_STAGES)} stages / {route_count} scan routes / {len(wavelengths)} wavelengths",
+        "process_photographs": process_photographs(renders, root),
+        "process_credit": f"{rendered_stocks(renders, renders.process)}.",
         "chain_stages": chain_stages(),
-        "route_tracks": route_tracks(),
-        "register_meta": f"{captured} capture / {len(stocks) - captured} print",
+        "stock_counts": stock_counts(stocks),
         "register_rows": register_sample(stocks, root),
-        "case_notes": case_notes(releases, summaries, root),
+        "release_cards": release_cards(releases, summaries, root),
     }
     return Page(
         path,
         "Film-Juicer",
-        "Film-Juicer brings the exposure, development, printing and scanning of photographic film "
-        "into DaVinci Resolve.",
+        "Film-Juicer models photographic film inside DaVinci Resolve: how a stock responds to light, how it "
+        "develops, and how it is printed and scanned.",
         "",
         render(read_template("home.html"), values),
     )
@@ -1990,8 +1957,8 @@ def release_entry(release, rendered):
         needs = release.requirements
         linux = f" The Linux bundle needs glibc {needs['glibc']} or newer." if release.linux is not None else ""
         requirements = (
-            f'<p class="release-needs">Needs an NVIDIA {needs["gpu"]} GPU or newer (compute capability '
-            f"{needs['compute_capability']}) with a driver supporting CUDA {needs['cuda']}.{linux}</p>\n"
+            f'<p class="release-needs">Needs an NVIDIA {needs["gpu"]} GPU or newer and a driver that supports '
+            f"CUDA {needs['cuda']}.{linux}</p>\n"
         )
     return (
         f'<article class="release" id="{anchor}" aria-labelledby="{anchor}-title">\n'
@@ -2170,7 +2137,6 @@ class Theme(NamedTuple):
     ground: str
     card: str
     ink: str
-    on_ink: str  # numerals on an ink disc
     muted: str
     line: str
     grid: str
@@ -2192,7 +2158,6 @@ THEMES = (
         ground="#f4f3ef",
         card="#faf9f5",
         ink="#343230",
-        on_ink="#f4f3ef",
         muted="#6b6661",
         line="#d8d3cc",
         grid="rgba(119,114,109,.11)",
@@ -2210,7 +2175,6 @@ THEMES = (
         ground="#1c1c1b",
         card="#242420",
         ink="#f4f3ef",
-        on_ink="#1c1c1b",
         muted="#b9b3ab",
         line="rgba(244,243,239,.22)",
         grid="rgba(244,243,239,.06)",
@@ -2558,18 +2522,13 @@ def social_preview(faces, theme, photo):
     return svg_document(width, height, "Film-Juicer", description, setter, parts)
 
 
-# The process figure: four stages and both families of scan route.
+# The process figure: the four stages.
 
 
 def process_description():
     """The process figure's description, which the README repeats as the figure's alt text."""
-    stages = " ".join(
-        f"{number:02d} {stage.title}{', on print routes only' if stage.print_only else ''}: {stage.details}."
-        for number, stage in enumerate(PROCESS_STAGES, 1)
-    )
-    direct = ", ".join(f"{number:02d}" for number, stage in enumerate(PROCESS_STAGES, 1) if not stage.print_only)
-    printed = ", ".join(f"{number:02d}" for number in range(1, len(PROCESS_STAGES) + 1))
-    return f"Film-Juicer pipeline. {stages} Direct routes go {direct}; print routes go {printed}."
+    stages = " ".join(f"{number:02d} {stage.title}: {stage.details}." for number, stage in enumerate(PROCESS_STAGES, 1))
+    return f"Film-Juicer pipeline. {stages}"
 
 
 def process_figure(faces, theme):
@@ -2582,65 +2541,20 @@ def process_figure(faces, theme):
         left = inner_left + index * column + (1 if index else 0) + 14
         text_width = inner_left + (index + 1) * column - 14 - left
         y = inner_left + 14
-        number = f"{index + 1:02d}" + (" · Print routes only" if stage.print_only else "")
-        for line in wrap(faces[600], number.upper(), 14, text_width, 0.1):
-            body.append(setter.line(line, left, faces[600].baseline(y, 14), 14, 600, theme.label, 0.1))
-            y += faces[600].line_height(14)
-        y += 4
+        body.append(setter.line(f"{index + 1:02d}", left, faces[600].baseline(y, 14), 14, 600, theme.label, 0.1))
+        y += faces[600].line_height(14) + 4
         body.append(setter.line(stage.title.upper(), left, faces[600].baseline(y, 18), 18, 600, theme.ink))
         y += faces[600].line_height(18) + 4
         for line in wrap(faces[400], stage.details[:1].upper() + stage.details[1:], 14, text_width):
             body.append(setter.line(line, left, faces[400].baseline(y, 14, 1.35), 14, 400, theme.muted))
             y += 14 * 1.35
         bottoms.append(y + 14)
-    stages_bottom = max(bottoms)
+    card_bottom = max(bottoms)
     dividers = "".join(
-        f"M{svg_number(inner_left + index * column)} {svg_number(inner_left)}h1V{svg_number(stages_bottom)}h-1Z"
+        f"M{svg_number(inner_left + index * column)} {svg_number(inner_left)}h1V{svg_number(card_bottom)}h-1Z"
         for index in range(1, len(PROCESS_STAGES))
     )
-    rule = (
-        f"M{svg_number(inner_left)} {svg_number(stages_bottom)}H{svg_number(inner_right)}v1H{svg_number(inner_left)}Z"
-    )
-    body.append(f'<path fill="{theme.line}" d="{dividers}{rule}"/>')
-
-    track_left, track_right = inner_left + 14, inner_right - 14
-    slot = (track_right - track_left) / len(PROCESS_STAGES)
-    centres = [track_left + (index + 0.5) * slot for index in range(len(PROCESS_STAGES))]
-    routes = (
-        ("Direct routes", "Negative / Positive direct scan", theme.ink, theme.ink, theme.on_ink, False),
-        ("Print routes", "Negative / Positive print scan", theme.label, RUST, "#ffffff", True),
-    )
-    numeral_top = -faces[600].line_height(14) / 2  # from the middle of a 36 px track row
-    y = stages_bottom + 1 + 14
-    for index, (name, named_routes, label, colour, numeral_ink, printed) in enumerate(routes):
-        if index:
-            y += 12
-        head = f"{name.upper()} "
-        baseline = faces[600].baseline(y, 14)
-        body.append(setter.line(head, track_left, baseline, 14, 600, label, 0.08))
-        named = f"· {named_routes}"
-        body.append(setter.line(named, track_left + faces[600].width(head, 14, 0.08), baseline, 14, 500, theme.muted))
-        middle = y + faces[600].line_height(14) + 8 + 18
-        body.append(
-            f'<path fill="{colour}" d="M{svg_number(centres[0])} {svg_number(middle - 1)}'
-            f'H{svg_number(centres[-1])}v2H{svg_number(centres[0])}Z"/>'
-        )
-        numeral_baseline = faces[600].baseline(middle + numeral_top, 14)
-        for number, (stage, centre) in enumerate(zip(PROCESS_STAGES, centres, strict=True), 1):
-            if stage.print_only and not printed:
-                skip = "NO PRINT"
-                skip_width = faces[600].width(skip, 14, 0.08) + 16
-                skip_height = faces[600].line_height(14)
-                body.append(
-                    f'<path fill="{theme.card}" d="M{svg_number(centre - skip_width / 2)} {svg_number(middle + numeral_top)}'
-                    f'h{svg_number(skip_width)}v{svg_number(skip_height)}h-{svg_number(skip_width)}Z"/>'
-                )
-                body.append(setter.line(skip, centre, numeral_baseline, 14, 600, theme.muted, 0.08, "middle"))
-                continue
-            body.append(f'<circle cx="{svg_number(centre)}" cy="{svg_number(middle)}" r="17" fill="{colour}"/>')
-            body.append(setter.line(f"{number:02d}", centre, numeral_baseline, 14, 600, numeral_ink, 0, "middle"))
-        y = middle + 18
-    card_bottom = y + 14
+    body.append(f'<path fill="{theme.line}" d="{dividers}"/>')
     height = math.ceil(card_bottom + 1 + 16 + 1)
     frame = [
         f'<path fill="{theme.ground}" stroke="{theme.line}" d="{corner_rect(0.5, 0.5, width - 1, height - 1, 12)}"/>',
@@ -2749,14 +2663,8 @@ def profile_figure(faces, theme, stock):
         parts += panel
         bottoms.append(bottom)
     y = max(bottoms) + 16
-    footer = (
-        (f"Plotted unmodified from Resources/profiles/{stock.key}.json · profile {stock.version}", theme.ink),
-        (f"SHA-256 {stock.digest}", theme.muted),
-        ("Data: spektrafilm by Andrea Volpato, CC BY-SA 4.0.", theme.muted),
-    )
-    for text, fill in footer:
-        parts.append(setter.line(text, margin, faces[400].baseline(y, 14), 14, 400, fill))
-        y += faces[400].line_height(14)
+    parts.append(setter.line(provenance(stock), margin, faces[400].baseline(y, 14), 14, 400, theme.muted))
+    y += faces[400].line_height(14)
     height = math.ceil(y + margin)
     frame = (
         f'<path fill="{theme.ground}" stroke="{theme.line}" d="{corner_rect(0.5, 0.5, width - 1, height - 1, 12)}"/>'

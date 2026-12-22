@@ -1,8 +1,8 @@
 <section class="landing-mosaic landing-hero" aria-labelledby="page-title">
 <div class="landing-lead">
-<p class="kicker"><span class="marker" aria-hidden="true"></span>ATQ-Graphics / Related case / OpenFX for DaVinci Resolve</p>
+<p class="kicker"><span class="marker" aria-hidden="true"></span>OpenFX plug-in for DaVinci Resolve</p>
 <h1 class="landing-title" id="page-title"><span class="line">Exposed, <span class="accent">developed,</span></span> <span class="line">printed, scanned.</span></h1>
-<p class="lede">Film-Juicer brings the exposure, development, printing and scanning of photographic film into DaVinci Resolve.</p>
+<p class="lede">Film-Juicer models photographic film inside DaVinci Resolve: how a stock responds to light, how it develops, and how it is printed and scanned.</p>
 <div class="ruler" aria-hidden="true"><span>{{ruler_low}}</span><span class="ruler-scale" style="--sample-step: {{sample_step}}"></span><span>{{ruler_high}}</span></div>
 <figure class="comparison" aria-labelledby="comparison-caption" data-comparison>
 <div class="comparison-frame on-dark">
@@ -33,7 +33,7 @@
 <li><a class="download-row" href="{{windows_url}}"><span class="download-text"><span class="download-platform">Windows 10/11 x64</span><span class="download-file">Installer · .exe</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
 <li><a class="download-row" href="{{linux_url}}"><span class="download-text"><span class="download-platform">x86-64 Linux</span><span class="download-file">OFX bundle · .tar.gz · glibc {{glibc}}+</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
 </ul>
-<p class="module-note">Needs an NVIDIA {{gpu}} GPU or newer with a driver supporting CUDA {{cuda}}. No CUDA Toolkit, Python or spektrafilm install required.</p>
+<p class="module-note">Needs an NVIDIA {{gpu}} GPU (GeForce GTX 16 or RTX 20 series) or newer, and a driver that supports CUDA {{cuda}}.</p>
 <a class="more-link" href="{{root}}releases/index.html#{{release_anchor}}">Release notes</a>
 </section>
 
@@ -60,50 +60,47 @@
 <section class="chain" aria-labelledby="chain-title">
 <div class="section-head">
 <div>
-<h2 class="section-title" id="chain-title"><span class="marker" aria-hidden="true"></span>Chain of custody</h2>
+<h2 class="section-title" id="chain-title"><span class="marker" aria-hidden="true"></span>The process</h2>
 <p class="section-sub">How a frame moves through Film-Juicer.</p>
 </div>
-<p class="section-meta">{{chain_meta}}</p>
 </div>
-<p class="chain-lede">This is quite a lot of machinery to put between two RGB images. The attraction is following an adjustment through to its consequences.</p>
+<p class="chain-lede">Each stage works on the result of the one before. Change the exposure, and the development, the print and the scan all respond to it.</p>
 <div class="chain-card">
+<ol class="chain-frame">
+{{process_photographs}}
+</ol>
 <ol class="chain-stages">
 {{chain_stages}}
 </ol>
-<div class="chain-routes">
-{{route_tracks}}
 </div>
-</div>
+<p class="chain-credit">{{process_credit}}</p>
 <a class="more-link" href="{{root}}manual/process.html">Read the process</a>
 </section>
 
 <div class="landing-mosaic">
 <section class="records" aria-labelledby="records-title">
 <div class="section-head">
-<h2 class="section-title" id="records-title"><span class="marker" aria-hidden="true"></span>Stock register</h2>
-<p class="section-meta">{{register_meta}}</p>
+<h2 class="section-title" id="records-title"><span class="marker" aria-hidden="true"></span>Stocks</h2>
+<p class="section-meta">{{stock_counts}}</p>
 </div>
 <div class="table-scroll" tabindex="0" role="region" aria-labelledby="records-title">
 <table class="records-table">
-<caption class="visually-hidden">One stock of each material and use; the register lists all {{stock_count}}.</caption>
-<thead><tr><th scope="col">Stock</th><th scope="col">Material</th><th scope="col">Use</th><th scope="col">Scan routes</th></tr></thead>
+<caption class="visually-hidden">A selection of stocks. The Stocks page lists all {{stock_count}}.</caption>
+<thead><tr><th scope="col">Stock</th><th scope="col">Material</th><th scope="col">Use</th></tr></thead>
 <tbody>
 {{register_rows}}
 </tbody>
 </table>
 </div>
-<a class="more-link" href="{{root}}stocks/index.html">All {{stock_count}} records</a>
+<a class="more-link" href="{{root}}stocks/index.html">All {{stock_count}} stocks</a>
 </section>
 
 <section class="notes" id="notes" aria-labelledby="notes-title">
 <div class="section-head">
-<div>
-<h2 class="section-title" id="notes-title"><span class="marker" aria-hidden="true"></span>Case notes</h2>
-<p class="section-sub">Release notes.</p>
+<h2 class="section-title" id="notes-title"><span class="marker" aria-hidden="true"></span>Release notes</h2>
 </div>
-</div>
-<ol class="case-notes">
-{{case_notes}}
+<ol class="release-cards">
+{{release_cards}}
 </ol>
 <a class="more-link" href="{{root}}releases/index.html">All release notes</a>
 </section>

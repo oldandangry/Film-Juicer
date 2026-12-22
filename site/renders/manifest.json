@@ -4,8 +4,15 @@
     "before": "hero/comparison-before.jpg",
     "after": "hero/comparison-after.jpg",
     "film": "kodak_portra_800",
-    "development": "pull 1 stop",
+    "development": "pulled one stop",
     "print": "kodak_2383",
+    "route": "Negative print scan"
+  },
+  "process": {
+    "negative": "process/negative.jpg",
+    "finished": "process/print.jpg",
+    "film": "kodak_portra_400",
+    "print": "kodak_endura_premier",
     "route": "Negative print scan"
   },
   "banner": "hero/banner.jpg",

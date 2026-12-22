@@ -10,24 +10,21 @@
 </div>
 <dl class="sheet-facts">{{facts}}</dl>
 </header>
+<section class="scenes" aria-labelledby="scenes-title">
+<h2 class="sheet-label" id="scenes-title">Reference scenes</h2>
+<p class="scenes-note">{{scenes_note}} Every stock uses the same four scenes, so you can compare them.</p>
+{{scenes}}
+</section>
 <div class="sheet-controls" data-sheet-controls hidden>
 <div class="chart-tabs" role="group" aria-label="Chart">{{chart_tabs}}</div>
 <label class="compare">Compare with <select data-compare data-curves="{{root}}assets/data/curves/">{{compare_options}}</select></label>
 </div>
 {{charts}}
 <div class="sheet-provenance">
-<p><b>Plotted from</b> <a href="{{profile_url}}">{{profile_file}}</a> · profile {{version}} · SHA-256 <code>{{digest}}</code></p>
-<p data-compare-provenance hidden></p>
-<p>Stored samples joined by straight lines on axes shared by all {{stock_count}} profiles. A line stops where its stored samples stop and is never extended or bridged. Data: <a href="{{spektrafilm_url}}">spektrafilm</a> profile by <a href="{{author_url}}">Andrea Volpato</a>, <a href="{{license_url}}">CC BY-SA 4.0</a>, plotted unmodified.</p>
+<p>Data: <a href="{{spektrafilm_url}}">spektrafilm</a> profile {{version}} by <a href="{{author_url}}">Andrea Volpato</a>, <a href="{{license_url}}">CC BY-SA 4.0</a>. A gap in a line means the profile has no data there.</p>
+<p data-compare-error hidden></p>
 </div>
-<div class="sheet-extras">
-<section class="scenes" aria-labelledby="scenes-title">
-<h2 class="sheet-label" id="scenes-title">Reference scenes</h2>
-<p class="scenes-note">{{scenes_note}} Every stock is rendered from the same four frames and crops, so sheets can be compared.</p>
-{{scenes}}
-</section>
 {{grain}}
-</div>
 </article>
 </div>
 </div>
