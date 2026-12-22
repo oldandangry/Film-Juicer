@@ -66,7 +66,7 @@ CORNER_VARIANTS = {
     "bottom": ("bottom-right", "bottom-left"),
 }
 # Radius tokens, named as on atq-graphics.com: r12 for modules, cards and
-# surrounds, r8 for images and image slots inside them, each with the outline
+# surrounds, r8 for images inside them, each with the outline
 # variants the site uses. A radius or variant joins this list with its first
 # consumer; none is typed inline.
 CORNER_TOKENS = (("r12", 12, ("", "top", "bottom")), ("r8", 8, ("",)))
@@ -119,7 +119,7 @@ PROCESS_STAGES = (
         False,
         "Spectral exposure",
         (
-            "Hanatos, Arctic or Mallett reconstruction",
+            "Hanatos, Arctic, Athanor or Mallett reconstruction",
             "Stock sensitivity, UV/IR filtration",
             "Camera diffusion, scatter, halation",
         ),
@@ -589,6 +589,22 @@ class Comparison(NamedTuple):
     route: str  # the plug-in's scan route label
 
 
+class ExhibitVariant(NamedTuple):
+    title: str  # the setting this variant shows, as the exhibit's switch names it
+    frame: RenderImage
+    crop: RenderImage  # a region of the frame at the render's full resolution
+
+
+class ExhibitRenders(NamedTuple):
+    """One manual exhibit's renders: one frame and crop through one film, print and route, for each
+    setting of the control the exhibit varies."""
+
+    film: Stock
+    paper: Stock | None  # None on a direct route
+    route: str  # the plug-in's scan route label
+    variants: tuple[ExhibitVariant, ...]
+
+
 class Renders(NamedTuple):
     version: str  # the Film-Juicer release that rendered them
     comparison: Comparison
@@ -596,6 +612,7 @@ class Renders(NamedTuple):
     social_preview: RenderImage  # the photograph in the social preview's frame
     scenes: tuple[Scene, ...]
     by_sheet: dict[str, RenderSet]  # the set each stock's sheet shows, by profile key
+    exhibits: dict[str, ExhibitRenders]  # by the name a chapter's exhibit fence gives
 
 
 def jpeg_header(data, where):
@@ -730,6 +747,31 @@ def load_comparison(entry, by_key, directory, where):
     return Comparison(before, after, film, development, paper, entry["route"])
 
 
+def load_exhibit(entry, by_key, directory, where):
+    """An exhibit's variants, each a frame and crop in files of their own. The frames share one
+    size and the crops another, so the exhibit's switch changes only the picture."""
+    film, paper = render_stocks(by_key, entry["film"], entry["print"], entry["route"], where)
+    variants = tuple(
+        ExhibitVariant(
+            manifest_text(variant["title"], f"{where} variant {number} title"),
+            listed_render(directory, variant["frame"], f"{where} variant {number} frame"),
+            listed_render(directory, variant["crop"], f"{where} variant {number} crop"),
+        )
+        for number, variant in enumerate(entry["variants"], 1)
+    )
+    if not variants or len({variant.title for variant in variants}) != len(variants):
+        raise RenderError(f"{where}: needs one or more variants with different titles")
+    paths = [image.path for variant in variants for image in (variant.frame, variant.crop)]
+    if len(set(paths)) != len(paths):
+        raise RenderError(f"{where}: every frame and crop needs a file of its own")
+    for part in ("frame", "crop"):
+        sizes = sorted({(getattr(variant, part).width, getattr(variant, part).height) for variant in variants})
+        if len(sizes) > 1:
+            listed = ", ".join(f"{width} × {height}" for width, height in sizes)
+            raise RenderError(f"{where}: the {part}s differ in size ({listed}); every variant shows the same {part}")
+    return ExhibitRenders(film, paper, entry["route"], variants)
+
+
 def sheet_renders(stock, film_default):
     """(film key, print key or None) of the renders a stock's sheet shows: a capture film printed
     onto its target print, or scanned directly where it names none; a print medium with the
@@ -740,9 +782,10 @@ def sheet_renders(stock, film_default):
 
 
 def load_renders(stocks, directory=RENDERS):
-    """The manifest's renders and the set each sheet shows. A missing file, size, title or set, a
-    set no sheet shows, a file the manifest does not list, renders of one scene or both sides of
-    the comparison in different sizes, or an image that is not sRGB stops the build."""
+    """The manifest's renders, the set each sheet shows and each exhibit's variants. A missing file,
+    size, title or set, a set no sheet shows, a file the manifest does not list, renders of one
+    scene, both sides of the comparison or one exhibit's frames or crops in different sizes, or an
+    image that is not sRGB stops the build."""
     name = "manifest.json"
     by_key = {stock.key: stock for stock in stocks}
     try:
@@ -756,6 +799,12 @@ def load_renders(stocks, directory=RENDERS):
             for number, entry in enumerate(manifest["scenes"], 1)
         )
         entries = [(entry["directory"], entry["film"], entry["print"], entry["route"]) for entry in manifest["sets"]]
+        exhibits = {}
+        for entry in manifest["exhibits"]:
+            exhibit = manifest_text(entry["name"], f"{name}: exhibit name")
+            if exhibit in exhibits:
+                raise RenderError(f"{name}: exhibit {exhibit!r} is listed twice")
+            exhibits[exhibit] = load_exhibit(entry, by_key, directory, f"{name}: exhibit {exhibit!r}")
     except RenderError:
         raise
     except (OSError, ValueError, KeyError, TypeError) as error:
@@ -792,7 +841,7 @@ def load_renders(stocks, directory=RENDERS):
     unshown = sorted(folders[pair] for pair in sets.keys() - {sheet_renders(stock, film_default) for stock in stocks})
     if unshown:
         raise RenderError(f"{name}: set {unshown[0]!r} is on no sheet")
-    renders = Renders(version, comparison, banner, social_preview, scenes, by_sheet)
+    renders = Renders(version, comparison, banner, social_preview, scenes, by_sheet, exhibits)
     listed = {name, banner.path, social_preview.path} | render_paths(renders)
     present = sorted(file.relative_to(directory).as_posix() for file in directory.rglob("*") if file.is_file())
     for path in present:
@@ -805,6 +854,12 @@ def render_paths(renders):
     """Every image the pages show, under site/renders. The banner and social preview
     photographs are not among them: the README figures embed them."""
     shown = {renders.comparison.before.path, renders.comparison.after.path}
+    shown |= {
+        image.path
+        for exhibit in renders.exhibits.values()
+        for variant in exhibit.variants
+        for image in (variant.frame, variant.crop)
+    }
     return shown | {image.path for one in renders.by_sheet.values() for image in one.images}
 
 
@@ -1116,7 +1171,7 @@ REQUIREMENT_FIELDS = {
 COMPONENT_FIELDS = {
     "note": ({"title": str, "observation": str, "consequence": str}, {"status": str}),
     "warning": ({"title": str, "observation": str, "action": str}, {}),
-    "exhibit": ({"caption": str, "variants": list}, {"switch": str}),
+    "exhibit": ({"caption": str, "renders": str}, {"switch": str}),
 }
 CODE_LANGUAGES = {"sh", "powershell", "text"}
 # The Markdown content may use, by token type without _open or _close; anything else stops the build.
@@ -1172,6 +1227,7 @@ class Rendered(NamedTuple):
     html: str
     sections: tuple[tuple[str, str], ...]  # (id, text) of each second-level heading
     summary: str | None  # the opening paragraph as inline HTML, if the body opens with one
+    exhibits: tuple[str, ...]  # the names of the manifest exhibits it shows
 
 
 def relative(path):
@@ -1330,18 +1386,24 @@ def heading_id(text):
 class MarkdownPage:
     """Renders one content body: the Markdown kinds in BLOCK_KINDS and INLINE_KINDS, headings with
     ids, tables in a named scroll region, code blocks and the fenced components. Notes and exhibits
-    are numbered by chapter, so they belong in chapters only. reserved holds the ids the rest of
-    the page already uses; the body may not repeat them."""
+    are numbered by chapter, so they belong in chapters only; an exhibit shows the renders it names
+    from renders, linked through root, the path from the page to the site's root. reserved holds
+    the ids the rest of the page already uses; the body may not repeat them."""
 
-    def __init__(self, parser, where, body_line, reserved, chapter=None, id_prefix="", top_heading="h2"):
+    def __init__(
+        self, parser, where, body_line, reserved, chapter=None, renders=None, root="", id_prefix="", top_heading="h2"
+    ):
         self.parser = parser
         self.where = where
         self.body_line = body_line
         self.chapter = chapter
+        self.renders = renders
+        self.root = root
         self.id_prefix = id_prefix
         self.top_heading = top_heading  # the level sections start at; the page's own headings sit above it
         self.ids = set(reserved)
         self.counts = collections.Counter()
+        self.exhibits = []  # the names of the manifest exhibits shown so far
 
     def at(self, token):
         return f"{self.where}:{self.body_line + token.map[0] + 1}" if token.map else self.where
@@ -1417,7 +1479,9 @@ class MarkdownPage:
                 output.append(token)
             if token.type == "table_close":
                 output.append(raw("</div>"))
-        return Rendered(self.parser.renderer.render(output, self.parser.options, {}), tuple(sections), summary)
+        return Rendered(
+            self.parser.renderer.render(output, self.parser.options, {}), tuple(sections), summary, tuple(self.exhibits)
+        )
 
     def fence(self, token, at):
         language = token.info.strip()
@@ -1456,37 +1520,45 @@ class MarkdownPage:
         )
 
     def exhibit(self, fields, count, token, at):
-        variants = fields["variants"]
-        if not variants or any(type(variant) is not str for variant in variants) or len(set(variants)) != len(variants):
-            raise ContentError(f"{at}: exhibit variants must be one or more different names")
+        name = fields["renders"]
+        exhibit = self.renders.exhibits.get(name)
+        if exhibit is None:
+            raise ContentError(f"{at}: exhibit renders {name!r} are not in site/renders/manifest.json")
+        variants = exhibit.variants
         if len(variants) > 1 and "switch" not in fields:
             raise ContentError(f"{at}: an exhibit with several variants needs a switch label")
+        self.exhibits.append(name)
         number = f"{self.chapter}-{count}"
         element = self.unique_id(f"exhibit-{number}", token)
-        keys = [self.unique_id(f"{element}-{heading_id(variant)}", token) for variant in variants]
+        keys = [self.unique_id(f"{element}-{heading_id(variant.title)}", token) for variant in variants]
         switch = ""
         if len(variants) > 1:
             buttons = "".join(
                 f'<button type="button" class="facet-option" data-variant-button="{key}" '
-                f'aria-pressed="{"true" if index == 0 else "false"}">{html.escape(variant)}</button>'
+                f'aria-pressed="{"true" if index == 0 else "false"}">{html.escape(variant.title)}</button>'
                 for index, (key, variant) in enumerate(zip(keys, variants, strict=True))
             )
             switch = (
                 f'<div class="exhibit-switch" role="group" aria-label="{html.escape(fields["switch"])}" '
                 f"data-exhibit-switch hidden>{buttons}</div>\n"
             )
+        # Like the scenes, the renders carry no description: the caption says what they show.
         panels = "".join(
             f'<div class="exhibit-panel" id="{key}" data-variant="{key}">'
-            f'<p class="exhibit-tag">{html.escape(variant)}</p>'
-            f'<div class="exhibit-frame render-slot">Frame · not rendered yet</div>'
-            f'<div class="exhibit-crop render-slot">100 % crop · not rendered yet</div>'
-            "</div>"
+            f'<p class="exhibit-tag">{html.escape(variant.title)}</p>'
+            + "".join(
+                f'<img class="exhibit-{part}" src="{self.root}renders/{image.path}" width="{image.width}" '
+                f'height="{image.height}" alt="" loading="lazy" decoding="async">'
+                for part, image in (("frame", variant.frame), ("crop", variant.crop))
+            )
+            + "</div>"
             for key, variant in zip(keys, variants, strict=True)
         )
         return (
             f'<figure class="exhibit" id="{element}" data-exhibit>\n{switch}'
             f'<div class="exhibit-surround">{panels}</div>\n'
-            f"<figcaption><b>Exhibit {number}</b> / {self.inline(fields['caption'], at)}</figcaption>\n"
+            f"<figcaption><b>Exhibit {number}</b> / {self.inline(fields['caption'], at)} "
+            f"{render_credit(self.renders, exhibit)}</figcaption>\n"
             "</figure>"
         )
 
@@ -1690,7 +1762,7 @@ def scene_figures(renders, render_set, root):
 
 
 def render_credit(renders, render_set):
-    """What rendered a set, from the manifest."""
+    """What rendered a set or an exhibit, from the manifest."""
     film = html.escape(render_set.film.name)
     stocks = f"{film} printed onto {html.escape(render_set.paper.name)}" if render_set.paper else film
     return (
@@ -1845,8 +1917,12 @@ def home_page(stocks, renders, releases, summaries, latest):
     )
 
 
+def chapter_path(chapter):
+    return f"manual/{chapter.name}.html"
+
+
 def chapter_page(chapter, rendered, chapters):
-    path = f"manual/{chapter.name}.html"
+    path = chapter_path(chapter)
     position = chapters.index(chapter)
     index = "".join(
         f'<li><a href="#{element}"><b>{number:02d}</b> {html.escape(text)}</a></li>'
@@ -1958,11 +2034,21 @@ def site_pages(stocks, renders):
     parser = markdown_parser()
     chapter_ids = template_ids("chapter.html")
     chapter_bodies = {
-        chapter.number: MarkdownPage(parser, chapter.where, chapter.body_line, chapter_ids, chapter.number).render(
-            filled(chapter.where, chapter.body, values)
-        )
+        chapter.number: MarkdownPage(
+            parser,
+            chapter.where,
+            chapter.body_line,
+            chapter_ids,
+            chapter.number,
+            renders,
+            root_of(chapter_path(chapter)),
+        ).render(filled(chapter.where, chapter.body, values))
         for chapter in chapters
     }
+    shown = {exhibit for rendered in chapter_bodies.values() for exhibit in rendered.exhibits}
+    for exhibit in renders.exhibits:
+        if exhibit not in shown:
+            raise RenderError(f"manifest.json: exhibit {exhibit!r} is in no chapter")
     # Every release shares one page, with the anchor and title ids release_entry gives each.
     anchors = [release_anchor(release) for release in releases]
     release_ids = template_ids("releases.html") | {*anchors, *(f"{anchor}-title" for anchor in anchors)}

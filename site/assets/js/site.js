@@ -44,5 +44,18 @@
     }
     switcher.hidden = false;
     show(buttons[0].dataset.variantButton);
+    // The hidden variants' renders wait until the first frame has loaded, then
+    // load too, so the switch shows each variant at once.
+    const images = [...exhibit.querySelectorAll("img")];
+    const load = () => {
+      for (const image of images) {
+        image.loading = "eager";
+      }
+    };
+    if (images[0].complete) {
+      load();
+    } else {
+      images[0].addEventListener("load", load, { once: true });
+    }
   }
 })();

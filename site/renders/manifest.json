@@ -44,5 +44,19 @@
     {"directory": "scenes/kodak_ultra_endura", "film": "kodak_portra_400", "print": "kodak_ultra_endura", "route": "Negative print scan"},
     {"directory": "scenes/kodak_2383", "film": "kodak_portra_400", "print": "kodak_2383", "route": "Negative print scan"},
     {"directory": "scenes/kodak_2393", "film": "kodak_portra_400", "print": "kodak_2393", "route": "Negative print scan"}
+  ],
+  "exhibits": [
+    {
+      "name": "spectral-upsampling",
+      "film": "kodak_portra_400",
+      "print": "kodak_ektacolor_edge",
+      "route": "Negative print scan",
+      "variants": [
+        {"title": "Hanatos", "frame": "exhibits/spectral-upsampling/hanatos-frame.jpg", "crop": "exhibits/spectral-upsampling/hanatos-crop.jpg"},
+        {"title": "Arctic", "frame": "exhibits/spectral-upsampling/arctic-frame.jpg", "crop": "exhibits/spectral-upsampling/arctic-crop.jpg"},
+        {"title": "Athanor", "frame": "exhibits/spectral-upsampling/athanor-frame.jpg", "crop": "exhibits/spectral-upsampling/athanor-crop.jpg"},
+        {"title": "Mallett", "frame": "exhibits/spectral-upsampling/mallett-frame.jpg", "crop": "exhibits/spectral-upsampling/mallett-crop.jpg"}
+      ]
+    }
   ]
 }

@@ -166,6 +166,10 @@ SCENE_FIGURE = re.compile(
 )
 # One side of the landing comparison: side, the divider's hook on the after side, source, width
 # and height. Like the scenes, the sides carry no description.
+EXHIBIT_IMAGE = re.compile(
+    r'<img class="exhibit-(frame|crop)" src="([^"]+)" width="(\d+)" height="(\d+)" alt="" '
+    r'loading="lazy" decoding="async">'
+)
 COMPARISON_SIDE = re.compile(
     r'<img class="comparison-(before|after)"( data-comparison-after)? src="([^"]+)" width="(\d+)" '
     r'height="(\d+)" alt="" decoding="async">'
@@ -376,9 +380,9 @@ def jpeg_header(width, height, profile):
 
 def synthetic_renders(directory, change):
     """The committed render manifest in directory, with an sRGB JPEG header at each path it lists,
-    960 × 640 for the scenes, 2048 × 1152 for the comparison, 840 × 630 for the banner and 512 × 528
-    for the social preview, after change(manifest, files)
-    edits the manifest or the {path: bytes} files."""
+    960 × 640 for the scenes, 2048 × 1152 for the comparison, 840 × 630 for the banner, 512 × 528
+    for the social preview, and 1320 × 879 for exhibit frames and 1320 × 880 for their crops, after
+    change(manifest, files) edits the manifest or the {path: bytes} files."""
     manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
     srgb = icc_profile(parametric_curve(3, SRGB_PARAMETERS))
     scene = jpeg_header(960, 640, srgb)
@@ -387,6 +391,10 @@ def synthetic_renders(directory, change):
         files[manifest["comparison"][side]] = jpeg_header(2048, 1152, srgb)
     files[manifest["banner"]] = jpeg_header(840, 630, srgb)
     files[manifest["social_preview"]] = jpeg_header(512, 528, srgb)
+    for exhibit in manifest["exhibits"]:
+        for variant in exhibit["variants"]:
+            files[variant["frame"]] = jpeg_header(1320, 879, srgb)
+            files[variant["crop"]] = jpeg_header(1320, 880, srgb)
     change(manifest, files)
     directory = Path(directory)
     (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -712,6 +720,27 @@ class RenderTests(unittest.TestCase):
         readme = {renders.banner.path, renders.social_preview.path}
         self.assertFalse(readme & BUILD_SITE["render_paths"](renders))
 
+    def test_exhibits_name_their_variants_and_what_rendered_them(self):
+        renders = self.load()
+        exhibit = renders.exhibits["spectral-upsampling"]
+        self.assertEqual(
+            (exhibit.film.key, exhibit.paper.key, exhibit.route),
+            ("kodak_portra_400", "kodak_ektacolor_edge", "Negative print scan"),
+        )
+        self.assertEqual([variant.title for variant in exhibit.variants], ["Hanatos", "Arctic", "Athanor", "Mallett"])
+        image = BUILD_SITE["RenderImage"]
+        folder = "exhibits/spectral-upsampling"
+        self.assertEqual(exhibit.variants[2].frame, image(f"{folder}/athanor-frame.jpg", 1320, 879))
+        self.assertEqual(exhibit.variants[2].crop, image(f"{folder}/athanor-crop.jpg", 1320, 880))
+        shown = {image.path for variant in exhibit.variants for image in (variant.frame, variant.crop)}
+        self.assertLessEqual(shown, BUILD_SITE["render_paths"](renders))
+
+    def test_every_exhibit_is_in_a_chapter(self):
+        renders = self.load()
+        unshown = renders._replace(exhibits={**renders.exhibits, "unshown": renders.exhibits["spectral-upsampling"]})
+        with self.assertRaisesRegex(BUILD_SITE["RenderError"], r"^manifest\.json: exhibit 'unshown' is in no chapter$"):
+            BUILD_SITE["site_pages"](self.stocks, unshown)
+
     def test_a_table_of_the_srgb_curve_is_srgb(self):
         # The common sRGB IEC61966-2.1 profile tabulates the curve in 1024 entries.
         table = icc_profile(table_curve([srgb_decoded(index / 1023) for index in range(1024)]))
@@ -744,6 +773,18 @@ class RenderTests(unittest.TestCase):
         def move_banner(manifest, files):
             manifest["banner"] = "../outside.jpg"
 
+        def edit_exhibit(**fields):
+            return lambda manifest, files: manifest["exhibits"][0].update(fields)
+
+        def edit_variant(index, **fields):
+            return lambda manifest, files: manifest["exhibits"][0]["variants"][index].update(fields)
+
+        def drop_exhibits(manifest, files):
+            del manifest["exhibits"]
+
+        def repeat_exhibit(manifest, files):
+            manifest["exhibits"].append(manifest["exhibits"][0])
+
         def drop_2393(manifest, files):
             manifest["sets"].remove(render_set(manifest, "kodak_portra_400", "kodak_2393"))
 
@@ -765,6 +806,8 @@ class RenderTests(unittest.TestCase):
             del files[f"{gold}/03-saturated-light.jpg"]
 
         not_srgb = rf"^{gold}/01-skin\.jpg: the embedded colour profile is not sRGB: its rTRC tone curve"
+        exhibit = r"manifest\.json: exhibit 'spectral-upsampling'"
+        exhibit_folder = "exhibits/spectral-upsampling"
         gamma_24 = icc_profile(parametric_curve(0, (2.4,)))
         gamma_24_type_3 = icc_profile(parametric_curve(3, (2.4, 1, 0, 0, 0)))
         gamma_22_table = icc_profile(table_curve([(index / 1023) ** 2.2 for index in range(1024)]))
@@ -842,6 +885,32 @@ class RenderTests(unittest.TestCase):
                 r"^hero/social-preview\.jpg: no embedded colour profile",
                 replace("hero/social-preview.jpg", jpeg_header(512, 528, None)),
             ),
+            (r"^manifest\.json: KeyError\('exhibits'\)$", drop_exhibits),
+            (rf"^{exhibit} is listed twice$", repeat_exhibit),
+            (rf"^{exhibit}: needs one or more variants with different titles$", edit_exhibit(variants=[])),
+            (rf"^{exhibit}: needs one or more variants with different titles$", edit_variant(1, title="Hanatos")),
+            (rf"^{exhibit} variant 2 title: needs text$", edit_variant(1, title=" ")),
+            (
+                rf"^{exhibit} variant 1 frame: '\.\./outside\.jpg' is not a path",
+                edit_variant(0, frame="../outside.jpg"),
+            ),
+            (
+                rf"^{exhibit}: every frame and crop needs a file of its own$",
+                edit_variant(1, crop=f"{exhibit_folder}/hanatos-crop.jpg"),
+            ),
+            (
+                rf"^{exhibit}: the frames differ in size \(1320 × 879, 1600 × 1066\); every variant shows the same "
+                r"frame$",
+                replace(f"{exhibit_folder}/athanor-frame.jpg", jpeg_header(1600, 1066, srgb)),
+            ),
+            (
+                rf"^{exhibit}: a print route names its print, and a direct route none$",
+                edit_exhibit(print=None),
+            ),
+            (
+                rf"^{exhibit_folder}/mallett-crop\.jpg: no embedded colour profile",
+                replace(f"{exhibit_folder}/mallett-crop.jpg", jpeg_header(1320, 880, None)),
+            ),
         ]
         for message, change in cases:
             with self.subTest(message=message), self.assertRaisesRegex(BUILD_SITE["RenderError"], message):
@@ -854,6 +923,7 @@ class ContentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.parser = BUILD_SITE["markdown_parser"]()
+        cls.renders = BUILD_SITE["load_renders"](BUILD_SITE["load_stocks"]())
 
     def render(self, body, **options):
         page = BUILD_SITE["MarkdownPage"](self.parser, "site/content/manual/09-test.md", 4, {"main"}, **options)
@@ -886,30 +956,45 @@ class ContentTests(unittest.TestCase):
         cases = {
             '```note\ntitle = "T"\nobservation = "O"\n```\n': "missing consequence",
             '```warning\ntitle = "T"\nobservation = "O"\naction = "A"\nextra = 1\n```\n': "unknown field extra",
-            '```exhibit\ncaption = "C"\nvariants = ["A", "B"]\n```\n': "needs a switch label",
-            '```exhibit\nvariants = ["A"]\n```\n': "missing caption",
-            '```exhibit\ncaption = "C"\nvariants = []\n```\n': "one or more different names",
+            '```exhibit\ncaption = "C"\nrenders = "spectral-upsampling"\n```\n': "needs a switch label",
+            '```exhibit\nrenders = "spectral-upsampling"\n```\n': "missing caption",
+            '```exhibit\ncaption = "C"\nswitch = "S"\nrenders = "unlisted"\n```\n': (
+                "exhibit renders 'unlisted' are not in site/renders/manifest.json"
+            ),
+            '```exhibit\ncaption = "C"\nswitch = "S"\nrenders = "spectral-upsampling"\nvariants = ["A"]\n```\n': (
+                "unknown field variants"
+            ),
             '```note\ntitle = "T"\nobservation = "<b>raw</b>"\nconsequence = "C"\n```\n': "html_inline",
             '```note\ntitle = "T\n```\n': "note: ",
         }
         for body, message in cases.items():
             with self.subTest(body=body), self.assertRaisesRegex(BUILD_SITE["ContentError"], re.escape(message)):
-                self.render(body, chapter="09")
+                self.render(body, chapter="09", renders=self.renders)
         with self.assertRaisesRegex(BUILD_SITE["ContentError"], "belongs in a manual chapter"):
             self.render('```warning\ntitle = "T"\nobservation = "O"\naction = "A"\n```\n')
 
     def test_components_are_numbered_by_chapter(self):
         note = '```note\ntitle = "Range"\nobservation = "O"\nconsequence = "C"\n```\n\n'
-        exhibit = '```exhibit\ncaption = "Held *all* controls."\nswitch = "Method"\nvariants = ["One", "Two"]\n```\n\n'
-        rendered = self.render(f"## Section\n\n{note}{note}{exhibit}{exhibit}", chapter="09").html
+        exhibit = (
+            '```exhibit\ncaption = "Held *all* controls."\nswitch = "Method"\nrenders = "spectral-upsampling"\n```\n\n'
+        )
+        rendered = self.render(
+            f"## Section\n\n{note}{note}{exhibit}{exhibit}", chapter="09", renders=self.renders, root="../"
+        )
+        self.assertEqual(rendered.exhibits, ("spectral-upsampling", "spectral-upsampling"))
+        rendered = rendered.html
         self.assertIn('<p class="note-label" id="note-09-1">Technical note 09-A / Range</p>', rendered)
         self.assertIn('<p class="note-label" id="note-09-2">Technical note 09-B / Range</p>', rendered)
         self.assertIn('<figure class="exhibit" id="exhibit-09-2" data-exhibit>', rendered)
-        self.assertIn("<figcaption><b>Exhibit 09-1</b> / Held <em>all</em> controls.</figcaption>", rendered)
+        self.assertIn("<figcaption><b>Exhibit 09-1</b> / Held <em>all</em> controls. Rendered in Film-Juicer", rendered)
         self.assertIn(
             '<div class="exhibit-switch" role="group" aria-label="Method" data-exhibit-switch hidden>', rendered
         )
-        self.assertEqual(rendered.count('data-variant-button="exhibit-09-1-one" aria-pressed="true"'), 1)
+        self.assertEqual(rendered.count('data-variant-button="exhibit-09-1-hanatos" aria-pressed="true"'), 1)
+        variants = len(self.renders.exhibits["spectral-upsampling"].variants)
+        self.assertEqual(
+            rendered.count('<img class="exhibit-crop" src="../renders/exhibits/spectral-upsampling/'), 2 * variants
+        )
 
     def test_tables_have_header_cells_and_a_named_region(self):
         rendered = self.render("## Controls\n\n| Control | Default |\n| --- | --- |\n| Gamma | `1.0` |\n").html
@@ -1302,7 +1387,8 @@ class BuiltSiteTests(unittest.TestCase):
         process = (self.output / "manual/process.html").read_text(encoding="utf-8")
         self.assertIn("data-exhibit-switch hidden>", process)
         panels = re.findall(r'<div class="exhibit-panel" id="[a-z0-9-]+" data-variant="[a-z0-9-]+"( hidden)?>', process)
-        self.assertEqual(panels, ["", "", ""])
+        manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(panels, [""] * sum(len(exhibit["variants"]) for exhibit in manifest["exhibits"]))
 
     def test_downloads_name_github_release_assets(self):
         releases = BUILD_SITE["load_releases"]()
@@ -1428,6 +1514,29 @@ class BuiltSiteTests(unittest.TestCase):
             f"{manifest['film_juicer_version']} with {after}.<span data-comparison-hint hidden>",
             home,
         )
+
+    def test_manual_exhibit_shows_the_manifest_renders(self):
+        manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
+        (exhibit,) = manifest["exhibits"]
+        process = (self.output / "manual/process.html").read_text(encoding="utf-8")
+        buttons = re.findall(
+            r'data-variant-button="exhibit-02-1-[a-z0-9-]+" aria-pressed="(?:true|false)">([^<]+)<', process
+        )
+        self.assertEqual(buttons, [variant["title"] for variant in exhibit["variants"]])
+        images = EXHIBIT_IMAGE.findall(process)
+        expected = [(part, variant[part]) for variant in exhibit["variants"] for part in ("frame", "crop")]
+        self.assertEqual(
+            [(part, source) for part, source, *_ in images], [(part, f"../renders/{path}") for part, path in expected]
+        )
+        for (_, path), (_, _, width, height) in zip(expected, images, strict=True):
+            self.assertEqual((int(width), int(height)), jpeg_size(SITE / "renders" / path))
+            self.assertEqual((self.output / "renders" / path).read_bytes(), (SITE / "renders" / path).read_bytes())
+        film, paper = (stored_profile(exhibit[key])["info"]["name"] for key in ("film", "print"))
+        credit = (
+            f"Rendered in Film-Juicer {manifest['film_juicer_version']}: {film} printed onto {paper}, "
+            f"{exhibit['route']}, other controls at their defaults.</figcaption>"
+        )
+        self.assertIn(credit, process)
 
     def test_navigation_marks_the_current_section(self):
         expected = {

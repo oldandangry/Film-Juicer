@@ -112,11 +112,11 @@ and its first column holds row headers. Fenced blocks are code (`sh`,
 | --- | --- | --- |
 | `note` | `title`, `observation`, `consequence`; optional `status` | Technical note `<chapter>-A`, `-B` … with a rust edge |
 | `warning` | `title`, `observation`, `action` | Warning with an ink edge |
-| `exhibit` | `caption`, `variants`; `switch` when there is more than one variant | Exhibit `<chapter>-1`, `-2` … on the surround: a frame and a 100 % crop per variant, with a switch between variants |
+| `exhibit` | `caption`, `renders`; `switch` when there is more than one variant | Exhibit `<chapter>-1`, `-2` … on the surround: each variant's frame above its 100 % crop, with a switch between variants and the renders' credit after the caption |
 
 Notes and exhibits are numbered by chapter and appear only in chapters.
-Field text may use the same inline Markdown as the body. Until their renders
-exist, exhibit frames are labelled empty frames.
+Field text may use the same inline Markdown as the body. An exhibit's
+`renders` names its entry in the render manifest, below.
 
 [`tests/tooling/test_build_site.py`](../tests/tooling/test_build_site.py)
 builds the site into a temporary directory and checks the rules below. It runs
@@ -130,7 +130,8 @@ python scripts/check.py tooling
 
 The landing page opens with a before-and-after comparison, and the specimen
 sheets and the landing page show four reference scenes, rendered through
-every stock. The README banner and the social preview each frame one more
+every stock. The manual's exhibits show one frame through each setting of
+a control. The README banner and the social preview each frame one more
 photograph.
 `renders/manifest.json` records them:
 
@@ -148,6 +149,11 @@ photograph.
 - `sets`: one entry per rendering. `directory` holds its four files, `film`
   is the capture profile, `print` the print profile (`null` on a direct
   route), and `route` the plug-in's Scan route label.
+- `exhibits`: one entry per manual exhibit. `name` is what the exhibit's
+  fence gives as `renders`, and `film`, `print` and `route` are as in a set.
+  `variants`, in the switch's order, give each setting's `title`, as the
+  switch names it, and its `frame` and `crop`, as paths under `renders/`.
+  Like the scenes, the renders carry no description.
 
 Each sheet shows one set. A capture film is printed onto its
 `target_print`, or scanned directly when it names none. A print medium shows
@@ -196,14 +202,31 @@ To change the banner or social preview photograph:
   again, as below. The site's pages show neither photograph, so the build
   copies neither.
 
+To render an exhibit:
+
+- Render the same frame through the manifest's film, print and route for
+  every variant. Change only the control the exhibit varies, and leave
+  every other control at its default.
+- Export the frames at 1320 px wide. The exhibit is as wide as the text,
+  and shows them at about half that, up to 664 px.
+- Cut the crops at the frames' size, one to one from the full-resolution
+  render and from the same region in each variant, so a crop is at 100 %
+  on a high-density screen.
+- Encode as for the scenes, every file at one quality setting, so the
+  switch changes only the render.
+
 These stop the build:
 
 - a listed file that is missing;
 - a sheet without its set, or a set that no sheet shows;
 - a file under `renders/` that the manifest does not list;
-- an empty scene title or comparison development;
+- an empty scene title, comparison development or exhibit variant title;
 - renders of one scene in different sizes;
 - comparison sides that share a file or differ in size;
+- an exhibit with no variants, two variants of one title, a file used
+  twice, or frames or crops in different sizes;
+- an exhibit no chapter shows, or a chapter's exhibit the manifest does
+  not list;
 - a file that is not a JPEG, has no embedded profile, or has a profile
   without sRGB's colorants and tone curve. The curve may be the ICC
   parametric form or a table that stays within 0.001 of it.
@@ -211,8 +234,6 @@ These stop the build:
 Directory and file names use lower-case letters, digits, `-` and `_`,
 because they appear unescaped in paths and URLs. The build copies the files
 the pages show unchanged to `out/site/renders/`.
-
-The manual's exhibits stay labelled empty frames until their renders exist.
 
 ## README assets
 

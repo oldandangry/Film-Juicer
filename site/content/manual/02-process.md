@@ -11,7 +11,7 @@ Grain becomes part of the film density and is carried through printing and scann
 
 RGB gives us three values. Photographic layers respond to a range of wavelengths, so the model needs a spectral representation of the incoming light before it can expose them.
 
-**Spectral upsampling** chooses the reconstruction. **Hanatos**, the default, uses the precomputed Hanatos 2025 spectral reconstruction LUT. **Arctic** uses the Arctic 2026 beta04 reflectance reconstruction LUT. The default-on **Input gamut compression** control applies to these TC reconstruction methods. **Mallett** instead uses the Mallett 2019 set of spectral basis functions defined for linear sRGB and does not use TC input compression. That sRGB basis makes Mallett a more constrained model for wide-gamut colours; Hanatos is the starting point for those workflows.
+**Spectral upsampling** chooses the reconstruction. **Hanatos**, the default, uses the precomputed Hanatos 2025 spectral reconstruction LUT. **Arctic** and **Athanor** use the Arctic 2026 beta04 and Athanor 2027 reflectance reconstruction LUTs, with the same D65 projection and film sensitivity integration. The default-on **Input gamut compression** control applies to these TC reconstruction methods. **Mallett** instead uses the Mallett 2019 set of spectral basis functions defined for linear sRGB and does not use TC input compression. That sRGB basis makes Mallett a more constrained model for wide-gamut colours; Hanatos is the starting point for those workflows.
 
 ```note
 title = "Reconstruction"
@@ -21,9 +21,9 @@ status = "Unrecoverable. Choose a method, not a truth."
 ```
 
 ```exhibit
-caption = "One wide-gamut frame, three reconstructions, all other controls held. The crop shows the same region at 100 %."
+caption = "One frame through each reconstruction. The crop shows the same region at 100 %."
 switch = "Spectral upsampling"
-variants = ["Hanatos", "Arctic", "Mallett"]
+renders = "spectral-upsampling"
 ```
 
 The selected stock's spectral sensitivities determine the exposure of the red-, green- and blue-sensitive layers. Camera UV/IR filtration modifies that sensitivity, while the exposure controls set how much light reaches the model.

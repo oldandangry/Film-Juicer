@@ -25,7 +25,7 @@ To build the plug-in yourself, the [building guide]({{repository_files}}docs/bui
 
 ## Credits and licence
 
-**Andrea Volpato** created [spektrafilm](https://github.com/andreavolpato/spektrafilm), whose photographic model, profiles and reference implementation make Film-Juicer possible. If the plug-in is useful to you, please visit and support the original project: a considerable amount of the work you benefit from happened there. The reconstruction methods also draw on the work of **Johannes Hanika (Hanatos)** and **Ian Mallett and Cem Yuksel**.
+**Andrea Volpato** created [spektrafilm](https://github.com/andreavolpato/spektrafilm), whose photographic model, profiles and reference implementation make Film-Juicer possible. If the plug-in is useful to you, please visit and support the original project: a considerable amount of the work you benefit from happened there. The reconstruction methods also draw on the work of **Johannes Hanika (Hanatos)** and **Ian Mallett and Cem Yuksel**. The Athanor 2027 table by [Paulo Cunha Martins - Alchemy Color](https://github.com/alchemy-color/athanor) is distributed unchanged under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
 Film-Juicer software is licensed under **GPL-3.0-only**; see the [licence]({{repository_files}}LICENSE). Spektrafilm software is licensed under GPLv3. Spektrafilm profiles, LUTs and their direct derivatives are separately licensed under **CC BY-SA 4.0**, with their upstream attribution and modification notices retained; see the [spektrafilm asset licence](https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt).
 
