@@ -5,23 +5,59 @@
 
 (() => {
   for (const figure of document.querySelectorAll("[data-comparison]")) {
+    const frame = figure.querySelector("[data-comparison-frame]");
     const range = figure.querySelector("[data-comparison-range]");
-    const handle = figure.querySelector("[data-comparison-handle]");
-    const after = figure.querySelector("[data-comparison-after]");
-    const divider = figure.querySelector("[data-comparison-divider]");
+    const grip = figure.querySelector("[data-comparison-grip]");
     const hint = figure.querySelector("[data-comparison-hint]");
-    const update = () => {
-      const split = Number(range.value);
-      after.style.clipPath = `inset(0 0 0 ${split}%)`;
-      divider.style.left = `${split}%`;
-      handle.style.left = `${split}%`;
-      range.setAttribute("aria-valuetext", `${split}% before, ${100 - split}% after`);
+    const before = figure.querySelector("[data-comparison-tag='before']");
+    const after = figure.querySelector("[data-comparison-tag='after']");
+    let split = Number(range.value);
+    // Each label shows only while its own side of the divider holds all of it.
+    const fitTags = () => {
+      const line = (split / 100) * frame.clientWidth;
+      before.classList.toggle("is-covered", before.offsetLeft + before.offsetWidth > line);
+      after.classList.toggle("is-covered", after.offsetLeft < line);
     };
-    range.addEventListener("input", update);
+    const update = (next) => {
+      split = Math.max(0, Math.min(100, next));
+      frame.style.setProperty("--split", `${split}%`);
+      const whole = Math.round(split);
+      range.setAttribute("aria-valuetext", `${whole}% before, ${100 - whole}% after`);
+      fitTags();
+    };
+    range.addEventListener("input", () => update(Number(range.value)));
+
+    // The line can be taken anywhere along its height. The grip keeps its
+    // distance from the pointer, so the divider does not jump when it is taken,
+    // and the style sheet leaves vertical swipes on it to the page.
+    let taken = null; // from the pointer to the divider, in pixels
+    grip.addEventListener("pointerdown", (event) => {
+      if (event.button === 0) {
+        taken = (split / 100) * frame.clientWidth - event.clientX;
+        grip.setPointerCapture(event.pointerId);
+      }
+    });
+    grip.addEventListener("pointermove", (event) => {
+      if (taken !== null) {
+        update(((event.clientX + taken) / frame.clientWidth) * 100);
+        range.value = split;
+      }
+    });
+    grip.addEventListener("lostpointercapture", () => {
+      taken = null;
+    });
+    // The arrow keys then carry on from where the drag ended.
+    grip.addEventListener("click", () => range.focus({ preventScroll: true }));
+
     range.hidden = false;
-    handle.hidden = false;
+    grip.hidden = false;
     hint.hidden = false;
-    update();
+    update(split);
+    // The frame changes size with the window, and the labels when their font arrives.
+    const sizes = new ResizeObserver(fitTags);
+    for (const part of [frame, before, after]) {
+      sizes.observe(part);
+    }
   }
 
   for (const exhibit of document.querySelectorAll("[data-exhibit]")) {

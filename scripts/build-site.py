@@ -200,6 +200,7 @@ class Chart(NamedTuple):
     slug: str  # element id, tab and compare-data key
     title: str
     tab: str  # chart button label
+    cue: str  # what a newcomer can look for in it
     x: Axis
     y: Axis
 
@@ -219,6 +220,7 @@ CHARTS = (
         "sensitivity",
         "Spectral sensitivity",
         "Sensitivity",
+        "Each line peaks where that layer is most sensitive to light.",
         WAVELENGTH_AXIS,
         Axis(-14.0, 2.0, tuple(float(tick) for tick in range(2, -15, -2)), "Log sensitivity"),
     ),
@@ -226,6 +228,7 @@ CHARTS = (
         "curves",
         "Characteristic curves",
         "Curves",
+        "The steeper a line, the higher the contrast of that layer.",
         Axis(-3.0, 4.0, tuple(float(tick) for tick in range(-3, 5)), "Log exposure"),
         Axis(-0.25, 5.0, tuple(float(tick) for tick in range(6)), "Density"),
     ),
@@ -233,15 +236,15 @@ CHARTS = (
         "density",
         "Spectral dye density",
         "Dye density",
+        "C, M and Y each peak at the colour of light that dye absorbs most.",
         WAVELENGTH_AXIS,
         Axis(-0.25, 2.25, (0.0, 0.5, 1.0, 1.5, 2.0), "Density"),
     ),
 )
-CHART_WIDTH, CHART_HEIGHT = 880, 360
 
 
 class Plot(NamedTuple):
-    """A chart's plot area in SVG pixels."""
+    """A chart's plot area: SVG pixels in a README figure, stretched units on a sheet."""
 
     left: float
     right: float
@@ -249,7 +252,24 @@ class Plot(NamedTuple):
     bottom: float
 
 
-SHEET_PLOT = Plot(70.0, 850.0, 30.0, 300.0)
+# A sheet's plot area is 1000 units each way, and the page stretches it to the chart's own width and
+# height, so every window shows the whole of both axes. Text and markers are placed in percent over
+# it and keep their size.
+SHEET_PLOT = Plot(0.0, 1000.0, 0.0, 1000.0)
+# The plot areas, in CSS pixels, of a chart in a 320 px window, at the width where its text grows, and
+# at the page's full width. The direct labels keep clear of the lines at each.
+SHEET_PLOT_SIZES = ((178.0, 200.0), (500.0, 200.0), (950.0, 329.0))
+
+
+class DirectLabel(NamedTuple):
+    """A line's name beside it: the point it names in the plot's units, and its offset in pixels."""
+
+    name: str
+    x: float
+    y: float
+    dx: float
+    dy: float  # to the text's baseline
+    anchor: str
 
 
 class Page(NamedTuple):
@@ -911,9 +931,9 @@ def svg_number(value):
     return "0" if text == "-0" else text
 
 
-def series_path(chart, xs, values, plot):
-    """Straight segments between stored samples only. A missing sample ends a line, a lone
-    sample is a dot, and no line reaches past its first or last stored sample."""
+def series_runs(chart, xs, values, plot):
+    """A series' unbroken runs of stored samples as points in the plot area. A missing sample ends a
+    run."""
     runs, run = [], []
     for x, value in zip(xs, values, strict=True):
         if value is None:
@@ -922,11 +942,15 @@ def series_path(chart, xs, values, plot):
             run = []
         else:
             run.append(chart_point(chart, x, value, plot))
-    if run:
-        runs.append(run)
+    return [*runs, run] if run else runs
+
+
+def series_path(chart, xs, values, plot):
+    """Straight segments between stored samples only. A lone sample is a dot, and no line reaches
+    past its first or last stored sample."""
     return "".join(
         "M" + "L".join(f"{svg_number(px)} {svg_number(py)}" for px, py in run) + ("h0" if len(run) == 1 else "")
-        for run in runs
+        for run in series_runs(chart, xs, values, plot)
     )
 
 
@@ -962,21 +986,54 @@ def spread(positions, gap, low, high):
     return result
 
 
-def direct_labels(chart, xs, layers, plot):
-    """C, M and Y at each layer's stored peak, or past the last sample of each characteristic curve."""
+LABEL_HALF_WIDTH, LABEL_HEIGHT, LABEL_CLEARANCE = 6.0, 11.0, 3.0  # a capital letter at 14 to 15 px
+LABEL_LIFTS = range(9, 60)  # from a letter's baseline to the peak it names, nearest first
+
+
+def crosses_label(points, x, baseline):
+    """Whether a line of straight segments passes within LABEL_CLEARANCE of a letter centred on x."""
+    left, right = (x + side * (LABEL_HALF_WIDTH + LABEL_CLEARANCE) for side in (-1, 1))
+    top, bottom = baseline - LABEL_HEIGHT - LABEL_CLEARANCE, baseline + LABEL_CLEARANCE
+    for (x0, y0), (x1, y1) in itertools.pairwise(points):
+        if x1 < left or x0 > right:
+            continue
+        ends = [y0 + (min(max(edge, x0), x1) - x0) / (x1 - x0) * (y1 - y0) for edge in (left, right)]
+        if min(ends) < bottom and max(ends) > top:
+            return True
+    return False
+
+
+def direct_labels(chart, xs, series, plot, sizes=None):
+    """C, M and Y above each layer's stored peak, or past the last sample of each characteristic
+    curve. A letter above a peak rises until no line of the chart crosses it, at each of sizes: the
+    widths and heights in pixels that the plot area is shown at, or its own when None."""
+    layers = series[: len(LAYERS)]
+    width, height = plot.right - plot.left, plot.bottom - plot.top
+    scales = [(across / width, down / height) for across, down in sizes or ((width, height),)]
     if chart.slug == "curves":
+        pixel = 1 / min(down for _, down in scales)
         ends = []
-        for series in layers:
-            last = [(x, value) for x, value in zip(xs, series.values, strict=True) if value is not None][-1]
-            ends.append(chart_point(chart, *last, plot)[1] + 5)
+        for one in layers:
+            last = [(x, value) for x, value in zip(xs, one.values, strict=True) if value is not None][-1]
+            ends.append(chart_point(chart, *last, plot)[1])
         return [
-            (series.name, plot.right + 6, y, "start")
-            for series, y in zip(layers, spread(ends, 15, plot.top - 10, plot.bottom + 5), strict=True)
+            DirectLabel(one.name, plot.right, y, 6, 5, "start")
+            for one, y in zip(layers, spread(ends, 15 * pixel, plot.top - 15 * pixel, plot.bottom), strict=True)
         ]
+    lines = [run for one in series for run in series_runs(chart, xs, one.values, plot)]
     labels = []
-    for series in layers:
-        px, py = chart_point(chart, *peak(xs, series.values), plot)
-        labels.append((series.name, px, py - 9, "middle"))
+    for one in layers:
+        px, py = chart_point(chart, *peak(xs, one.values), plot)
+        lift = next(
+            lift
+            for lift in LABEL_LIFTS
+            if not any(
+                crosses_label([(x * across, y * down) for x, y in line], px * across, py * down - lift)
+                for across, down in scales
+                for line in lines
+            )
+        )
+        labels.append(DirectLabel(one.name, px, py, 0, -lift, "middle"))
     return labels
 
 
@@ -1038,18 +1095,25 @@ def axis_path(plot):
     )
 
 
+def sheet_percent(units):
+    """A position in SHEET_PLOT as a percentage of the plot area's width or height."""
+    return f"{svg_number(units / 10)}%"
+
+
 def chart_svg(chart, stock, xs, series):
+    """A sheet's chart, which fills whatever width and height its frame gives it. The nested SVG
+    stretches the lines and grid with their stroke widths unchanged; the text and the readout's
+    markers lie over it in percent."""
     plot = SHEET_PLOT
     ticks = "".join(
-        f'<text x="{svg_number(plot.left - 8)}" y="{svg_number(axis_position(chart.y, tick, plot.bottom, plot.top) + 5)}" '
-        f'text-anchor="end">{axis_number(tick)}</text>'
+        f'<text x="0" y="{sheet_percent(axis_position(chart.y, tick, plot.bottom, plot.top))}" dx="-0.5em" '
+        f'dy="0.35em" text-anchor="end">{axis_number(tick)}</text>'
         for tick in chart.y.ticks
     ) + "".join(
-        f'<text x="{svg_number(axis_position(chart.x, tick, plot.left, plot.right))}" y="{svg_number(plot.bottom + 22)}" '
+        f'<text x="{sheet_percent(axis_position(chart.x, tick, plot.left, plot.right))}" y="100%" dy="1.5em" '
         f'text-anchor="middle">{axis_number(tick)}</text>'
         for tick in chart.x.ticks
     )
-    middle_x, middle_y = (plot.left + plot.right) / 2, (plot.top + plot.bottom) / 2
     layers = series[: len(LAYERS)]
     compare = "".join(f'<path class="series series-{one.slug}" data-series="{one.slug}" d=""/>' for one in layers)
     # Reference lines first, so the dye lines draw over them.
@@ -1058,33 +1122,37 @@ def chart_svg(chart, stock, xs, series):
         for one in [*series[len(LAYERS) :], *layers]
     )
     labels = "".join(
-        f'<text x="{svg_number(x)}" y="{svg_number(y)}" text-anchor="{anchor}">{name}</text>'
-        for name, x, y, anchor in direct_labels(chart, xs, layers, plot)
+        f'<text x="{sheet_percent(label.x)}" y="{sheet_percent(label.y)}" dx="{label.dx}" dy="{label.dy}" '
+        f'text-anchor="{label.anchor}">{label.name}</text>'
+        for label in direct_labels(chart, xs, series, plot, SHEET_PLOT_SIZES)
     )
-    cursor = "".join(f'<circle class="cursor-{one.slug}" r="4" cx="0" cy="0"/>' for one in series)
+    cursor = "".join(f'<circle class="cursor-{one.slug}" r="4"/>' for one in series)
     return (
-        f'<svg class="chart-plot" viewBox="0 0 {CHART_WIDTH} {CHART_HEIGHT}" role="img" '
+        f'<svg class="chart-plot" role="img" '
         f'aria-label="{html.escape(chart_summary(chart, stock, xs, series))}" data-profile="{stock.key}" '
         f'data-profile-version="{html.escape(stock.version)}" data-profile-digest="{stock.digest}">'
         f"<desc>{html.escape(provenance(stock))}</desc>"
+        f'<svg class="chart-lines" viewBox="0 0 {svg_number(plot.right)} {svg_number(plot.bottom)}" '
+        'preserveAspectRatio="none">'
         f'<path class="chart-grid" d="{grid_path(chart, plot)}"/>'
         f'<path class="chart-axis" d="{axis_path(plot)}"/>'
-        f'<g class="chart-ticks">{ticks}</g>'
-        f'<text class="chart-axis-title" x="{svg_number(middle_x)}" y="{CHART_HEIGHT - 8}" '
-        f'text-anchor="middle">{chart.x.title}</text>'
-        f'<text class="chart-axis-title" x="{svg_number(-middle_y)}" y="18" transform="rotate(-90)" '
-        f'text-anchor="middle">{chart.y.title}</text>'
         f'<g class="chart-compare" data-compare-paths>{compare}</g>'
         f"<g>{lines}</g>"
+        "</svg>"
+        f'<g class="chart-ticks">{ticks}</g>'
+        f'<text class="chart-axis-title" x="50%" y="100%" dy="3em" text-anchor="middle">{chart.x.title}</text>'
+        # Moved halfway down before it turns: a rotation takes no percentages.
+        '<svg class="chart-side" y="50%"><text class="chart-axis-title" transform="rotate(-90)" dy="-2.9em" '
+        f'text-anchor="middle">{chart.y.title}</text></svg>'
         f'<g class="chart-labels">{labels}</g>'
-        f'<g class="chart-cursor" data-chart-cursor display="none">'
-        f'<path d="M0 {svg_number(plot.top)}V{svg_number(plot.bottom)}"/>{cursor}</g>'
+        f'<g class="chart-cursor" data-chart-cursor display="none"><line y2="100%"/>{cursor}</g>'
         "</svg>"
     )
 
 
 def chart_table(chart, stock, xs, series):
-    """Every stored sample of the chart; rows carry the pixel positions the readout uses."""
+    """Every stored sample of the chart; rows carry the plot positions, in SHEET_PLOT's units, that the
+    readout marks."""
     head = "".join(f'<th scope="col" data-series="{one.slug}">{one.name}</th>' for one in series)
     rows = []
     for index, x in enumerate(xs):
@@ -1112,30 +1180,45 @@ def chart_table(chart, stock, xs, series):
 
 def chart_figure(chart, stock):
     xs, series = chart_series(chart, stock)
+    name = html.escape(stock.name)
     legend = "".join(
         f'<li><span class="legend-key legend-{one.slug}" aria-hidden="true"></span>{one.legend}</li>' for one in series
     )
+    unit = f" {chart.x.unit}" if chart.x.unit else ""
     return (
-        f'<figure class="chart" id="chart-{chart.slug}" data-chart="{chart.slug}">\n'
-        f'<figcaption><h2 class="chart-title">{chart.title}</h2></figcaption>\n'
-        f'<ul class="chart-legend">{legend}<li data-compare-legend hidden>'
-        '<span class="legend-key legend-compare" aria-hidden="true"></span>Dashed · <span data-compare-name></span></li></ul>\n'
+        # The readout's heading, with {x} for the sample it reads.
+        f'<figure class="chart" id="chart-{chart.slug}" data-chart="{chart.slug}" '
+        f'data-reading="{name} at {chart.x.name.lower()} {{x}}{unit}">\n'
+        f'<figcaption><h3 class="chart-title">{chart.title}</h3>'
+        f'<p class="chart-cue">{chart.cue}</p></figcaption>\n'
+        f'<ul class="chart-legend">{legend}</ul>\n'
+        # While a second stock is overlaid, this names both; the readout and the table stay with the first.
+        '<ul class="chart-legend" data-compare-legend hidden>'
+        f'<li><span class="legend-key" aria-hidden="true"></span>Solid · {name}, with its values below</li>'
+        '<li><span class="legend-key legend-compare" aria-hidden="true"></span>'
+        "<span>Dashed · <span data-compare-name></span></span></li></ul>\n"
         f'<div class="chart-frame">{chart_svg(chart, stock, xs, series)}</div>\n'
         # The readout follows the pointer; the live region speaks keyboard steps only.
-        '<p class="chart-readout" data-chart-readout hidden></p>\n'
+        '<p class="chart-readout" data-chart-readout hidden>'
+        f"Tap the chart, point at it or use the arrow keys to read {name}’s values.</p>\n"
         '<p class="visually-hidden" data-chart-announce aria-live="polite"></p>\n'
         f"{chart_table(chart, stock, xs, series)}\n"
         "</figure>"
     )
 
 
-def curve_data(stock):
-    """The compare overlay for one stock: its name and its dye-layer lines on the shared axes."""
+def compare_data(stock, renders):
+    """What another stock's sheet needs to compare this one: its name, its dye-layer lines on the
+    shared axes, and the scenes its own sheet shows with what rendered them. Links and image addresses
+    are as in its sheet, since only sheets read them."""
     paths = {}
     for chart in CHARTS:
         xs, series = chart_series(chart, stock)
         paths[chart.slug] = {one.slug: series_path(chart, xs, one.values, SHEET_PLOT) for one in series[: len(LAYERS)]}
-    return {"name": stock.name, "paths": paths}
+    shown = renders.by_sheet[stock.key]
+    root = root_of(sheet_path(stock))
+    scenes = {"credit": scenes_credit(shown), "images": [f"{root}renders/{image.path}" for image in shown.images]}
+    return {"name": stock.name, "paths": paths, "scenes": scenes}
 
 
 # Content: the manual chapters and release notes are Markdown under site/content/, each with TOML
@@ -1389,10 +1472,11 @@ def heading_id(text):
 
 class MarkdownPage:
     """Renders one content body: the Markdown kinds in BLOCK_KINDS and INLINE_KINDS, headings with
-    ids, tables in a named scroll region, code blocks and the fenced components. Notes and exhibits
-    are numbered by chapter, so they belong in chapters only; an exhibit shows the renders it names
-    from renders, linked through root, the path from the page to the site's root. reserved holds
-    the ids the rest of the page already uses; the body may not repeat them."""
+    ids, tables in a named scroll region whose cells carry their column's heading for the narrow
+    layout, code blocks and the fenced components. Notes and exhibits are numbered by chapter, so
+    they belong in chapters only; an exhibit shows the renders it names from renders, linked through
+    root, the path from the page to the site's root. reserved holds the ids the rest of the page
+    already uses; the body may not repeat them."""
 
     def __init__(
         self, parser, where, body_line, reserved, chapter=None, renders=None, root="", id_prefix="", top_heading="h2"
@@ -1445,7 +1529,9 @@ class MarkdownPage:
             summary = self.parser.renderer.renderInline(tokens[1].children, self.parser.options, {})
         output, sections = [], []
         heading = None  # the latest heading's id, which names the tables under it
+        columns = []  # the current table's column headings
         row_header = None  # "open" at a body row's first cell, "close" until that cell ends
+        labels = iter(())  # the headings of a body row's cells after its first
         for index, token in enumerate(tokens):
             at = self.at(token)
             kind = token.type.removesuffix("_open").removesuffix("_close")
@@ -1467,14 +1553,18 @@ class MarkdownPage:
                 if heading is None:
                     raise ContentError(f"{at}: a table needs a heading above it to name it")
                 output.append(raw(f'<div class="table-scroll" tabindex="0" role="region" aria-labelledby="{heading}">'))
+                columns = []
             elif token.type == "th_open":
                 token.attrSet("scope", "col")
+                columns.append("".join(child.content for child in tokens[index + 1].children))
             elif token.type == "tr_open":
-                row_header = "open"
+                row_header, labels = "open", iter(columns[1:])
             elif token.type == "td_open" and row_header == "open":
                 # The first cell of a body row names the row.
                 token.tag, row_header = "th", "close"
                 token.attrSet("scope", "row")
+            elif token.type == "td_open":
+                token.attrSet("data-label", next(labels))
             elif token.type == "td_close" and row_header == "close":
                 token.tag, row_header = "th", None
             if token.type == "fence":
@@ -1610,9 +1700,13 @@ def facet_bar(stocks):
             for group, value, name, count in facet_counts(stocks)
             if group == facet
         ]
+        # Where a row is too narrow for every choice it breaks between pairs, so none is left alone.
+        pairs = "".join(
+            f'<span class="facet-pair">{"".join(pair)}</span>' for pair in itertools.batched(buttons, 2, strict=False)
+        )
         groups.append(
             f'<div class="facet" role="group" aria-label="Filter by {label.lower()}">'
-            f'<span class="facet-label" aria-hidden="true">{label}</span>{"".join(buttons)}</div>'
+            f'<span class="facet-label" aria-hidden="true">{label}</span>{pairs}</div>'
         )
     return '<div class="facets" data-facets hidden>' + "".join(groups) + "</div>"
 
@@ -1647,6 +1741,32 @@ def default_stocks(stocks):
 
 def stock_link(stock):
     return f'<a href="{stock.key}.html">{html.escape(stock.name)}</a>'
+
+
+def maker_and_model(stock):
+    maker, _, model = stock.name.partition(" ")
+    return maker, model
+
+
+def switch_name(stock):
+    """A stock's name on the scene switch, where two have to fit side by side on a phone."""
+    return html.escape(maker_and_model(stock)[1].removeprefix("Professional "))
+
+
+def sheet_path(stock):
+    return f"stocks/{stock.key}.html"
+
+
+def scenes_credit(render_set, current=None):
+    """The film and print behind a sheet's scenes, each linked to its own sheet, except the sheet the
+    reader is on."""
+
+    def named(stock):
+        return html.escape(stock.name) if stock is current else stock_link(stock)
+
+    if render_set.paper is None:
+        return f"{named(render_set.film)}, scanned without a print"
+    return f"{named(render_set.film)} printed onto {named(render_set.paper)}"
 
 
 def stock_counts(stocks):
@@ -1691,7 +1811,7 @@ def grain_aside(stock):
 
 
 def sheet_page(stock, stocks, renders):
-    path = f"stocks/{stock.key}.html"
+    path = sheet_path(stock)
     by_key = {one.key: one for one in stocks}
     material = MATERIALS[stock.material]
     facts = [("Material", material.label), ("Use", USES[stock.use])]
@@ -1705,7 +1825,7 @@ def sheet_page(stock, stocks, renders):
     options = '<option value="">None</option>' + "".join(
         f'<optgroup label="{label}">'
         + "".join(
-            f'<option value="{one.key}">{html.escape(one.name)}</option>'
+            f'<option value="{one.key}" data-switch-name="{switch_name(one)}">{html.escape(one.name)}</option>'
             for one in stocks
             if one.key != stock.key and (one.material == "print") == printing
         )
@@ -1718,6 +1838,7 @@ def sheet_page(stock, stocks, renders):
         "register": register(stocks, stock.key),
         "role": material.role + (" / Default" if stock.default else ""),
         "name": html.escape(stock.name),
+        "switch_name": switch_name(stock),
         "facts": "".join(f"<div><dt>{term}</dt><dd>{value}</dd></div>" for term, value in facts),
         "chart_tabs": tabs,
         "compare_options": options,
@@ -1727,8 +1848,9 @@ def sheet_page(stock, stocks, renders):
         "author_url": AUTHOR_URL,
         "license_url": CC_BY_SA_URL,
         "grain": grain_aside(stock),
-        "scenes_note": render_credit(renders, renders.by_sheet[stock.key]),
+        "scenes_credit": scenes_credit(renders.by_sheet[stock.key], stock),
         "scenes": scene_figures(renders, renders.by_sheet[stock.key], root_of(path)),
+        "render_version": html.escape(renders.version),
     }
     return Page(
         path,
@@ -1767,26 +1889,21 @@ def render_credit(renders, one):
 
 def comparison_side(image, side, root):
     """One side of the comparison. Like the scenes, it carries no description: the caption names
-    both sides."""
-    hook = " data-comparison-after" if side == "after" else ""
+    both sides. A browser that dragged the picture itself would cancel the divider's drag."""
     return (
-        f'<img class="comparison-{side}"{hook} src="{root}renders/{image.path}" width="{image.width}" '
-        f'height="{image.height}" alt="" decoding="async">'
+        f'<img class="comparison-{side}" src="{root}renders/{image.path}" width="{image.width}" '
+        f'height="{image.height}" alt="" decoding="async" draggable="false">'
     )
 
 
-def comparison_caption(renders):
-    """What each side of the comparison shows, from the manifest."""
-    comparison = renders.comparison
-    steps = [comparison.development] if comparison.development else []
+def comparison_recipe(comparison):
+    """The film, development and print of the comparison's after side, from the manifest."""
+    recipe = comparison.film.name
+    if comparison.development:
+        recipe += f", {comparison.development}"
     if comparison.paper:
-        steps.append(f"printed onto {comparison.paper.name}")
-    after = f"{comparison.film.name}, {' and '.join(steps)}," if steps else comparison.film.name
-    return html.escape(
-        "Before: the frame converted for display with Resolve’s Color Space Transform. "
-        f"After: {after} in Film-Juicer {renders.version}.",
-        quote=False,
-    )
+        recipe += f"{' and' if comparison.development else ''} printed onto {comparison.paper.name}"
+    return html.escape(recipe, quote=False)
 
 
 def process_photographs(renders, root):
@@ -1863,7 +1980,8 @@ def home_page(stocks, renders, releases, summaries, latest):
         "author_url": AUTHOR_URL,
         "comparison_before": comparison_side(renders.comparison.before, "before", root),
         "comparison_after": comparison_side(renders.comparison.after, "after", root),
-        "comparison_caption": comparison_caption(renders),
+        "comparison_recipe": comparison_recipe(renders.comparison),
+        "render_version": html.escape(renders.version),
         "scenes_note": render_credit(renders, shown),
         "scenes": scene_figures(renders, shown, root),
         "stock_count": str(len(stocks)),
@@ -2092,8 +2210,8 @@ def build(output=DEFAULT_OUTPUT):
     stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
     files = {"assets/css/site.css": corner_tokens_css() + "\n" + stylesheet}
     for stock in stocks:
-        data = json.dumps(curve_data(stock), ensure_ascii=False, separators=(",", ":"))
-        files[f"assets/data/curves/{stock.key}.json"] = data + "\n"
+        data = json.dumps(compare_data(stock, renders), ensure_ascii=False, separators=(",", ":"))
+        files[f"assets/data/compare/{stock.key}.json"] = data + "\n"
     for page in site_pages(stocks, renders):
         files[page.path] = render_page(page)
     prepare_output(output)
@@ -2604,13 +2722,14 @@ def profile_panel(setter, theme, chart, stock, left, top, width, caption_lines):
     faces = setter.faces
     xs, series = chart_series(chart, stock)
     parts = []
-    y = top + 14
+    y = top + 10
     parts.append(setter.line(chart.title.upper(), left + 14, faces[600].baseline(y, 14), 14, 600, theme.ink, 0.1))
     y += faces[600].line_height(14)
     for line in wrap(faces[400], axis_caption(chart), 14, width - 28):
         parts.append(setter.line(line, left + 14, faces[400].baseline(y, 14), 14, 400, theme.muted))
         y += faces[400].line_height(14)
-    y = top + 14 + faces[600].line_height(14) + caption_lines * faces[400].line_height(14) + 12
+    # Room above the plot for the letter of a peak at the top of the axis.
+    y = top + 10 + faces[600].line_height(14) + caption_lines * faces[400].line_height(14) + 16
     plot = Plot(left + 40, left + width - 22, y, y + README_PANEL_PLOT_HEIGHT)
     parts.append(f'<path fill="none" stroke="{theme.chart_grid}" d="{grid_path(chart, plot)}"/>')
     parts.append(f'<path data-axes="{chart.slug}" fill="none" stroke="{theme.chart_axis}" d="{axis_path(plot)}"/>')
@@ -2630,8 +2749,10 @@ def profile_panel(setter, theme, chart, stock, left, top, width, caption_lines):
             f'stroke-linecap="round" stroke-linejoin="round" {series_style(theme, one.slug)} '
             f'd="{series_path(chart, xs, one.values, plot)}"/>'
         )
-    for name, x, y, anchor in direct_labels(chart, xs, layers, plot):
-        parts.append(setter.line(name, x, y, 14, 600, theme.ink, 0, anchor))
+    for label in direct_labels(chart, xs, series, plot):
+        parts.append(
+            setter.line(label.name, label.x + label.dx, label.y + label.dy, 14, 600, theme.ink, 0, label.anchor)
+        )
     bottom = plot.bottom + 4 + face.line_height(14) + 10
     card = corner_rect(left + 0.5, top + 0.5, width - 1, bottom - top - 1, 8)
     return [f'<path fill="{theme.chart_surface}" stroke="{theme.line}" d="{card}"/>', *parts], bottom
@@ -2730,10 +2851,9 @@ def stock_table(stocks):
     """The README's stock table: profile names by material, grouped by maker."""
     rows = ["| Material | Profiles |", "| --- | --- |"]
     for key, material in MATERIALS.items():
-        names = [stock.name for stock in stocks if stock.material == key]
+        names = [maker_and_model(stock) for stock in stocks if stock.material == key]
         makers = {}
-        for name in names:
-            maker, _, model = name.partition(" ")
+        for maker, model in names:
             makers.setdefault(maker, []).append(model)
         profiles = " · ".join(f"{maker} {', '.join(models)}" for maker, models in makers.items())
         rows.append(f"| {material.label}&nbsp;·&nbsp;{len(names)} | {profiles} |")  # one unbroken line

@@ -5,6 +5,11 @@
   </picture>
 </p>
 
+<p align="center">
+  <strong>Film-Juicer is a free, open-source film-emulation plug-in for DaVinci Resolve on Windows and Linux.</strong><br>
+  <strong>It needs an NVIDIA GPU.</strong>
+</p>
+
 <!-- badges: written by scripts/build-site.py --readme-assets -->
 <p align="center">
   <a href="https://github.com/oldandangry/Film-Juicer/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/oldandangry/Film-Juicer?style=flat-square&amp;label=release&amp;labelColor=343230&amp;color=c44b2b"></a>
@@ -21,9 +26,7 @@
 > [!IMPORTANT]
 > Film-Juicer is built on **[spektrafilm](https://github.com/andreavolpato/spektrafilm)** by [Andrea Volpato](https://github.com/andreavolpato). Its photographic model, profile data and reference implementation are the foundation of this plug-in. Please consider supporting that project.
 
-Film-Juicer brings the exposure, development, printing and scanning of photographic film into DaVinci Resolve. It is an OpenFX plug-in for Windows and x86-64 Linux, rendered with NVIDIA CUDA.
-
-Film-Juicer is under active development. Changes to the photographic model can change existing renders, so check a new version against your grade.
+Film-Juicer models how a film stock responds to light, how it develops, and how it is printed and scanned. It is under active development. Changes to the photographic model can change existing renders, so check a new version against your grade.
 
 ## Install
 
@@ -52,10 +55,14 @@ Get the exposure, print balance and colour management right before you add grain
 
 ## The process
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="Resources/readme/process-dark.svg">
-  <img src="Resources/readme/process-light.svg" alt="Film-Juicer pipeline. 01 Capture: spectral exposure, diffusion, halation. 02 Develop: dye density, DIR couplers, grain. 03 Print: enlarger, print exposure, print material. 04 Scan: XYZ, output RGB, finishing.">
-</picture>
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="Resources/readme/process-dark.svg">
+    <img src="Resources/readme/process-light.svg" alt="Film-Juicer pipeline. 01 Capture: spectral exposure, diffusion, halation. 02 Develop: dye density, DIR couplers, grain. 03 Print: enlarger, print exposure, print material. 04 Scan: XYZ, output RGB, finishing.">
+  </picture>
+</p>
+
+Full size: [process strip, light](Resources/readme/process-light.svg?raw=true) · [process strip, dark](Resources/readme/process-dark.svg?raw=true)
 
 Light is sampled at 81 wavelengths from 380 to 780 nm. The model uses the stock's spectral sensitivity to calculate exposure, develops that exposure into dye density, and calculates how light passes through the resulting material.
 
@@ -73,15 +80,23 @@ Negatives are printed before they are scanned. The enlarger exposes a paper or p
 
 Each figure plots one stock's profile as stored, on the axes every stock shares: a capture film, then a print paper.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="Resources/readme/kodak_portra_800-dark.svg">
-  <img src="Resources/readme/kodak_portra_800-light.svg" alt="Kodak Portra 800 profile: spectral sensitivity, characteristic curves and spectral dye density with the minimum and midscale densities, plotted from Resources/profiles/kodak_portra_800.json.">
-</picture>
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="Resources/readme/kodak_portra_800-dark.svg">
+    <img src="Resources/readme/kodak_portra_800-light.svg" alt="Kodak Portra 800 profile: spectral sensitivity, characteristic curves and spectral dye density with the minimum and midscale densities, plotted from Resources/profiles/kodak_portra_800.json.">
+  </picture>
+</p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="Resources/readme/kodak_ektacolor_edge-dark.svg">
-  <img src="Resources/readme/kodak_ektacolor_edge-light.svg" alt="Kodak Ektacolor Edge profile: spectral sensitivity, characteristic curves and spectral dye density with the minimum and midscale densities, plotted from Resources/profiles/kodak_ektacolor_edge.json.">
-</picture>
+Full size: [Kodak Portra 800, light](Resources/readme/kodak_portra_800-light.svg?raw=true) · [Kodak Portra 800, dark](Resources/readme/kodak_portra_800-dark.svg?raw=true)
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="Resources/readme/kodak_ektacolor_edge-dark.svg">
+    <img src="Resources/readme/kodak_ektacolor_edge-light.svg" alt="Kodak Ektacolor Edge profile: spectral sensitivity, characteristic curves and spectral dye density with the minimum and midscale densities, plotted from Resources/profiles/kodak_ektacolor_edge.json.">
+  </picture>
+</p>
+
+Full size: [Kodak Ektacolor Edge, light](Resources/readme/kodak_ektacolor_edge-light.svg?raw=true) · [Kodak Ektacolor Edge, dark](Resources/readme/kodak_ektacolor_edge-dark.svg?raw=true)
 
 ## Build from source
 

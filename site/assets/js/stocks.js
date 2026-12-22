@@ -1,7 +1,7 @@
-// Stock pages: register filters, chart tabs, the compare overlay and the value
-// readout. Progressive enhancement only: every page is complete without it.
-// Lines and pixel positions come from the generator; this script draws nothing
-// from profile data itself.
+// Stock pages: register filters, the comparison with a second stock in the
+// scenes and on the charts, chart tabs and the value readout. Progressive
+// enhancement only: every page is complete without it. Lines and positions come
+// from the generator; this script draws nothing from profile data itself.
 "use strict";
 
 (() => {
@@ -77,9 +77,9 @@
     count.setAttribute("role", "status");
   }
 
-  function setupTabs(controls) {
+  function setupTabs(tabs) {
     const figures = [...document.querySelectorAll("figure[data-chart]")];
-    const buttons = [...controls.querySelectorAll("[data-chart-tab]")];
+    const buttons = [...tabs.querySelectorAll("[data-chart-tab]")];
     const show = (slug) => {
       for (const button of buttons) {
         button.setAttribute("aria-pressed", String(button.dataset.chartTab === slug));
@@ -89,7 +89,7 @@
       }
       remember("chart", slug);
     };
-    controls.addEventListener("click", (event) => {
+    tabs.addEventListener("click", (event) => {
       const button = event.target.closest("[data-chart-tab]");
       if (button) {
         show(button.dataset.chartTab);
@@ -97,94 +97,244 @@
     });
     const stored = recall("chart");
     show(buttons.some((button) => button.dataset.chartTab === stored) ? stored : buttons[0].dataset.chartTab);
+    tabs.hidden = false;
   }
 
-  function setupCompare(select) {
-    const error = document.querySelector("[data-compare-error]");
-    const figures = [...document.querySelectorAll("figure[data-chart]")];
+  // Keeps each key's result; a failed one is forgotten, so asking again retries it.
+  function kept(load) {
+    const results = new Map();
+    return (key) => {
+      if (!results.has(key)) {
+        const result = load(key);
+        result.catch(() => results.delete(key));
+        results.set(key, result);
+      }
+      return results.get(key);
+    };
+  }
+
+  // The second stock's lines, dashed over the charts.
+  function setupOverlay(charts, compareData) {
+    const status = charts.querySelector("[data-chart-status]");
+    const figures = [...charts.querySelectorAll("figure[data-chart]")];
     let latest = 0;
-    const clear = () => {
+    const draw = (data) => {
       for (const figure of figures) {
         for (const path of figure.querySelectorAll("[data-compare-paths] path")) {
-          path.setAttribute("d", "");
+          path.setAttribute("d", data ? data.paths[figure.dataset.chart][path.dataset.series] : "");
         }
-        figure.querySelector("[data-compare-legend]").hidden = true;
+        figure.querySelector("[data-compare-name]").textContent = data ? data.name : "";
+        figure.querySelector("[data-compare-legend]").hidden = !data;
       }
-      error.hidden = true;
-      error.textContent = "";
     };
-    const load = async () => {
-      const key = select.value;
+    return async (stock) => {
       latest += 1;
       const request = latest;
-      clear();
-      if (key === "") {
+      draw(null);
+      status.textContent = "";
+      if (!stock) {
         return;
       }
       try {
-        const response = await fetch(`${select.dataset.curves}${encodeURIComponent(key)}.json`);
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-        const data = await response.json();
-        if (request !== latest) {
-          return;
-        }
-        for (const figure of figures) {
-          const paths = data.paths[figure.dataset.chart];
-          for (const path of figure.querySelectorAll("[data-compare-paths] path")) {
-            path.setAttribute("d", paths[path.dataset.series]);
-          }
-          figure.querySelector("[data-compare-name]").textContent = data.name;
-          figure.querySelector("[data-compare-legend]").hidden = false;
+        const data = await compareData(stock.key);
+        if (request === latest) {
+          draw(data);
         }
       } catch {
         if (request === latest) {
-          error.textContent = `The comparison with ${select.selectedOptions[0].text} could not be loaded.`;
-          error.hidden = false;
+          status.textContent = `The curves of ${stock.name} could not be loaded.`;
         }
       }
     };
-    select.addEventListener("change", load);
-    // A restored selection after navigating back.
-    if (select.value !== "") {
-      load();
+  }
+
+  // The second stock's scenes, laid over the sheet's own and switched with two
+  // buttons. The four pictures, the credit and the pressed button change
+  // together, and only once all four pictures are ready.
+  function setupScenes(section, compareData) {
+    const bar = section.querySelector("[data-scene-switch]");
+    const [first, second] = bar.querySelectorAll("button");
+    const secondName = section.querySelector("[data-scene-other]");
+    const [firstCredit, secondCredit] = section.querySelectorAll(".scene-credit");
+    const status = section.querySelector("[data-scene-status]");
+    const chartsHint = section.querySelector("[data-scene-charts]");
+    const scenes = [...section.querySelectorAll(".scene")];
+    const own = scenes.map((scene) => scene.querySelector("img").getAttribute("src"));
+    let stock = null; // the chosen second stock
+    let placed = null; // the stock whose pictures lie over the sheet's own
+    let shown = null; // the stock the visitor sees; null is the sheet's own
+    let wanted = false; // whether the visitor asked for the second stock last
+    let latest = 0;
+
+    const pictures = kept(async (key) => {
+      const { scenes: set } = await compareData(key);
+      const images = await Promise.all(
+        set.images.map(async (source, number) => {
+          const image = scenes[number].querySelector("img").cloneNode();
+          image.src = source;
+          image.loading = "eager";
+          image.decoding = "sync";
+          await image.decode();
+          return image;
+        }),
+      );
+      return { credit: set.credit, images, same: set.images.every((source, number) => source === own[number]) };
+    });
+
+    const show = (next) => {
+      shown = next;
+      for (const image of section.querySelectorAll("[data-scene-second]")) {
+        image.hidden = shown === null;
+      }
+      firstCredit.classList.toggle("is-behind", shown !== null);
+      secondCredit.classList.toggle("is-behind", shown === null);
+      first.setAttribute("aria-pressed", String(shown === null));
+      second.setAttribute("aria-pressed", String(shown !== null && shown === stock));
+    };
+
+    const place = (set) => {
+      for (const image of section.querySelectorAll("[data-scene-second]")) {
+        image.remove();
+      }
+      set.images.forEach((image, number) => {
+        image.dataset.sceneSecond = "";
+        scenes[number].querySelector("img").after(image);
+      });
+      secondCredit.innerHTML = set.credit;
+      secondCredit.hidden = false;
+      placed = stock;
+      status.textContent = set.same ? `${stock.name}’s sheet shows these same pictures.` : "";
+    };
+
+    const load = async () => {
+      latest += 1;
+      const request = latest;
+      status.textContent = "";
+      secondName.textContent = `Loading ${stock.switchName}…`;
+      try {
+        const set = await pictures(stock.key);
+        if (request !== latest) {
+          return;
+        }
+        place(set);
+        show(wanted ? stock : null);
+      } catch {
+        if (request !== latest) {
+          return;
+        }
+        show(null);
+        status.textContent = `The scenes in ${stock.name} could not be loaded. Press ${stock.switchName} to try again.`;
+      }
+      secondName.textContent = stock.switchName;
+    };
+
+    first.addEventListener("click", () => {
+      wanted = false;
+      show(null);
+    });
+    second.addEventListener("click", () => {
+      wanted = true;
+      if (placed === stock) {
+        show(stock);
+      } else {
+        load();
+      }
+    });
+    return (next, reveal) => {
+      stock = next;
+      latest += 1; // drops a set still on its way
+      wanted = Boolean(stock) && (wanted || reveal);
+      bar.hidden = !stock;
+      chartsHint.hidden = !stock;
+      section.toggleAttribute("data-comparing", Boolean(stock));
+      status.textContent = "";
+      if (!stock) {
+        show(null);
+        secondCredit.hidden = true;
+        return;
+      }
+      // Until the new pictures are ready the visitor keeps the ones on show, with their credit.
+      show(shown);
+      secondName.textContent = stock.switchName;
+      if (wanted) {
+        load();
+      }
+    };
+  }
+
+  // One second stock for the whole sheet: either selector sets both, so the
+  // scenes and the charts always compare the same two.
+  function setupCompare(charts) {
+    const selects = [...document.querySelectorAll("[data-compare]")];
+    const compareData = kept(async (key) => {
+      const response = await fetch(`${charts.dataset.compareData}${encodeURIComponent(key)}.json`);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      return response.json();
+    });
+    const overlay = setupOverlay(charts, compareData);
+    const scenes = setupScenes(document.querySelector("[data-scenes]"), compareData);
+    const choose = (select) => {
+      const [option] = select.selectedOptions;
+      const stock = select.value ? { key: select.value, name: option.text, switchName: option.dataset.switchName } : null;
+      for (const other of selects) {
+        other.value = select.value;
+      }
+      overlay(stock);
+      scenes(stock, select.dataset.compare === "scenes");
+    };
+    for (const select of selects) {
+      select.addEventListener("change", () => choose(select));
+    }
+    // A selection the browser restored after navigating back.
+    const restored = selects.find((select) => select.value !== "");
+    if (restored) {
+      choose(restored);
+    }
+    for (const control of document.querySelectorAll("[data-compare-control]")) {
+      control.hidden = false;
     }
   }
 
   function setupReadout(figure) {
-    const svg = figure.querySelector(".chart-plot");
+    const plot = figure.querySelector(".chart-plot");
+    const frame = plot.parentElement;
     const readout = figure.querySelector("[data-chart-readout]");
     // Spoken for keyboard steps only, so a pointer moving over the chart does not flood it.
     const announce = figure.querySelector("[data-chart-announce]");
     const table = figure.querySelector("table");
-    const cursor = svg.querySelector("[data-chart-cursor]");
-    const line = cursor.querySelector("path");
+    const cursor = plot.querySelector("[data-chart-cursor]");
+    const line = cursor.querySelector("line");
     const dots = [...cursor.querySelectorAll("circle")];
-    const headings = [...table.tHead.rows[0].cells].map((cell) => cell.textContent);
+    const headings = [...table.tHead.rows[0].cells].slice(1).map((cell) => cell.textContent);
+    // Positions in the table are thousandths of the plot area's width or height.
     const rows = [...table.tBodies[0].rows].map((row) => ({
-      x: Number(row.dataset.x),
+      x: Number(row.dataset.x) / 10,
       label: row.cells[0].textContent,
-      cells: [...row.cells].slice(1).map((cell) => ({ text: cell.textContent, y: cell.dataset.y })),
+      cells: [...row.cells].slice(1).map((cell) => ({ text: cell.textContent, y: Number(cell.dataset.y) / 10 })),
     }));
-    const hint = "Point at the chart, or focus it and use the arrow keys, to read its values.";
+    const hint = readout.textContent;
     let index = 0;
 
     const show = (next, spoken = false) => {
       index = Math.max(0, Math.min(rows.length - 1, next));
       const row = rows[index];
-      line.setAttribute("transform", `translate(${row.x} 0)`);
+      line.setAttribute("x1", `${row.x}%`);
+      line.setAttribute("x2", `${row.x}%`);
       dots.forEach((dot, column) => {
-        const y = row.cells[column].y;
-        dot.setAttribute("visibility", y === undefined ? "hidden" : "visible");
-        if (y !== undefined) {
-          dot.setAttribute("cx", String(row.x));
-          dot.setAttribute("cy", y);
+        const { y } = row.cells[column];
+        dot.setAttribute("visibility", Number.isNaN(y) ? "hidden" : "visible");
+        if (!Number.isNaN(y)) {
+          dot.setAttribute("cx", `${row.x}%`);
+          dot.setAttribute("cy", `${y}%`);
         }
       });
       cursor.removeAttribute("display");
-      const values = row.cells.map((cell, column) => `${headings[column + 1]} ${cell.text}`);
-      readout.textContent = [`${headings[0]} ${row.label}`, ...values].join(" · ");
+      const heading = document.createElement("strong");
+      heading.textContent = `${figure.dataset.reading.replace("{x}", row.label)}:`;
+      const values = row.cells.map((cell, column) => `${headings[column]} ${cell.text}`).join(" · ");
+      readout.replaceChildren(heading, " ", values);
       if (spoken) {
         announce.textContent = readout.textContent;
       }
@@ -194,31 +344,42 @@
       readout.textContent = hint;
       announce.textContent = "";
     };
-    const nearest = (x) => {
-      let best = 0;
-      for (let candidate = 1; candidate < rows.length; candidate += 1) {
-        if (Math.abs(rows[candidate].x - x) < Math.abs(rows[best].x - x)) {
-          best = candidate;
-        }
-      }
-      return best;
+    // The stored sample nearest a mouse, pen or finger.
+    const showAt = (event) => {
+      const box = plot.getBoundingClientRect();
+      const x = ((event.clientX - box.left) / box.width) * 100;
+      show(rows.reduce((best, row, candidate) => (Math.abs(row.x - x) < Math.abs(rows[best].x - x) ? candidate : best), 0));
     };
 
-    svg.setAttribute("tabindex", "0");
-    svg.addEventListener("pointermove", (event) => {
-      const matrix = svg.getScreenCTM();
-      if (matrix) {
-        show(nearest(new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse()).x));
+    // A finger reads the chart with a tap or by sliding sideways. Moving up or
+    // down scrolls the page, which the style sheet leaves to the browser.
+    let touch = null;
+    frame.addEventListener("pointerdown", (event) => {
+      touch = event.pointerType === "touch" ? { x: event.clientX, y: event.clientY, sliding: false } : null;
+    });
+    frame.addEventListener("pointermove", (event) => {
+      if (event.pointerType === "touch" && touch) {
+        const across = Math.abs(event.clientX - touch.x);
+        touch.sliding ||= across > 8 && across > Math.abs(event.clientY - touch.y);
+      }
+      if (event.pointerType !== "touch" || touch?.sliding) {
+        showAt(event);
       }
     });
-    svg.addEventListener("pointerleave", () => {
-      if (document.activeElement !== svg) {
+    frame.addEventListener("click", showAt);
+    frame.addEventListener("pointerleave", (event) => {
+      if (event.pointerType !== "touch" && document.activeElement !== plot) {
         hide();
       }
     });
-    svg.addEventListener("focus", () => show(index));
-    svg.addEventListener("blur", hide);
-    svg.addEventListener("keydown", (event) => {
+    // Focus from a click or tap leaves the reading to showAt.
+    plot.addEventListener("focus", () => {
+      if (plot.matches(":focus-visible")) {
+        show(index);
+      }
+    });
+    plot.addEventListener("blur", hide);
+    plot.addEventListener("keydown", (event) => {
       const moves = {
         ArrowLeft: index - 1,
         ArrowRight: index + 1,
@@ -232,16 +393,15 @@
         show(moves[event.key], true);
       }
     });
-    readout.textContent = hint;
+    plot.setAttribute("tabindex", "0");
     readout.hidden = false;
   }
 
   setupFacets();
-  const controls = document.querySelector("[data-sheet-controls]");
-  if (controls) {
-    setupTabs(controls);
-    setupCompare(controls.querySelector("[data-compare]"));
-    controls.hidden = false;
+  const charts = document.querySelector("[data-compare-data]");
+  if (charts) {
+    setupTabs(charts.querySelector("[data-chart-tabs]"));
+    setupCompare(charts);
   }
   for (const figure of document.querySelectorAll("figure[data-chart]")) {
     setupReadout(figure);

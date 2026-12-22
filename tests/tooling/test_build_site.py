@@ -7,6 +7,7 @@ import collections
 import datetime
 import hashlib
 import html
+import itertools
 import json
 import re
 import runpy
@@ -144,13 +145,19 @@ CSS_REFERENCE = re.compile(r"""url\(\s*['"]?([^'")]+)['"]?\s*\)|@import\s+['"]([
 RADIUS = re.compile(r"border(?:-[a-z]+)*-radius\s*:\s*([^;}\"]+)")
 COMMENT = re.compile(r"/\*.*?\*/|<!--.*?-->", re.DOTALL)
 # Generated chart markup, as build-site.py writes it.
-FIGURE = re.compile(r'<figure class="chart" id="chart-([a-z]+)" data-chart="\1">(.*?)</figure>', re.DOTALL)
+FIGURE = re.compile(
+    r'<figure class="chart" id="chart-([a-z]+)" data-chart="\1" data-reading="[^"]+">(.*?)</figure>', re.DOTALL
+)
 SVG_ATTRIBUTES = re.compile(r'<svg class="chart-plot"([^>]*)>')
 ATTRIBUTE = re.compile(r'([a-z-]+)="([^"]*)"')
 COMPARE_GROUP = re.compile(r'<g class="chart-compare" data-compare-paths>(.*?)</g>')
 SERIES_PATH = re.compile(r'<path class="series series-([a-z]+)" data-series="\1" d="([^"]*)"/>')
 TABLE_ROW = re.compile(r'<tr data-x="([^"]+)"><th scope="row">([^<]+)</th>(.*?)</tr>')
 TABLE_CELL = re.compile(r'<td(?: data-y="([^"]+)")?>([^<]+)</td>')
+CHART_TICKS = re.compile(r'<g class="chart-ticks">(.*?)</g>')
+TICK = re.compile(r'<text x="([\d.]+)%?" y="([\d.]+)%"[^>]*>([^<]+)</text>')
+CHART_LABELS = re.compile(r'<g class="chart-labels">(.*?)</g>')
+CHART_LABEL = re.compile(r'<text x="([\d.]+)%" y="([\d.]+)%" dx="0" dy="(-?\d+)" text-anchor="middle">([CMY])</text>')
 # A path of straight segments only: moves, lines and the zero-length dot of a lone sample.
 STRAIGHT_PATH = re.compile(r"(?:M-?[\d.]+ -?[\d.]+(?:L-?[\d.]+ -?[\d.]+)*(?:h0)?)+")
 # The plug-in's Scan route choices, as (key, label) pairs.
@@ -174,11 +181,11 @@ PROCESS_PHOTOGRAPH = re.compile(
     r'<li><img src="([^"]+)" width="(\d+)" height="(\d+)" alt="" loading="lazy" decoding="async">'
     r"<span>([^<]+)</span></li>"
 )
-# One side of the landing comparison: side, the divider's hook on the after side, source, width
-# and height. Like the scenes, the sides carry no description.
+# One side of the landing comparison: side, source, width and height. Like the scenes, the sides
+# carry no description.
 COMPARISON_SIDE = re.compile(
-    r'<img class="comparison-(before|after)"( data-comparison-after)? src="([^"]+)" width="(\d+)" '
-    r'height="(\d+)" alt="" decoding="async">'
+    r'<img class="comparison-(before|after)" src="([^"]+)" width="(\d+)" height="(\d+)" alt="" '
+    r'decoding="async" draggable="false">'
 )
 # The sRGB tone curve as an ICC parametric curve of type 3: g, a, b, c, d (IEC 61966-2-1).
 SRGB_PARAMETERS = (2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045)
@@ -293,8 +300,20 @@ def path_runs(d):
     ]
 
 
+def lines_near_letter(lines, x, baseline):
+    """The names of the pixel polylines, by name, that enter a 14 px capital letter centred on x."""
+    return {
+        name
+        for name, run in lines
+        for (x0, y0), (x1, y1) in itertools.pairwise(run)
+        for step in range(11)
+        if abs(x0 + (x1 - x0) * step / 10 - x) <= 6 and baseline - 11 <= y0 + (y1 - y0) * step / 10 <= baseline
+    }
+
+
 def sheet_charts(text):
-    """Per chart slug: the svg attributes, the plotted and compare paths, and the table rows."""
+    """Per chart slug: the svg attributes, the plotted and compare paths, the table rows, the axis
+    ticks and the letters above the peaks."""
     charts = {}
     for slug, body in FIGURE.findall(text):
         compare = COMPARE_GROUP.search(body)
@@ -303,6 +322,8 @@ def sheet_charts(text):
             "compare": dict(SERIES_PATH.findall(compare.group(1))),
             "lines": dict(SERIES_PATH.findall(body[: compare.start()] + body[compare.end() :])),
             "rows": [(x, label, TABLE_CELL.findall(cells)) for x, label, cells in TABLE_ROW.findall(body)],
+            "ticks": TICK.findall(CHART_TICKS.search(body).group(1)),
+            "labels": CHART_LABEL.findall(CHART_LABELS.search(body).group(1)),
         }
     return charts
 
@@ -769,15 +790,12 @@ class RenderTests(unittest.TestCase):
         self.assertEqual((comparison.before.width, comparison.before.height), (2048, 1152))
         self.assertNotEqual(comparison.before.path, comparison.after.path)
 
-    def test_the_comparison_caption_follows_the_manifest(self):
+    def test_the_comparison_recipe_follows_the_manifest(self):
         cases = {
-            (
-                "pulled one stop",
-                "kodak_2383",
-            ): "Kodak Portra 800, pulled one stop and printed onto Kodak Vision 2383, in",
-            (None, "kodak_2383"): "Kodak Portra 800, printed onto Kodak Vision 2383, in",
-            ("pulled one stop", None): "Kodak Portra 800, pulled one stop, in",
-            (None, None): "Kodak Portra 800 in",
+            ("pulled one stop", "kodak_2383"): "Kodak Portra 800, pulled one stop and printed onto Kodak Vision 2383",
+            (None, "kodak_2383"): "Kodak Portra 800 printed onto Kodak Vision 2383",
+            ("pulled one stop", None): "Kodak Portra 800, pulled one stop",
+            (None, None): "Kodak Portra 800",
         }
         for (development, paper), after in cases.items():
 
@@ -786,11 +804,7 @@ class RenderTests(unittest.TestCase):
                 manifest["comparison"].update(development=development, print=paper, route=route)
 
             with self.subTest(development=development, paper=paper):
-                self.assertEqual(
-                    BUILD_SITE["comparison_caption"](self.load(change)),
-                    "Before: the frame converted for display with Resolve’s Color Space Transform. "
-                    f"After: {after} Film-Juicer 2.0.0.",
-                )
+                self.assertEqual(BUILD_SITE["comparison_recipe"](self.load(change).comparison), after)
 
     def test_the_process_photographs_are_a_negative_and_its_print(self):
         renders = self.load()
@@ -1124,7 +1138,10 @@ class ContentTests(unittest.TestCase):
         rendered = self.render("## Controls\n\n| Control | Default |\n| --- | --- |\n| Gamma | `1.0` |\n").html
         self.assertIn('<div class="table-scroll" tabindex="0" role="region" aria-labelledby="controls">', rendered)
         self.assertIn('<th scope="col">Control</th>', rendered)
-        self.assertIn('<tr>\n<th scope="row">Gamma</th>\n<td><code>1.0</code></td>\n</tr>', rendered)
+        # On a phone each cell stands beside its column's heading.
+        self.assertIn(
+            '<tr>\n<th scope="row">Gamma</th>\n<td data-label="Default"><code>1.0</code></td>\n</tr>', rendered
+        )
 
     def test_sections_and_summary(self):
         rendered = self.render("Opening **line**.\n\n## First part\n\n### Detail\n\n## Second\n", id_prefix="v1-")
@@ -1397,29 +1414,107 @@ class BuiltSiteTests(unittest.TestCase):
             self.assertEqual(text.count(digest), 3, key)  # the charts' data attributes only
             self.assertNotIn("Resources/profiles", text, key)
 
-    def test_compare_data_draws_the_same_lines(self):
+    def test_every_chart_shows_the_whole_of_both_axes(self):
+        for key, text in self.stock_pages().items():
+            if key == "index":
+                continue
+            for slug, chart in sheet_charts(text).items():
+                axes = next(one for one in BUILD_SITE["CHARTS"] if one.slug == slug)
+                expected = [
+                    (0.0, exact_point(axes, axes.x.low, tick)[1] / 10, BUILD_SITE["axis_number"](tick))
+                    for tick in axes.y.ticks
+                ] + [
+                    (exact_point(axes, tick, axes.y.low)[0] / 10, 100.0, BUILD_SITE["axis_number"](tick))
+                    for tick in axes.x.ticks
+                ]
+                self.assertEqual([label for *_, label in chart["ticks"]], [label for *_, label in expected], slug)
+                for (x, y, _), (exact_x, exact_y, _) in zip(chart["ticks"], expected, strict=True):
+                    self.assertAlmostEqual(float(x), exact_x, delta=PIXEL_TOLERANCE)
+                    self.assertAlmostEqual(float(y), exact_y, delta=PIXEL_TOLERANCE)
+
+    def test_no_line_crosses_a_peak_letter_at_any_width(self):
+        letters = 0
+        for key, text in self.stock_pages().items():
+            if key == "index":
+                continue
+            for slug, chart in sheet_charts(text).items():
+                if slug == "curves":  # its letters follow the ends of the lines
+                    continue
+                self.assertEqual([name for *_, name in chart["labels"]], ["C", "M", "Y"], f"{key} {slug}")
+                # The plot area the style sheet gives a window from 320 px wide to the page's limit.
+                for width in range(178, 960, 60):
+                    across, down = width / 1000, max(200.0, width * 9 / 26) / 1000
+                    lines = [
+                        (name, [(x * across, y * down) for x, y in run])
+                        for name, d in chart["lines"].items()
+                        for run in path_runs(d)
+                    ]
+                    for x, y, dy, name in chart["labels"]:
+                        crossed = lines_near_letter(lines, float(x) * 10 * across, float(y) * 10 * down + int(dy))
+                        self.assertEqual(crossed, set(), f"{key} {slug} {name} at {width} px")
+                        letters += 1
+        self.assertGreater(letters, 28 * 2 * 3)
+
+    def test_compare_data_matches_the_other_sheet(self):
         pages = self.stock_pages()
-        for path in sorted((self.output / "assets/data/curves").glob("*.json")):
-            curves = json.loads(path.read_text(encoding="utf-8"))
-            sheet = sheet_charts(pages[path.stem])
-            for slug, paths in curves["paths"].items():
+        files = sorted((self.output / "assets/data/compare").glob("*.json"))
+        self.assertEqual({path.stem for path in files}, pages.keys() - {"index"})
+        for path in files:
+            other = json.loads(path.read_text(encoding="utf-8"))
+            text = pages[path.stem]
+            sheet = sheet_charts(text)
+            self.assertEqual(other["name"], stored_profile(path.stem)["info"]["name"])
+            for slug, paths in other["paths"].items():
                 self.assertEqual(paths, {name: sheet[slug]["lines"][name] for name in "cmy"}, f"{path.name} {slug}")
                 self.assertEqual(set(sheet[slug]["compare"].values()), {""})
-        self.assertEqual(len(pages) - 1, len(list((self.output / "assets/data/curves").glob("*.json"))))
+            # The same pictures as its own sheet, and the same credit with every stock linked.
+            self.assertEqual(other["scenes"]["images"], [source for source, *_ in SCENE_FIGURE.findall(text)])
+            own = re.search(r'<p class="scene-credit">(.*?)</p>', text).group(1)
+            credit = other["scenes"]["credit"]
+            self.assertEqual(re.sub(r"<[^>]+>", "", credit), re.sub(r"<[^>]+>", "", own), path.name)
+            linked = re.findall(r'<a href="([^"]+)\.html">', credit)
+            self.assertEqual(len(linked), 1 if credit.endswith(", scanned without a print") else 2, path.name)
+            self.assertIn(path.stem, linked)
+            self.assertLessEqual(set(linked), pages.keys())
+            self.assertEqual(set(re.findall(r'<a href="([^"]+)\.html">', own)), set(linked) - {path.stem})
+
+    def test_a_sheet_offers_every_other_stock_in_the_scenes_and_on_the_charts(self):
+        pages = self.stock_pages()
+        names = {key: stored_profile(key)["info"]["name"] for key in pages if key != "index"}
+        for key in names:
+            selects = re.findall(r'<select data-compare="([a-z]+)">(.*?)</select>', pages[key])
+            self.assertEqual([part for part, _ in selects], ["scenes", "charts"], key)
+            self.assertEqual(selects[0][1], selects[1][1], key)
+            options = re.findall(r'<option value="([^"]+)" data-switch-name="([^"]+)">([^<]+)</option>', selects[0][1])
+            self.assertEqual({value: name for value, _, name in options}, {k: v for k, v in names.items() if k != key})
+            own = re.search(r'aria-hidden="true">A</span><span>([^<]+)</span>', pages[key]).group(1)
+            switch_names = [own, *(name for _, name, _ in options)]
+            self.assertEqual(len(set(switch_names)), len(names), key)
+            for name, full in zip(switch_names, [names[key], *(full for *_, full in options)], strict=True):
+                self.assertTrue(full.endswith(f" {name}"), f"{full}: {name}")
+            # The values beside the charts always belong to the sheet's own stock.
+            self.assertEqual(pages[key].count(f'data-reading="{names[key]} at '), 3)
+            self.assertEqual(pages[key].count(f"Solid · {names[key]}, with its values below"), 3)
 
     def test_pages_work_without_javascript(self):
         for key, text in self.stock_pages().items():
             self.assertIn('<div class="facets" data-facets hidden>', text, key)
             if key == "index":
                 continue
-            self.assertIn('<div class="sheet-controls" data-sheet-controls hidden>', text, key)
+            self.assertEqual(text.count('<label class="compare" data-compare-control hidden>'), 2, key)
+            self.assertRegex(text, r'<div class="scene-switch" [^>]*data-scene-switch hidden>')
+            self.assertRegex(text, r'<div class="chart-tabs" [^>]*data-chart-tabs hidden>')
+            self.assertEqual(text.count(" data-compare-legend hidden>"), 3, key)
+            # The way back to the full list, and to the charts, where the list is not beside the sheet.
+            self.assertRegex(
+                text, r'<nav class="sheet-nav" [^>]*>\n<a href="index\.html">[^<]+</a>\n<a href="#charts">[^<]+</a>'
+            )
             self.assertEqual(text.count('<p class="chart-readout" data-chart-readout hidden>'), 3, key)
             self.assertEqual(text.count('<p class="visually-hidden" data-chart-announce aria-live="polite">'), 3, key)
-            self.assertEqual(text.count('<figcaption><h2 class="chart-title">'), 3, key)
+            self.assertEqual(text.count('<figcaption><h3 class="chart-title">'), 3, key)
             self.assertLess(text.index('<ul class="scene-grid">'), text.index('<figure class="chart"'), key)
-            self.assertEqual(
-                len(re.findall(r'<figure class="chart" id="chart-[a-z]+" data-chart="[a-z]+">', text)), 3, key
-            )
+            self.assertEqual(text.count('<p class="chart-cue">'), 3, key)
+            self.assertEqual(len(FIGURE.findall(text)), 3, key)
 
     def test_register_and_sheet_links(self):
         stocks = BUILD_SITE["load_stocks"]()
@@ -1505,7 +1600,7 @@ class BuiltSiteTests(unittest.TestCase):
             home,
             r'<input class="comparison-range" type="range" [^>]*aria-valuetext="50% before, 50% after" data-comparison-range hidden>',
         )
-        self.assertIn('<span class="comparison-handle" aria-hidden="true" data-comparison-handle hidden>', home)
+        self.assertIn('<div class="comparison-grip" aria-hidden="true" data-comparison-grip hidden>', home)
         # Without the script there is no divider to drag, so the caption gives no instructions.
         self.assertIn("<span data-comparison-hint hidden> Drag the divider", home)
         process = (self.output / "manual/process.html").read_text(encoding="utf-8")
@@ -1530,7 +1625,11 @@ class BuiltSiteTests(unittest.TestCase):
         self.assertEqual(
             downloads, [f"{base}/download/{latest.tag}/{asset}" for asset in (latest.windows, latest.linux)]
         )
-        self.assertIn(f"<dd>v{latest.version} · Windows · x86-64 Linux</dd>", home)
+        # What it is and what it needs stand with the downloads, and so does the way to a first grade.
+        module = home[home.index('id="download"') : home.index('aria-labelledby="foundation-title"')]
+        self.assertIn(f'<p class="module-meta">v{latest.version}</p>', module)
+        self.assertIn('<p class="module-note">An OpenFX plug-in for DaVinci Resolve. Needs an NVIDIA ', module)
+        self.assertIn('href="manual/install.html">Install and first grade</a>', module)
         self.assertIn(f"glibc {latest.requirements['glibc']}+", home)
         self.assertIn(
             f"NVIDIA {latest.requirements['gpu']} GPU (GeForce GTX 16 or RTX 20 series) or newer, and a driver that "
@@ -1619,8 +1718,15 @@ class BuiltSiteTests(unittest.TestCase):
                     )
                 stocks = names[pair[0]] + (f" printed onto {names[pair[1]]}" if pair[1] else "")
                 version = manifest["film_juicer_version"]
-                credit = f"{stocks} in Film-Juicer {version}, with all other settings at their defaults."
-                self.assertIn(f'<p class="scenes-note">{credit}', text)
+                defaults = f"in Film-Juicer {version}, with all other settings at their defaults."
+                if key is None:
+                    self.assertIn(f"{stocks} {defaults}</p>", text)
+                    continue
+                if pair[1] is None:
+                    stocks += ", scanned without a print"
+                credit = re.search(r'<p class="scene-credit">(.*?)</p>', text).group(1)
+                self.assertEqual(re.sub(r"<[^>]+>", "", credit), stocks)
+                self.assertIn(f'<p class="scenes-note">Rendered {defaults}', text)
 
     def test_landing_comparison_shows_the_manifest_pair(self):
         manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
@@ -1628,18 +1734,22 @@ class BuiltSiteTests(unittest.TestCase):
         home = (self.output / "index.html").read_text(encoding="utf-8")
         sides = COMPARISON_SIDE.findall(home)
         self.assertEqual([side for side, *_ in sides], ["before", "after"])
-        for side, hook, source, width, height in sides:
+        for side, source, width, height in sides:
             path = comparison[side]
             self.assertEqual(source, f"renders/{path}")
-            self.assertEqual(bool(hook), side == "after")
             self.assertEqual((int(width), int(height)), jpeg_size(SITE / "renders" / path))
             self.assertEqual((self.output / "renders" / path).read_bytes(), (SITE / "renders" / path).read_bytes())
         film, paper = (stored_profile(comparison[key])["info"]["name"] for key in ("film", "print"))
-        self.assertIn(
-            '<figcaption id="comparison-caption">Before: the frame converted for display with Resolve’s Color Space '
-            f"Transform. After: {film}, {comparison['development']} and printed onto {paper}, in Film-Juicer "
-            f"{manifest['film_juicer_version']}.<span data-comparison-hint hidden>",
-            home,
+        caption = re.search(r'<figcaption id="comparison-caption">(.*?)</figcaption>', home, re.DOTALL).group(1)
+        self.assertEqual(
+            re.findall(r"<dt>([^<]+)</dt><dd>([^<]+)</dd>", caption),
+            [
+                ("Before", "The frame converted for display with Resolve’s Color Space Transform"),
+                (
+                    f"After / Film-Juicer {manifest['film_juicer_version']}",
+                    f"{film}, {comparison['development']} and printed onto {paper}",
+                ),
+            ],
         )
 
     def test_manual_exhibit_shows_the_manifest_renders(self):
@@ -1838,6 +1948,19 @@ class ReadmeAssetTests(unittest.TestCase):
                                 plotted += 1
         self.assertGreater(plotted, 2 * 2 * 81 * 6)
 
+    def test_no_line_crosses_a_peak_letter(self):
+        for key in BUILD_SITE["README_PROFILES"]:
+            text = self.assets[f"{key}-light.svg"]
+            lines = [(f"{slug} {one}", run) for slug, one, d in README_SERIES.findall(text) for run in path_runs(d)]
+            letters = 0
+            for name, _, matrix, _ in OUTLINED_LINE.findall(text):
+                if name not in {"C", "M", "Y"}:
+                    continue
+                left, baseline = (float(number) for number in matrix.split()[4:])
+                self.assertEqual(lines_near_letter(lines, left + 6, baseline), set(), f"{key} {name}")
+                letters += 1
+            self.assertEqual(letters, 9, key)
+
     def test_text_is_outlined_complete_and_large_enough(self):
         units = self.faces[400].units
         for name, text in self.assets.items():
@@ -1903,7 +2026,17 @@ class ReadmeAssetTests(unittest.TestCase):
             if Path(light).name == "process-light.svg":
                 self.assertEqual(alt, BUILD_SITE["process_description"]())
         self.assertEqual(shown, set(self.assets) - {"social-preview.svg"})
-        self.assertEqual(text.count("Resources/readme/"), 2 * len(pictures))
+        # Each figure, but not the banner, links to its artwork at full size in both themes.
+        full_size = re.findall(r"\]\((Resources/readme/[^)]+)\?raw=true\)", text)
+        figures = [name for dark, light, _ in pictures if "banner" not in light for name in (light, dark)]
+        self.assertEqual(full_size, figures)
+        self.assertEqual(text.count("Resources/readme/"), 2 * len(pictures) + len(figures))
+
+    def test_readme_opens_with_what_it_is_and_what_it_needs(self):
+        text = README.read_text(encoding="utf-8")
+        opening = " ".join(re.sub(r"<[^>]+>", " ", text[: text.index("<!-- badges")]).split())
+        for words in ("free", "film-emulation plug-in for DaVinci Resolve", "Windows and Linux", "NVIDIA GPU"):
+            self.assertIn(words, opening)
 
     def test_the_process_figure_shows_each_stage(self):
         for theme in ("light", "dark"):
@@ -1920,7 +2053,7 @@ class ReadmeAssetTests(unittest.TestCase):
             target = markdown or attribute
             if is_external(target):
                 continue
-            path, _, fragment = target.partition("#")
+            path, _, fragment = target.removesuffix("?raw=true").partition("#")
             if path:
                 self.assertTrue((ROOT / unquote(path)).exists(), target)
             if fragment:

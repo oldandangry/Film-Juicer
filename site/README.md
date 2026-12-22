@@ -12,7 +12,7 @@ outside the CMake product build and is not part of the shipping archive.
 | `content/readme/` | Sections of the repository `README.md` that come from the release facts |
 | `renders/` | The [reference renders](#reference-renders) and `manifest.json`, which records what rendered them |
 | `assets/css/site.css` | Colour, type and component styles |
-| `assets/js/stocks.js` | Register filters, chart tabs, the compare overlay and the chart value readout |
+| `assets/js/stocks.js` | Register filters, the comparison with a second stock, chart tabs and the chart value readout |
 | `assets/js/site.js` | The landing page's comparison divider and the manual's exhibit switches |
 | `assets/fonts/` | Jost, its licence and [provenance](assets/fonts/PROVENANCE.md) |
 | `assets/icon.svg` | Browser tab icon: the rust block of the FJ mark |
@@ -48,8 +48,11 @@ The stock pages come from repository data, never a hand list:
   a `Resources/grain/<bank>/manifest.json` names the stock, that bank's
   notice, which holds the sources and licences of its grain data. Links to repository files name the `testing` branch,
   which carries the grain banks, until publication settles the public branch.
-- `assets/data/curves/<key>.json` holds each stock's lines for the compare
-  overlay, drawn by the same code as the sheets.
+- `assets/data/compare/<key>.json` holds what another stock's sheet needs to
+  compare this one: its lines for the charts, drawn by the same code as the
+  sheets, and the addresses and credit of the scenes its own sheet shows. A
+  sheet loads the file, and then the four scenes, when a reader chooses the
+  stock.
 
 A profile, bank or default that the build cannot classify or plot stops it,
 and the message names the profile file and the chart series. Profile file
@@ -103,7 +106,9 @@ and links. Raw HTML, images, quotes, indented code and rules stop the build,
 with the file and line. Headings take ids from their text, and an id the
 page already uses, in its template or elsewhere in the content, stops the
 build too. A table needs a heading above it, which names its scroll region,
-and its first column holds row headers. Fenced blocks are code (`sh`,
+and its first column holds row headers. On a phone each row becomes a group
+under its first cell, with every other cell beside its column's heading, so
+keep a heading to about 22 characters. Fenced blocks are code (`sh`,
 `powershell`, `text`) or one of these components, written as TOML:
 
 | Fence | Fields | Renders as |
@@ -140,7 +145,9 @@ photograph.
   and `development`, a development the profile's name does not give, worded
   for the caption, such as "pulled one stop" (`null` when there is none). The
   caption names both sides. Like the scenes, the two images carry no
-  description.
+  description. The line under it that says where to look, the light in the
+  window and the folds of the curtains, is fixed text in
+  `templates/home.html`: change it with the photograph.
 - `process`: the `negative` and `finished` files, as paths under `renders/`,
   and the negative film, print and route behind them, as `film`, `print` and
   `route`. The two are labelled "Negative" and "Finished print", and like the
@@ -166,7 +173,8 @@ Each sheet shows one set. A capture film is printed onto its
 `target_print`, or scanned directly when it names none. A print medium shows
 the default capture film printed onto it. So the default print's sheet
 shows the default film's own set, as does the landing page. The credit
-above the scenes comes from the manifest.
+above the scenes comes from the manifest, and changes with the pictures when
+a reader switches to a second stock.
 
 To render a set:
 
@@ -174,9 +182,9 @@ To render a set:
   print and route; leave every other control at its default.
 - Export at 960 px wide and 3:2, about twice the largest size the pages
   show: about 505 px on a specimen sheet in a window of 1600 px or wider,
-  and 465 px on the landing page. All stocks' renders of one scene
-  share one size. The pages trim a frame a few pixels off 3:2 at its edges,
-  and never stretch it.
+  and 480 px on the landing page in one of 1100 px. All stocks' renders of
+  one scene share one size. The pages trim a frame a few pixels off 3:2 at
+  its edges, and never stretch it.
 - Keep Film-Juicer's default output, encoded sRGB, and export 8-bit JPEG
   with an sRGB ICC profile embedded. Browsers decode an image through its
   embedded profile, so a profile that names another curve, such as Rec.709
@@ -270,7 +278,9 @@ GitHub loads no fonts into README images, so their text is outlined from
 `assets/fonts/Jost-Variable.ttf`: each glyph is defined once per file and
 placed with `<use>`, kerned by the font's kern feature, without ligatures.
 The README shows the light or dark file through `<picture>`, following the
-reader's GitHub theme. The light theme repeats the palette tokens of
+reader's GitHub theme, and links to both at full size under each figure but
+the banner. `?raw=true` makes GitHub open the drawing itself, not its file
+page. The light theme repeats the palette tokens of
 `assets/css/site.css`, and a tooling test fails when they differ; the dark
 theme has its own colours. A browser draws an SVG used as an image without
 loading any file it links to, so the banner and social preview embed their
@@ -389,6 +399,10 @@ curve.
   `density_curves_model` in place of the stored curves. A line never extends
   past its first or last stored sample, and a missing sample inside it
   breaks the line.
+- A chart fills the width it has, down to a 320 px window, and always shows
+  the whole of both axes: the drawing is stretched, never cut or resampled,
+  and its text and line widths stay the same size. A letter above a peak
+  rises until no line crosses it; the line never moves for the letter.
 - Use one axis range per chart type for all stocks, covering every stored
   value, so stocks compare and overlays share axes. Nothing is clipped
   silently: a narrower window must say on the chart what lies outside it.
@@ -426,6 +440,14 @@ curve.
   comparison controls, exhibit switches and the chart value readout; without
   them every chart and exhibit variant is shown, the comparison rests at its
   midpoint, and each chart's table lists the values the readout would give.
+- A window of 1100 px or narrower has no room for the register beside a
+  sheet. There the sheet comes first, with links to all stocks and to its
+  charts above it, and the register and its filters stay on their own page.
+- A second stock is chosen once for a whole sheet, above the scenes or above
+  the charts. The four scenes, their credit and the pressed button change
+  together, once all four pictures have loaded, and the pictures keep their
+  place. The sheet's title, facts, chart readout and tables stay with its own
+  stock.
 - Controls are buttons, links or inputs with an accessible name. No `div` or
   `span` takes an interactive role, and no element has an inline event
   handler. Each page has one `h1`; a manual page also has its chapter index,

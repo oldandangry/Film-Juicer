@@ -5,21 +5,22 @@
 <p class="lede">Film-Juicer models photographic film inside DaVinci Resolve: how a stock responds to light, how it develops, and how it is printed and scanned.</p>
 <div class="ruler" aria-hidden="true"><span>{{ruler_low}}</span><span class="ruler-scale" style="--sample-step: {{sample_step}}"></span><span>{{ruler_high}}</span></div>
 <figure class="comparison" aria-labelledby="comparison-caption" data-comparison>
-<div class="comparison-frame on-dark">
+<div class="comparison-frame on-dark" data-comparison-frame>
 {{comparison_before}}
 {{comparison_after}}
-<div class="comparison-divider" aria-hidden="true" data-comparison-divider></div>
+<p class="frame-tag frame-tag-start" data-comparison-tag="before">Before</p>
+<p class="frame-tag frame-tag-end" data-comparison-tag="after">After<span class="frame-tag-maker"> / Film-Juicer</span></p>
+<div class="comparison-divider" aria-hidden="true"></div>
 <input class="comparison-range" type="range" min="0" max="100" step="1" value="50" aria-label="Before and after divider" aria-valuetext="50% before, 50% after" data-comparison-range hidden>
-<span class="comparison-handle" aria-hidden="true" data-comparison-handle hidden><svg width="22" height="12" viewBox="0 0 22 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 1 1 6l5 5M16 1l5 5-5 5"/></svg></span>
-<p class="frame-tag frame-tag-start">Before</p>
-<p class="frame-tag frame-tag-end">After / Film-Juicer</p>
+<div class="comparison-grip" aria-hidden="true" data-comparison-grip hidden><span class="comparison-handle"><svg width="22" height="12" viewBox="0 0 22 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 1 1 6l5 5M16 1l5 5-5 5"/></svg></span></div>
 </div>
-<dl class="register-strip on-dark">
-<div><dt>Release</dt><dd>v{{version}} · Windows · x86-64 Linux</dd></div>
-<div><dt>Host</dt><dd>DaVinci Resolve · OpenFX plug-in</dd></div>
-<div><dt>Renderer</dt><dd>NVIDIA CUDA · {{gpu}} or newer</dd></div>
+<figcaption id="comparison-caption">
+<dl class="comparison-sides on-dark">
+<div><dt>Before</dt><dd>The frame converted for display with Resolve’s Color Space Transform</dd></div>
+<div><dt>After / Film-Juicer {{render_version}}</dt><dd>{{comparison_recipe}}</dd></div>
 </dl>
-<figcaption id="comparison-caption">{{comparison_caption}}<span data-comparison-hint hidden> Drag the divider, or focus it and use the arrow keys.</span></figcaption>
+<p class="comparison-note">Watch the light in the window and the folds of the curtains.<span data-comparison-hint hidden> Drag the divider, or focus it and use the arrow keys.</span></p>
+</figcaption>
 </figure>
 </div>
 
@@ -33,7 +34,8 @@
 <li><a class="download-row" href="{{windows_url}}"><span class="download-text"><span class="download-platform">Windows 10/11 x64</span><span class="download-file">Installer · .exe</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
 <li><a class="download-row" href="{{linux_url}}"><span class="download-text"><span class="download-platform">x86-64 Linux</span><span class="download-file">OFX bundle · .tar.gz · glibc {{glibc}}+</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
 </ul>
-<p class="module-note">Needs an NVIDIA {{gpu}} GPU (GeForce GTX 16 or RTX 20 series) or newer, and a driver that supports CUDA {{cuda}}.</p>
+<p class="module-note">An OpenFX plug-in for DaVinci Resolve. Needs an NVIDIA {{gpu}} GPU (GeForce GTX 16 or RTX 20 series) or newer, and a driver that supports CUDA {{cuda}}.</p>
+<a class="more-link install-link" href="{{root}}manual/install.html">Install and first grade</a>
 <a class="more-link" href="{{root}}releases/index.html#{{release_anchor}}">Release notes</a>
 </section>
 
@@ -45,16 +47,21 @@
 <p class="module-foot">Software GPL-3.0-only. Profiles, LUTs and their derivatives CC BY-SA 4.0.</p>
 </section>
 
-<section class="module landing-module" aria-labelledby="scenes-title">
-<div class="module-head module-head-stack">
-<h2 class="module-title" id="scenes-title"><span class="marker" aria-hidden="true"></span>Reference scenes</h2>
-<p class="module-sub">The same four frames, rendered through every stock.</p>
-</div>
-<p class="scenes-note">{{scenes_note}}</p>
-{{scenes}}
-<a class="more-link" href="{{root}}stocks/index.html">Compare all {{stock_count}} stocks</a>
+<section class="module landing-module install-module" aria-labelledby="install-title">
+<h2 class="module-title" id="install-title"><span class="marker" aria-hidden="true"></span>First grade</h2>
+<p class="module-text">Set up Resolve, choose a film and balance the print, with a shot you know well.</p>
+<a class="more-link" href="{{root}}manual/install.html">Install and first grade</a>
 </section>
 </div>
+
+<section class="landing-scenes" aria-labelledby="scenes-title">
+<div class="section-head">
+<h2 class="section-title" id="scenes-title"><span class="marker" aria-hidden="true"></span>Reference scenes</h2>
+<a class="more-link" href="{{root}}stocks/index.html">Compare all {{stock_count}} stocks</a>
+</div>
+<p class="scenes-note">The same four frames are on every stock’s sheet. Here: {{scenes_note}}</p>
+{{scenes}}
+</section>
 </section>
 
 <section class="chain" aria-labelledby="chain-title">

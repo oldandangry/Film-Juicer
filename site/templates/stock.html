@@ -1,4 +1,8 @@
 <div class="register-area">
+<nav class="sheet-nav" aria-label="Stock sheet">
+<a href="index.html">← All stocks</a>
+<a href="#charts">Charts ↓</a>
+</nav>
 {{facets}}
 <div class="register-layout">
 {{register}}
@@ -10,19 +14,36 @@
 </div>
 <dl class="sheet-facts">{{facts}}</dl>
 </header>
-<section class="scenes" aria-labelledby="scenes-title">
+<section class="scenes" aria-labelledby="scenes-title" data-scenes>
+<div class="sheet-row">
 <h2 class="sheet-label" id="scenes-title">Reference scenes</h2>
-<p class="scenes-note">{{scenes_note}} Every stock uses the same four scenes, so you can compare them.</p>
-{{scenes}}
-</section>
-<div class="sheet-controls" data-sheet-controls hidden>
-<div class="chart-tabs" role="group" aria-label="Chart">{{chart_tabs}}</div>
-<label class="compare">Compare with <select data-compare data-curves="{{root}}assets/data/curves/">{{compare_options}}</select></label>
+<label class="compare" data-compare-control hidden>Compare with <select data-compare="scenes">{{compare_options}}</select></label>
 </div>
+<div class="scene-bar">
+<div class="scene-switch" role="group" aria-label="Show the scenes in" data-scene-switch hidden>
+<button type="button" class="facet-option scene-choice" aria-pressed="true"><span class="scene-letter" aria-hidden="true">A</span><span>{{switch_name}}</span></button>
+<button type="button" class="facet-option scene-choice" aria-pressed="false"><span class="scene-letter" aria-hidden="true">B</span><span data-scene-other></span></button>
+</div>
+<div class="scene-credits">
+<p class="scene-credit">{{scenes_credit}}</p>
+<p class="scene-credit" hidden></p>
+</div>
+</div>
+<p class="compare-status" role="status" data-scene-status></p>
+{{scenes}}
+<p class="scenes-note">Rendered in Film-Juicer {{render_version}}, with all other settings at their defaults. Every stock uses the same four scenes.<span data-scene-charts hidden> The <a href="#charts">charts</a> compare the same two stocks.</span></p>
+</section>
+<section class="charts" id="charts" aria-labelledby="charts-title" data-compare-data="{{root}}assets/data/compare/">
+<div class="sheet-row">
+<h2 class="sheet-label" id="charts-title">Charts</h2>
+<label class="compare" data-compare-control hidden>Compare with <select data-compare="charts">{{compare_options}}</select></label>
+</div>
+<div class="chart-tabs" role="group" aria-label="Chart" data-chart-tabs hidden>{{chart_tabs}}</div>
+<p class="compare-status" role="status" data-chart-status></p>
 {{charts}}
+</section>
 <div class="sheet-provenance">
 <p>Data: <a href="{{spektrafilm_url}}">spektrafilm</a> profile {{version}} by <a href="{{author_url}}">Andrea Volpato</a>, <a href="{{license_url}}">CC BY-SA 4.0</a>. A gap in a line means the profile has no data there.</p>
-<p data-compare-error hidden></p>
 </div>
 {{grain}}
 </article>
