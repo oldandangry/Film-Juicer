@@ -477,6 +477,55 @@ class SiteRuleTests(unittest.TestCase):
             rounded[variant] += 1
         self.assertEqual(set(rounded), {"", "-top", "-bottom"})
 
+    def test_drafting_paper_keeps_small_text_legible(self):
+        """Text over a grid line keeps WCAG AA's 4.5:1. The lines are solid colours, so the
+        heavier tone is the darkest the paper gets."""
+
+        def luminance(colour):
+            channels = [int(colour[start : start + 2], 16) / 255 for start in (1, 3, 5)]
+            linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+        stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
+        tokens = dict(re.findall(r"--([a-z-]+):\s*(#[0-9a-f]{6});", stylesheet))
+        for line in ("grid-line", "grid-datum"):
+            for text in ("ink", "muted", "rust-dark"):
+                with self.subTest(line=line, text=text):
+                    ratio = (luminance(tokens[line]) + 0.05) / (luminance(tokens[text]) + 0.05)
+                    self.assertGreaterEqual(ratio, 4.5)
+
+    def test_drafting_paper_cells_fit_the_pixels_and_the_cards(self):
+        stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
+        unit = int(re.search(r"--grid-unit:\s*(\d+)px;", stylesheet).group(1))
+        self.assertEqual(unit % 4, 0)
+        cards = re.search(r"\.landing-mosaic\s*\{[^}]*min\((\d+)rem,", stylesheet).group(1)
+        self.assertEqual(9 * unit, 16 * int(cards))
+        drawn = (
+            f"@media (width >= 1360px) {{\n  .landing-mosaic {{\n    grid-template-columns: minmax(0, 1fr) {cards}rem;"
+        )
+        self.assertEqual(stylesheet.count(drawn), 1)
+
+    def test_drafting_paper_drawings_sit_on_the_grid(self):
+        """Offsets and sizes are whole cells, give or take the pixel that holds the last line."""
+        stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
+        unit = int(re.search(r"--grid-unit:\s*(\d+)px;", stylesheet).group(1))
+        placed = re.findall(
+            r'--drawing: url\("\.\./(paper-[a-z]+\.svg)"\) right (-?\d+)px top (-?\d+)(?:px)?;', stylesheet
+        )
+        self.assertEqual({name for name, _, _ in placed}, {path.name for path in (SITE / "assets").glob("paper-*.svg")})
+        for name, right, top in placed:
+            with self.subTest(drawing=name):
+                size = re.search(r'width="(\d+)" height="(\d+)"', (SITE / "assets" / name).read_text(encoding="utf-8"))
+                width, height = map(int, size.groups())
+                self.assertEqual([(int(right) + 1) % unit, int(top) % unit, width % unit, height % unit], [0, 0, 1, 1])
+
+    def test_drafting_paper_is_for_wide_screens_only(self):
+        """Phones, print and forced colours get plain paper."""
+        stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
+        guard = "@media screen and (width > 920px) and (forced-colors: none) {\n  body::before {"
+        self.assertEqual(stylesheet.count(guard), 1)
+        self.assertEqual(stylesheet.count("body::before"), 1)
+
     def test_sources_hold_no_corner_geometry(self):
         for path in sorted(SITE.rglob("*")):
             if path.suffix in {".css", ".html", ".svg", ".js"}:

@@ -16,6 +16,7 @@ outside the CMake product build and is not part of the shipping archive.
 | `assets/js/site.js` | The landing page's comparison divider and the manual's exhibit switches |
 | `assets/fonts/` | Jost, its licence and [provenance](assets/fonts/PROVENANCE.md) |
 | `assets/icon.svg` | Browser tab icon: the rust block of the FJ mark |
+| `assets/paper-*.svg` | The drawings on the drafting paper, one for each kind of page |
 
 ## Build and preview
 
@@ -436,3 +437,12 @@ curve.
 - The theme is light only, like atq-graphics.com. Renders sit on the neutral
   surround so they read the same in any system theme; the process photographs
   instead fill the top of their card.
+- The drafting paper, after atq-graphics.com, lies behind the top of the page
+  only and fades out before lists and reading text. It never shows through
+  photographs, their surround or charts. Phones, print and forced colours get
+  plain paper. Its cell is a multiple of 4 px, so the lines are even at every
+  common display scaling, and its lines are solid colours that keep small text
+  at 4.5:1.
+- A page may have one drawing on the paper, beside its heading, in windows
+  1360 px and wider. Its corners and centres sit on grid crossings, and it
+  stays clear of text, photographs and charts.

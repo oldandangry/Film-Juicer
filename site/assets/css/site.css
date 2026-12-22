@@ -36,6 +36,16 @@
   --font: "Jost", "Avenir Next", "Century Gothic", Futura, sans-serif;
   --max: 1600px;
   --gutter: clamp(1.25rem, 4vw, 4.5rem);
+  /* The space above the header and above the page's content; the drafting
+     paper adds both to the header's 3.5rem to find the top of the content. */
+  --head-top: clamp(1.5rem, 4vw, 3.5rem);
+  --main-top: clamp(2.5rem, 5vw, 4.5rem);
+  /* The drafting paper. A cell is a multiple of 4 px, so its lines are even
+     at 125, 150, 175 and 200 % display scaling. The tones are solid, so two
+     lines crossing are no darker, and small text over them keeps 4.5:1. */
+  --grid-unit: 48px;
+  --grid-line: #ebeae6;
+  --grid-datum: #e8e7e3;
   /* The reference scenes' grid: its gap, which is also its padding, and the
      narrowest column before the grid drops to one. */
   --scene-gap: 0.75rem;
@@ -114,6 +124,57 @@ a:hover {
   padding: 0 var(--gutter);
 }
 
+/* Drafting paper, after atq-graphics.com: a 48 px grid behind the top of the
+   page, hung from the top right corner of the content. The landing page's
+   cards are nine cells wide, so their edges lie on the heavier lines. It fades
+   out before the reading text. Phones, print and forced colours get none. */
+@media screen and (width > 920px) and (forced-colors: none) {
+  body::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 0 0 auto;
+    height: 48rem;
+    padding: round(var(--head-top) + 3.5rem + var(--main-top), 1px)
+      round(max(var(--gutter), (100% - var(--max)) / 2 + var(--gutter)), 1px) 0;
+    background:
+      var(--drawing, none) no-repeat,
+      linear-gradient(90deg, var(--grid-datum) 1px, transparent 0) right top / calc(9 * var(--grid-unit)) 100%,
+      linear-gradient(var(--grid-datum) 1px, transparent 0) right top / 100% 100%,
+      linear-gradient(90deg, var(--grid-line) 1px, transparent 0) right top / var(--grid-unit) 100%,
+      linear-gradient(var(--grid-line) 1px, transparent 0) right top / 100% var(--grid-unit);
+    background-origin: content-box;
+    mask: radial-gradient(farthest-side at 100% 0, #000 35%, transparent) right /
+      min(100%, 50% + var(--max) / 2) 100% no-repeat;
+    pointer-events: none;
+  }
+
+  /* The introduction stands beside the heavier line, as the cards' text does. */
+  .register-lede {
+    padding-left: 1rem;
+  }
+}
+
+/* A drawing on the paper beside the page heading, its corners and centres on grid crossings.
+   Each offset cancels the pixel that an SVG needs for its last line. */
+@media (width >= 1360px) {
+  body:has(.landing-hero)::before {
+    --drawing: url("../paper-landing.svg") right 383px top -96px;
+  }
+
+  body:has(.chapter-head)::before {
+    --drawing: url("../paper-manual.svg") right -49px top -96px;
+  }
+
+  body:has(.register-hero)::before {
+    --drawing: url("../paper-stocks.svg") right 431px top -48px;
+  }
+
+  body:has(.sheet)::before {
+    --drawing: url("../paper-stock.svg") right -1px top 0;
+  }
+}
+
 /* Header */
 
 .site-head {
@@ -121,7 +182,7 @@ a:hover {
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 1rem 2rem;
-  padding-top: clamp(1.5rem, 4vw, 3.5rem);
+  padding-top: var(--head-top);
 }
 
 .site-home {
@@ -223,7 +284,7 @@ main {
   display: flex;
   flex-direction: column;
   gap: 4.5rem;
-  padding: clamp(2.5rem, 5vw, 4.5rem) 0 clamp(3rem, 6vw, 5rem);
+  padding: var(--main-top) 0 clamp(3rem, 6vw, 5rem);
 }
 
 .marker {
@@ -904,6 +965,14 @@ code {
   grid-template-columns: minmax(0, 1fr) minmax(20rem, min(27rem, calc((100% - 1.5rem) / 3)));
   gap: 1.5rem;
   align-items: start;
+}
+
+/* Where the drafting paper has its drawing, the modules keep the nine cells
+   it is placed against. */
+@media (width >= 1360px) {
+  .landing-mosaic {
+    grid-template-columns: minmax(0, 1fr) 27rem;
+  }
 }
 
 .landing-lead {
