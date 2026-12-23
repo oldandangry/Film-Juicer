@@ -2267,9 +2267,10 @@ code {
 .site-foot {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
   gap: 0.5rem 2rem;
-  padding: 1.3rem 0 2.5rem;
+  padding: 1rem 0 2rem;
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: var(--text-label);
@@ -2278,16 +2279,19 @@ code {
   text-transform: uppercase;
 }
 
+/* The header's links again, for a reader at the end of a page. */
+.site-foot-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 2.2rem;
+}
+
 .site-foot p {
   margin: 0;
 }
 
 .site-foot a {
   color: var(--muted);
-}
-
-.site-foot a:hover {
-  color: var(--ink);
 }
 
 @media (min-width: 900px) {

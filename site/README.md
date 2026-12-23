@@ -443,6 +443,8 @@ curve.
 - Fonts, scripts, styles, data and images are served from the site itself.
   No CDN, web font service, analytics or third-party script; links to other
   sites stay ordinary links.
+- The footer holds the header's links and the licences, so every page ends with
+  a way on.
 - Pages work without JavaScript. Scripts only add filtering, tabs,
   comparison controls, exhibit switches and the chart value readout; without
   them every chart and exhibit variant is shown, the comparison rests at its

@@ -1850,8 +1850,42 @@ class BuiltSiteTests(unittest.TestCase):
         }
         for path, marks in expected.items():
             text = (self.output / path).read_text(encoding="utf-8")
-            current = re.findall(r'<a class="site-nav-link" href="[^"]+" aria-current="([a-z]+)">([A-Za-z]+)</a>', text)
-            self.assertEqual([(label, mark) for mark, label in current], marks, path)
+            for part in ("header", "footer"):
+                with self.subTest(page=path, part=part):
+                    links = re.search(rf"<{part} .*?</{part}>", text, re.DOTALL).group()
+                    current = re.findall(
+                        r'<a class="site-nav-link" href="[^"]+" aria-current="([a-z]+)">([A-Za-z]+)</a>', links
+                    )
+                    self.assertEqual([(label, mark) for mark, label in current], marks)
+
+    def test_every_page_ends_with_a_way_on(self):
+        for path in sorted(self.output.rglob("*.html")):
+            root = "../" * (len(path.relative_to(self.output).parts) - 1)
+            footer = re.search(r"<footer .*?</footer>", path.read_text(encoding="utf-8"), re.DOTALL).group()
+            self.assertEqual(
+                re.findall(r'<a class="site-nav-link" href="([^"]+)"[^>]*>([^<]+)</a>', footer),
+                [
+                    (f"{root}manual/index.html", "Manual"),
+                    (f"{root}stocks/index.html", "Stocks"),
+                    (f"{root}releases/index.html", "Releases"),
+                    (BUILD_SITE["REPOSITORY_URL"], "Source code"),
+                    (f"{root}index.html#download", "Download"),
+                ],
+                path.name,
+            )
+            self.assertEqual(re.findall(r"<p>(.*?)</p>", footer), ["GPL-3.0-only · Profiles CC BY-SA 4.0"], path.name)
+
+    def test_every_title_names_film_juicer(self):
+        titles = {
+            path.relative_to(self.output).as_posix(): re.search(
+                r"<title>([^<]+)</title>", path.read_text(encoding="utf-8")
+            ).group(1)
+            for path in self.output.rglob("*.html")
+        }
+        self.assertEqual(len(set(titles.values())), len(titles))
+        self.assertEqual(titles.pop("index.html"), "Film-Juicer · Film emulation for DaVinci Resolve")
+        for path, title in titles.items():
+            self.assertTrue(title.endswith(" · Film-Juicer"), f"{path}: {title}")
 
     def test_generated_svg_uses_no_rx_or_ry(self):
         for path in [*self.output.rglob("*.html"), *self.output.rglob("*.svg")]:

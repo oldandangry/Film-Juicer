@@ -280,7 +280,7 @@ class Page(NamedTuple):
     main: str  # the page's main content, placeholders filled
 
 
-# Primary navigation: (section, label, index page).
+# The header's and footer's section links: (section, label, index page).
 SECTIONS = (
     ("manual", "Manual", "manual/index.html"),
     ("stocks", "Stocks", "stocks/index.html"),
@@ -2020,7 +2020,7 @@ def home_page(stocks, renders, releases, summaries, latest):
     }
     return Page(
         path,
-        "Film-Juicer",
+        "Film-Juicer · Film emulation for DaVinci Resolve",
         "Film-Juicer models photographic film inside DaVinci Resolve: how a stock responds to light, how it "
         "develops, and how it is printed and scanned.",
         "",
@@ -2188,8 +2188,8 @@ def site_pages(stocks, renders):
     ]
 
 
-def primary_navigation(page):
-    """The section links: the current section is marked, as the page itself on its index."""
+def section_links(page):
+    """The header's and footer's links: the current section is marked, as the page itself on its index."""
     links = []
     for section, label, index in SECTIONS:
         current = ""
@@ -2204,7 +2204,7 @@ def render_page(page):
         "title": html.escape(page.title),
         "description": html.escape(page.description),
         "root": root_of(page.path),
-        "navigation": primary_navigation(page),
+        "section_links": section_links(page),
         "repository_url": REPOSITORY_URL,
         "main": page.main.strip("\n"),
     }
