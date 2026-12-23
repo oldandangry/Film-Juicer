@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="Resources/readme/banner-dark.svg">
-    <img src="Resources/readme/banner-light.svg" alt="Film-Juicer, OpenFX for DaVinci Resolve. Exposed, developed, printed, scanned.">
+    <img width="100%" src="Resources/readme/banner-light.svg" alt="Film-Juicer, OpenFX for DaVinci Resolve. Exposed, developed, printed, scanned.">
   </picture>
 </p>
 
@@ -12,10 +12,10 @@
 
 <!-- badges: written by scripts/build-site.py --readme-assets -->
 <p align="center">
-  <a href="https://github.com/oldandangry/Film-Juicer/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/oldandangry/Film-Juicer?style=flat-square&amp;label=release&amp;labelColor=343230&amp;color=c44b2b"></a>
-  <img alt="Platform: Windows · Linux" src="https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux-6b6661?style=flat-square&amp;labelColor=343230">
-  <img alt="Renderer: CUDA 13.2 · Turing+" src="https://img.shields.io/badge/renderer-CUDA%2013.2%20%C2%B7%20Turing%2B-6b6661?style=flat-square&amp;labelColor=343230">
-  <a href="LICENSE"><img alt="Licence: GPL-3.0-only" src="https://img.shields.io/badge/licence-GPL--3.0--only-6b6661?style=flat-square&amp;labelColor=343230"></a>
+  <a href="https://github.com/oldandangry/Film-Juicer/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/oldandangry/Film-Juicer?style=flat-square&amp;label=release&amp;labelColor=3d444d&amp;color=c44b2b"></a>
+  <img alt="Platform: Windows · Linux" src="https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux-59636e?style=flat-square&amp;labelColor=3d444d">
+  <img alt="Renderer: CUDA 13.2 · Turing+" src="https://img.shields.io/badge/renderer-CUDA%2013.2%20%C2%B7%20Turing%2B-59636e?style=flat-square&amp;labelColor=3d444d">
+  <a href="LICENSE"><img alt="Licence: GPL-3.0-only" src="https://img.shields.io/badge/licence-GPL--3.0--only-59636e?style=flat-square&amp;labelColor=3d444d"></a>
 </p>
 <!-- /badges -->
 
@@ -23,7 +23,7 @@
   <a href="#install">Install</a> · <a href="#getting-started">Getting started</a> · <a href="#the-process">The process</a> · <a href="#stocks">Stocks</a> · <a href="#build-from-source">Build</a> · <a href="#credits-and-licence">Credits</a>
 </p>
 
-> [!IMPORTANT]
+> [!NOTE]
 > Film-Juicer is built on **[spektrafilm](https://github.com/andreavolpato/spektrafilm)** by [Andrea Volpato](https://github.com/andreavolpato). Its photographic model, profile data and reference implementation are the foundation of this plug-in. Please consider supporting that project.
 
 Film-Juicer models how a film stock responds to light, how it develops, and how it is printed and scanned. It is under active development. Changes to the photographic model can change existing renders, so check a new version against your grade.
@@ -58,11 +58,9 @@ Get the exposure, print balance and colour management right before you add grain
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="Resources/readme/process-dark.svg">
-    <img src="Resources/readme/process-light.svg" alt="Film-Juicer pipeline. 01 Capture: spectral exposure, diffusion, halation. 02 Develop: dye density, DIR couplers, grain. 03 Print: enlarger, print exposure, print material. 04 Scan: XYZ, output RGB, finishing.">
+    <img width="100%" src="Resources/readme/process-light.svg" alt="Film-Juicer pipeline. 01 Capture: spectral exposure, diffusion, halation. 02 Develop: dye density, DIR couplers, grain. 03 Print: enlarger, print exposure, print material. 04 Scan: XYZ, output RGB, finishing.">
   </picture>
 </p>
-
-Full size: [process strip, light](Resources/readme/process-light.svg?raw=true) · [process strip, dark](Resources/readme/process-dark.svg?raw=true)
 
 Light is sampled at 81 wavelengths from 380 to 780 nm. The model uses the stock's spectral sensitivity to calculate exposure, develops that exposure into dye density, and calculates how light passes through the resulting material.
 
@@ -83,20 +81,20 @@ Each figure plots one stock's profile as stored, on the axes every stock shares:
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="Resources/readme/kodak_portra_800-dark.svg">
-    <img src="Resources/readme/kodak_portra_800-light.svg" alt="Kodak Portra 800 profile: spectral sensitivity, characteristic curves and spectral dye density with the minimum and midscale densities, plotted from Resources/profiles/kodak_portra_800.json.">
+    <img width="100%" src="Resources/readme/kodak_portra_800-light.svg" alt="Kodak Portra 800 profile: spectral sensitivity, characteristic curves and spectral dye density with the minimum and midscale densities, plotted from Resources/profiles/kodak_portra_800.json.">
   </picture>
 </p>
 
-Full size: [Kodak Portra 800, light](Resources/readme/kodak_portra_800-light.svg?raw=true) · [Kodak Portra 800, dark](Resources/readme/kodak_portra_800-dark.svg?raw=true)
+Full size: [Kodak Portra 800](Resources/readme/kodak_portra_800-light.svg?raw=true)
 
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="Resources/readme/kodak_ektacolor_edge-dark.svg">
-    <img src="Resources/readme/kodak_ektacolor_edge-light.svg" alt="Kodak Ektacolor Edge profile: spectral sensitivity, characteristic curves and spectral dye density with the minimum and midscale densities, plotted from Resources/profiles/kodak_ektacolor_edge.json.">
+    <img width="100%" src="Resources/readme/kodak_ektacolor_edge-light.svg" alt="Kodak Ektacolor Edge profile: spectral sensitivity, characteristic curves and spectral dye density with the minimum and midscale densities, plotted from Resources/profiles/kodak_ektacolor_edge.json.">
   </picture>
 </p>
 
-Full size: [Kodak Ektacolor Edge, light](Resources/readme/kodak_ektacolor_edge-light.svg?raw=true) · [Kodak Ektacolor Edge, dark](Resources/readme/kodak_ektacolor_edge-dark.svg?raw=true)
+Full size: [Kodak Ektacolor Edge](Resources/readme/kodak_ektacolor_edge-light.svg?raw=true)
 
 ## Build from source
 

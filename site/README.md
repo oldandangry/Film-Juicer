@@ -217,8 +217,8 @@ To render the process photographs:
 To change the banner or social preview photograph:
 
 - Export the banner's at 4:3, about 840 × 632, twice its 420 × 316 frame.
-  GitHub shows the banner at 830 px or narrower, where the frame is
-  272 px wide, so this stays sharp on high-density screens.
+  GitHub shows the banner at 1012 px or narrower, where the frame is up to
+  364 px wide, so this stays sharp on high-density screens.
 - Export the social preview's at exactly 512 × 528 (32:33). Its PNG is
   1280 × 640, so the frame there is always 512 × 528 pixels, and more
   resolution would only be scaled away.
@@ -269,12 +269,12 @@ the pages show unchanged to `out/site/renders/`.
 ## README assets
 
 The same script draws the README's figures under `Resources/readme/` and
-writes its generated sections, from the same profiles, corners, colours and
-release facts as the site:
+writes its generated sections, from the same profiles, corners and release
+facts as the site:
 
 | File | Contents |
 | --- | --- |
-| `banner-light.svg`, `banner-dark.svg` | The README banner, 1280 × 420, with the manifest's banner photograph embedded |
+| `banner-light.svg`, `banner-dark.svg` | The README banner, 1168 × 316, with the manifest's banner photograph embedded |
 | `process-light.svg`, `process-dark.svg` | The four stages, 830 px wide |
 | `<key>-light.svg`, `<key>-dark.svg` | The three specimen-sheet charts of each README stock, 830 px wide |
 | `social-preview.svg`, `social-preview.png` | The repository's 1280 × 640 link-card image, light only, with the manifest's social preview photograph embedded |
@@ -283,13 +283,24 @@ GitHub loads no fonts into README images, so their text is outlined from
 `assets/fonts/Jost-Variable.ttf`: each glyph is defined once per file and
 placed with `<use>`, kerned by the font's kern feature, without ligatures.
 The README shows the light or dark file through `<picture>`, following the
-reader's GitHub theme, and links to both at full size under each figure but
-the banner. `?raw=true` makes GitHub open the drawing itself, not its file
-page. The light theme repeats the palette tokens of
-`assets/css/site.css`, and a tooling test fails when they differ; the dark
-theme has its own colours. A browser draws an SVG used as an image without
-loading any file it links to, so the banner and social preview embed their
-photographs as base64 data.
+reader's GitHub theme, at the full width of the text. Under each stock's charts
+it links to the light file at full size. `?raw=true` makes GitHub open the
+drawing itself, not its file page.
+
+The README's images belong to GitHub's page, not to the site's paper. They have
+no panel or frame, and take their text, line and grid colours from GitHub's
+light and dark themes; rust and the dyes are the only other colours. The light
+files have an opaque white ground, the colour of GitHub's light pages, so they
+stay readable anywhere. The dark files have none, because GitHub's dark themes
+have three different pages: `#0d1117`, `#212830` and `#010409`. Never link to a
+dark file by itself: its light text would open on white. The badges use the same
+greys in both themes.
+
+The social preview appears on other sites, so it keeps the site's paper. It
+repeats the palette tokens of `assets/css/site.css`, as the light files do for
+rust and the dyes, and a tooling test fails when they differ. A browser draws
+an SVG used as an image without loading any file it links to, so the banner and
+social preview embed their photographs as base64 data.
 
 Outlining needs fonttools, pinned in the same requirements file. Because
 `--check` compares the figures byte for byte, `--readme-assets` and

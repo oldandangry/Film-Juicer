@@ -2273,62 +2273,84 @@ README_PANEL_PLOT_HEIGHT = 180.0
 RUST = "#c44b2b"
 
 
-class Theme(NamedTuple):
-    """Colours of the light or dark README assets: the site's palette, and its dark counterparts
-    for readers with GitHub's dark theme."""
+class Paper(NamedTuple):
+    """Colours of the social preview: the site's palette. Other sites show it, so it brings its own
+    ground."""
 
-    name: str  # file name suffix
     ground: str
-    card: str
     ink: str
     muted: str
+    rust: str  # the wordmark's second half
     line: str
     grid: str
     circle: str
     tick: str
     tick_fine: str
+
+
+PAPER = Paper(
+    ground="#f4f3ef",
+    ink="#343230",
+    muted="#6b6661",
+    rust=RUST,
+    line="#d8d3cc",
+    grid="rgba(119,114,109,.11)",
+    circle="rgba(119,114,109,.18)",
+    tick="rgba(119,114,109,.5)",
+    tick_fine="rgba(119,114,109,.32)",
+)
+
+
+class Theme(NamedTuple):
+    """Colours of the light or dark README assets: GitHub's own page, text and line colours, with
+    rust and the dyes as the only colours of ours."""
+
+    name: str  # file name suffix
+    ground: str | None  # None leaves the page showing through
+    ink: str
+    muted: str
+    rust: str  # the wordmark's second half
+    line: str
+    tick: str
+    tick_fine: str
     label: str  # small rust text
-    chart_surface: str
     chart_grid: str
     chart_axis: str
     dyes: tuple[
         str, str, str
-    ]  # LAYERS order; each trio checked for colour-blind separation and 3:1 contrast on chart_surface
+    ]  # LAYERS order; each trio checked for colour-blind separation and 3:1 contrast on GitHub's pages
 
 
+# GitHub's light themes all have a white page, so an opaque white ground is invisible there and keeps
+# the drawing readable anywhere else. Its dark themes have three different pages, which only a
+# transparent ground suits.
 THEMES = (
     Theme(
         "light",
-        ground="#f4f3ef",
-        card="#faf9f5",
-        ink="#343230",
-        muted="#6b6661",
-        line="#d8d3cc",
-        grid="rgba(119,114,109,.11)",
-        circle="rgba(119,114,109,.18)",
-        tick="rgba(119,114,109,.5)",
-        tick_fine="rgba(119,114,109,.32)",
-        label="#9f3d23",
-        chart_surface="#ffffff",
-        chart_grid="#ebe7e0",
-        chart_axis="#b9b3ab",
+        ground="#ffffff",
+        ink="#1f2328",
+        muted="#59636e",
+        rust=RUST,
+        line="#d1d9e0",
+        tick="#818b98",
+        tick_fine="#b5bec8",
+        label="#b3411f",
+        chart_grid="#e6eaef",
+        chart_axis="#b5bec8",
         dyes=("#0085a6", "#8e2f63", "#b07d14"),
     ),
     Theme(
         "dark",
-        ground="#1c1c1b",
-        card="#242420",
-        ink="#f4f3ef",
-        muted="#b9b3ab",
-        line="rgba(244,243,239,.22)",
-        grid="rgba(244,243,239,.06)",
-        circle="rgba(244,243,239,.12)",
-        tick="rgba(244,243,239,.45)",
-        tick_fine="rgba(244,243,239,.25)",
-        label="#e0704f",
-        chart_surface="#242420",
-        chart_grid="rgba(244,243,239,.08)",
-        chart_axis="rgba(244,243,239,.3)",
+        ground=None,
+        ink="#f0f6fc",
+        muted="#9198a1",
+        rust="#e5633f",
+        line="#3d444d",
+        tick="#818b98",
+        tick_fine="#59636e",
+        label="#e8714d",
+        chart_grid="rgba(145,152,161,.2)",
+        chart_axis="#656c76",
         dyes=("#0f9bc4", "#cc5794", "#bf9220"),
     ),
 )
@@ -2551,11 +2573,17 @@ def svg_document(width, height, title, description, setter, parts, attributes=""
     )
 
 
+def page_ground(theme, width, height):
+    """The README drawing's ground, for a theme that has one."""
+    return [f'<path fill="{theme.ground}" d="M0 0h{width}v{height}h-{width}Z"/>'] if theme.ground else []
+
+
 # Banner and social preview: the FJ mark and kicker, the title, the exposure ruler and the tagline
-# beside the picture frame, over a grid and a hairline circle.
+# beside the picture frame. The social preview sets them on paper, over a grid and a hairline
+# circle. The parts both share take their colours from a Theme or from PAPER.
 
 
-def backdrop(theme, width, height, grid_left, circle_left, circle_top, circle_size):
+def backdrop(width, height, grid_left, circle_left, circle_top, circle_size):
     """The ground, the grid over the right side and the hairline circle. Grid lines are 1 px,
     47 px into each 48 px tile: columns from grid_left, rows up from the bottom edge. The
     circle has a 1 px border outside a circle_size box, as CSS draws it."""
@@ -2567,42 +2595,42 @@ def backdrop(theme, width, height, grid_left, circle_left, circle_top, circle_si
     )
     centre = circle_size / 2 + 1
     return [
-        f'<path fill="{theme.ground}" d="M0 0h{width}v{height}h-{width}Z"/>',
-        f'<path fill="{theme.grid}" d="{columns}{rows}"/>',
+        f'<path fill="{PAPER.ground}" d="M0 0h{width}v{height}h-{width}Z"/>',
+        f'<path fill="{PAPER.grid}" d="{columns}{rows}"/>',
         f'<circle cx="{svg_number(circle_left + centre)}" cy="{svg_number(circle_top + centre)}" '
-        f'r="{svg_number(circle_size / 2 + 0.5)}" fill="none" stroke="{theme.circle}"/>',
+        f'r="{svg_number(circle_size / 2 + 0.5)}" fill="none" stroke="{PAPER.circle}"/>',
     ]
 
 
-def mark_row(setter, theme, x, top, kicker):
+def mark_row(setter, colours, x, top, kicker):
     """The rust FJ block, 60 px square, and the kicker beside it, both centred on the block."""
     face = setter.faces[600]
     baseline = face.baseline(top + 30 - face.line_height(28) / 2, 28)
     return [
         f'<path fill="{RUST}" d="M{svg_number(x)} {svg_number(top)}h60v60h-60Z"/>',
         setter.line("FJ", x + 30, baseline, 28, 600, "#ffffff", -0.05, "middle"),
-        setter.line(kicker, x + 76, baseline, 28, 600, theme.muted, 0.08),
+        setter.line(kicker, x + 76, baseline, 28, 600, colours.muted, 0.08),
     ]
 
 
-def title_line(setter, theme, x, baseline, size, words):
+def title_line(setter, colours, x, baseline, size, words):
     """Title words set one after another on a baseline; words are (text, weight, rust)."""
     parts = []
     for text, weight, rust in words:
-        parts.append(setter.line(text, x, baseline, size, weight, RUST if rust else theme.ink, -0.01))
+        parts.append(setter.line(text, x, baseline, size, weight, colours.rust if rust else colours.ink, -0.01))
         x += setter.faces[weight].width(text, size, -0.01)
     return parts
 
 
-def ruler(theme, x, top, width):
+def ruler(colours, x, top, width):
     """The exposure scale under the title: fine and coarse ticks, its base line and the rust mark."""
     bottom = top + 12
     fine = "".join(f"M{svg_number(x + index * width / 80)} {svg_number(bottom - 4)}h1v4h-1Z" for index in range(80))
     coarse = "".join(f"M{svg_number(x + index * width / 8)} {svg_number(bottom - 9)}h1v9h-1Z" for index in range(8))
     return [
-        f'<path fill="{theme.tick_fine}" d="{fine}"/>',
-        f'<path fill="{theme.tick}" d="{coarse}"/>',
-        f'<path fill="{theme.line}" d="M{svg_number(x)} {svg_number(bottom)}h{svg_number(width)}v1h-{svg_number(width)}Z"/>',
+        f'<path fill="{colours.tick_fine}" d="{fine}"/>',
+        f'<path fill="{colours.tick}" d="{coarse}"/>',
+        f'<path fill="{colours.line}" d="M{svg_number(x)} {svg_number(bottom)}h{svg_number(width)}v1h-{svg_number(width)}Z"/>',
         f'<path fill="{RUST}" d="M{svg_number(x + 0.575 * width)} {svg_number(bottom - 4)}h40v7h-40Z"/>',
     ]
 
@@ -2621,44 +2649,47 @@ def framed_photo(photo, x, y, width, height):
 
 
 def banner(faces, theme, photo):
-    """The README banner, 1280 × 420, with photo in its frame: nothing in it is under 28 px."""
+    """The README banner, 1168 × 316, with photo in its frame: nothing in it is under 28 px. The
+    mark and the title start at the left edge and the frame ends at the right one, in line with
+    the README's text."""
     setter = Typesetter(faces)
-    width, height, left, top, column = 1280, 420, 56, 52, 700
-    parts = backdrop(theme, width, height, 0.52 * width, 470, -300, 560)
-    parts += mark_row(setter, theme, left, top, "OPENFX FOR DAVINCI RESOLVE")
-    title_top = top + 60 + 26
+    width, height, frame_width, size = 1168, 316, 420, 124
+    parts = page_ground(theme, width, height)
+    parts += mark_row(setter, theme, 0, 0, "OPENFX FOR DAVINCI RESOLVE")
+    title_top = 60 + 34
     words = (("FILM-", 200, False), ("JUICER", 300, True))
-    parts += title_line(setter, theme, left, faces[200].baseline(title_top, 120, 0.86), 120, words)
-    ruler_top = title_top + 0.86 * 120 + 24
-    parts += ruler(theme, left, ruler_top, column)
-    tagline_top = ruler_top + 13 + 20
-    parts.append(setter.line(TAGLINE, left, faces[300].baseline(tagline_top, 30, 1.2), 30, 300, theme.ink))
-    frame_left = left + column + 48
-    parts += framed_photo(photo, frame_left, top, width - left - frame_left, height - 2 * top)
+    # The F's stem, not the space before it, starts at the edge.
+    bearing = faces[200].metrics["F"][1] * size / faces[200].units
+    parts += title_line(setter, theme, -bearing, faces[200].baseline(title_top, size, 0.86), size, words)
+    ruler_top = title_top + 0.86 * size + 30
+    parts += ruler(theme, 0, ruler_top, 700)
+    tagline_top = ruler_top + 13 + 24
+    parts.append(setter.line(TAGLINE, 0, faces[400].baseline(tagline_top, 32, 1.2), 32, 400, theme.ink))
+    parts += framed_photo(photo, width - frame_width, 0, frame_width, height)
     description = f"Film-Juicer, OpenFX for DaVinci Resolve. {TAGLINE}"
     return svg_document(width, height, "Film-Juicer", description, setter, parts)
 
 
-def social_preview(faces, theme, photo):
+def social_preview(faces, photo):
     """The repository's link-card image, 1280 × 640, with photo in its frame: nothing in it is
     under 28 px."""
     setter = Typesetter(faces)
     width, height, margin, column = 1280, 640, 56, 600
-    parts = backdrop(theme, width, height, 0.46 * width, 330, -240, 600)
-    parts += mark_row(setter, theme, margin, margin, "OPENFX · DAVINCI RESOLVE")
+    parts = backdrop(width, height, 0.46 * width, 330, -240, 600)
+    parts += mark_row(setter, PAPER, margin, margin, "OPENFX · DAVINCI RESOLVE")
     title_top = margin + 60 + 34
     line = 0.86 * 136
-    parts += title_line(setter, theme, margin, faces[200].baseline(title_top, 136, 0.86), 136, (("FILM-", 200, False),))
+    parts += title_line(setter, PAPER, margin, faces[200].baseline(title_top, 136, 0.86), 136, (("FILM-", 200, False),))
     parts += title_line(
-        setter, theme, margin, faces[300].baseline(title_top + line, 136, 0.86), 136, (("JUICER", 300, True),)
+        setter, PAPER, margin, faces[300].baseline(title_top + line, 136, 0.86), 136, (("JUICER", 300, True),)
     )
     ruler_top = title_top + 2 * line + 28
-    parts += ruler(theme, margin, ruler_top, column)
+    parts += ruler(PAPER, margin, ruler_top, column)
     tagline_top = ruler_top + 13 + 24
-    parts.append(setter.line(TAGLINE, margin, faces[300].baseline(tagline_top, 30, 1.2), 30, 300, theme.ink))
+    parts.append(setter.line(TAGLINE, margin, faces[300].baseline(tagline_top, 30, 1.2), 30, 300, PAPER.ink))
     credit_top = height - margin - faces[600].line_height(28)
     parts.append(
-        setter.line("BUILT ON SPEKTRAFILM", margin, faces[600].baseline(credit_top, 28), 28, 600, theme.muted, 0.08)
+        setter.line("BUILT ON SPEKTRAFILM", margin, faces[600].baseline(credit_top, 28), 28, 600, PAPER.muted, 0.08)
     )
     frame_left = margin + column + 56
     parts += framed_photo(photo, frame_left, margin, width - margin - frame_left, height - 2 * margin)
@@ -2676,35 +2707,28 @@ def process_description():
 
 
 def process_figure(faces, theme):
-    """The pipeline at the README's 830 px width, text 14 px or larger."""
+    """The pipeline at 830 px, about the README's width, with text 14 px or larger."""
     setter = Typesetter(faces)
-    width, inner_left, inner_right = 830, 18.0, 812.0
-    column = (inner_right - inner_left) / len(PROCESS_STAGES)
+    width, gap = 830, 28.0
+    column = (width - (len(PROCESS_STAGES) - 1) * gap) / len(PROCESS_STAGES)
     body, bottoms = [], []
     for index, stage in enumerate(PROCESS_STAGES):
-        left = inner_left + index * column + (1 if index else 0) + 14
-        text_width = inner_left + (index + 1) * column - 14 - left
-        y = inner_left + 14
+        left, y = index * (column + gap), 0.0
         body.append(setter.line(f"{index + 1:02d}", left, faces[600].baseline(y, 14), 14, 600, theme.label, 0.1))
         y += faces[600].line_height(14) + 4
         body.append(setter.line(stage.title.upper(), left, faces[600].baseline(y, 18), 18, 600, theme.ink))
         y += faces[600].line_height(18) + 4
-        for line in wrap(faces[400], stage.details[:1].upper() + stage.details[1:], 14, text_width):
+        for line in wrap(faces[400], stage.details[:1].upper() + stage.details[1:], 14, column):
             body.append(setter.line(line, left, faces[400].baseline(y, 14, 1.35), 14, 400, theme.muted))
             y += 14 * 1.35
-        bottoms.append(y + 14)
-    card_bottom = max(bottoms)
+        bottoms.append(y)
+    height = math.ceil(max(bottoms))
     dividers = "".join(
-        f"M{svg_number(inner_left + index * column)} {svg_number(inner_left)}h1V{svg_number(card_bottom)}h-1Z"
-        for index in range(1, len(PROCESS_STAGES))
+        f"M{svg_number(index * (column + gap) - gap / 2)} 0h1V{height}h-1Z" for index in range(1, len(PROCESS_STAGES))
     )
     body.append(f'<path fill="{theme.line}" d="{dividers}"/>')
-    height = math.ceil(card_bottom + 1 + 16 + 1)
-    frame = [
-        f'<path fill="{theme.ground}" stroke="{theme.line}" d="{corner_rect(0.5, 0.5, width - 1, height - 1, 12)}"/>',
-        f'<path fill="{theme.card}" stroke="{theme.line}" d="{corner_rect(17.5, 17.5, width - 35, card_bottom - 17, 8)}"/>',
-    ]
-    return svg_document(width, height, "Film-Juicer pipeline", process_description(), setter, frame + body)
+    parts = page_ground(theme, width, height) + body
+    return svg_document(width, height, "Film-Juicer pipeline", process_description(), setter, parts)
 
 
 # Profile figures: the three specimen-sheet charts of one stock, from its stored samples.
@@ -2744,19 +2768,20 @@ def axis_caption(chart):
 
 
 def profile_panel(setter, theme, chart, stock, left, top, width, caption_lines):
-    """One chart in a card: title, axis names, ticks, the stored lines and their direct labels."""
+    """One chart: title, axis names, ticks, the stored lines and their direct labels; returns the
+    parts and the bottom."""
     faces = setter.faces
     xs, series = chart_series(chart, stock)
     parts = []
-    y = top + 10
-    parts.append(setter.line(chart.title.upper(), left + 14, faces[600].baseline(y, 14), 14, 600, theme.ink, 0.1))
+    y = top
+    parts.append(setter.line(chart.title.upper(), left, faces[600].baseline(y, 14), 14, 600, theme.ink, 0.1))
     y += faces[600].line_height(14)
-    for line in wrap(faces[400], axis_caption(chart), 14, width - 28):
-        parts.append(setter.line(line, left + 14, faces[400].baseline(y, 14), 14, 400, theme.muted))
+    for line in wrap(faces[400], axis_caption(chart), 14, width):
+        parts.append(setter.line(line, left, faces[400].baseline(y, 14), 14, 400, theme.muted))
         y += faces[400].line_height(14)
     # Room above the plot for the letter of a peak at the top of the axis.
-    y = top + 10 + faces[600].line_height(14) + caption_lines * faces[400].line_height(14) + 16
-    plot = Plot(left + 40, left + width - 22, y, y + README_PANEL_PLOT_HEIGHT)
+    y = top + faces[600].line_height(14) + caption_lines * faces[400].line_height(14) + 16
+    plot = Plot(left + 30, left + width - 14, y, y + README_PANEL_PLOT_HEIGHT)
     parts.append(f'<path fill="none" stroke="{theme.chart_grid}" d="{grid_path(chart, plot)}"/>')
     parts.append(f'<path data-axes="{chart.slug}" fill="none" stroke="{theme.chart_axis}" d="{axis_path(plot)}"/>')
     face = faces[400]
@@ -2779,43 +2804,38 @@ def profile_panel(setter, theme, chart, stock, left, top, width, caption_lines):
         parts.append(
             setter.line(label.name, label.x + label.dx, label.y + label.dy, 14, 600, theme.ink, 0, label.anchor)
         )
-    bottom = plot.bottom + 4 + face.line_height(14) + 10
-    card = corner_rect(left + 0.5, top + 0.5, width - 1, bottom - top - 1, 8)
-    return [f'<path fill="{theme.chart_surface}" stroke="{theme.line}" d="{card}"/>', *parts], bottom
+    return parts, plot.bottom + 4 + face.line_height(14)
 
 
 def profile_figure(faces, theme, stock):
     """Spectral sensitivity, characteristic curves and spectral dye density of one stock, plotted
     unmodified from its profile on the specimen sheets' shared axes, at 830 px."""
     setter = Typesetter(faces)
-    width, margin, gap = 830, 24, 12
+    width, gap = 830, 18
     parts = []
-    y = margin
-    kicker = f"Specimen sheet / {MATERIALS[stock.material].role}".upper()
-    parts.append(setter.line(kicker, margin, faces[600].baseline(y, 14), 14, 600, theme.label, 0.14))
+    y = 0.0
+    kicker = MATERIALS[stock.material].role.upper()
+    parts.append(setter.line(kicker, 0, faces[600].baseline(y, 14), 14, 600, theme.label, 0.14))
     y += faces[600].line_height(14) + 4
-    parts.append(setter.line(stock.name.upper(), margin, faces[300].baseline(y, 30, 1.0), 30, 300, theme.ink))
+    parts.append(setter.line(stock.name.upper(), 0, faces[300].baseline(y, 30, 1.0), 30, 300, theme.ink))
     y += 30 + 14
     density = next(chart for chart in CHARTS if chart.slug == "density")
     items = [(one.slug, one.legend) for one in chart_series(density, stock)[1]]
-    legend_parts, y = legend(setter, theme, items, margin, y, width - 2 * margin)
+    legend_parts, y = legend(setter, theme, items, 0, y, width)
     parts += legend_parts
-    y += 10
-    panel_width = (width - 2 * margin - 2 * gap) / len(CHARTS)
-    caption_lines = max(len(wrap(faces[400], axis_caption(chart), 14, panel_width - 28)) for chart in CHARTS)
+    y += 20
+    panel_width = (width - (len(CHARTS) - 1) * gap) / len(CHARTS)
+    caption_lines = max(len(wrap(faces[400], axis_caption(chart), 14, panel_width)) for chart in CHARTS)
     bottoms = []
     for index, chart in enumerate(CHARTS):
-        left = margin + index * (panel_width + gap)
+        left = index * (panel_width + gap)
         panel, bottom = profile_panel(setter, theme, chart, stock, left, y, panel_width, caption_lines)
         parts += panel
         bottoms.append(bottom)
     y = max(bottoms) + 16
-    parts.append(setter.line(provenance(stock), margin, faces[400].baseline(y, 14), 14, 400, theme.muted))
+    parts.append(setter.line(provenance(stock), 0, faces[400].baseline(y, 14), 14, 400, theme.muted))
     y += faces[400].line_height(14)
-    height = math.ceil(y + margin)
-    frame = (
-        f'<path fill="{theme.ground}" stroke="{theme.line}" d="{corner_rect(0.5, 0.5, width - 1, height - 1, 12)}"/>'
-    )
+    height = math.ceil(y)
     summaries = [chart_summary(chart, stock, *chart_series(chart, stock)) for chart in CHARTS]
     attributes = (
         f' data-profile="{stock.key}" data-profile-version="{html.escape(stock.version)}" '
@@ -2823,7 +2843,9 @@ def profile_figure(faces, theme, stock):
     )
     title = f"{stock.name}: profile curves"
     description = " ".join([*summaries, provenance(stock)])
-    return svg_document(width, height, title, description, setter, [frame, *parts], attributes)
+    return svg_document(
+        width, height, title, description, setter, page_ground(theme, width, height) + parts, attributes
+    )
 
 
 def readme_assets(stocks, faces, renders):
@@ -2836,7 +2858,7 @@ def readme_assets(stocks, faces, renders):
     banner_photo, preview_photo = (
         (RENDERS / image.path).read_bytes() for image in (renders.banner, renders.social_preview)
     )
-    files = {"social-preview.svg": social_preview(faces, THEMES[0], preview_photo)}
+    files = {"social-preview.svg": social_preview(faces, preview_photo)}
     for theme in THEMES:
         files[f"banner-{theme.name}.svg"] = banner(faces, theme, banner_photo)
         files[f"process-{theme.name}.svg"] = process_figure(faces, theme)

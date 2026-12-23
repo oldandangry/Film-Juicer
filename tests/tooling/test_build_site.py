@@ -207,7 +207,7 @@ README_SERIES = re.compile(r'<path data-chart="([a-z]+)" data-series="([a-z]+)" 
 README_AXES = re.compile(r'<path data-axes="([a-z]+)" [^>]*\bd="M([\d.]+) ([\d.]+)H([\d.]+)M[\d.]+ ([\d.]+)V[\d.]+"/>')
 PICTURE = re.compile(
     r'<picture>\s*<source media="\(prefers-color-scheme: dark\)" srcset="([^"]+)">\s*'
-    r'<img src="([^"]+)" alt="([^"]+)">\s*</picture>'
+    r'<img width="100%" src="([^"]+)" alt="([^"]+)">\s*</picture>'
 )
 MARKDOWN_TARGET = re.compile(r'\]\(([^)\s]+)\)|\b(?:href|src|srcset)="([^"]+)"')
 # The README panels round both the drawn axes and the drawn points to 0.01 px.
@@ -304,6 +304,19 @@ def path_runs(d):
         [tuple(float(number) for number in point.split()) for point in subpath.removesuffix("h0").split("L")]
         for subpath in d.split("M")[1:]
     ]
+
+
+def luminance(colour):
+    """WCAG relative luminance of a #rrggbb colour."""
+    channels = [int(colour[start : start + 2], 16) / 255 for start in (1, 3, 5)]
+    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def contrast(one, other):
+    """WCAG contrast ratio of two #rrggbb colours."""
+    darker, lighter = sorted((luminance(one), luminance(other)))
+    return (lighter + 0.05) / (darker + 0.05)
 
 
 def lines_near_letter(lines, x, baseline):
@@ -507,19 +520,12 @@ class SiteRuleTests(unittest.TestCase):
     def test_drafting_paper_keeps_small_text_legible(self):
         """Text over a grid line keeps WCAG AA's 4.5:1. The lines are solid colours, so the
         heavier tone is the darkest the paper gets."""
-
-        def luminance(colour):
-            channels = [int(colour[start : start + 2], 16) / 255 for start in (1, 3, 5)]
-            linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
-            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-
         stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
         tokens = dict(re.findall(r"--([a-z-]+):\s*(#[0-9a-f]{6});", stylesheet))
         for line in ("grid-line", "grid-datum"):
             for text in ("ink", "muted", "rust-dark"):
                 with self.subTest(line=line, text=text):
-                    ratio = (luminance(tokens[line]) + 0.05) / (luminance(tokens[text]) + 0.05)
-                    self.assertGreaterEqual(ratio, 4.5)
+                    self.assertGreaterEqual(contrast(tokens[line], tokens[text]), 4.5)
 
     def test_drafting_paper_cells_fit_the_pixels_and_the_cards(self):
         stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
@@ -2077,11 +2083,18 @@ class ReadmeAssetTests(unittest.TestCase):
                 used |= set(glyphs)
             self.assertEqual(set(GLYPH_DEFINITION.findall(text)), used, name)
 
+    def test_no_figure_text_starts_left_of_the_drawing(self):
+        for name, text in self.assets.items():
+            if name.startswith("banner-"):
+                continue  # its title starts a side bearing outside, so that the F's stem meets the edge
+            for words, _, matrix, _ in OUTLINED_LINE.findall(text):
+                self.assertGreaterEqual(float(matrix.split()[4]), 0, f"{name}: {words}")
+
     def test_photographs_fill_their_frames(self):
         banner, preview = self.renders.banner, self.renders.social_preview
         frames = {
-            "banner-light.svg": (banner, (804, 52, 420, 316)),
-            "banner-dark.svg": (banner, (804, 52, 420, 316)),
+            "banner-light.svg": (banner, (748, 0, 420, 316)),
+            "banner-dark.svg": (banner, (748, 0, 420, 316)),
             "social-preview.svg": (preview, (712, 56, 512, 528)),
         }
         for name, (image, (x, y, width, height)) in frames.items():
@@ -2124,11 +2137,12 @@ class ReadmeAssetTests(unittest.TestCase):
             if Path(light).name == "process-light.svg":
                 self.assertEqual(alt, BUILD_SITE["process_description"]())
         self.assertEqual(shown, set(self.assets) - {"social-preview.svg"})
-        # Each figure, but not the banner, links to its artwork at full size in both themes.
+        # Each stock's charts link to their light artwork at full size. The dark artwork has no
+        # ground, so its light text cannot be read when it opens by itself.
         full_size = re.findall(r"\]\((Resources/readme/[^)]+)\?raw=true\)", text)
-        figures = [name for dark, light, _ in pictures if "banner" not in light for name in (light, dark)]
-        self.assertEqual(full_size, figures)
-        self.assertEqual(text.count("Resources/readme/"), 2 * len(pictures) + len(figures))
+        charts = [f"Resources/readme/{key}-light.svg" for key in BUILD_SITE["README_PROFILES"]]
+        self.assertEqual(full_size, charts)
+        self.assertEqual(text.count("Resources/readme/"), 2 * len(pictures) + len(charts))
 
     def test_readme_opens_with_what_it_is_and_what_it_needs(self):
         text = README.read_text(encoding="utf-8")
@@ -2224,25 +2238,41 @@ class ReadmeAssetTests(unittest.TestCase):
             ):
                 BUILD_SITE["jost_faces"]()
 
-    def test_light_theme_uses_the_site_palette(self):
+    def test_only_light_assets_have_a_ground(self):
+        for name, text in self.assets.items():
+            width, height = re.search(r'viewBox="0 0 (\d+) (\d+)"', text).groups()
+            grounds = re.findall(rf'<path fill="([^"]+)" d="M0 0h{width}v{height}h-{width}Z"/>', text)
+            if name == "social-preview.svg":
+                self.assertEqual(grounds, [BUILD_SITE["PAPER"].ground], name)
+            else:
+                self.assertEqual(grounds, ["#ffffff"] if name.endswith("-light.svg") else [], name)
+
+    def test_readme_colours_stand_out_on_every_github_page(self):
+        pages = {"light": ("#ffffff",), "dark": ("#0d1117", "#212830", "#010409")}
+        self.assertEqual([theme.name for theme in BUILD_SITE["THEMES"]], list(pages))
+        for theme in BUILD_SITE["THEMES"]:
+            for page in pages[theme.name]:
+                for colour in (theme.ink, theme.muted, theme.label):
+                    self.assertGreaterEqual(contrast(colour, page), 4.5, f"{theme.name} {colour} on {page}")
+                for colour in (theme.rust, *theme.dyes):
+                    self.assertGreaterEqual(contrast(colour, page), 3, f"{theme.name} {colour} on {page}")
+
+    def test_social_preview_and_light_theme_use_the_site_palette(self):
         stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
         root = re.search(r":root\s*\{(.*?)\}", stylesheet, re.DOTALL).group(1)
         tokens = dict(re.findall(r"--([a-z-]+):\s*(#[0-9a-f]{6});", root))
-        light = BUILD_SITE["THEMES"][0]
+        paper, light = BUILD_SITE["PAPER"], BUILD_SITE["THEMES"][0]
         self.assertEqual(light.name, "light")
+        self.assertEqual({paper.rust, light.rust}, {BUILD_SITE["RUST"]})
         drawn = {
-            "paper": light.ground,
-            "ink": light.ink,
-            "muted": light.muted,
-            "line": light.line,
+            "paper": paper.ground,
+            "ink": paper.ink,
+            "muted": paper.muted,
+            "line": paper.line,
             "rust": BUILD_SITE["RUST"],
-            "rust-dark": light.label,
             "dye-c": light.dyes[0],
             "dye-m": light.dyes[1],
             "dye-y": light.dyes[2],
-            "chart-surface": light.chart_surface,
-            "chart-grid": light.chart_grid,
-            "chart-axis": light.chart_axis,
         }
         self.assertEqual(drawn, {token: tokens.get(token) for token in drawn})
 
