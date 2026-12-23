@@ -358,6 +358,8 @@ class BundleInputTests(unittest.TestCase):
                 "Contents/Legal/gcc-runtime/GCC-RUNTIME-LIBRARY-EXCEPTION-3.1.txt",
             },
         )
+        for name in ("LICENSE", "NAME-AND-ARTWORK.md"):
+            self.assertEqual(windows[f"Contents/Legal/{name}"], ROOT / name)
         for name in ("OpenFX-LICENSE.txt", "OFXS-LICENSE.txt"):
             self.assertEqual(windows[f"Contents/Legal/ofxs/{name}"], ROOT / "third_party/ofxs/Legal" / name)
         self.assertEqual(

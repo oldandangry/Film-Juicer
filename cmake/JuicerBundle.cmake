@@ -123,7 +123,7 @@ juicer_install_bundle_files("Legal/fotufilm" RENAME PORTRA-800-PUSH2-NOTICE.md
 juicer_install_bundle_files("Legal/fotufilm" RENAME GOLD-200-NOTICE.md
     Resources/grain/gold-200/NOTICE.md)
 
-juicer_install_bundle_files("Legal" LICENSE)
+juicer_install_bundle_files("Legal" LICENSE NAME-AND-ARTWORK.md)
 juicer_install_bundle_files("Legal/spektrafilm"
     third_party/spektrafilm/SPEKTRAFILM_LICENSE.txt third_party/spektrafilm/README.md)
 juicer_install_bundle_files("Legal/ofxs"

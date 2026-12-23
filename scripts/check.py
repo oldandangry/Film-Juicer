@@ -616,6 +616,7 @@ def runtime_resources():
 def bundle_notices(platform):
     notices = {
         "LICENSE": "LICENSE",
+        "NAME-AND-ARTWORK.md": "NAME-AND-ARTWORK.md",
         "fotufilm/NOTICE.md": "Resources/grain/portra-400/NOTICE.md",
         "fotufilm/EKTAR-100-NOTICE.md": "Resources/grain/ektar-100/NOTICE.md",
         "fotufilm/C200-NOTICE.md": "Resources/grain/c200/NOTICE.md",
