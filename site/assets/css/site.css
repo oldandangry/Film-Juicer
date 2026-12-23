@@ -1066,7 +1066,7 @@ code {
 /* The reference scenes sit on the neutral surround, r12, with each render r8
    inside it. A column is at least half the grid, less the gap, so there are
    never more than two, and one where two would be narrower than
-   --scene-column. The landing page sets its own columns. */
+   --scene-column. */
 .scene-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(max(var(--scene-column), calc((100% - var(--scene-gap)) / 2)), 1fr));
@@ -1510,28 +1510,8 @@ code {
   }
 }
 
-/* The scenes and the stock pictures run under both columns: the scenes 36 px
-   below them, the pictures 44 px below the scenes. */
-.landing-scenes,
-.landing-stocks {
-  grid-column: 1 / -1;
-  min-width: 0;
-}
-
-.landing-scenes {
-  margin-top: 0.75rem;
-}
-
-.landing-stocks {
-  margin-top: 1.25rem;
-}
-
-.landing-scenes .scene-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
-/* One scene through six films, on the same surround as the scenes. Each picture
-   and its film's name are one link. */
+/* One scene through six films, on the same surround as a sheet's scenes. Each
+   picture and its film's name are one link. */
 .stock-pictures {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2326,10 +2306,6 @@ code {
 @media (max-width: 1100px) {
   .landing-mosaic {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .landing-scenes .scene-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .release-cards {

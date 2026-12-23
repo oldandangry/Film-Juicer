@@ -133,11 +133,10 @@ python scripts/check.py tooling
 
 The landing page opens with a before-and-after comparison, and its process
 section shows one frame as the negative and as the finished print. The
-specimen sheets and the landing page show four reference scenes, rendered
-through every stock, and the landing page shows one of them through six films.
-The manual's exhibits show one frame through each setting of
-a control. The README banner and the social preview each frame one more
-photograph.
+specimen sheets show four reference scenes, rendered through every stock, and
+the landing page shows one of them through six films. The manual's exhibits
+show one frame through each setting of a control. The README banner and the
+social preview each frame one more photograph.
 `renders/manifest.json` records them:
 
 - `film_juicer_version`: the release that rendered them.
@@ -176,19 +175,19 @@ photograph.
 Each sheet shows one set. A capture film is printed onto its
 `target_print`, or scanned directly when it names none. A print medium shows
 the default capture film printed onto it. So the default print's sheet
-shows the default film's own set, as does the landing page. The credit
-above the scenes comes from the manifest, and changes with the pictures when
-a reader switches to a second stock.
+shows the default film's own set. The credit above the scenes comes from the
+manifest, and changes with the pictures when a reader switches to a second
+stock.
 
 To render a set:
 
 - Use the same four frames and crops for every stock. Change only the film,
   print and route; leave every other control at its default.
 - Export at 960 px wide and 3:2, about twice the largest size the pages
-  show: about 505 px on a specimen sheet in a window of 1600 px or wider,
-  and 480 px on the landing page in one of 1100 px. All stocks' renders of
-  one scene share one size. The pages trim a frame a few pixels off 3:2 at
-  its edges, and never stretch it.
+  show: about 505 px on a specimen sheet and 470 px on the landing page, in a
+  window of 1600 px or wider. All stocks' renders of one scene share one
+  size. The pages trim a frame a few pixels off 3:2 at its edges, and never
+  stretch it.
 - Keep Film-Juicer's default output, encoded sRGB, and export 8-bit JPEG
   with an sRGB ICC profile embedded. Browsers decode an image through its
   embedded profile, so a profile that names another curve, such as Rec.709

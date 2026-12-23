@@ -57,26 +57,6 @@
 <a class="more-link" href="{{root}}manual/install.html">Install and first grade</a>
 </section>
 </div>
-
-<section class="landing-scenes" aria-labelledby="scenes-title">
-<div class="section-head">
-<h2 class="section-title" id="scenes-title"><span class="marker" aria-hidden="true"></span>Reference scenes</h2>
-</div>
-<p class="scenes-note">The same four frames are on every stock’s sheet. Here: {{scenes_note}}</p>
-{{scenes}}
-</section>
-
-<section class="landing-stocks" aria-labelledby="stocks-title">
-<div class="section-head">
-<h2 class="section-title" id="stocks-title"><span class="marker" aria-hidden="true"></span>Stocks</h2>
-<p class="section-meta">{{stock_counts}}</p>
-<a class="more-link" href="{{root}}stocks/index.html">All {{stock_count}} stocks</a>
-</div>
-<p class="scenes-note">One frame through six of the {{stock_count}} stocks, with all other settings at their defaults. Each opens the stock’s own sheet.</p>
-<ul class="stock-pictures on-dark">
-{{stock_pictures}}
-</ul>
-</section>
 </section>
 
 <section class="chain" aria-labelledby="chain-title">
@@ -99,7 +79,19 @@
 <a class="more-link" href="{{root}}manual/process.html">Read the process</a>
 </section>
 
-<section class="notes" id="notes" aria-labelledby="notes-title">
+<section aria-labelledby="stocks-title">
+<div class="section-head">
+<h2 class="section-title" id="stocks-title"><span class="marker" aria-hidden="true"></span>Stocks</h2>
+<p class="section-meta">{{stock_counts}}</p>
+<a class="more-link" href="{{root}}stocks/index.html">All {{stock_count}} stocks</a>
+</div>
+<p class="scenes-note">One frame through six of the {{stock_count}} stocks, with all other settings at their defaults. Each opens the stock’s own sheet.</p>
+<ul class="stock-pictures on-dark">
+{{stock_pictures}}
+</ul>
+</section>
+
+<section id="notes" aria-labelledby="notes-title">
 <div class="section-head">
 <h2 class="section-title" id="notes-title"><span class="marker" aria-hidden="true"></span>Release notes</h2>
 </div>

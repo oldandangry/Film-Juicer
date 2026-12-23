@@ -1908,7 +1908,7 @@ def rendered_stocks(renders, one):
 
 
 def render_credit(renders, one):
-    """What rendered a set or an exhibit, from the manifest."""
+    """What rendered an exhibit, from the manifest."""
     return f"{rendered_stocks(renders, one)}, with all other settings at their defaults."
 
 
@@ -1993,7 +1993,6 @@ def home_page(stocks, renders, releases, summaries, latest):
     path = "index.html"
     root = root_of(path)
     wavelengths = spectral_samples(stocks)
-    shown = renders.by_sheet[default_stocks(stocks)[0].key]  # the default capture film's own renders
     values = {
         "root": root,
         "ruler_low": f"{axis_number(wavelengths[0])} nm",
@@ -2011,8 +2010,6 @@ def home_page(stocks, renders, releases, summaries, latest):
         "comparison_after": comparison_side(renders.comparison.after, "after", root),
         "comparison_recipe": comparison_recipe(renders.comparison),
         "render_version": html.escape(renders.version),
-        "scenes_note": render_credit(renders, shown),
-        "scenes": scene_figures(renders, shown, root),
         "stock_count": str(len(stocks)),
         "process_photographs": process_photographs(renders, root),
         "process_credit": f"{rendered_stocks(renders, renders.process)}.",

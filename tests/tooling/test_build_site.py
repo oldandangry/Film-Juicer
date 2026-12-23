@@ -165,7 +165,7 @@ SCAN_ROUTE_CHOICES = re.compile(
     r'Descriptor::parameter\(ParamId::ScanRoute, c"Scan route", &\[\s*StringChoices\(&\[(.*?)\]\)', re.DOTALL
 )
 PIXEL_TOLERANCE = 0.01
-# A reference render on a sheet or the landing page: source, width, height and caption. The
+# A reference render on a sheet: source, width, height and caption. The
 # renders carry no description, by the owner's decision; the empty alt marks them as decorative.
 SCENE_FIGURE = re.compile(
     r'<li><figure class="scene"><img src="([^"]+)" width="(\d+)" height="(\d+)" alt="" '
@@ -1721,6 +1721,10 @@ class BuiltSiteTests(unittest.TestCase):
         self.assertEqual(
             re.findall(r'<h3 class="stage-title">([A-Za-z]+)</h3>', home), [stage.title for stage in stages]
         )
+        # The process explains the headline, so it comes before the stocks.
+        self.assertEqual(
+            re.findall(r'<h2 class="section-title" id="([a-z]+)-title">', home), ["chain", "stocks", "notes"]
+        )
         manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
         process = manifest["process"]
         photographs = PROCESS_PHOTOGRAPH.findall(home)
@@ -1754,30 +1758,26 @@ class BuiltSiteTests(unittest.TestCase):
                 self.assertIn(f"../{source}", [source for source, *_ in SCENE_FIGURE.findall(sheet)])
         self.assertIn(f"One frame through six of the {len(list(PROFILES.glob('*.json')))} stocks", home)
 
-    def test_sheets_and_landing_page_show_the_manifest_renders(self):
+    def test_sheets_show_the_manifest_renders(self):
         manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
         sets = {(entry["film"], entry["print"]): entry for entry in manifest["sets"]}
         names = {path.stem: stored_profile(path.stem)["info"]["name"] for path in PROFILES.glob("*.json")}
-        pages = {key: (f"stocks/{key}.html", "../") for key in names} | {None: ("index.html", "")}
-        for key, (page, root) in pages.items():
-            with self.subTest(page=page):
-                info = stored_profile(key)["info"] if key else None
-                # A capture film on its target print, a print medium under the default capture
-                # film, and the landing page that film's own renders.
-                if key is None:
-                    pair = ("kodak_portra_400", "kodak_portra_endura")
-                elif info["stage"] == "printing":
+        for key in names:
+            with self.subTest(stock=key):
+                info = stored_profile(key)["info"]
+                # A capture film on its target print, and a print medium under the default capture film.
+                if info["stage"] == "printing":
                     pair = ("kodak_portra_400", key)
                 else:
                     pair = (key, info.get("target_print"))
                 entry = sets[pair]
-                text = (self.output / page).read_text(encoding="utf-8")
+                text = (self.output / f"stocks/{key}.html").read_text(encoding="utf-8")
                 figures = SCENE_FIGURE.findall(text)
                 self.assertEqual(len(figures), len(manifest["scenes"]))
                 for number, (scene, figure) in enumerate(zip(manifest["scenes"], figures, strict=True), 1):
                     source, width, height, label = figure
                     path = f"{entry['directory']}/{scene['file']}"
-                    self.assertEqual(source, f"{root}renders/{path}")
+                    self.assertEqual(source, f"../renders/{path}")
                     self.assertEqual((int(width), int(height)), jpeg_size(SITE / "renders" / path))
                     self.assertEqual(label, f"Scene {number:02d} · {scene['title']}")
                     self.assertEqual(
@@ -1786,9 +1786,6 @@ class BuiltSiteTests(unittest.TestCase):
                 stocks = names[pair[0]] + (f" printed onto {names[pair[1]]}" if pair[1] else "")
                 version = manifest["film_juicer_version"]
                 defaults = f"in Film-Juicer {version}, with all other settings at their defaults."
-                if key is None:
-                    self.assertIn(f"{stocks} {defaults}</p>", text)
-                    continue
                 if pair[1] is None:
                     stocks += ", scanned without a print"
                 credit = re.search(r'<p class="scene-credit">(.*?)</p>', text).group(1)
