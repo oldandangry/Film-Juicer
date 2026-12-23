@@ -9,7 +9,9 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -21,6 +23,7 @@
 #include "Cuda/JuicerCudaHostViews.h"
 #include "Cuda/JuicerCudaResourceOperations.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
+#include "Cuda/Resources/ResourceInternals.h"
 #include "juicer_cuda_api.h"
 #include "RenderValues.h"
 
@@ -32,7 +35,10 @@ using JuicerTest::calls;
 namespace {
     using Json = nlohmann::json;
     using JuicerCuda::PinnedUploadPurgeDisposition;
+    using JuicerCuda::StagedHostUpload;
     constexpr std::size_t kCap = std::size_t{128} * 1024u * 1024u;
+    constexpr std::size_t kStbnBytes = std::size_t{64} * 1024u * 1024u;
+    constexpr std::size_t kFilmLutBytes = 589824;
 
     void require_cuda(cudaError_t error) {
         if (error != cudaSuccess) {
@@ -89,6 +95,24 @@ namespace {
         std::atomic<bool> _timedOut{false};
     };
 
+    struct PairedGates {
+        UploadGate first;
+        UploadGate second;
+
+        explicit PairedGates(std::array<cudaStream_t, 2> streams) : first(streams[0]), second(streams[1]) {}
+        PairedGates(const PairedGates&) = delete;
+        PairedGates& operator=(const PairedGates&) = delete;
+        ~PairedGates() {
+            // Independent host callbacks can serialize. Open both before
+            // either UploadGate destructor waits for its stream.
+            release();
+        }
+        void release() noexcept {
+            first.release();
+            second.release();
+        }
+    };
+
 
     class PinnedUpload : public testing::Test {
     protected:
@@ -125,14 +149,41 @@ namespace {
             }
         }
 
-        bool upload(const void* source, std::size_t bytes) {
+        bool upload(const void* source, std::size_t bytes, std::size_t offset = 0) {
             return JuicerCuda::enqueue_host_to_device_copy(*resources,
                                                            {"resource_test", "test source"},
-                                                           destination,
+                                                           static_cast<std::uint8_t*>(destination) + offset,
                                                            source,
                                                            bytes,
                                                            stream,
                                                            failure);
+        }
+
+        bool stage(StagedHostUpload& staged, const std::vector<std::uint8_t>& source, std::uint64_t epoch = 1) {
+            return JuicerCuda::stage_host_to_device_copy(
+                {key.deviceId, key.contextOpaque, epoch}, {"resource_test", "test source"}, source.data(), source.size(), staged, failure);
+        }
+
+        bool warm_stbn_pair(StagedHostUpload& held, const std::vector<std::uint8_t>& stbn) {
+            StagedHostUpload idle;
+            return stage(held, stbn) && stage(idle, stbn);
+        }
+
+        bool purge(std::uint64_t epoch = 1) {
+            return JuicerCuda::purge_pinned_upload_staging_for_context(
+                key.deviceId, key.contextOpaque, epoch, PinnedUploadPurgeDisposition::NormalRetire, failure);
+        }
+
+        bool upload_without_trim(const std::vector<std::uint8_t>& source, std::size_t offset) {
+            // Fail an attempted free immediately, before it can wait on a gate.
+            const auto prior = std::exchange(calls.nextFreeHost, cudaErrorInvalidValue);
+            const bool uploaded = upload(source.data(), source.size(), offset);
+            const auto untouched = std::exchange(calls.nextFreeHost, prior);
+            EXPECT_EQ(untouched, cudaErrorInvalidValue) << "attempted to trim pinned memory";
+            EXPECT_EQ(calls.successfulHostFrees, 0U);
+            EXPECT_EQ(calls.uploadAllocations, 2U);
+            EXPECT_EQ(JuicerCuda::ResourceManager::global_state().pinnedStagingBytes.load(), kCap);
+            return uploaded;
         }
 
         template <typename T>
@@ -168,6 +219,55 @@ namespace {
         EXPECT_EQ(calls.copies, 0U);
         EXPECT_TRUE(upload(source.data(), sizeof(source))) << failure.diagnostic;
         EXPECT_EQ(calls.uploadAllocations, before + 1);
+    }
+
+    TEST_F(PinnedUpload, SharedRangeMetadataFailurePreservesSiblingAndCharge) {
+        const std::vector<std::uint8_t> stbn(kStbnBytes);
+        const std::vector<std::uint8_t> firstHalf(kStbnBytes / 2, 0x52);
+        const std::vector<std::uint8_t> secondHalf(kStbnBytes / 2, 0x73);
+        StagedHostUpload held;
+        ASSERT_TRUE(warm_stbn_pair(held, stbn));
+        auto* const base = static_cast<std::uint8_t*>(calls.lastUploadAllocation);
+        const auto expectMetadataFailure = [&](const std::vector<std::uint8_t>& source) {
+            StagedHostUpload rejected;
+            auto* const lastEvent = calls.lastUploadEvent;
+            // With one owner and no in-flight copies, each of the local and
+            // global refreshes allocates one probe vector before range selection.
+            JuicerTest::fail_allocation_after(2);
+            const bool staged = stage(rejected, source);
+            EXPECT_TRUE(JuicerTest::take_allocation_fault());
+            EXPECT_FALSE(staged);
+            EXPECT_FALSE(rejected.reservation.staged);
+            EXPECT_FALSE(rejected.capExceeded);
+            EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
+            EXPECT_EQ(failure.status.api, FJ_API_NONE);
+            EXPECT_FALSE(JuicerCuda::allocation_capacity_exhausted(failure));
+            EXPECT_EQ(failure.diagnostic, "test source: pinned staging shared range metadata allocation failed");
+            EXPECT_EQ(calls.lastUploadEvent, lastEvent);
+            EXPECT_EQ(calls.uploadAllocations, 2U);
+            EXPECT_EQ(calls.successfulHostFrees, 0U);
+            EXPECT_EQ(JuicerCuda::ResourceManager::global_state().pinnedStagingBytes.load(), kCap);
+        };
+
+        StagedHostUpload tail;
+        {
+            StagedHostUpload sibling;
+            ASSERT_TRUE(stage(sibling, firstHalf));
+            ASSERT_EQ(sibling.reservation.stagingPtr, base);
+            // Appending at the tail requires a second slot.
+            expectMetadataFailure(secondHalf);
+            ASSERT_TRUE(stage(tail, secondHalf)) << failure.diagnostic;
+            ASSERT_EQ(tail.reservation.stagingPtr, base + firstHalf.size());
+            EXPECT_NE(tail.reservation.doneEventOpaque, sibling.reservation.doneEventOpaque);
+            EXPECT_TRUE(std::equal(firstHalf.begin(), firstHalf.end(), base));
+        }
+        // The only free interval now precedes the reserved tail. Finding it
+        // requires temporary storage for the occupied intervals.
+        expectMetadataFailure(firstHalf);
+        StagedHostUpload gap;
+        ASSERT_TRUE(stage(gap, firstHalf)) << failure.diagnostic;
+        EXPECT_EQ(gap.reservation.stagingPtr, base);
+        EXPECT_TRUE(std::equal(secondHalf.begin(), secondHalf.end(), base + firstHalf.size()));
     }
 
     TEST_F(PinnedUpload, UnpublishedBlockRetainsBothHandlesAndCapacityUntilRetry) {
@@ -374,6 +474,413 @@ namespace {
         ASSERT_TRUE(prepare()) << failure.diagnostic;
         EXPECT_EQ(calls.copies, 1U);
         EXPECT_EQ(resources->printIllumFiltered, mainSlot);
+    }
+
+    TEST_F(PinnedUpload, FilmCopiesLeaveStbnStagingAvailable) {
+        std::vector<std::uint8_t> stbn(kStbnBytes, 0x31);
+        const std::vector<std::uint8_t> filmLut(kFilmLutBytes, 0x52);
+        const std::vector<std::uint8_t> density(1024, 0x73);
+        const auto* const output = static_cast<std::uint8_t*>(destination);
+        const std::size_t densityOffset = kStbnBytes + filmLut.size();
+        ASSERT_TRUE(upload(stbn.data(), stbn.size())) << failure.diagnostic;
+        require_cuda(cudaStreamSynchronize(stream));
+        const auto* const warmBlock = calls.lastStaging;
+        std::ranges::fill(stbn, 0x69);
+
+        UploadGate gate(stream);
+        ASSERT_TRUE(upload(filmLut.data(), filmLut.size(), kStbnBytes)) << failure.diagnostic;
+        auto* const filmDone = calls.lastEvent;
+        ASSERT_TRUE(upload(density.data(), density.size(), densityOffset)) << failure.diagnostic;
+        ASSERT_TRUE(upload(stbn.data(), stbn.size())) << failure.diagnostic;
+        EXPECT_EQ(calls.lastStaging, warmBlock);
+        EXPECT_EQ(cudaEventQuery(filmDone), cudaErrorNotReady);
+        EXPECT_EQ(JuicerCuda::ResourceManager::global_state().pinnedStagingBytes.load(),
+                  kStbnBytes + filmLut.size() + density.size());
+
+        gate.release();
+        require_cuda(cudaStreamSynchronize(stream));
+        EXPECT_FALSE(gate.timed_out());
+        EXPECT_EQ(read<std::uint8_t>(output, stbn.size()), stbn);
+        EXPECT_EQ(read<std::uint8_t>(output + kStbnBytes, filmLut.size()), filmLut);
+        EXPECT_EQ(read<std::uint8_t>(output + densityOffset, density.size()), density);
+    }
+
+    TEST_F(PinnedUpload, WangCopiesFitWhileStbnIsPending) {
+        std::vector<std::uint8_t> stbn(kStbnBytes, 0x31);
+        const std::vector<std::uint8_t> filmLut(kFilmLutBytes, 0x52);
+        const std::vector<std::uint8_t> wangTiles(std::size_t{1024} * 1024u, 0x73);
+        const std::vector<std::uint8_t> wangLut(16, 0x84);
+        const auto* const output = static_cast<std::uint8_t*>(destination);
+        const std::size_t tilesOffset = kStbnBytes + filmLut.size();
+        const std::size_t lutOffset = tilesOffset + wangTiles.size();
+        ASSERT_TRUE(upload(stbn.data(), stbn.size())) << failure.diagnostic;
+        require_cuda(cudaStreamSynchronize(stream));
+        const auto* const warmBlock = calls.lastStaging;
+        std::ranges::fill(stbn, 0x69);
+
+        UploadGate filmGate(stream);
+        ASSERT_TRUE(upload(filmLut.data(), filmLut.size(), kStbnBytes)) << failure.diagnostic;
+        auto* const filmDone = calls.lastEvent;
+        UploadGate stbnGate(stream);
+        const bool stbnUploaded = upload(stbn.data(), stbn.size());
+        // Release the first gate before any assertion can unwind the second gate.
+        filmGate.release();
+        ASSERT_TRUE(stbnUploaded) << failure.diagnostic;
+        auto* const stbnDone = calls.lastEvent;
+        const auto* const stbnBlock = calls.lastStaging;
+        ASSERT_NE(filmDone, stbnDone);
+        require_cuda(cudaEventSynchronize(filmDone));
+        ASSERT_EQ(cudaEventQuery(stbnDone), cudaErrorNotReady);
+
+        ASSERT_TRUE(upload(wangTiles.data(), wangTiles.size(), tilesOffset)) << failure.diagnostic;
+        ASSERT_TRUE(upload(wangLut.data(), wangLut.size(), lutOffset)) << failure.diagnostic;
+        EXPECT_EQ(stbnBlock, warmBlock);
+        // The Wang lookup can reuse the completed film LUT's block.
+        EXPECT_EQ(JuicerCuda::ResourceManager::global_state().pinnedStagingBytes.load(), lutOffset);
+
+        stbnGate.release();
+        require_cuda(cudaStreamSynchronize(stream));
+        EXPECT_FALSE(filmGate.timed_out());
+        EXPECT_FALSE(stbnGate.timed_out());
+        EXPECT_EQ(read<std::uint8_t>(output, stbn.size()), stbn);
+        EXPECT_EQ(read<std::uint8_t>(output + kStbnBytes, filmLut.size()), filmLut);
+        EXPECT_EQ(read<std::uint8_t>(output + tilesOffset, wangTiles.size()), wangTiles);
+        EXPECT_EQ(read<std::uint8_t>(output + lutOffset, wangLut.size()), wangLut);
+    }
+
+    TEST_F(PinnedUpload, SmallCopiesShareIdleStbnBlockAtCap) {
+        std::vector<std::uint8_t> stbn(kStbnBytes, 0x31);
+        const std::vector<std::uint8_t> tiles(std::size_t{1024} * 1024U, 0x73);
+        const std::vector<std::uint8_t> lookup(16, 0x84);
+        auto* const output = static_cast<std::uint8_t*>(destination);
+        cudaStream_t other = nullptr;
+        require_cuda(cudaStreamCreateWithFlags(&other, cudaStreamNonBlocking));
+        const std::unique_ptr<CUstream_st, decltype(&cudaStreamDestroy)> otherStream(other, cudaStreamDestroy);
+
+        // Force two allocations before closing either gate. Only the low
+        // half of the device buffer will be overwritten by the Wang copies.
+        StagedHostUpload pending;
+        ASSERT_TRUE(stage(pending, stbn)) << failure.diagnostic;
+        std::ranges::fill(stbn, 0x52);
+        ASSERT_TRUE(upload(stbn.data(), stbn.size())) << failure.diagnostic;
+        auto* const idleBase = calls.lastStaging;
+        require_cuda(cudaEventSynchronize(calls.lastEvent));
+        std::ranges::fill(stbn, 0x31);
+        PairedGates gates({other, stream});
+        ASSERT_TRUE(JuicerCuda::enqueue_staged_host_to_device_copy(
+            *resources, {"resource_test", "pending STBN"}, output + kStbnBytes, kStbnBytes, other, pending, false, failure))
+            << failure.diagnostic;
+        auto* const pendingBase = calls.lastStaging;
+        auto* const stbnDone = calls.lastEvent;
+        ASSERT_NE(idleBase, pendingBase);
+        ASSERT_EQ(cudaEventQuery(stbnDone), cudaErrorNotReady);
+        ASSERT_EQ(calls.uploadAllocations, 2U);
+        ASSERT_EQ(calls.successfulHostFrees, 0U);
+        ASSERT_EQ(JuicerCuda::ResourceManager::global_state().pinnedStagingBytes.load(), kCap);
+
+        const auto copies = calls.copies;
+        const auto records = calls.eventRecords;
+        ASSERT_TRUE(upload_without_trim(tiles, 0)) << failure.diagnostic;
+        auto* const tilesDone = calls.lastEvent;
+        const auto tilesAddress = reinterpret_cast<std::uintptr_t>(calls.lastStaging);
+        ASSERT_EQ(calls.copies, copies + 1);
+        ASSERT_EQ(calls.eventRecords, records + 1);
+        ASSERT_NE(tilesDone, stbnDone);
+        ASSERT_EQ(cudaEventQuery(stbnDone), cudaErrorNotReady);
+        ASSERT_EQ(cudaEventQuery(tilesDone), cudaErrorNotReady);
+
+        ASSERT_TRUE(upload_without_trim(lookup, tiles.size())) << failure.diagnostic;
+        auto* const lookupDone = calls.lastEvent;
+        const auto lookupAddress = reinterpret_cast<std::uintptr_t>(calls.lastStaging);
+        ASSERT_EQ(calls.copies, copies + 2);
+        ASSERT_EQ(calls.eventRecords, records + 2);
+        ASSERT_NE(lookupDone, stbnDone);
+        ASSERT_NE(lookupDone, tilesDone);
+        const auto base = reinterpret_cast<std::uintptr_t>(idleBase);
+        ASSERT_GE(tilesAddress, base);
+        ASSERT_GE(lookupAddress, base);
+        ASSERT_LE(tilesAddress - base, kStbnBytes - tiles.size());
+        ASSERT_LE(lookupAddress - base, kStbnBytes - lookup.size());
+        EXPECT_TRUE(tilesAddress + tiles.size() <= lookupAddress || lookupAddress + lookup.size() <= tilesAddress);
+        for (auto* event : {stbnDone, tilesDone, lookupDone}) {
+            ASSERT_EQ(cudaEventQuery(event), cudaErrorNotReady);
+        }
+
+        ASSERT_FALSE(upload_without_trim(stbn, 0));
+        EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
+        EXPECT_FALSE(JuicerCuda::allocation_capacity_exhausted(failure));
+        EXPECT_EQ(calls.copies, copies + 2);
+        EXPECT_EQ(calls.eventRecords, records + 2);
+        for (auto* event : {stbnDone, tilesDone, lookupDone}) {
+            EXPECT_EQ(cudaEventQuery(event), cudaErrorNotReady);
+        }
+        gates.release();
+        require_cuda(cudaStreamSynchronize(other));
+        require_cuda(cudaStreamSynchronize(stream));
+        EXPECT_FALSE(gates.first.timed_out());
+        EXPECT_FALSE(gates.second.timed_out());
+        EXPECT_EQ(read<std::uint8_t>(output + kStbnBytes, stbn.size()), stbn);
+        EXPECT_EQ(read<std::uint8_t>(output, tiles.size()), tiles);
+        EXPECT_EQ(read<std::uint8_t>(output + tiles.size(), lookup.size()), lookup);
+
+        // Either block alone could mask a stranded range on its peer.
+        UploadGate reuse(stream);
+        std::ranges::fill(stbn, 0x95);
+        ASSERT_TRUE(upload_without_trim(stbn, 0)) << failure.diagnostic;
+        auto* const first = calls.lastStaging;
+        auto* const firstDone = calls.lastEvent;
+        std::ranges::fill(stbn, 0xa6);
+        ASSERT_TRUE(upload_without_trim(stbn, kStbnBytes)) << failure.diagnostic;
+        EXPECT_TRUE((first == idleBase && calls.lastStaging == pendingBase) ||
+                    (first == pendingBase && calls.lastStaging == idleBase));
+        EXPECT_NE(firstDone, calls.lastEvent);
+        EXPECT_EQ(cudaEventQuery(firstDone), cudaErrorNotReady);
+        EXPECT_EQ(cudaEventQuery(calls.lastEvent), cudaErrorNotReady);
+        reuse.release();
+        require_cuda(cudaStreamSynchronize(stream));
+        EXPECT_FALSE(reuse.timed_out());
+        EXPECT_EQ(read<std::uint8_t>(output + kStbnBytes, stbn.size()), stbn);
+        std::ranges::fill(stbn, 0x95);
+        EXPECT_EQ(read<std::uint8_t>(output, stbn.size()), stbn);
+        EXPECT_EQ(calls.successfulEventDestroys, 0U);
+        ASSERT_TRUE(JuicerCuda::purge_pinned_upload_staging_for_context(
+            key.deviceId, key.contextOpaque, 1, PinnedUploadPurgeDisposition::NormalRetire, failure))
+            << failure.diagnostic;
+        EXPECT_EQ(calls.successfulHostFrees, 2U);
+        EXPECT_EQ(calls.successfulEventDestroys, 3U);
+        EXPECT_EQ(JuicerCuda::ResourceManager::global_state().pinnedStagingBytes.load(), 0U);
+    }
+
+    TEST_F(PinnedUpload, FilmRangesLeaveOneOfTwoIdleBlocksWhole) {
+        const std::vector<std::uint8_t> stbn(kStbnBytes, 0x31);
+        const std::vector<std::uint8_t> film(kFilmLutBytes, 0x52);
+        const std::vector<std::uint8_t> density(1024, 0x73);
+        {
+            StagedHostUpload held;
+            ASSERT_TRUE(warm_stbn_pair(held, stbn));
+        }
+        UploadGate gate(stream);
+        ASSERT_TRUE(upload_without_trim(film, kStbnBytes)) << failure.diagnostic;
+        auto* const filmDone = calls.lastEvent;
+        ASSERT_TRUE(upload_without_trim(density, kStbnBytes + film.size())) << failure.diagnostic;
+        auto* const densityDone = calls.lastEvent;
+        ASSERT_TRUE(upload_without_trim(stbn, 0)) << failure.diagnostic;
+        EXPECT_EQ(cudaEventQuery(filmDone), cudaErrorNotReady);
+        EXPECT_EQ(cudaEventQuery(densityDone), cudaErrorNotReady);
+        EXPECT_EQ(cudaEventQuery(calls.lastEvent), cudaErrorNotReady);
+        gate.release();
+        require_cuda(cudaStreamSynchronize(stream));
+        EXPECT_FALSE(gate.timed_out());
+        const auto* const output = static_cast<std::uint8_t*>(destination);
+        EXPECT_EQ(read<std::uint8_t>(output, stbn.size()), stbn);
+        EXPECT_EQ(read<std::uint8_t>(output + kStbnBytes, film.size()), film);
+        EXPECT_EQ(read<std::uint8_t>(output + kStbnBytes + film.size(), density.size()), density);
+    }
+
+    TEST_F(PinnedUpload, MixedPoolStillTrimsOlderSmallBlocksForFilm) {
+        constexpr std::size_t halfMiB = std::size_t{512} * 1024U;
+        const std::vector<std::uint8_t> small(halfMiB);
+        const std::vector<std::uint8_t> busy(kStbnBytes - 2 * halfMiB);
+        const std::vector<std::uint8_t> stbn(kStbnBytes);
+        const std::vector<std::uint8_t> film(kFilmLutBytes);
+        // The pool ranks releases by whole steady-clock milliseconds.
+        const auto waitForNextAge = [] {
+            const auto tick = std::chrono::floor<std::chrono::milliseconds>(std::chrono::steady_clock::now());
+            std::this_thread::sleep_until(tick + std::chrono::milliseconds(1));
+        };
+        StagedHostUpload held;
+        {
+            StagedHostUpload a;
+            ASSERT_TRUE(stage(a, small));
+            {
+                StagedHostUpload b;
+                ASSERT_TRUE(stage(b, small));
+            }
+            waitForNextAge();
+        }
+        waitForNextAge();
+        ASSERT_TRUE(stage(held, busy));
+        {
+            StagedHostUpload warm;
+            ASSERT_TRUE(stage(warm, stbn));
+        }
+        auto* const whole = calls.lastUploadAllocation;
+        StagedHostUpload lut;
+        StagedHostUpload noise;
+        ASSERT_TRUE(stage(lut, film)) << failure.diagnostic;
+        EXPECT_EQ(calls.successfulHostFrees, 2U);
+        ASSERT_TRUE(stage(noise, stbn)) << failure.diagnostic;
+        EXPECT_EQ(noise.reservation.stagingPtr, whole);
+        EXPECT_EQ(JuicerCuda::ResourceManager::global_state().pinnedStagingBytes.load(),
+                  busy.size() + stbn.size() + film.size());
+    }
+
+    TEST_F(PinnedUpload, CompletedRangeCanBeReusedWhileItsSiblingIsPending) {
+        const std::vector<std::uint8_t> stbn(kStbnBytes, 0x31);
+        const std::vector<std::uint8_t> half(kStbnBytes / 2, 0x52);
+        StagedHostUpload held;
+        ASSERT_TRUE(warm_stbn_pair(held, stbn));
+        UploadGate gate(stream);
+        ASSERT_TRUE(upload_without_trim(half, 0));
+        auto* const base = calls.lastStaging;
+        auto* const first = calls.lastEvent;
+        ASSERT_TRUE(upload_without_trim(half, half.size()));
+        auto* const second = calls.lastEvent;
+        ASSERT_NE(first, second);
+        gate.release();
+        require_cuda(cudaStreamSynchronize(stream));
+        EXPECT_FALSE(gate.timed_out());
+        calls.queryUser = second;
+        calls.deferQuery = [](cudaEvent_t event, void* user) noexcept {
+            return event == user;
+        };
+        StagedHostUpload whole;
+        EXPECT_FALSE(stage(whole, stbn));
+        EXPECT_TRUE(whole.capExceeded);
+        {
+            StagedHostUpload gap;
+            ASSERT_TRUE(stage(gap, half)) << failure.diagnostic;
+            EXPECT_EQ(gap.reservation.stagingPtr, base);
+            EXPECT_EQ(gap.reservation.doneEventOpaque, first);
+            StagedHostUpload excess;
+            EXPECT_FALSE(stage(excess, half));
+            EXPECT_TRUE(excess.capExceeded);
+        }
+        calls.deferQuery = nullptr;
+        ASSERT_TRUE(stage(whole, stbn)) << failure.diagnostic;
+        EXPECT_EQ(whole.reservation.stagingPtr, base);
+        EXPECT_EQ(calls.uploadAllocations, 2U);
+        EXPECT_EQ(calls.successfulHostFrees, 0U);
+    }
+
+    TEST_F(PinnedUpload, RangeRollbackPreservesSiblingsAndForeignTrimRetainsEvents) {
+        const std::vector<std::uint8_t> stbn(kStbnBytes);
+        const std::vector<std::uint8_t> small(1024, 0x52);
+        std::optional<StagedHostUpload> held(std::in_place);
+        ASSERT_TRUE(warm_stbn_pair(*held, stbn));
+        {
+            StagedHostUpload sibling;
+            ASSERT_TRUE(stage(sibling, small));
+            StagedHostUpload foreign;
+            EXPECT_FALSE(stage(foreign, small, 2));
+            EXPECT_TRUE(foreign.capExceeded);
+            calls.nextCreateUploadEvent = cudaErrorMemoryAllocation;
+            EXPECT_FALSE(upload_without_trim(small, 0));
+            EXPECT_EQ(failure.status.category, FJ_STATUS_CUDA_FAILURE);
+            EXPECT_FALSE(JuicerCuda::allocation_capacity_exhausted(failure));
+            EXPECT_EQ(calls.successfulEventDestroys, 1U);
+            calls.nextCopy = cudaErrorInvalidValue;
+            EXPECT_FALSE(upload_without_trim(small, 0));
+            EXPECT_EQ(failure.status.native_code, cudaErrorInvalidValue);
+            EXPECT_EQ(calls.copies, 0U);
+            StagedHostUpload retry;
+            ASSERT_TRUE(stage(retry, small));
+            EXPECT_NE(retry.reservation.stagingPtr, sibling.reservation.stagingPtr);
+            EXPECT_EQ(retry.reservation.doneEventOpaque, calls.lastUploadEvent);
+            StagedHostUpload third;
+            ASSERT_TRUE(stage(third, small));
+            EXPECT_NE(third.reservation.doneEventOpaque, retry.reservation.doneEventOpaque);
+        }
+        // Only the shared parent can be trimmed. Its three events must
+        // remain with epoch 1 even after the host allocation has gone.
+        {
+            StagedHostUpload foreign;
+            EXPECT_TRUE(stage(foreign, small, 2)) << failure.diagnostic;
+            EXPECT_EQ(calls.successfulHostFrees, 1U);
+            EXPECT_EQ(calls.successfulEventDestroys, 1U);
+            EXPECT_EQ(JuicerCuda::ResourceManager::global_state().pinnedStagingBytes.load(), kStbnBytes + small.size());
+        }
+        EXPECT_TRUE(purge(2));
+        EXPECT_EQ(calls.successfulEventDestroys, 2U);
+        EXPECT_EQ(JuicerCuda::ResourceManager::global_state().pinnedStagingBytes.load(), kStbnBytes);
+        held.reset();
+        ASSERT_TRUE(purge());
+        EXPECT_EQ(calls.successfulHostFrees, 3U);
+        EXPECT_EQ(calls.successfulEventDestroys, 6U);
+        EXPECT_EQ(JuicerCuda::ResourceManager::global_state().pinnedStagingBytes.load(), 0U);
+    }
+
+    TEST_F(PinnedUpload, FailedRangeEventCleanupRetainsParentUntilPurgeRetry) {
+        const std::vector<std::uint8_t> stbn(kStbnBytes);
+        const std::vector<std::uint8_t> small(1024);
+        {
+            StagedHostUpload held;
+            ASSERT_TRUE(warm_stbn_pair(held, stbn));
+            {
+                StagedHostUpload sibling;
+                ASSERT_TRUE(stage(sibling, small));
+                calls.nextCreateUploadEvent = cudaErrorInvalidResourceHandle;
+                calls.nextDestroyEvent = cudaErrorContextIsDestroyed;
+                EXPECT_FALSE(upload_without_trim(small, 0));
+                EXPECT_EQ(failure.status.native_code, cudaErrorInvalidResourceHandle);
+                EXPECT_TRUE(JuicerCuda::context_loss(failure));
+                calls.observedDestroyEvent = calls.lastUploadEvent;
+            }
+            // Only the unpublished event now prevents whole-block reuse or trim.
+            EXPECT_FALSE(upload_without_trim(stbn, 0));
+            EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
+            EXPECT_FALSE(JuicerCuda::allocation_capacity_exhausted(failure));
+            EXPECT_EQ(calls.copies, 0U);
+            EXPECT_EQ(calls.successfulEventDestroys, 0U);
+        }
+        calls.nextDestroyEvent = cudaErrorInvalidValue;
+        EXPECT_FALSE(purge());
+        EXPECT_EQ(failure.status.native_code, cudaErrorInvalidValue);
+        EXPECT_EQ(calls.successfulHostFrees, 1U);
+        EXPECT_EQ(JuicerCuda::ResourceManager::global_state().pinnedStagingBytes.load(), kStbnBytes);
+        ASSERT_TRUE(purge()) << failure.diagnostic;
+        EXPECT_EQ(calls.observedEventDestroys, 1U);
+        EXPECT_EQ(calls.successfulEventDestroys, 3U);
+        EXPECT_EQ(calls.successfulHostFrees, 2U);
+        EXPECT_EQ(JuicerCuda::ResourceManager::global_state().pinnedStagingBytes.load(), 0U);
+    }
+
+    TEST_F(PinnedUpload, RangeQueryLossQuarantinesTheParentForWholeReuse) {
+        const std::vector<std::uint8_t> stbn(kStbnBytes);
+        const std::vector<std::uint8_t> small(1024);
+        StagedHostUpload held;
+        ASSERT_TRUE(warm_stbn_pair(held, stbn));
+        {
+            StagedHostUpload first;
+            ASSERT_TRUE(stage(first, small));
+            ASSERT_TRUE(upload_without_trim(small, 0));
+            calls.queryFaultEvent = calls.lastEvent;
+        }
+        require_cuda(cudaStreamSynchronize(stream));
+        calls.nextQuery = cudaErrorContextIsDestroyed;
+        EXPECT_FALSE(upload_without_trim(stbn, 0));
+        EXPECT_TRUE(JuicerCuda::context_loss(failure));
+        EXPECT_FALSE(upload_without_trim(stbn, 0));
+        EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
+        EXPECT_EQ(calls.copies, 1U);
+    }
+
+    TEST_F(PinnedUpload, FailedRangeRecordCannotUsePreviousCompletion) {
+        const std::vector<std::uint8_t> stbn(kStbnBytes);
+        const std::vector<std::uint8_t> small(1024, 0x52);
+        StagedHostUpload held;
+        ASSERT_TRUE(warm_stbn_pair(held, stbn));
+        std::optional<UploadGate> gate;
+        {
+            StagedHostUpload first;
+            ASSERT_TRUE(stage(first, small));
+            ASSERT_TRUE(upload_without_trim(small, 0));
+            require_cuda(cudaStreamSynchronize(stream));
+            auto* const previous = calls.lastEvent;
+            gate.emplace(stream);
+            calls.nextRecord = cudaErrorInvalidResourceHandle;
+            calls.nextSynchronization = cudaErrorInvalidValue;
+            EXPECT_FALSE(upload_without_trim(small, small.size()));
+            EXPECT_EQ(failure.status.native_code, cudaErrorInvalidResourceHandle);
+            EXPECT_EQ(calls.failedRecordEvent, previous);
+            EXPECT_EQ(cudaEventQuery(previous), cudaSuccess);
+        }
+        EXPECT_FALSE(upload_without_trim(stbn, 0));
+        EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
+        EXPECT_EQ(calls.copies, 2U);
+        gate->release();
+        require_cuda(cudaStreamSynchronize(stream));
+        EXPECT_FALSE(gate->timed_out());
     }
 
     TEST_F(PinnedUpload, ExpiredSourceAndBusyPool) {
