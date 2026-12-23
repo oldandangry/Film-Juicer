@@ -27,6 +27,14 @@ Film-Juicer software is licensed under **GPL-3.0-only**; see the [licence]({{rep
 
 Other third-party components keep their own licences and copyright notices. Product and company names identify the materials and models referenced; Film-Juicer is not affiliated with or endorsed by their manufacturers or rights holders.
 
+## Name and artwork
+
+The GPL covers the software. It does not cover the Film-Juicer name, the banners and icon, or the photographs on this site.
+
+You may share unmodified copies as they are. If you distribute a modified version, give it its own name and artwork, say that it is modified, and do not present it as official. You can still say that it is based on Film-Juicer. The [name and artwork terms]({{repository_files}}NAME-AND-ARTWORK.md) give the details.
+
+## Support
+
 If Film-Juicer is useful to you and you would like to support its development: [Buy me a coffee](https://buymeacoffee.com/oldandangry).
 
 ## Further reading

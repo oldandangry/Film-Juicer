@@ -1879,7 +1879,14 @@ class BuiltSiteTests(unittest.TestCase):
                 ],
                 path.name,
             )
-            self.assertEqual(re.findall(r"<p>(.*?)</p>", footer), ["GPL-3.0-only · Profiles CC BY-SA 4.0"], path.name)
+            self.assertEqual(
+                re.findall(r"<p>(.*?)</p>", footer),
+                [
+                    "Software GPL-3.0-only · Profiles CC BY-SA 4.0 · "
+                    f'<a href="{root}manual/status.html#name-and-artwork">Name and artwork</a>'
+                ],
+                path.name,
+            )
 
     def test_every_title_names_film_juicer(self):
         titles = {

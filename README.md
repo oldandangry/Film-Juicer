@@ -114,6 +114,8 @@ On Linux or WSL, use the `linux-release` preset the same way. CMake stages the c
 
 Film-Juicer software is licensed under **GPL-3.0-only**; see [LICENSE](LICENSE). Spektrafilm software is licensed under GPLv3. Spektrafilm profiles, LUTs and their direct derivatives are separately licensed under **CC BY-SA 4.0**, with their upstream attribution and modification notices retained. See the [spektrafilm asset licence](https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt).
 
+The Film-Juicer name, banners, icon and photographs are not covered by the GPL. Unmodified copies may keep them. A modified version that you distribute needs its own name and artwork; see [name and artwork](NAME-AND-ARTWORK.md).
+
 Other third-party components retain their respective licences and copyright notices. Product and company names identify the materials and models being referenced; Film-Juicer is not affiliated with or endorsed by their manufacturers or rights holders.
 
 ---
