@@ -1483,10 +1483,11 @@ code {
   white-space: nowrap;
 }
 
-/* The way to the first grade is a card where the page has two columns, and a
-   link in the Download card where it has one. */
+/* The way to the first grade is a card from 1360 px, and a link in the Download
+   card in narrower windows, where the card would leave empty space under the
+   comparison. */
 .install-link {
-  display: none;
+  display: flex;
 }
 
 .install-link + .more-link {
@@ -1495,6 +1496,18 @@ code {
 
 .install-module .module-text {
   margin-top: 0.9rem;
+}
+
+@media (width >= 1360px) {
+  .install-link {
+    display: none;
+  }
+}
+
+@media (width < 1360px) {
+  .install-module {
+    display: none;
+  }
 }
 
 /* The scenes and the stock pictures run under both columns: the scenes 36 px
@@ -2317,14 +2330,6 @@ code {
 
   .landing-scenes .scene-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .install-link {
-    display: flex;
-  }
-
-  .install-module {
-    display: none;
   }
 
   .release-cards {
