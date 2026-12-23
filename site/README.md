@@ -200,7 +200,7 @@ To render the comparison:
   side goes through Resolve's Color Space Transform to Rec.709 primaries
   with sRGB gamma, so both halves are encoded alike.
 - The frame on the page takes the before render's shape, so any aspect
-  ratio works; the current pair is 16:9. Export about 2048 px wide, twice
+  ratio works; the current pair is 16:10. Export about 2048 px wide, twice
   the largest size the landing page shows, about 1000 px.
 - Encode as for the scenes: 8-bit sRGB JPEG with the profile embedded.
 
