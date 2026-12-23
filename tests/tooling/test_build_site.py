@@ -181,6 +181,12 @@ PROCESS_PHOTOGRAPH = re.compile(
     r'<li><img src="([^"]+)" width="(\d+)" height="(\d+)" alt="" loading="lazy" decoding="async">'
     r"<span>([^<]+)</span></li>"
 )
+# A stock picture on the landing page: stock, source, width, height, name and material.
+STOCK_PICTURE = re.compile(
+    r'<li><a class="stock-picture" href="stocks/([a-z0-9_]+)\.html"><img src="([^"]+)" width="(\d+)" height="(\d+)" '
+    r'alt="" loading="lazy" decoding="async"><span class="stock-picture-name">([^<]+)</span> '
+    r'<span class="stock-picture-material">([^<]+)</span></a></li>'
+)
 # One side of the landing comparison: side, source, width and height. Like the scenes, the sides
 # carry no description.
 COMPARISON_SIDE = re.compile(
@@ -814,6 +820,27 @@ class RenderTests(unittest.TestCase):
         self.assertEqual((process.film.key, process.paper.key), ("kodak_portra_400", "kodak_endura_premier"))
         self.assertLessEqual({process.negative.path, process.finished.path}, BUILD_SITE["render_paths"](renders))
 
+    def test_stock_pictures_say_how_each_film_is_printed(self):
+        def change(manifest, files):
+            manifest["landing_stocks"]["scene"] = "03-saturated-light.jpg"
+            manifest["landing_stocks"]["films"][:3] = ["kodak_vision3_500t", "fujifilm_velvia_100", "fujifilm_c200"]
+
+        pictures = STOCK_PICTURE.findall(BUILD_SITE["stock_pictures"](self.load(change), ""))
+        self.assertEqual(
+            [(source, material) for _, source, _, _, _, material in pictures[:3]],
+            [
+                (
+                    "renders/scenes/kodak_vision3_500t/03-saturated-light.jpg",
+                    "Motion picture negative, printed onto Vision 2383",
+                ),
+                ("renders/scenes/fujifilm_velvia_100/03-saturated-light.jpg", "Reversal"),
+                (
+                    "renders/scenes/fujifilm_c200/03-saturated-light.jpg",
+                    "Negative, printed onto Crystal Archive Type II",
+                ),
+            ],
+        )
+
     def test_readme_photographs_are_listed_but_on_no_page(self):
         renders = self.load()
         self.assertEqual(renders.banner, BUILD_SITE["RenderImage"]("hero/banner.jpg", 840, 630))
@@ -879,6 +906,18 @@ class RenderTests(unittest.TestCase):
 
         def move_banner(manifest, files):
             manifest["banner"] = "../outside.jpg"
+
+        def edit_landing_stocks(**fields):
+            return lambda manifest, files: manifest["landing_stocks"].update(fields)
+
+        def swap_landing_film(key):
+            def change(manifest, files):
+                manifest["landing_stocks"]["films"][0] = key
+
+            return change
+
+        def drop_landing_stocks(manifest, files):
+            del manifest["landing_stocks"]
 
         def edit_exhibit(**fields):
             return lambda manifest, files: manifest["exhibits"][0].update(fields)
@@ -1013,6 +1052,24 @@ class RenderTests(unittest.TestCase):
             (
                 r"^hero/social-preview\.jpg: no embedded colour profile",
                 replace("hero/social-preview.jpg", jpeg_header(512, 528, None)),
+            ),
+            (r"^manifest\.json: KeyError\('landing_stocks'\)$", drop_landing_stocks),
+            (
+                r"^manifest\.json: landing_stocks: '05-night\.jpg' is not the file of a scene$",
+                edit_landing_stocks(scene="05-night.jpg"),
+            ),
+            (
+                r"^manifest\.json: landing_stocks: needs six different films$",
+                edit_landing_stocks(films=["kodak_portra_400", "kodak_gold_200"]),
+            ),
+            (r"^manifest\.json: landing_stocks: needs six different films$", swap_landing_film("fujifilm_c200")),
+            (
+                r"^manifest\.json: landing_stocks: film 'kodak_gold_100' is not a capture profile$",
+                swap_landing_film("kodak_gold_100"),
+            ),
+            (
+                r"^manifest\.json: landing_stocks: film 'kodak_2383' is not a capture profile$",
+                swap_landing_film("kodak_2383"),
             ),
             (r"^manifest\.json: KeyError\('exhibits'\)$", drop_exhibits),
             (rf"^{exhibit} is listed twice$", repeat_exhibit),
@@ -1601,8 +1658,6 @@ class BuiltSiteTests(unittest.TestCase):
             r'<input class="comparison-range" type="range" [^>]*aria-valuetext="50% before, 50% after" data-comparison-range hidden>',
         )
         self.assertIn('<div class="comparison-grip" aria-hidden="true" data-comparison-grip hidden>', home)
-        # Without the script there is no divider to drag, so the caption gives no instructions.
-        self.assertIn("<span data-comparison-hint hidden> Drag the divider", home)
         process = (self.output / "manual/process.html").read_text(encoding="utf-8")
         self.assertIn("data-exhibit-switch hidden>", process)
         panels = re.findall(r'<div class="exhibit-panel" id="[a-z0-9-]+" data-variant="[a-z0-9-]+"( hidden)?>', process)
@@ -1621,21 +1676,26 @@ class BuiltSiteTests(unittest.TestCase):
                 if asset is not None:
                     self.assertIn(f'href="{base}/download/{release.tag}/{asset}"', notes)
         home = (self.output / "index.html").read_text(encoding="utf-8")
-        downloads = re.findall(r'<a class="download-row" href="([^"]+)">', home)
+        downloads = re.findall(r'<a class="download-button(?: download-button-filled)?" href="([^"]+)">', home)
         self.assertEqual(
             downloads, [f"{base}/download/{latest.tag}/{asset}" for asset in (latest.windows, latest.linux)]
         )
-        # What it is and what it needs stand with the downloads, and so does the way to a first grade.
+        # What it costs and needs stand with the downloads, and so does the way to a first grade.
         module = home[home.index('id="download"') : home.index('aria-labelledby="foundation-title"')]
-        self.assertIn(f'<p class="module-meta">v{latest.version}</p>', module)
-        self.assertIn('<p class="module-note">An OpenFX plug-in for DaVinci Resolve. Needs an NVIDIA ', module)
-        self.assertIn('href="manual/install.html">Install and first grade</a>', module)
-        self.assertIn(f"glibc {latest.requirements['glibc']}+", home)
-        self.assertIn(
-            f"NVIDIA {latest.requirements['gpu']} GPU (GeForce GTX 16 or RTX 20 series) or newer, and a driver that "
-            f"supports CUDA {latest.requirements['cuda']}.",
-            home,
+        self.assertIn(f'<p class="module-meta">Free · v{latest.version}</p>', module)
+        # The card names the first Turing cards in place of the architecture.
+        self.assertEqual(latest.requirements["gpu"], "Turing")
+        self.assertEqual(
+            re.findall(r"<dt>([^<]+)</dt><dd>([^<]+)</dd>", module),
+            [
+                ("Host", "DaVinci Resolve"),
+                ("GPU", "NVIDIA GeForce GTX 16, RTX 20 or newer"),
+                ("Driver", f"With support for CUDA {latest.requirements['cuda']}"),
+            ],
         )
+        self.assertIn('<p class="module-note">Does not run on macOS, or on AMD or Intel GPUs.</p>', module)
+        self.assertIn('href="manual/install.html">Install and first grade</a>', module)
+        self.assertIn(f"glibc {latest.requirements['glibc']}+", module)
         install = (self.output / "manual/install.html").read_text(encoding="utf-8")
         self.assertIn(f"<code>tar -xzf {latest.linux}", install)
         notes_links = re.findall(r'<h3 class="release-card-title"><a href="releases/index.html#(v[^"]+)">', home)
@@ -1655,8 +1715,7 @@ class BuiltSiteTests(unittest.TestCase):
                 checked += 1
         self.assertGreater(checked, 5)
 
-    def test_landing_page_shows_the_process_and_a_selection_of_stocks(self):
-        stocks = BUILD_SITE["load_stocks"]()
+    def test_landing_page_shows_the_process(self):
         home = (self.output / "index.html").read_text(encoding="utf-8")
         stages = BUILD_SITE["PROCESS_STAGES"]
         self.assertEqual(
@@ -1677,15 +1736,23 @@ class BuiltSiteTests(unittest.TestCase):
             f'<p class="chain-credit">{film} printed onto {paper} in Film-Juicer {manifest["film_juicer_version"]}.</p>',
             home,
         )
-        rows = re.findall(r'<tr><th scope="row"><a href="stocks/([a-z0-9_]+)\.html">', home)
-        by_key = {stock.key: stock for stock in stocks}
-        pairs = [(by_key[key].material, by_key[key].use) for key in rows]
-        self.assertEqual(len(set(pairs)), len(pairs))
-        self.assertEqual(set(pairs), {(stock.material, stock.use) for stock in stocks})
-        for stock in stocks:
-            if stock.default:
-                self.assertIn(stock.key, rows)
         self.assertIn("</span><span>780 nm</span></div>", home)
+
+    def test_landing_page_shows_one_scene_through_the_manifest_films(self):
+        manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))
+        landing = manifest["landing_stocks"]
+        home = (self.output / "index.html").read_text(encoding="utf-8")
+        pictures = STOCK_PICTURE.findall(home)
+        self.assertEqual([key for key, *_ in pictures], landing["films"])
+        for key, source, width, height, name, _ in pictures:
+            with self.subTest(film=key):
+                self.assertEqual(name, stored_profile(key)["info"]["name"])
+                self.assertEqual((int(width), int(height)), jpeg_size(SITE / source))
+                # The picture is the one on the sheet it opens.
+                sheet = (self.output / f"stocks/{key}.html").read_text(encoding="utf-8")
+                self.assertTrue(source.endswith(f"/{landing['scene']}"), source)
+                self.assertIn(f"../{source}", [source for source, *_ in SCENE_FIGURE.findall(sheet)])
+        self.assertIn(f"One frame through six of the {len(list(PROFILES.glob('*.json')))} stocks", home)
 
     def test_sheets_and_landing_page_show_the_manifest_renders(self):
         manifest = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))

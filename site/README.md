@@ -134,7 +134,8 @@ python scripts/check.py tooling
 The landing page opens with a before-and-after comparison, and its process
 section shows one frame as the negative and as the finished print. The
 specimen sheets and the landing page show four reference scenes, rendered
-through every stock. The manual's exhibits show one frame through each setting of
+through every stock, and the landing page shows one of them through six films.
+The manual's exhibits show one frame through each setting of
 a control. The README banner and the social preview each frame one more
 photograph.
 `renders/manifest.json` records them:
@@ -145,9 +146,7 @@ photograph.
   and `development`, a development the profile's name does not give, worded
   for the caption, such as "pulled one stop" (`null` when there is none). The
   caption names both sides. Like the scenes, the two images carry no
-  description. The line under it that says where to look, the light in the
-  window and the folds of the curtains, is fixed text in
-  `templates/home.html`: change it with the photograph.
+  description.
 - `process`: the `negative` and `finished` files, as paths under `renders/`,
   and the negative film, print and route behind them, as `film`, `print` and
   `route`. The two are labelled "Negative" and "Finished print", and like the
@@ -157,6 +156,11 @@ photograph.
 - `scenes`: in order, each scene's `file` name and `title`. The renders
   carry no description: their empty `alt` marks them as decorative, so screen
   readers read the visible caption, "Scene 01 · Skin", and skip the image.
+- `landing_stocks`: the landing page's stock pictures. `scene` is the `file`
+  of one scene, and `films` are six capture profiles, in the order shown. Six
+  fill its rows of three and, on a phone, of two. Each picture links to the
+  film's sheet and is the render shown there; the film's name, material and
+  print come from the profiles.
 - `sets`: one entry per rendering. `directory` holds its four files, `film`
   is the capture profile, `print` the print profile (`null` on a direct
   route), and `route` the plug-in's Scan route label. The build checks that
@@ -245,6 +249,8 @@ These stop the build:
 - a listed file that is missing;
 - a sheet without its set, or a set that no sheet shows;
 - a file under `renders/` that the manifest does not list;
+- landing page stocks that are not six different capture films, or whose scene
+  is not listed;
 - an empty scene title, comparison development or exhibit variant title;
 - renders of one scene in different sizes;
 - comparison sides or process photographs that share a file or differ in size;
@@ -329,6 +335,8 @@ These rules bind the site, the README assets, figures and later design work.
 - Write for someone deciding whether to use the plug-in, or looking something
   up. Say what a thing is or does, in plain words, without jokes or slogans.
 - A label says what its section contains.
+- Jost's lower case is small for its size. Sentences on the landing page are at
+  least 14 px, and labels at least 12 px.
 - Scan routes stay in the background: a negative film is printed and a
   reversal film is scanned, and the plug-in sets the route when the film
   changes. The manual says so once, in its Printing section.

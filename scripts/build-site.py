@@ -606,6 +606,13 @@ class ProcessPhotographs(NamedTuple):
     paper: Stock
 
 
+class LandingStocks(NamedTuple):
+    """The landing page's one reference scene through several films, each as the film's sheet shows it."""
+
+    scene: int  # index in Renders.scenes
+    films: tuple[Stock, ...]
+
+
 class ExhibitVariant(NamedTuple):
     title: str  # the setting this variant shows, as the exhibit's switch names it
     frame: RenderImage
@@ -628,6 +635,7 @@ class Renders(NamedTuple):
     banner: RenderImage  # the photograph in the README banner's frame
     social_preview: RenderImage  # the photograph in the social preview's frame
     scenes: tuple[Scene, ...]
+    landing_stocks: LandingStocks
     by_sheet: dict[str, RenderSet]  # the set each stock's sheet shows, by profile key
     exhibits: dict[str, ExhibitRenders]  # by the name a chapter's exhibit fence gives
 
@@ -780,6 +788,21 @@ def load_process(entry, by_key, directory, where):
     return ProcessPhotographs(negative, finished, film, paper)
 
 
+def load_landing_stocks(entry, by_key, scenes, where):
+    """The landing page's stock pictures: a listed scene, and six different capture films, which fill
+    its rows of three and, on a phone, of two."""
+    files = [scene.file for scene in scenes]
+    if entry["scene"] not in files:
+        raise RenderError(f"{where}: {entry['scene']!r} is not the file of a scene")
+    keys = entry["films"]
+    if len(keys) != 6 or len(set(keys)) != 6:
+        raise RenderError(f"{where}: needs six different films")
+    for key in keys:
+        if key not in by_key or by_key[key].material == "print":
+            raise RenderError(f"{where}: film {key!r} is not a capture profile")
+    return LandingStocks(files.index(entry["scene"]), tuple(by_key[key] for key in keys))
+
+
 def load_exhibit(entry, by_key, directory, where):
     """An exhibit's variants, each a frame and crop in files of their own. The frames share one
     size and the crops another, so the exhibit's switch changes only the picture."""
@@ -832,6 +855,7 @@ def load_renders(stocks, directory=RENDERS):
             Scene(entry["file"], manifest_text(entry["title"], f"{name}: scene {number} title"))
             for number, entry in enumerate(manifest["scenes"], 1)
         )
+        landing_stocks = load_landing_stocks(manifest["landing_stocks"], by_key, scenes, f"{name}: landing_stocks")
         entries = [(entry["directory"], entry["film"], entry["print"], entry["route"]) for entry in manifest["sets"]]
         exhibits = {}
         for entry in manifest["exhibits"]:
@@ -875,7 +899,7 @@ def load_renders(stocks, directory=RENDERS):
     unshown = sorted(folders[pair] for pair in sets.keys() - {sheet_renders(stock, film_default) for stock in stocks})
     if unshown:
         raise RenderError(f"{name}: set {unshown[0]!r} is on no sheet")
-    renders = Renders(version, comparison, process, banner, social_preview, scenes, by_sheet, exhibits)
+    renders = Renders(version, comparison, process, banner, social_preview, scenes, landing_stocks, by_sheet, exhibits)
     listed = {name, banner.path, social_preview.path} | render_paths(renders)
     present = sorted(file.relative_to(directory).as_posix() for file in directory.rglob("*") if file.is_file())
     for path in present:
@@ -1748,8 +1772,9 @@ def maker_and_model(stock):
     return maker, model
 
 
-def switch_name(stock):
-    """A stock's name on the scene switch, where two have to fit side by side on a phone."""
+def short_name(stock):
+    """A stock's name without its maker, for the scene switch, where two have to fit side by side on a
+    phone, and for the prints under the landing page's stock pictures."""
     return html.escape(maker_and_model(stock)[1].removeprefix("Professional "))
 
 
@@ -1825,7 +1850,7 @@ def sheet_page(stock, stocks, renders):
     options = '<option value="">None</option>' + "".join(
         f'<optgroup label="{label}">'
         + "".join(
-            f'<option value="{one.key}" data-switch-name="{switch_name(one)}">{html.escape(one.name)}</option>'
+            f'<option value="{one.key}" data-switch-name="{short_name(one)}">{html.escape(one.name)}</option>'
             for one in stocks
             if one.key != stock.key and (one.material == "print") == printing
         )
@@ -1838,7 +1863,7 @@ def sheet_page(stock, stocks, renders):
         "register": register(stocks, stock.key),
         "role": material.role + (" / Default" if stock.default else ""),
         "name": html.escape(stock.name),
-        "switch_name": switch_name(stock),
+        "switch_name": short_name(stock),
         "facts": "".join(f"<div><dt>{term}</dt><dd>{value}</dd></div>" for term, value in facts),
         "chart_tabs": tabs,
         "compare_options": options,
@@ -1928,20 +1953,25 @@ def chain_stages():
     return "\n".join(items)
 
 
-def register_sample(stocks, root):
-    """Table rows for one stock of each material and use, in register order: the default
-    where one is, otherwise the first."""
-    chosen = {}
-    for stock in stocks:
-        held = chosen.get((stock.material, stock.use))
-        if held is None or (stock.default and not held.default):
-            chosen[(stock.material, stock.use)] = stock
-    order = [(material, use) for material in MATERIALS for use in USES]
-    return "\n".join(
-        f'<tr><th scope="row"><a href="{root}stocks/{stock.key}.html">{html.escape(stock.name)}</a></th>'
-        f"<td>{MATERIALS[stock.material].label}</td><td>{USES[stock.use]}</td></tr>"
-        for stock in sorted(chosen.values(), key=lambda stock: order.index((stock.material, stock.use)))
-    )
+def stock_pictures(renders, root):
+    """The landing page's one scene through several films. Each picture links to its film's sheet and
+    is the render shown there. Like the scenes, it carries no description: the film's name follows it."""
+    items = []
+    for film in renders.landing_stocks.films:
+        shown = renders.by_sheet[film.key]
+        image = shown.images[renders.landing_stocks.scene]
+        material = MATERIALS[film.material].label
+        if film.use == "cine":
+            material = f"{USES[film.use]} {material.lower()}"
+        if shown.paper is not None:
+            material += f", printed onto {short_name(shown.paper)}"
+        items.append(
+            f'<li><a class="stock-picture" href="{root}{sheet_path(film)}"><img src="{root}renders/{image.path}" '
+            f'width="{image.width}" height="{image.height}" alt="" loading="lazy" decoding="async">'
+            f'<span class="stock-picture-name">{html.escape(film.name)}</span> '
+            f'<span class="stock-picture-material">{material}</span></a></li>'
+        )
+    return "\n".join(items)
 
 
 def release_anchor(release):
@@ -1973,7 +2003,6 @@ def home_page(stocks, renders, releases, summaries, latest):
         "release_anchor": release_anchor(latest),
         "windows_url": download_url(latest, latest.windows),
         "linux_url": download_url(latest, latest.linux),
-        "gpu": latest.requirements["gpu"],
         "cuda": latest.requirements["cuda"],
         "glibc": latest.requirements["glibc"],
         "spektrafilm_url": SPEKTRAFILM_URL,
@@ -1989,7 +2018,7 @@ def home_page(stocks, renders, releases, summaries, latest):
         "process_credit": f"{rendered_stocks(renders, renders.process)}.",
         "chain_stages": chain_stages(),
         "stock_counts": stock_counts(stocks),
-        "register_rows": register_sample(stocks, root),
+        "stock_pictures": stock_pictures(renders, root),
         "release_cards": release_cards(releases, summaries, root),
     }
     return Page(

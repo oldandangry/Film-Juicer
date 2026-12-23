@@ -1,6 +1,6 @@
 <section class="landing-mosaic landing-hero" aria-labelledby="page-title">
 <div class="landing-lead">
-<p class="kicker"><span class="marker" aria-hidden="true"></span>OpenFX plug-in for DaVinci Resolve</p>
+<p class="kicker"><span class="marker" aria-hidden="true"></span>Free, open-source film emulation for DaVinci Resolve</p>
 <h1 class="landing-title" id="page-title"><span class="line">Exposed, <span class="accent">developed,</span></span> <span class="line">printed, scanned.</span></h1>
 <p class="lede">Film-Juicer models photographic film inside DaVinci Resolve: how a stock responds to light, how it develops, and how it is printed and scanned.</p>
 <div class="ruler" aria-hidden="true"><span>{{ruler_low}}</span><span class="ruler-scale" style="--sample-step: {{sample_step}}"></span><span>{{ruler_high}}</span></div>
@@ -19,7 +19,6 @@
 <div><dt>Before</dt><dd>The frame converted for display with Resolve’s Color Space Transform</dd></div>
 <div><dt>After / Film-Juicer {{render_version}}</dt><dd>{{comparison_recipe}}</dd></div>
 </dl>
-<p class="comparison-note">Watch the light in the window and the folds of the curtains.<span data-comparison-hint hidden> Drag the divider, or focus it and use the arrow keys.</span></p>
 </figcaption>
 </figure>
 </div>
@@ -28,13 +27,18 @@
 <section class="module landing-module" id="download" aria-labelledby="download-title">
 <div class="module-head">
 <h2 class="module-title" id="download-title"><span class="marker" aria-hidden="true"></span>Download</h2>
-<p class="module-meta">v{{version}}</p>
+<p class="module-meta">Free · v{{version}}</p>
 </div>
 <ul class="download-list">
-<li><a class="download-row" href="{{windows_url}}"><span class="download-text"><span class="download-platform">Windows 10/11 x64</span><span class="download-file">Installer · .exe</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
-<li><a class="download-row" href="{{linux_url}}"><span class="download-text"><span class="download-platform">x86-64 Linux</span><span class="download-file">OFX bundle · .tar.gz · glibc {{glibc}}+</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
+<li><a class="download-button download-button-filled" href="{{windows_url}}"><span><span class="download-name">Download for Windows</span> <span class="download-file">Windows 10 or 11 · installer</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
+<li><a class="download-button" href="{{linux_url}}"><span><span class="download-name">Download for Linux</span> <span class="download-file">x86-64 · .tar.gz · glibc {{glibc}}+</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
 </ul>
-<p class="module-note">An OpenFX plug-in for DaVinci Resolve. Needs an NVIDIA {{gpu}} GPU (GeForce GTX 16 or RTX 20 series) or newer, and a driver that supports CUDA {{cuda}}.</p>
+<dl class="requirements">
+<dt>Host</dt><dd>DaVinci Resolve</dd>
+<dt>GPU</dt><dd>NVIDIA GeForce GTX 16, RTX 20 or newer</dd>
+<dt>Driver</dt><dd>With support for CUDA {{cuda}}</dd>
+</dl>
+<p class="module-note">Does not run on macOS, or on AMD or Intel GPUs.</p>
 <a class="more-link install-link" href="{{root}}manual/install.html">Install and first grade</a>
 <a class="more-link" href="{{root}}releases/index.html#{{release_anchor}}">Release notes</a>
 </section>
@@ -44,7 +48,7 @@
 <p class="foundation-claim">Built on spektrafilm.</p>
 <p class="module-text"><a href="{{author_url}}">Andrea Volpato</a>’s photographic model, profile data and reference implementation are the foundation of this plug-in. Film-Juicer would not exist without that work.</p>
 <a class="more-link" href="{{spektrafilm_url}}">Support spektrafilm</a>
-<p class="module-foot">Software GPL-3.0-only. Profiles, LUTs and their derivatives CC BY-SA 4.0.</p>
+<p class="module-foot">Software GPL-3.0-only. Profiles, LUTs and their derivatives <span class="license-name">CC BY-SA 4.0</span>.</p>
 </section>
 
 <section class="module landing-module install-module" aria-labelledby="install-title">
@@ -57,10 +61,21 @@
 <section class="landing-scenes" aria-labelledby="scenes-title">
 <div class="section-head">
 <h2 class="section-title" id="scenes-title"><span class="marker" aria-hidden="true"></span>Reference scenes</h2>
-<a class="more-link" href="{{root}}stocks/index.html">Compare all {{stock_count}} stocks</a>
 </div>
 <p class="scenes-note">The same four frames are on every stock’s sheet. Here: {{scenes_note}}</p>
 {{scenes}}
+</section>
+
+<section class="landing-stocks" aria-labelledby="stocks-title">
+<div class="section-head">
+<h2 class="section-title" id="stocks-title"><span class="marker" aria-hidden="true"></span>Stocks</h2>
+<p class="section-meta">{{stock_counts}}</p>
+<a class="more-link" href="{{root}}stocks/index.html">All {{stock_count}} stocks</a>
+</div>
+<p class="scenes-note">One frame through six of the {{stock_count}} stocks, with all other settings at their defaults. Each opens the stock’s own sheet.</p>
+<ul class="stock-pictures on-dark">
+{{stock_pictures}}
+</ul>
 </section>
 </section>
 
@@ -84,24 +99,6 @@
 <a class="more-link" href="{{root}}manual/process.html">Read the process</a>
 </section>
 
-<div class="landing-mosaic">
-<section class="records" aria-labelledby="records-title">
-<div class="section-head">
-<h2 class="section-title" id="records-title"><span class="marker" aria-hidden="true"></span>Stocks</h2>
-<p class="section-meta">{{stock_counts}}</p>
-</div>
-<div class="table-scroll" tabindex="0" role="region" aria-labelledby="records-title">
-<table class="records-table">
-<caption class="visually-hidden">A selection of stocks. The Stocks page lists all {{stock_count}}.</caption>
-<thead><tr><th scope="col">Stock</th><th scope="col">Material</th><th scope="col">Use</th></tr></thead>
-<tbody>
-{{register_rows}}
-</tbody>
-</table>
-</div>
-<a class="more-link" href="{{root}}stocks/index.html">All {{stock_count}} stocks</a>
-</section>
-
 <section class="notes" id="notes" aria-labelledby="notes-title">
 <div class="section-head">
 <h2 class="section-title" id="notes-title"><span class="marker" aria-hidden="true"></span>Release notes</h2>
@@ -111,5 +108,4 @@
 </ol>
 <a class="more-link" href="{{root}}releases/index.html">All release notes</a>
 </section>
-</div>
 <script src="{{root}}assets/js/site.js" defer></script>

@@ -1,6 +1,6 @@
 // Landing page comparison divider and manual exhibit switches. Progressive
-// enhancement only: without this script the comparison rests at its midpoint,
-// its caption gives no instructions, and every exhibit variant is shown.
+// enhancement only: without this script the comparison rests at its midpoint
+// and every exhibit variant is shown.
 "use strict";
 
 (() => {
@@ -8,7 +8,6 @@
     const frame = figure.querySelector("[data-comparison-frame]");
     const range = figure.querySelector("[data-comparison-range]");
     const grip = figure.querySelector("[data-comparison-grip]");
-    const hint = figure.querySelector("[data-comparison-hint]");
     const before = figure.querySelector("[data-comparison-tag='before']");
     const after = figure.querySelector("[data-comparison-tag='after']");
     let split = Number(range.value);
@@ -51,7 +50,6 @@
 
     range.hidden = false;
     grip.hidden = false;
-    hint.hidden = false;
     update(split);
     // The frame changes size with the window, and the labels when their font arrives.
     const sizes = new ResizeObserver(fitTags);
