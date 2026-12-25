@@ -1229,7 +1229,10 @@ namespace {
             const auto nodeStatus = cudaGraphGetNodes(graph, nullptr, &nodes);
             require_cuda(cudaGraphDestroy(graph), "destroy timed preflash observation graph");
             require_cuda(nodeStatus, "read timed preflash observation graph");
-            require(status == expected && nodes == 0, "rejected timed preflash frame status or GPU submission");
+            if (status != expected || nodes != 0) {
+                throw std::runtime_error("rejected timed preflash frame expected OFX status " + std::to_string(expected) +
+                                         ", observed OFX status " + std::to_string(status) + ", CUDA graph nodes " + std::to_string(nodes));
+            }
 #if JUICER_DIAGNOSTICS_COMPILED
             std::ifstream interval(trace, std::ios::binary);
             interval.seekg(static_cast<std::streamoff>(priorTrace));
@@ -1720,7 +1723,107 @@ namespace {
         auto* moving = make();
         auto* oracle = make();
         std::pair<std::size_t, std::size_t> panelCalls{};
-        std::set<std::string> expectedControls;
+        // Portra Direct with stock DIR, halation off, zero highlight boost and grain off.
+        const std::set<std::string_view> expectedControls{
+            "HalationActive",
+            "HalationHighlightBoostEv",
+            "CameraFilmFormatMm",
+            "FilmProfileKey",
+            "PrintProfileKey",
+            "ScanRoute",
+            "SpectralUpsampling",
+            "ReferenceIlluminant",
+            "EnlargerIlluminant",
+            "FilmGammaFactor",
+            "PrintGammaFactor",
+            "CameraDiffusionEnabled",
+            "CameraDiffusionFamily",
+            "CameraDiffusionStrength",
+            "CameraDiffusionSpatialScale",
+            "CameraDiffusionHaloWarmth",
+            "CameraDiffusionCoreIntensity",
+            "CameraDiffusionCoreSize",
+            "CameraDiffusionHaloIntensity",
+            "CameraDiffusionHaloSize",
+            "CameraDiffusionBloomIntensity",
+            "CameraDiffusionBloomSize",
+            "PrintDiffusionEnabled",
+            "PrintDiffusionFamily",
+            "PrintDiffusionStrength",
+            "PrintDiffusionSpatialScale",
+            "PrintDiffusionHaloWarmth",
+            "PrintDiffusionCoreIntensity",
+            "PrintDiffusionCoreSize",
+            "PrintDiffusionHaloIntensity",
+            "PrintDiffusionHaloSize",
+            "PrintDiffusionBloomIntensity",
+            "PrintDiffusionBloomSize",
+            "PrintExposure",
+            "PrintExposureCompensation",
+            "EnlargerY",
+            "EnlargerM",
+            "EnlargerC",
+            "PrintShadowCompensationFactor",
+            "PrintShadowCompensationDensity",
+            "PrintShadowCompensationTransition",
+            "GlareActive",
+            "GlarePercent",
+            "GlareRoughness",
+            "GlareBlurSigmaPx",
+            "InputColorSpace",
+            "InputCctfDecoding",
+            "InputCompression",
+            "Hanatos2025AdaptationWindow",
+            "Hanatos2025AdaptationSurface",
+            "Exposure",
+            "CameraAutoExposure",
+            "CameraMeteringMethod",
+            "GrainActive",
+            "GrainPreset",
+            "GrainSublayersActive",
+            "GrainAmplitude",
+            "GrainBlur",
+            "GrainSharpness",
+            "GrainChroma",
+            "GrainTexture",
+            "GrainParticleAreaUm2",
+            "GrainSizeMixScale",
+            "GrainSizeMixWeight",
+            "GrainSizeMixWeightMid",
+            "GrainBlurDyeCloudsUm",
+            "GrainParticleScale",
+            "GrainParticleScaleLayers",
+            "GrainDensityMin",
+            "GrainUniformity",
+            "GrainClumpTemporalMix",
+            "GrainClumpMorphPeriodSec",
+            "GrainMicroStructure",
+            "GrainDebugView",
+            "GrainModel",
+            "FilmDustAmount",
+            "GateDustAmount",
+            "FilmScratchAmount",
+            "GateScratchAmount",
+            "GateWeaveAmount",
+            "CouplersActive",
+            "CouplersGammaUseStock",
+            "CouplersAmount",
+            "CouplersInhibitionSameLayer",
+            "CouplersInhibitionInterlayer",
+            "CouplersDiffusionSizeUm",
+            "CouplersLangmuirDonorKRgb",
+            "CouplersDiffusionTailWeight",
+            "CouplersDiffusionTailUm",
+            "ScannerLensBlurSigmaPx",
+            "ScannerUnsharpMask",
+            "ScannerBlackCorrection",
+            "ScannerWhiteCorrection",
+            "ScannerBlackLevel",
+            "ScannerWhiteLevel",
+            "OutputColorSpace",
+            "OutputCctfEncoding",
+            "OutputGamutCompression",
+        };
         const auto drag = [&](double exposure, const std::vector<InstanceValue>& unsharp) {
 #if JUICER_DIAGNOSTICS_COMPILED
             const auto begin = std::filesystem::file_size(trace);
@@ -1733,25 +1836,22 @@ namespace {
 #endif
             const auto reads = host.parameter_reads();
             const auto [panelBegin, panelEnd] = std::exchange(panelCalls, {});
-            std::set<std::string> seen;
+            auto remaining = expectedControls;
             for (const auto& sample : reads) {
                 if (!sample.time && sample.order >= panelBegin && sample.order < panelEnd) {
                     continue;
                 }
-                require(sample.time == test.time && sample.status == kOfxStatOK && seen.insert(sample.name).second,
-                        "every applicable drag control is read once at the requested subframe");
+                require(sample.time == test.time && sample.status == kOfxStatOK,
+                        "drag getter must succeed at the requested subframe: " + sample.name);
+                require(remaining.erase(sample.name) == 1, "unexpected or repeated drag getter: " + sample.name);
                 if (sample.name == "Exposure") {
                     require(sample.values == std::vector<InstanceValue>{exposure}, "drag sampled the expected Exposure");
                 } else if (sample.name == "ScannerUnsharpMask") {
                     require(sample.values == unsharp, "drag sampled the expected unsharp tuple");
                 }
             }
-            require(seen.contains("Exposure") && seen.contains("ScannerUnsharpMask") && !seen.contains("PrintPreflash"),
-                    "Direct drag frame controls");
-            if (expectedControls.empty()) {
-                expectedControls = std::move(seen);
-            } else {
-                require(seen == expectedControls, "crossing, settled and ordinary drag requests read the same applicable controls");
+            if (!remaining.empty()) {
+                throw std::runtime_error("missing drag getter: " + std::string(*remaining.begin()));
             }
             return words;
         };
