@@ -124,6 +124,8 @@ impl Publication {
     ) -> Result<Arc<RenderState>, Error> {
         let preflash = input.preflash;
         self.admit_frame_with(input, frame, |params, previous| {
+            #[cfg(any(test, feature = "publication-test-support"))]
+            test_support::pause_preparation();
             recipe::prepare_for_frame_with_previous(assets, params, preflash, frame, previous)
         })
     }
@@ -174,8 +176,8 @@ impl Publication {
         if let Some(published) = self.lock()?.matching(&key) {
             return Ok(Arc::clone(published));
         }
-        #[cfg(test)]
-        tests::observe_rebuild_contention(&self.rebuild);
+        #[cfg(any(test, feature = "publication-test-support"))]
+        test_support::observe_rebuild_contention(&self.rebuild);
         let _rebuild = self.rebuild.lock().map_err(|_| Error::Poisoned)?;
         let previous = {
             let state = self.lock()?;
@@ -199,13 +201,58 @@ impl Publication {
     }
 }
 
+#[cfg(any(test, feature = "publication-test-support"))]
+#[doc(hidden)]
+pub mod test_support {
+    use std::cell::Cell;
+    use std::sync::{Mutex, TryLockError, mpsc};
+    use std::time::Duration;
+
+    struct PreparationPause {
+        entered: mpsc::Sender<()>,
+        resume: mpsc::Receiver<()>,
+    }
+
+    thread_local! {
+        static REBUILD_WAITER: Cell<Option<mpsc::SyncSender<()>>> = const { Cell::new(None) };
+        static PREPARATION_PAUSE: Cell<Option<PreparationPause>> = const { Cell::new(None) };
+    }
+
+    pub fn observe_next_rebuild_wait(observer: mpsc::SyncSender<()>) {
+        REBUILD_WAITER.set(Some(observer));
+    }
+
+    pub fn pause_next_preparation(entered: mpsc::Sender<()>, resume: mpsc::Receiver<()>) {
+        PREPARATION_PAUSE.set(Some(PreparationPause { entered, resume }));
+    }
+
+    pub(super) fn observe_rebuild_contention(rebuild: &Mutex<()>) {
+        if let Some(waiting) = REBUILD_WAITER.take() {
+            assert!(matches!(rebuild.try_lock(), Err(TryLockError::WouldBlock)));
+            waiting.send(()).expect("contention observer disconnected");
+        }
+    }
+
+    pub(super) fn pause_preparation() {
+        if let Some(pause) = PREPARATION_PAUSE.take() {
+            pause
+                .entered
+                .send(())
+                .expect("preparation observer disconnected");
+            pause
+                .resume
+                .recv_timeout(Duration::from_secs(10))
+                .expect("preparation observer did not resume");
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "../tests/support/calibration_directory.rs"]
 mod calibration_directory;
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
@@ -223,21 +270,6 @@ mod tests {
         rendered_long_edge_px: 1920,
         candidate_full_grid: None,
     });
-
-    thread_local! {
-        static REBUILD_WAITER: Cell<Option<mpsc::SyncSender<()>>> = const { Cell::new(None) };
-    }
-
-    // The second caller must reach the rebuild lock while the first builder still holds it.
-    pub(super) fn observe_rebuild_contention(rebuild: &Mutex<()>) {
-        if let Some(waiting) = REBUILD_WAITER.take() {
-            assert!(matches!(
-                rebuild.try_lock(),
-                Err(std::sync::TryLockError::WouldBlock)
-            ));
-            waiting.send(()).expect("contention observer disconnected");
-        }
-    }
 
     fn direct() -> Params {
         params(ScanRoute::NegativeDirect, 1)
@@ -1140,7 +1172,7 @@ mod tests {
                 .recv_timeout(RENDEZVOUS)
                 .expect("first builder did not start");
             let second = scope.spawn(move || {
-                REBUILD_WAITER.set(Some(waiting_tx));
+                test_support::observe_next_rebuild_wait(waiting_tx);
                 publication.admit_frame(publication.test_input(1, direct()), |input| {
                     builds.fetch_add(1, Ordering::SeqCst);
                     recipe::prepare(assets, input)
@@ -1302,7 +1334,7 @@ mod tests {
                     .unwrap();
             });
             let waiter = scope.spawn(move || {
-                REBUILD_WAITER.set(Some(waiting_tx));
+                test_support::observe_next_rebuild_wait(waiting_tx);
                 publication
                     .admit_render_frame_with(input.clone(), second, |_| {
                         panic!("matching Film raster rebuilt after waiting")
@@ -1558,7 +1590,7 @@ mod tests {
                 });
                 started_rx.recv_timeout(RENDEZVOUS).unwrap();
                 let waiter = scope.spawn(move || {
-                    REBUILD_WAITER.set(Some(waiting_tx));
+                    test_support::observe_next_rebuild_wait(waiting_tx);
                     publication
                         .admit_render_frame(
                             print_input(

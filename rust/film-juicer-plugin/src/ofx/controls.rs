@@ -8,9 +8,10 @@ use film_juicer_core::film::grain;
 use film_juicer_core::optics::highlight_boost;
 use film_juicer_core::profile::{self, Polarity, PrintTones, Role};
 use film_juicer_core::capture::{HalationControls, HalationReflectionSource, PreflashControls};
-use film_juicer_core::{capture, exposure, film, optics, print};
+use film_juicer_core::{capture, exposure, film, optics, print, state};
 use film::dir::DirField;
 
+use crate::instance::Instance;
 use super::param_id::ParamId;
 use super::host::{ParameterAccess, Status};
 use super::instance::Controls;
@@ -134,16 +135,24 @@ impl<S: FrameSource> FrameControls<S> {
         self.record(id, &value, Some(value.len()))?;
         Ok(value)
     }
+
+    fn frame_input(
+        self,
+        instance: &Instance,
+        film_is_positive: impl FnOnce(&[u8]) -> Result<bool, Status>,
+    ) -> Result<state::FrameInput<'_>, CaptureError> {
+        let (params, preflash) = read_controls(&self, film_is_positive)?;
+        Ok(instance.frame_input(params, preflash, self.key.into_inner()))
+    }
 }
 
-pub(super) fn read_frame(
+pub(super) fn read_frame<'a>(
+    instance: &'a Instance,
     access: ParameterAccess<'_>,
     time: OfxTime,
     film_is_positive: impl FnOnce(&[u8]) -> Result<bool, Status>,
-) -> Result<(capture::Captured, PreflashControls, Vec<u8>), CaptureError> {
-    let controls = FrameControls::new(TimedSource { access, time });
-    let (captured, preflash) = read_controls(&controls, film_is_positive)?;
-    Ok((captured, preflash, controls.key.into_inner()))
+) -> Result<state::FrameInput<'a>, CaptureError> {
+    FrameControls::new(TimedSource { access, time }).frame_input(instance, film_is_positive)
 }
 
 fn invalid_diagnostic(text: &str) -> CaptureError {
@@ -370,7 +379,7 @@ fn preflash_offsets(
 fn read_controls(
     controls: &FrameControls<impl FrameSource>,
     film_is_positive: impl FnOnce(&[u8]) -> Result<bool, Status>,
-) -> Result<(capture::Captured, PreflashControls), CaptureError> {
+) -> Result<(capture::Params, PreflashControls), CaptureError> {
     let mut p = capture::defaults();
     p.scatter_halation = capture_halation(controls)?;
     p.highlight_boost = capture_highlight_boost(controls)?;
@@ -472,7 +481,10 @@ fn read_controls(
     p.output_cctf_encoding = i32::from(controls.integer(ParamId::OutputCctfEncoding)? != 0);
     p.output_gamut_compression_enabled =
         i32::from(controls.integer(ParamId::OutputGamutCompression)? != 0);
-    let preflash = if p.scan_route.is_print() {
+    let (params, _) = capture::Captured::new(p, film, print, reference_illuminant, shadow)
+        .admit()
+        .map_err(|_| Status::FATAL)?;
+    let preflash = if params.scan_route.is_print() {
         let amount = exposure::finite_or(controls.double(ParamId::PrintPreflash)?, 0.0);
         PreflashControls {
             exposure: amount,
@@ -481,10 +493,7 @@ fn read_controls(
     } else {
         PreflashControls::default()
     };
-    Ok((
-        capture::Captured::new(p, film, print, reference_illuminant, shadow),
-        preflash,
-    ))
+    Ok((params, preflash))
 }
 
 fn film_key(controls: &Controls<'_>) -> Result<Vec<u8>, Status> {
@@ -976,16 +985,22 @@ fn capture_legacy_grain(
 mod render_read_tests {
     use super::*;
     use crate::ofx::param_id::Kind;
+    use film_juicer_core::assets::Assets;
+    use film_juicer_core::film::grain::grain_v2::Raster;
+    use film_juicer_core::recipe::RenderFrame;
+    use std::path::Path;
+    use std::sync::Arc;
 
-    struct Values {
+    struct Values<'a> {
         print: bool,
         positive: bool,
         advanced: bool,
         change: Option<(ParamId, usize)>,
-        reads: RefCell<Vec<&'static str>>,
+        scalars: &'a [(ParamId, f64)],
+        reads: &'a RefCell<Vec<&'static str>>,
     }
 
-    impl Values {
+    impl Values<'_> {
         fn visited(&self, id: ParamId) {
             self.reads.borrow_mut().push(id.name().to_str().unwrap());
         }
@@ -999,9 +1014,12 @@ mod render_read_tests {
         }
     }
 
-    impl FrameSource for Values {
+    impl FrameSource for Values<'_> {
         fn double(&self, id: ParamId) -> Result<f64, Status> {
             self.visited(id);
+            if let Some((_, value)) = self.scalars.iter().find(|(control, _)| *control == id) {
+                return Ok(*value);
+            }
             let value = match id.name().to_bytes() {
                 b"FilmGammaFactor"
                 | b"PrintGammaFactor"
@@ -1058,7 +1076,9 @@ mod render_read_tests {
                 b"FilmProfileKey" => b"kodak_portra_400",
                 b"PrintProfileKey" if changed => b"kodak_2383",
                 b"PrintProfileKey" => b"kodak_portra_endura",
-                b"ScanRoute" if self.print != changed => b"NegativePrintScan",
+                b"ScanRoute" if (self.positive != changed) && self.print => b"PositivePrintScan",
+                b"ScanRoute" if self.print => b"NegativePrintScan",
+                b"ScanRoute" if self.positive != changed => b"PositiveDirectScan",
                 b"ScanRoute" => b"NegativeDirectScan",
                 b"GrainModel" if !changed => b"film_v1",
                 b"GrainModel" => b"current",
@@ -1232,12 +1252,14 @@ mod render_read_tests {
     fn key_covers_each_read_and_each_vector_component() {
         for (print, positive) in [(false, false), (true, false), (false, true), (true, true)] {
             let read = |advanced, change| {
+                let reads = RefCell::new(Vec::new());
                 let reader = FrameControls::new(Values {
                     print,
                     positive,
                     advanced,
                     change,
-                    reads: RefCell::new(Vec::new()),
+                    scalars: &[],
+                    reads: &reads,
                 });
                 match read_controls(&reader, |_| Ok(positive)) {
                     Ok(_) => {}
@@ -1246,7 +1268,7 @@ mod render_read_tests {
                     }
                     Err(CaptureError::Invalid(text)) => panic!("fixture read rejected: {text}"),
                 }
-                (reader.key.into_inner(), reader.source.reads.into_inner())
+                (reader.key.into_inner(), reads.into_inner())
             };
             for advanced in [true, false] {
                 let (original, reads) = read(advanced, None);
@@ -1272,7 +1294,7 @@ mod render_read_tests {
                     for lane in 0..lanes {
                         let (key, changed_reads) = read(advanced, Some((id, lane)));
                         assert!(key != original, "{name} lane {lane} did not change the key");
-                        if lanes > 1 {
+                        if lanes > 1 || id == ParamId::ScanRoute {
                             assert_eq!(
                                 changed_reads,
                                 expected_getters(print, positive, advanced),
@@ -1282,6 +1304,157 @@ mod render_read_tests {
                     }
                 }
             }
+        }
+    }
+
+    fn admitted_fixture<'a>(
+        instance: &'a Instance,
+        print: bool,
+        advanced: bool,
+        change: Option<(ParamId, usize)>,
+        scalars: &[(ParamId, f64)],
+    ) -> state::FrameInput<'a> {
+        let reads = RefCell::new(Vec::new());
+        let input = match FrameControls::new(Values {
+            print,
+            positive: false,
+            advanced,
+            change,
+            scalars,
+            reads: &reads,
+        })
+        .frame_input(instance, |_| Ok(false))
+        {
+            Ok(input) => input,
+            Err(CaptureError::Host(status)) => panic!("fixture status {}", status.code()),
+            Err(CaptureError::Invalid(text)) => panic!("fixture rejected: {text}"),
+        };
+        let offsets = ["PrintPreflashY", "PrintPreflashM", "PrintPreflashC"];
+        let mut expected = expected_getters(print, false, advanced);
+        if let Some((_, amount)) = scalars.iter().find(|(id, _)| *id == ParamId::PrintPreflash) {
+            expected.retain(|name| !offsets.contains(name));
+            if print && *amount as f32 > 0.0 {
+                expected.extend(offsets);
+            }
+        }
+        assert_eq!(reads.into_inner(), expected);
+        input
+    }
+
+    fn raster(rendered_long_edge_px: i32) -> RenderFrame {
+        RenderFrame::Ordinary(Raster {
+            rendered_long_edge_px,
+            candidate_full_grid: None,
+        })
+    }
+
+    #[test]
+    fn admitted_reader_keys_preserve_frame_identity() {
+        let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+        let instance = Instance::new();
+        let request = |change| admitted_fixture(&instance, false, false, change, &[]);
+        let prepare = |input| instance.admit_frame(input, &assets, raster(4832)).unwrap();
+        assert_eq!(1.0_f64.next_up() as f32, 1.0);
+        for change in [
+            (ParamId::ScanRoute, 0),
+            (ParamId::PrintGammaFactor, 0),
+            (ParamId::FilmGammaFactor, 0),
+            (ParamId::ScannerUnsharpMask, 1),
+        ] {
+            let first = prepare(request(None));
+            assert!(Arc::ptr_eq(&first, &prepare(request(None))));
+            assert!(
+                !Arc::ptr_eq(&first, &prepare(request(Some(change)))),
+                "{} component {}",
+                change.0.name().to_str().unwrap(),
+                change.1,
+            );
+        }
+        let ordinary = prepare(request(None));
+        let thumbnail = instance
+            .admit_frame(
+                request(Some((ParamId::Exposure, 0))),
+                &assets,
+                RenderFrame::Thumbnail,
+            )
+            .unwrap();
+        assert!(!Arc::ptr_eq(&ordinary, &thumbnail));
+        assert!(Arc::ptr_eq(&ordinary, &prepare(request(None))));
+
+        let grain = || admitted_fixture(&instance, false, true, None, &[]);
+        let full = prepare(grain());
+        assert!(Arc::ptr_eq(&full, &prepare(grain())));
+        let other_raster = instance
+            .admit_frame(grain(), &assets, raster(7418))
+            .unwrap();
+        assert!(!Arc::ptr_eq(&full, &other_raster));
+    }
+
+    #[test]
+    fn admitted_preflash_zero_signs_use_the_reader_key() {
+        let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+        let instance = Instance::new();
+        for id in [
+            ParamId::PrintPreflash,
+            ParamId::PrintPreflashY,
+            ParamId::PrintPreflashM,
+            ParamId::PrintPreflashC,
+        ] {
+            let prepare = |zero| {
+                let scalars = [(id, zero), (ParamId::PrintPreflash, 0.05)];
+                let input = admitted_fixture(&instance, true, false, None, &scalars);
+                instance.admit_frame(input, &assets, raster(1920)).unwrap()
+            };
+            let positive = prepare(0.0);
+            assert!(Arc::ptr_eq(&positive, &prepare(1.0e-100)));
+            let negative = prepare(-0.0);
+            assert!(Arc::ptr_eq(&negative, &prepare(-1.0e-100)));
+            assert_eq!(
+                Arc::ptr_eq(&positive, &negative),
+                id == ParamId::PrintPreflashC
+            );
+        }
+    }
+
+    #[cfg(feature = "publication-test-support")]
+    #[test]
+    fn admitted_reader_keys_are_rechecked_after_waiting() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        const RENDEZVOUS: Duration = Duration::from_secs(10);
+        let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+        for changed in [false, true] {
+            let instance = Instance::new();
+            let change = changed.then_some((ParamId::ScanRoute, 0));
+            let a = admitted_fixture(&instance, false, false, None, &[]);
+            let waiting = admitted_fixture(&instance, false, false, change, &[]);
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (resume_tx, resume_rx) = mpsc::channel();
+            let (waiting_tx, waiting_rx) = mpsc::sync_channel(1);
+            thread::scope(|scope| {
+                let instance = &instance;
+                let assets = &assets;
+                let builder = scope.spawn(move || {
+                    state::test_support::pause_next_preparation(entered_tx, resume_rx);
+                    instance.admit_frame(a, assets, raster(1920)).unwrap()
+                });
+                entered_rx.recv_timeout(RENDEZVOUS).unwrap();
+                let waiter = scope.spawn(move || {
+                    state::test_support::observe_next_rebuild_wait(waiting_tx);
+                    instance.admit_frame(waiting, assets, raster(1920)).unwrap()
+                });
+                let reached_gate = waiting_rx.recv_timeout(RENDEZVOUS);
+                resume_tx.send(()).unwrap();
+                reached_gate.expect("the second request reached the held rebuild gate");
+                let first = builder.join().unwrap();
+                let second = waiter.join().unwrap();
+                assert_eq!(Arc::ptr_eq(&first, &second), !changed);
+                let settled = admitted_fixture(instance, false, false, change, &[]);
+                assert!(Arc::ptr_eq(
+                    &second,
+                    &instance.admit_frame(settled, assets, raster(1920)).unwrap()
+                ));
+            });
         }
     }
 }

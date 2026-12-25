@@ -281,12 +281,12 @@ impl Owner {
         time: super::sys::OfxTime,
     ) -> Result<state::FrameInput<'_>, CaptureError> {
         let _read = RenderRead::enter(std::ptr::from_ref(self) as usize)?.ok_or(Status::FAILED)?;
-        let (captured, preflash, key) =
-            controls::read_frame(callback.parameter_access(&self.handles), time, |film| {
-                Ok(controls::positive(self.catalog()?.as_ref(), film))
-            })?;
-        let (params, _) = captured.admit().map_err(|_| Status::FATAL)?;
-        Ok(self.state.frame_input(params, preflash, key))
+        controls::read_frame(
+            &self.state,
+            callback.parameter_access(&self.handles),
+            time,
+            |film| Ok(controls::positive(self.catalog()?.as_ref(), film)),
+        )
     }
 }
 

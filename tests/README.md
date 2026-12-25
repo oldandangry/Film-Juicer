@@ -44,6 +44,11 @@ cargo nextest run --workspace --locked --release
 cargo test --workspace --doc --locked --release
 ```
 
+When qualifying changes to the frame reader or publication, run workspace
+nextest with `--features film-juicer-plugin/publication-test-support` in each
+preset's Cargo directory. This exercises the cross-crate rebuild rendezvous
+with production reader keys. CMake shipping builds use the default features.
+
 CMake builds the production archive for the module and linked native tests.
 Cargo runs the core borrow-expiry doctest
 and its compiling counterpart in both profiles. The plug-in is a static library,
