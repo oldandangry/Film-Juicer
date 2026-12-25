@@ -12,9 +12,10 @@ use film_juicer_core::{
     state,
 };
 use super::param_id::ParamId;
+use super::controls::CaptureError;
 use super::host::{Callback, Status};
 use crate::cuda;
-use film_juicer_core::film::grain::grain_v2::{ProxyGrid, Raster, Selection};
+use film_juicer_core::film::grain::grain_v2::{ProxyGrid, Raster};
 
 // Admission delivery is best-effort. Formatting must not introduce an
 // infallible allocation before the fallible host-message copy.
@@ -234,9 +235,6 @@ fn is_allocation(error: &state::Error) -> bool {
     use film_juicer_core::{film, illuminant, profile, reconstruction};
 
     match error {
-        state::Error::CaptureFailed(failure) => {
-            failure.kind() == state::CaptureFailureKind::Allocation
-        }
         state::Error::Preparation(PrepareError::Asset(AssetError::Derived(
             DerivedError::Illuminant { error, .. },
         ))) => error.kind() == illuminant::ErrorKind::Capacity,
@@ -267,12 +265,7 @@ fn is_allocation(error: &state::Error) -> bool {
                 }
                 | PrepareError::PrintDevelopment(profile::PrintDensityError::Capacity)
         ),
-        state::Error::Uninitialized
-        | state::Error::Capturing
-        | state::Error::RefreshRequired
-        | state::Error::InvalidCaptureTicket
-        | state::Error::InvalidCaptureOperation
-        | state::Error::Poisoned => false,
+        state::Error::FrameOwner | state::Error::Poisoned => false,
     }
 }
 
@@ -282,12 +275,6 @@ fn admission_error(
     scale: [f64; 2],
     message: impl FnOnce(&CStr, &str),
 ) -> Status {
-    if matches!(
-        error,
-        state::Error::Uninitialized | state::Error::RefreshRequired | state::Error::Capturing
-    ) {
-        return Status::FAILED;
-    }
     if is_allocation(error) {
         return Status::MEMORY;
     }
@@ -312,10 +299,18 @@ fn admission_error(
     Status::FATAL
 }
 
-fn cutoff(callback: &Callback<'_>, owner: &super::instance::Owner) -> Result<(), Status> {
+fn cutoff(
+    callback: &Callback<'_>,
+    owner: &super::instance::Owner,
+    time: super::sys::OfxTime,
+) -> Result<(), Status> {
+    let read = super::instance::RenderRead::enter(std::ptr::from_ref(owner) as usize)?
+        .ok_or(Status::FAILED)?;
     let access = callback.parameter_access(&owner.handles);
-    let film = access.profile_key(ParamId::FilmProfileKey, b"kodak_portra_400")?;
-    let print = access.profile_key(ParamId::PrintProfileKey, b"kodak_portra_endura")?;
+    let film = access.string_at_time(ParamId::FilmProfileKey, time, Some(b"kodak_portra_400"))?;
+    let print =
+        access.string_at_time(ParamId::PrintProfileKey, time, Some(b"kodak_portra_endura"))?;
+    drop(read);
     // Diagnostic allocation can return MEMORY even when tracing is disabled.
     let capacity = 192usize
         .checked_add(film.len())
@@ -348,7 +343,7 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
     owner.require_live()?;
     let args = callback.render_args()?;
     if !args.cuda {
-        return cutoff(callback, owner);
+        return cutoff(callback, owner, args.time);
     }
     owner
         .reported_cuda_requirement
@@ -372,34 +367,23 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
     }
     let rendered_extent = domain(source.bounds)?;
     let assets = owner.loaded.runtime().assets();
-    let mut input = owner.state.frame_input();
-    if matches!(
-        input,
-        Err(state::Error::Uninitialized | state::Error::RefreshRequired)
-    ) {
-        let captured =
-            owner.render_capture(callback, matches!(input, Err(state::Error::Uninitialized)))?;
-        input = match captured {
-            Some(input) => Ok(input),
-            None => owner.state.frame_input(),
-        };
-    }
-    if matches!(input, Err(state::Error::Capturing)) {
-        let captured = owner.render_read(callback)?;
-        input = match captured {
-            Some(input) => Ok(input),
-            None => owner.state.frame_input(),
-        };
-    }
-    let input = match input {
-        Ok(input) if input.is_print() => Ok(owner.sample_preflash(callback, input, args.time)?),
-        input => input,
-    };
-    let film = input
-        .as_ref()
-        .map_or(Selection::Legacy, state::FrameInput::grain_v2);
+    owner.state.require_publication().map_err(|error| {
+        admission_error(&error, rendered_extent, args.scale, |id, text| {
+            callback.message(id, text);
+        })
+    })?;
+    let input = owner
+        .read_frame(callback, args.time)
+        .map_err(|error| match error {
+            CaptureError::Host(status) => status,
+            CaptureError::Invalid(diagnostic) => {
+                callback.message(c"FilmJuicerRenderAdmission", &diagnostic);
+                Status::FATAL
+            }
+        })?;
+    let film = input.grain_v2();
     let film_active = film.controls().is_some();
-    let thumbnail = input.is_ok() && callback.thumbnail(&owner.handles);
+    let thumbnail = callback.thumbnail(&owner.handles);
     let film_mapping = if film_active && !thumbnail {
         if !cuda::GRAIN_V2_TIME_RANGE.contains(&args.time) {
             return Err(grain_v2_time_error(callback, args.time));
@@ -432,10 +416,7 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
         })
     };
     let film_canonical = film_mapping.map(|mapping| mapping.canonical);
-    let admitted = match input {
-        Ok(input) => owner.state.admit_frame(input, assets, render_frame),
-        Err(error) => Err(error),
-    };
+    let admitted = owner.state.admit_frame(input, assets, render_frame);
     let admitted = admitted.map_err(|error| {
         admission_error(&error, rendered_extent, args.scale, |id, text| {
             callback.message(id, text);
@@ -545,7 +526,7 @@ pub(super) fn run(callback: &Callback<'_>) -> Result<(), Status> {
 #[cfg(test)]
 mod tests {
     use super::{admission_error, domain, frame_position, state};
-    use crate::ofx::sys::{kOfxStatErrFatal, kOfxStatErrMemory, kOfxStatFailed};
+    use crate::ofx::sys::{kOfxStatErrFatal, kOfxStatErrMemory};
     use film_juicer_core::assets::{AssetError, CsvSource, DerivedError, GrainV2Error, GrainV2Stock};
     use film_juicer_core::data_io::{ReadError, ReadErrorKind};
     use film_juicer_core::recipe::PrepareError;
@@ -583,13 +564,7 @@ mod tests {
             PrepareError::PrintDevelopment(profile::PrintDensityError::Capacity),
         ]
         .into_iter()
-        .map(state::Error::Preparation)
-        .chain(std::iter::once(state::Error::CaptureFailed(
-            state::CaptureFailure::new(
-                state::CaptureFailureKind::Allocation,
-                "parameter capture allocation failed",
-            ),
-        )));
+        .map(state::Error::Preparation);
         let extent = domain([0, 0, 16, 8]).unwrap();
         for error in errors {
             let status = admission_error(&error, extent, [1.0; 2], |id, text| {
@@ -684,37 +659,22 @@ mod tests {
             enlarger_illuminant,
             ..capture::defaults()
         };
-        let publish = |params, mode, identity| {
-            let state::CaptureStart::Started { capture } = publication.begin_capture(mode).unwrap()
-            else {
-                panic!("expected a new capture");
-            };
-            let state::SnapshotStart::Ready { write_revision } =
-                publication.begin_snapshot(capture).unwrap()
-            else {
-                panic!("expected to read snapshot");
-            };
-            publication
-                .install_frame(capture, write_revision, params, identity)
-                .unwrap();
-        };
+        let input = |params, id| publication.frame_input(params, Default::default(), vec![id]);
         let frame = RenderFrame::Ordinary(film::grain::grain_v2::Raster {
             rendered_long_edge_px: 1920,
             candidate_full_grid: None,
         });
-        publish(params(3), state::CaptureMode::Initial, 1);
         let healthy = publication
-            .admit_render_frame(publication.frame_input().unwrap(), &assets, frame)
+            .admit_render_frame(input(params(3), 1), &assets, frame)
             .unwrap();
         assert_eq!(healthy.development().route(), ScanRoute::NegativePrint);
 
-        publish(params(4), state::CaptureMode::Change, 2);
         let Err(
             error @ state::Error::Preparation(PrepareError::LensIlluminant {
                 operation: LensOperation::PrintEnlarger,
                 ..
             }),
-        ) = publication.admit_render_frame(publication.frame_input().unwrap(), &assets, frame)
+        ) = publication.admit_render_frame(input(params(4), 2), &assets, frame)
         else {
             panic!("expected the new snapshot to fail admission");
         };
@@ -732,21 +692,6 @@ mod tests {
             "Film-Juicer could not prepare the print enlarger illuminant. Canon 24 F2.8 IS lens filter produced a nonfinite value at sample 80 (780 nm).".to_owned(),
         )]);
         assert_eq!(healthy.development().route(), ScanRoute::NegativePrint);
-    }
-
-    #[test]
-    fn render_admission_without_a_snapshot_returns_failed_without_a_message() {
-        let extent = domain([0, 0, 16, 8]).unwrap();
-        for error in [
-            state::Error::Uninitialized,
-            state::Error::RefreshRequired,
-            state::Error::Capturing,
-        ] {
-            let status = admission_error(&error, extent, [1.0; 2], |id, text| {
-                panic!("unexpected message {id:?}: {text}");
-            });
-            assert_eq!(status.code(), kOfxStatFailed);
-        }
     }
 
     #[test]

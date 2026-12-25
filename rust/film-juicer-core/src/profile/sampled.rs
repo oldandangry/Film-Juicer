@@ -584,6 +584,11 @@ fn sample_tables(
     })
 }
 
+pub const PORTRA_400_DIR_GAMMA_SAME_LAYER: [f32; 3] = [0.5159, 0.5934, 0.2829];
+pub const PORTRA_400_DIR_GAMMA_RED_TO_GB: [f32; 2] = [0.4032, 0.2488];
+pub const PORTRA_400_DIR_GAMMA_GREEN_TO_RB: [f32; 2] = [0.2227, 0.4340];
+pub const PORTRA_400_DIR_GAMMA_BLUE_TO_RG: [f32; 2] = [0.1829, 0.1799];
+
 fn film_processing_defaults(info: &ProfileInfo) -> FilmProcessingDefaults {
     // Preserve the authored reference for spectral use; only select the DIR class.
     let tungsten_reference = info.reference_illuminant.starts_with('T')
@@ -612,10 +617,10 @@ fn film_processing_defaults(info: &ProfileInfo) -> FilmProcessingDefaults {
         )
     } else {
         (
-            [0.5159, 0.5934, 0.2829],
-            [0.4032, 0.2488],
-            [0.2227, 0.4340],
-            [0.1829, 0.1799],
+            PORTRA_400_DIR_GAMMA_SAME_LAYER,
+            PORTRA_400_DIR_GAMMA_RED_TO_GB,
+            PORTRA_400_DIR_GAMMA_GREEN_TO_RB,
+            PORTRA_400_DIR_GAMMA_BLUE_TO_RG,
         )
     };
     let (same, red, green, blue) = match info.stock.as_str() {

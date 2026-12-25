@@ -181,6 +181,15 @@ namespace {
                         "archived render uses an inactive preflash grade");
                 const InstanceCall timed{"param_get_time", "PrintPreflash", {}, 0, {input.time, 0.0}, amount->scope};
                 expected.calls.erase(amount);
+                const auto oldInitialization = std::ranges::find_if(expected.calls, [](const auto& call) {
+                    return call.operation == "param_get" && call.target == "CouplersGammaUseStock";
+                });
+                const auto firstTimedControl = std::ranges::find_if(expected.calls, [](const auto& call) {
+                    return call.operation == "param_get" && call.target == "HalationActive";
+                });
+                require(oldInitialization < firstTimedControl && firstTimedControl != expected.calls.end(),
+                        "archived first-render stock initialization boundary");
+                expected.calls.erase(oldInitialization, firstTimedControl);
                 const auto lastControl = std::ranges::find_if(expected.calls, [](const auto& call) {
                     return call.operation == "param_get" && call.target == "OutputGamutCompression";
                 });
@@ -195,6 +204,12 @@ namespace {
                 for (std::size_t i = 0; i < ofx_test::kPrintToneParameters.size(); ++i) {
                     expected.calls.insert(expected.calls.begin() + index + static_cast<std::ptrdiff_t>(i + 1),
                                           {"param_get", std::string(ofx_test::kPrintToneParameters[i]), {}, 0, {0.0}, scope});
+                }
+            }
+            for (auto& call : expected.calls) {
+                if (call.operation == "param_get") {
+                    call.operation = "param_get_time";
+                    call.values.insert(call.values.begin(), input.time);
                 }
             }
             return expected;
@@ -254,7 +269,7 @@ namespace {
                 thumbnailQueries.push_back(call.target);
                 return true;
             }
-            return call.operation == "param_get" && ofx_test::reference::advanced_halation_parameter(call.target);
+            return call.operation == "param_get_time" && ofx_test::reference::advanced_halation_parameter(call.target);
         });
         require(thumbnailQueries.empty() || thumbnailQueries == std::vector<std::string>{"Source", "Output"},
                 std::string(id) + ": unexpected thumbnail property queries");
@@ -264,7 +279,7 @@ namespace {
         require(reference.outputReleases == candidate.outputReleases, std::string(id) + ": Output release count differs");
         if (id == "source_reply_yes") {
             const auto grainModelCall = std::find_if(reference.calls.begin(), reference.calls.end(), [](const auto& call) {
-                return call.operation == "param_get" && call.target == "GrainModel";
+                return call.operation == "param_get_time" && call.target == "GrainModel";
             });
             if (grainModelCall != reference.calls.end()) {
                 const auto index = grainModelCall - reference.calls.begin();
@@ -299,8 +314,8 @@ namespace {
             std::string_view lastHalationRead;
             std::string_view diagnostic;
         } cases[]{
-            {"valid scalars reach shape capture", {0.0, 2.0}, {"param_get/HalationScatterCoreSigmaUm", kOfxStatErrBadIndex}, kOfxStatErrBadIndex, "HalationScatterCoreSigmaUm", ""},
-            {"host read wins over invalid scalars", {3.0, -1.0}, {"param_get/HalationScatterSpatialScale", kOfxStatErrBadHandle}, kOfxStatErrBadHandle, "HalationScatterSpatialScale", ""},
+            {"valid scalars reach shape capture", {0.0, 2.0}, {"param_get_time/HalationScatterCoreSigmaUm", kOfxStatErrBadIndex}, kOfxStatErrBadIndex, "HalationScatterCoreSigmaUm", ""},
+            {"host read wins over invalid scalars", {3.0, -1.0}, {"param_get_time/HalationScatterSpatialScale", kOfxStatErrBadHandle}, kOfxStatErrBadHandle, "HalationScatterSpatialScale", ""},
             {"first invalid scalar wins", {3.0, -1.0}, {}, kOfxStatErrFatal, "HalationSpatialScale", "InvalidAuthoredControl component=scatter_halation field=scatter_amount reason=above_maximum"},
             {"next invalid scalar reaches the caller", {1.0, -1.0}, {}, kOfxStatErrFatal, "HalationSpatialScale", "InvalidAuthoredControl component=scatter_halation field=scatter_spatial_scale reason=below_minimum"},
         };
@@ -312,7 +327,7 @@ namespace {
             std::string_view lastHalationRead;
             std::vector<std::string_view> diagnostics;
             for (const auto& call : result.calls) {
-                if (call.operation == "param_get" && call.target.starts_with("Halation")) {
+                if (call.operation == "param_get_time" && call.target.starts_with("Halation")) {
                     lastHalationRead = call.target;
                 }
                 if (call.operation == "message" && std::get<std::string>(call.values.at(0)) == "FilmJuicerRenderAdmission") {
@@ -440,7 +455,7 @@ namespace {
     void require_getters(const Result& result, ExpectedProfileReads expected, std::string_view id) {
         std::vector<const InstanceCall*> reads;
         for (const auto& call : result.calls) {
-            if (call.operation == "param_get" && (call.target == "FilmProfileKey" || call.target == "PrintProfileKey")) {
+            if (call.operation == "param_get_time" && (call.target == "FilmProfileKey" || call.target == "PrintProfileKey")) {
                 reads.push_back(&call);
             }
         }
@@ -449,9 +464,9 @@ namespace {
         if (expected.count == 2) {
             require(reads[1]->target == "PrintProfileKey", std::string(id) + ": Print getter second");
         }
-        require(reads.front()->values == std::vector<InstanceValue>{std::string(expected.film)}, std::string(id) + ": Film raw getter value");
+        require(reads.front()->values == std::vector<InstanceValue>{2.25, std::string(expected.film)}, std::string(id) + ": Film raw getter value");
         if (expected.count == 2) {
-            require(reads[1]->values == std::vector<InstanceValue>{std::string(expected.print)}, std::string(id) + ": Print raw getter value");
+            require(reads[1]->values == std::vector<InstanceValue>{2.25, std::string(expected.print)}, std::string(id) + ": Print raw getter value");
         }
         require(result.status == expected.status, std::string(id) + ": independent status");
         require(result.sourceReleases == 0 && result.outputReleases == 0, std::string(id) + ": non-CUDA fetched an image");
@@ -501,8 +516,8 @@ namespace {
         };
         std::vector<Case> allCases(std::begin(cases), std::end(cases));
         for (int status = kOfxStatOK; status <= kOfxStatReplyDefault; ++status) {
-            allCases.push_back({"film_status/status_" + std::to_string(status), "film-key", "print-key", "param_get/FilmProfileKey", status, expectedStatus(status), accepted(status) ? 2u : 1u});
-            allCases.push_back({"print_status/status_" + std::to_string(status), "film-key", "print-key", "param_get/PrintProfileKey", status, expectedStatus(status), 2});
+            allCases.push_back({"film_status/status_" + std::to_string(status), "film-key", "print-key", "param_get_time/FilmProfileKey", status, expectedStatus(status), accepted(status) ? 2u : 1u});
+            allCases.push_back({"print_status/status_" + std::to_string(status), "film-key", "print-key", "param_get_time/PrintProfileKey", status, expectedStatus(status), 2});
         }
         for (const auto& test : allCases) {
             InstanceHost referenceHost, candidateHost;
@@ -511,7 +526,7 @@ namespace {
             same(expected, actual, test.id);
             require_getters(actual, ExpectedProfileReads{.film = test.film, .print = test.print, .count = test.expectedReads, .status = test.expected}, test.id);
             const auto reads = std::count_if(actual.calls.begin(), actual.calls.end(), [](const auto& call) {
-                return call.operation == "param_get" && (call.target == "FilmProfileKey" || call.target == "PrintProfileKey");
+                return call.operation == "param_get_time" && (call.target == "FilmProfileKey" || call.target == "PrintProfileKey");
             });
             require(reads == static_cast<std::ptrdiff_t>(test.expectedReads), test.id + ": first-failure getter prefix");
             for (const auto& call : actual.calls) {
@@ -529,7 +544,7 @@ namespace {
                     }),
                     std::string(test.id) + ": action argument failure stopped before cutoff getter/image work");
             const auto profileReads = std::count_if(actual.calls.begin(), actual.calls.end(), [](const auto& call) {
-                return call.operation == "param_get" && (call.target == "FilmProfileKey" || call.target == "PrintProfileKey");
+                return call.operation == "param_get_time" && (call.target == "FilmProfileKey" || call.target == "PrintProfileKey");
             });
             if (std::string_view(test.id) == "args/stream_dimension_status") {
                 require(profileReads == 2 && actual.status == kOfxStatErrFatal,
@@ -540,7 +555,7 @@ namespace {
             }
             if (std::string_view(test.id) != "args/stream_dimension_status") {
                 require(std::none_of(actual.calls.begin(), actual.calls.end(), [](const auto& call) {
-                            return call.operation == "param_get";
+                            return call.operation == "param_get_time";
                         }),
                         std::string(test.id) + ": required argument failure precedes profile getters");
             }
@@ -580,7 +595,7 @@ namespace {
                     "CUDA requirement episode avoids image access");
         };
         set_render_args(host);
-        host.fail_next("param_get/PrintProfileKey", kOfxStatErrMemory);
+        host.fail_next("param_get_time/PrintProfileKey", kOfxStatErrMemory);
         require(render(first) == kOfxStatErrMemory && messages == 0, "earlier getter failure stays silent");
         nonCudaRender(first, 1);
         for (int frame = 1; frame <= 10; ++frame) {

@@ -106,10 +106,10 @@ namespace ofx_test {
         author(host, effect, "CouplersDiffusionTailUm", {.uiDefault = {200.0}, .authored = {200.0}});
         author(host, effect, "CouplersDiffusionTailWeight", {.uiDefault = {0.03}, .authored = {0.03}});
         author(host, effect, "CouplersGammaUseStock", {.uiDefault = {1}, .authored = {1}});
-        author(host, effect, "CouplersGammaSameLayerRgb", {.uiDefault = {0.341, 0.324, 0.273}, .authored = {0.341, 0.324, 0.273}});
-        author(host, effect, "CouplersGammaInterlayerRToGb", {.uiDefault = {0.355, 0.305}, .authored = {0.355, 0.305}});
-        author(host, effect, "CouplersGammaInterlayerGToRb", {.uiDefault = {0.154, 0.358}, .authored = {0.154, 0.358}});
-        author(host, effect, "CouplersGammaInterlayerBToRg", {.uiDefault = {0.171, 0.225}, .authored = {0.171, 0.225}});
+        author(host, effect, "CouplersGammaSameLayerRgb", {.uiDefault = {static_cast<double>(0.5159F), static_cast<double>(0.5934F), static_cast<double>(0.2829F)}, .authored = {0.341, 0.324, 0.273}});
+        author(host, effect, "CouplersGammaInterlayerRToGb", {.uiDefault = {static_cast<double>(0.4032F), static_cast<double>(0.2488F)}, .authored = {0.355, 0.305}});
+        author(host, effect, "CouplersGammaInterlayerGToRb", {.uiDefault = {static_cast<double>(0.2227F), static_cast<double>(0.4340F)}, .authored = {0.154, 0.358}});
+        author(host, effect, "CouplersGammaInterlayerBToRg", {.uiDefault = {static_cast<double>(0.1829F), static_cast<double>(0.1799F)}, .authored = {0.171, 0.225}});
         author(host, effect, "ScannerLensBlurSigmaPx", {.uiDefault = {0.0}, .authored = {0.0}});
         author(host, effect, "ScannerUnsharpMask", {.uiDefault = {0.7, 0.7}, .authored = {0.0, 0.0}});
         author(host, effect, "ScannerBlackCorrection", {.uiDefault = {0}, .authored = {0}});

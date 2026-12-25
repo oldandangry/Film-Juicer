@@ -7,9 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use film_juicer_core::{profile, state};
-use state::{
-    CaptureFailure, CaptureFailureKind, CaptureMode, CaptureStart, FrameInput, FrameInstall, Update,
-};
 
 use super::param_id::ParamId;
 use super::controls::{self, CaptureError};
@@ -29,9 +26,9 @@ pub(crate) struct Owner {
 // user/time event or another instance must remain admitted during nested edits.
 thread_local! { static HOST_CALL: Cell<Option<usize>> = const { Cell::new(None) }; }
 thread_local! { static RENDER_READ: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) }; }
-struct RenderRead(usize);
+pub(super) struct RenderRead(usize);
 impl RenderRead {
-    fn enter(owner: usize) -> Result<Option<Self>, Status> {
+    pub(super) fn enter(owner: usize) -> Result<Option<Self>, Status> {
         RENDER_READ.with(|stack| {
             let mut stack = stack.borrow_mut();
             if stack.contains(&owner) {
@@ -64,10 +61,6 @@ impl Drop for HostCall {
     }
 }
 
-fn state_status(_: state::Error) -> Status {
-    Status::FATAL
-}
-
 pub(super) fn seed(clock: u64, address: u64) -> u64 {
     let mut fields = [0u8; 16];
     fields[..8].copy_from_slice(&clock.to_ne_bytes());
@@ -76,109 +69,11 @@ pub(super) fn seed(clock: u64, address: u64) -> u64 {
     if seed == 0 { 1 } else { seed }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum CaptureOrigin {
-    Change,
-    Render,
-}
-
-struct Capture<'a> {
-    owner: &'a Owner,
-    origin: CaptureOrigin,
-    ticket: u64,
-    initial: bool,
-    armed: Cell<bool>,
-    completion: Cell<Update>,
-    refresh: Cell<bool>,
-    physical_write_failed: Cell<bool>,
-    read_revision: Cell<Option<u64>>,
-    action_pending: Cell<bool>,
-}
-impl<'a> Capture<'a> {
-    fn new(owner: &'a Owner, mode: CaptureMode, origin: CaptureOrigin) -> Result<Self, Status> {
-        let first = if matches!(mode, CaptureMode::Change) {
-            owner
-                .state
-                .begin_capture(CaptureMode::Initial)
-                .map_err(state_status)?
-        } else {
-            CaptureStart::NotStarted
-        };
-        let initial = matches!(first, CaptureStart::Started { .. });
-        let start = if initial {
-            first
-        } else {
-            owner.state.begin_capture(mode).map_err(state_status)?
-        };
-        let ticket = match start {
-            CaptureStart::Started { capture } => capture,
-            CaptureStart::NotStarted => 0,
-        };
-        Ok(Self {
-            owner,
-            origin,
-            ticket,
-            initial,
-            armed: Cell::new(ticket != 0),
-            completion: Cell::new(Update::Ignored),
-            refresh: Cell::new(false),
-            physical_write_failed: Cell::new(false),
-            read_revision: Cell::new(None),
-            action_pending: Cell::new(
-                initial || matches!(mode, CaptureMode::Initial | CaptureMode::Change),
-            ),
-        })
-    }
-    fn current(&self) -> Result<bool, Status> {
-        if self.ticket == 0 {
-            Ok(false)
-        } else {
-            self.owner
-                .state
-                .capture_is_current(self.ticket)
-                .map_err(state_status)
-        }
-    }
-    fn complete(&self, update: Update) {
-        self.completion.set(update);
-        self.armed.set(false);
-    }
-    fn fail(&self, kind: CaptureFailureKind, text: &str) -> Result<Update, Status> {
-        let action = self.action_pending.replace(false) && self.ticket != 0;
-        if !self.armed.replace(false) && !action {
-            return Ok(self.completion.get());
-        }
-        let failure = CaptureFailure::new(kind, text);
-        let update = if action {
-            self.owner.state.invalidate_action(self.ticket, failure)
-        } else {
-            self.owner.state.invalidate(self.ticket, failure)
-        }
-        .map_err(state_status)?;
-        self.completion.set(update);
-        Ok(update)
-    }
-}
-impl Drop for Capture<'_> {
-    fn drop(&mut self) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "Action handlers propagate fail errors. Drop can only invalidate any capture left armed."
-        )]
-        let _ = self.fail(CaptureFailureKind::Host, "parameter action abandoned");
-    }
-}
-
 pub(crate) struct Controls<'a> {
     callback: &'a Callback<'a>,
     owner: &'a Owner,
-    capture: Option<&'a Capture<'a>>,
 }
 impl Controls<'_> {
-    pub(super) fn begin_read(&self) -> Result<(), Status> {
-        let capture = self.capture.ok_or(Status::FATAL)?;
-        self.owner.begin_read(capture).map(|_| ())
-    }
     fn access(&self) -> ParameterAccess<'_> {
         self.callback.parameter_access(&self.owner.handles)
     }
@@ -188,95 +83,46 @@ impl Controls<'_> {
     pub(super) fn integer(&self, name: ParamId) -> Result<i32, Status> {
         self.access().integer(name)
     }
-    pub(super) fn double2(&self, name: ParamId) -> Result<[f64; 2], Status> {
-        self.access().double2(name)
-    }
     pub(super) fn double3(&self, name: ParamId) -> Result<[f64; 3], Status> {
         self.access().double3(name)
     }
     pub(super) fn string_bytes(&self, name: ParamId) -> Result<Vec<u8>, Status> {
         self.access().string_bytes(name)
     }
-    fn write(&self, operation: impl FnOnce() -> Result<(), Status>) -> Result<(), Status> {
-        let capture = self.capture.ok_or(Status::FATAL)?;
-        let write = match self
-            .owner
-            .state
-            .begin_host_write(capture.ticket)
-            .map_err(state_status)?
-        {
-            state::HostWriteStart::Started(write) => write,
-            state::HostWriteStart::Ignored => return Ok(()),
-        };
-        let outcome = {
-            let _call = HostCall::new(self.owner);
-            operation()
-        };
-        let failure = outcome.as_ref().err().map(|status| {
-            CaptureFailure::new(
-                if status.code() == super::sys::kOfxStatErrMemory {
-                    CaptureFailureKind::Allocation
-                } else {
-                    CaptureFailureKind::Host
-                },
-                if status.code() == super::sys::kOfxStatErrMemory {
-                    "host parameter write allocation failed"
-                } else {
-                    "host parameter write failed"
-                },
-            )
-        });
-        if failure.is_some() {
-            capture.physical_write_failed.set(true);
-        }
-        let end = write
-            .finish(failure.map_or(Ok(()), Err))
-            .map_err(state_status);
-        if matches!(end, Ok(state::WriteEnd::RefreshRequired)) {
-            capture.refresh.set(true);
-        }
-        outcome?;
-        end.map(|_| ())
-    }
     pub(super) fn set_double(&self, name: ParamId, value: f64) -> Result<(), Status> {
-        self.write(|| self.access().set_double(name, value))
+        self.owner
+            .host_call(|| self.access().set_double(name, value))
     }
     pub(super) fn set_integer(&self, name: ParamId, value: i32) -> Result<(), Status> {
-        self.write(|| self.access().set_integer(name, value))
+        self.owner
+            .host_call(|| self.access().set_integer(name, value))
     }
     pub(super) fn set_double2(&self, name: ParamId, value: [f64; 2]) -> Result<(), Status> {
-        self.write(|| self.access().set_double2(name, value))
+        self.owner
+            .host_call(|| self.access().set_double2(name, value))
     }
     pub(super) fn set_double3(&self, name: ParamId, value: [f64; 3]) -> Result<(), Status> {
-        self.write(|| self.access().set_double3(name, value))
+        self.owner
+            .host_call(|| self.access().set_double3(name, value))
     }
     pub(super) fn set_string_bytes(&self, name: ParamId, value: &[u8]) -> Result<(), Status> {
-        self.write(|| self.access().set_string_bytes(name, value))
-    }
-    fn property(&self, operation: impl FnOnce() -> Result<(), Status>) -> Result<(), Status> {
-        if let Some(capture) = self.capture
-            && !self
-                .owner
-                .state
-                .property_is_current(capture.ticket)
-                .map_err(state_status)?
-        {
-            return Ok(());
-        }
-        let _call = HostCall::new(self.owner);
-        operation()
+        self.owner
+            .host_call(|| self.access().set_string_bytes(name, value))
     }
     pub(super) fn set_enabled(&self, name: ParamId, value: bool) -> Result<(), Status> {
-        self.property(|| self.access().set_enabled(name, value))
+        self.owner
+            .host_call(|| self.access().set_enabled(name, value))
     }
     pub(super) fn set_secret(&self, name: ParamId, value: bool) -> Result<(), Status> {
-        self.property(|| self.access().set_secret(name, value))
+        self.owner
+            .host_call(|| self.access().set_secret(name, value))
     }
     pub(super) fn set_label(&self, name: ParamId, value: &[u8]) -> Result<(), Status> {
-        self.property(|| self.access().set_label(name, value))
+        self.owner
+            .host_call(|| self.access().set_label(name, value))
     }
     pub(super) fn set_hint(&self, name: ParamId, value: &[u8]) -> Result<(), Status> {
-        self.property(|| self.access().set_hint(name, value))
+        self.owner.host_call(|| self.access().set_hint(name, value))
     }
     pub(super) fn base_grain_label(&self) -> &[u8] {
         &self.owner.grain_label
@@ -285,12 +131,7 @@ impl Controls<'_> {
         &self.owner.chroma_hint
     }
     pub(super) fn catalog(&self) -> Result<Arc<profile::Catalog>, Status> {
-        self.owner
-            .loaded
-            .runtime()
-            .assets()
-            .catalog()
-            .map_err(|_| Status::FAILED)
+        self.owner.catalog()
     }
     pub(super) fn film_defaults(
         &self,
@@ -391,7 +232,6 @@ impl Owner {
         controls::initialize(&Controls {
             callback,
             owner: self,
-            capture: None,
         })
     }
     pub(super) fn retire(&self) -> Result<(), Status> {
@@ -416,268 +256,37 @@ impl Owner {
         if plugin && HOST_CALL.get() == Some(std::ptr::from_ref(self) as usize) {
             return Ok(());
         }
-        let id = ParamId::from_bytes(name);
-        let capture = Capture::new(self, CaptureMode::Change, CaptureOrigin::Change)?;
-        let refresh;
-        {
-            let controls = Controls {
+        controls::change(
+            &Controls {
                 callback,
                 owner: self,
-                capture: Some(&capture),
-            };
-            let result: Result<(), Status> = (|| {
-                // Preserve host-call/failure order where defaults can still
-                // write values after UI. Other changes seal before the UI tail.
-                let read_before_ui = !capture.initial
-                    && !matches!(
-                        id,
-                        Some(ParamId::FilmProfileKey | ParamId::CouplersGammaUseStock)
-                    );
-                let _early = controls::change(&controls, id, user, read_before_ui)?;
-                if capture.initial
-                    || id == Some(ParamId::FilmProfileKey)
-                    || (id == Some(ParamId::CouplersGammaUseStock)
-                        && controls.integer(ParamId::CouplersGammaUseStock)? != 0)
-                {
-                    controls::apply_dir_defaults(&controls)?;
-                }
-                self.finish(&controls, &capture)?;
-                Ok(())
-            })();
-            if let Err(status) = result {
-                let kind = if status.code() == super::sys::kOfxStatErrMemory {
-                    CaptureFailureKind::Allocation
-                } else {
-                    CaptureFailureKind::Host
-                };
-                capture.fail(
-                    kind,
-                    if kind == CaptureFailureKind::Allocation {
-                        "host parameter action allocation failed"
-                    } else {
-                        "host parameter action failed"
-                    },
-                )?;
-                return Err(status);
-            }
-            refresh = capture.refresh.get();
-        }
-        drop(capture);
-        if refresh {
-            self.refresh(callback, CaptureOrigin::Change)?;
-        }
-        Ok(())
+            },
+            ParamId::from_bytes(name),
+            user || plugin,
+            user,
+        )
     }
-    pub(super) fn render_capture(
+
+    fn catalog(&self) -> Result<Arc<profile::Catalog>, Status> {
+        self.loaded
+            .runtime()
+            .assets()
+            .catalog()
+            .map_err(|_| Status::FAILED)
+    }
+
+    pub(super) fn read_frame(
         &self,
         callback: &Callback<'_>,
-        initial: bool,
-    ) -> Result<Option<FrameInput<'_>>, Status> {
-        if !initial {
-            return self.refresh(callback, CaptureOrigin::Render);
-        }
-        let capture = Capture::new(self, CaptureMode::Initial, CaptureOrigin::Render)?;
-        if capture.ticket == 0 {
-            return Ok(None);
-        }
-        let controls = Controls {
-            callback,
-            owner: self,
-            capture: Some(&capture),
-        };
-        let result = (|| {
-            controls::apply_dir_defaults(&controls)?;
-            self.finish(&controls, &capture)
-        })();
-        let input = match result {
-            Ok(input) => input,
-            Err(status) => {
-                let update = capture.fail(
-                    if status.code() == super::sys::kOfxStatErrMemory {
-                        CaptureFailureKind::Allocation
-                    } else {
-                        CaptureFailureKind::Host
-                    },
-                    "host parameter capture failed",
-                )?;
-                if update != Update::Ignored || capture.physical_write_failed.get() {
-                    return Err(status);
-                }
-                None
-            }
-        };
-        let refresh = capture.refresh.get();
-        drop(capture);
-        if refresh {
-            return self.refresh(callback, CaptureOrigin::Render);
-        }
-        Ok(input)
-    }
-    fn refresh(
-        &self,
-        callback: &Callback<'_>,
-        origin: CaptureOrigin,
-    ) -> Result<Option<FrameInput<'_>>, Status> {
-        self.read_capture(callback, CaptureMode::Refresh, origin)
-    }
-    pub(super) fn render_read(
-        &self,
-        callback: &Callback<'_>,
-    ) -> Result<Option<FrameInput<'_>>, Status> {
-        let Some(_guard) = RenderRead::enter(std::ptr::from_ref(self) as usize)? else {
-            return Ok(None);
-        };
-        self.read_capture(callback, CaptureMode::RenderRead, CaptureOrigin::Render)
-    }
-    pub(super) fn sample_preflash<'a>(
-        &self,
-        callback: &Callback<'_>,
-        input: FrameInput<'a>,
         time: super::sys::OfxTime,
-    ) -> Result<FrameInput<'a>, Status> {
-        let _guard = RenderRead::enter(std::ptr::from_ref(self) as usize)?.ok_or(Status::FAILED)?;
-        let sample = controls::sample_preflash(&callback.parameter_access(&self.handles), time)?;
-        input
-            .with_preflash_sample(sample)
-            .map_err(state_status)?
-            .ok_or(Status::FAILED)
-    }
-    fn read_capture(
-        &self,
-        callback: &Callback<'_>,
-        mode: CaptureMode,
-        origin: CaptureOrigin,
-    ) -> Result<Option<FrameInput<'_>>, Status> {
-        let capture = Capture::new(self, mode, origin)?;
-        if capture.ticket == 0 {
-            return Ok(None);
-        }
-        let controls = Controls {
-            callback,
-            owner: self,
-            capture: Some(&capture),
-        };
-        match self.finish(&controls, &capture) {
-            Ok(input) => Ok(input),
-            Err(status) => {
-                let kind = if status.code() == super::sys::kOfxStatErrMemory {
-                    CaptureFailureKind::Allocation
-                } else {
-                    CaptureFailureKind::Host
-                };
-                let update = capture.fail(
-                    kind,
-                    if kind == CaptureFailureKind::Allocation {
-                        "host parameter capture allocation failed"
-                    } else {
-                        "host parameter capture failed"
-                    },
-                )?;
-                if update != Update::Ignored || capture.physical_write_failed.get() {
-                    return Err(status);
-                }
-                Ok(None)
-            }
-        }
-    }
-    fn begin_read(&self, capture: &Capture<'_>) -> Result<Option<u64>, Status> {
-        if !capture.armed.get() {
-            return Ok(None);
-        }
-        if let Some(revision) = capture.read_revision.get() {
-            return Ok(Some(revision));
-        }
-        match self
-            .state
-            .begin_snapshot(capture.ticket)
-            .map_err(state_status)?
-        {
-            state::SnapshotStart::Ready { write_revision } => {
-                capture.read_revision.set(Some(write_revision));
-                Ok(Some(write_revision))
-            }
-            state::SnapshotStart::Ignored => {
-                capture.complete(Update::Ignored);
-                Ok(None)
-            }
-            state::SnapshotStart::Deferred => {
-                capture.complete(Update::Deferred);
-                Ok(None)
-            }
-        }
-    }
-    fn finish(
-        &self,
-        controls: &Controls<'_>,
-        capture: &Capture<'_>,
-    ) -> Result<Option<FrameInput<'_>>, Status> {
-        // UI/action failures still belong to the latest real change. Once its
-        // full parameter read starts, a fresher render read can supersede it.
-        capture.action_pending.set(false);
-        let Some(revision) = self.begin_read(capture)? else {
-            return Ok(None);
-        };
-        self.finish_read(controls, capture, revision)
-    }
-    fn finish_read(
-        &self,
-        controls: &Controls<'_>,
-        capture: &Capture<'_>,
-        revision: u64,
-    ) -> Result<Option<FrameInput<'_>>, Status> {
-        let captured = match controls::capture(controls, capture.origin) {
-            Ok(captured) => captured,
-            Err(CaptureError::Host(status)) => return Err(status),
-            Err(CaptureError::Invalid(text)) => {
-                capture.fail(CaptureFailureKind::InvalidControls, &text)?;
-                return Ok(None);
-            }
-        };
-        if !capture.current()? {
-            capture.complete(Update::Ignored);
-            return Ok(None);
-        }
-        match captured.admit() {
-            Ok((params, identity)) => {
-                match self
-                    .state
-                    .install_frame(capture.ticket, revision, params, identity)
-                    .map_err(state_status)?
-                {
-                    FrameInstall::Applied(input) => {
-                        capture.complete(Update::Applied);
-                        Ok(Some(input))
-                    }
-                    FrameInstall::Ignored => {
-                        capture.complete(Update::Ignored);
-                        Ok(None)
-                    }
-                    FrameInstall::Deferred => {
-                        capture.complete(Update::Deferred);
-                        Ok(None)
-                    }
-                }
-            }
-            Err(_) => {
-                let update = self
-                    .state
-                    .fail_snapshot(
-                        capture.ticket,
-                        revision,
-                        CaptureFailure::new(
-                            CaptureFailureKind::InvalidControls,
-                            "preparation key is not UTF-8",
-                        ),
-                    )
-                    .map_err(state_status)?;
-                capture.complete(update);
-                if update == Update::Applied {
-                    Err(Status::FATAL)
-                } else {
-                    Ok(None)
-                }
-            }
-        }
+    ) -> Result<state::FrameInput<'_>, CaptureError> {
+        let _read = RenderRead::enter(std::ptr::from_ref(self) as usize)?.ok_or(Status::FAILED)?;
+        controls::read_frame(
+            &self.state,
+            callback.parameter_access(&self.handles),
+            time,
+            |film| Ok(controls::positive(self.catalog()?.as_ref(), film)),
+        )
     }
 }
 

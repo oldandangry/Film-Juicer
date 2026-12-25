@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -436,6 +437,30 @@ namespace {
                    std::ranges::find(ofx_test::kPrintToneParameters, d.name) != ofx_test::kPrintToneParameters.end();
         });
 
+        const auto dirDefaults = std::array{
+            std::pair{"CouplersGammaSameLayerRgb", std::vector<Value>{static_cast<double>(0.5159F), static_cast<double>(0.5934F), static_cast<double>(0.2829F)}},
+            std::pair{"CouplersGammaInterlayerRToGb", std::vector<Value>{static_cast<double>(0.4032F), static_cast<double>(0.2488F)}},
+            std::pair{"CouplersGammaInterlayerGToRb", std::vector<Value>{static_cast<double>(0.2227F), static_cast<double>(0.4340F)}},
+            std::pair{"CouplersGammaInterlayerBToRg", std::vector<Value>{static_cast<double>(0.1829F), static_cast<double>(0.1799F)}},
+        };
+        const std::array archivedDirDefaults{
+            std::vector<Value>{0.341, 0.324, 0.273},
+            std::vector<Value>{0.355, 0.305},
+            std::vector<Value>{0.154, 0.358},
+            std::vector<Value>{0.171, 0.225},
+        };
+        std::array<int, dirDefaults.size()> dirTokens{};
+        for (std::size_t index = 0; index < dirDefaults.size(); ++index) {
+            const auto& [name, values] = dirDefaults[index];
+            const auto& current = definition(actual, name);
+            require(current.properties.at(kOfxParamPropDefault) == values,
+                    "startup DIR strengths use the exact widened binary32 words");
+            const auto projected = std::ranges::find(legacy.definitions, name, &Definition::name);
+            require(projected != legacy.definitions.end(), "archived DIR declaration");
+            projected->properties[kOfxParamPropDefault] = archivedDirDefaults[index];
+            dirTokens[index] = static_cast<int>(&current - actual.definitions.data()) + 7;
+        }
+
         // Normalize the mock's definition tokens after excluding the declared new controls.
         constexpr int firstDefinitionToken = 7;
         const auto firstToken = static_cast<int>(first - actual.definitions.begin()) + firstDefinitionToken;
@@ -469,6 +494,16 @@ namespace {
             }
             if (call.target == grainActiveToken && call.property == kOfxParamPropHint) {
                 call.value = std::string(previousGrainHint);
+            }
+            if (call.operation == "double" && call.property == kOfxParamPropDefault) {
+                const auto tokens = std::span(dirTokens);
+                const auto token = std::ranges::find(tokens, call.target);
+                if (token != tokens.end()) {
+                    const auto index = static_cast<std::size_t>(token - tokens.begin());
+                    const auto lane = static_cast<std::size_t>(call.index);
+                    require(call.value == dirDefaults[index].second.at(lane), "DIR descriptor setter word");
+                    call.value = archivedDirDefaults[index].at(lane);
+                }
             }
             const int target = call.target;
             if (target >= grainAfterToken) {

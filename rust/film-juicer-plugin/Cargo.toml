@@ -11,5 +11,8 @@ crate-type = ["staticlib"]
 [dependencies]
 film-juicer-core = { path = "../film-juicer-core" }
 
+[features]
+publication-test-support = ["film-juicer-core/publication-test-support"]
+
 [lints]
 workspace = true

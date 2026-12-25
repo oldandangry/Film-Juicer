@@ -450,6 +450,23 @@ impl ParameterAccess<'_> {
         })?;
         Ok(value)
     }
+    pub(crate) fn integer_at_time(&self, id: ParamId, time: sys::OfxTime) -> Result<i32, Status> {
+        let parameter = self.parameter(id);
+        if !matches!(id.kind(), Kind::Boolean | Kind::Choice | Kind::Integer) {
+            return Err(Status::FAILED);
+        }
+        let mut value = 0i32;
+        // SAFETY: The timed integer-like getter takes exactly one int*.
+        Status::acquisition(unsafe {
+            (self.callback.loaded.suites.parameter_get_at_time)(
+                parameter.handle,
+                time,
+                &mut value as *mut i32,
+            )
+        })?;
+        Ok(value)
+    }
+
     pub(crate) fn double_at_time(&self, id: ParamId, time: sys::OfxTime) -> Result<f64, Status> {
         let parameter = self.typed(id, Kind::Double)?;
         let mut value = 0.0f64;
@@ -462,19 +479,6 @@ impl ParameterAccess<'_> {
             )
         })?;
         Ok(value)
-    }
-    pub(crate) fn double2(&self, id: ParamId) -> Result<[f64; 2], Status> {
-        let parameter = self.typed(id, Kind::Double2D)?;
-        let (mut x, mut y) = (0.0f64, 0.0f64);
-        // SAFETY: Double2D getter receives two disjoint double* outputs.
-        Status::acquisition(unsafe {
-            (self.callback.loaded.suites.parameter_get)(
-                parameter.handle,
-                &mut x as *mut f64,
-                &mut y as *mut f64,
-            )
-        })?;
-        Ok([x, y])
     }
     pub(crate) fn double3(&self, id: ParamId) -> Result<[f64; 3], Status> {
         let parameter = self.typed(id, Kind::Double3D)?;
@@ -490,23 +494,73 @@ impl ParameterAccess<'_> {
         })?;
         Ok([x, y, z])
     }
+    pub(crate) fn double2_at_time(
+        &self,
+        id: ParamId,
+        time: sys::OfxTime,
+    ) -> Result<[f64; 2], Status> {
+        let parameter = self.typed(id, Kind::Double2D)?;
+        let (mut x, mut y) = (0.0f64, 0.0f64);
+        // SAFETY: Double2D timed getter receives two disjoint double* outputs.
+        Status::acquisition(unsafe {
+            (self.callback.loaded.suites.parameter_get_at_time)(
+                parameter.handle,
+                time,
+                &mut x as *mut f64,
+                &mut y as *mut f64,
+            )
+        })?;
+        Ok([x, y])
+    }
+    pub(crate) fn double3_at_time(
+        &self,
+        id: ParamId,
+        time: sys::OfxTime,
+    ) -> Result<[f64; 3], Status> {
+        let parameter = self.typed(id, Kind::Double3D)?;
+        let (mut x, mut y, mut z) = (0.0f64, 0.0f64, 0.0f64);
+        // SAFETY: Double3D timed getter receives three disjoint double* outputs.
+        Status::acquisition(unsafe {
+            (self.callback.loaded.suites.parameter_get_at_time)(
+                parameter.handle,
+                time,
+                &mut x as *mut f64,
+                &mut y as *mut f64,
+                &mut z as *mut f64,
+            )
+        })?;
+        Ok([x, y, z])
+    }
     pub(crate) fn string_bytes(&self, id: ParamId) -> Result<Vec<u8>, Status> {
-        self.read_string(id, None)
+        self.read_string(id, None, None)
     }
-    pub(crate) fn profile_key(&self, id: ParamId, default: &[u8]) -> Result<Vec<u8>, Status> {
-        self.read_string(id, Some(default))
+    pub(crate) fn string_at_time(
+        &self,
+        id: ParamId,
+        time: sys::OfxTime,
+        default: Option<&[u8]>,
+    ) -> Result<Vec<u8>, Status> {
+        self.read_string(id, Some(time), default)
     }
-    fn read_string(&self, id: ParamId, default: Option<&[u8]>) -> Result<Vec<u8>, Status> {
+    fn read_string(
+        &self,
+        id: ParamId,
+        time: Option<sys::OfxTime>,
+        default: Option<&[u8]>,
+    ) -> Result<Vec<u8>, Status> {
         let parameter = self.typed(id, Kind::StringChoice)?;
         let mut value = std::ptr::null_mut::<std::ffi::c_char>();
-        // SAFETY: StrChoice current getter receives char**; the callback retains
-        // the immutable typed handle. No lock/exclusive owner borrow spans this
-        // reentrant call. Parameter statuses use acquisition, not property mapping.
+        // SAFETY: Both StrChoice getters receive char** after their fixed arguments.
+        // The callback retains the typed handle. No lock or exclusive owner borrow
+        // spans this reentrant call.
         Status::acquisition(unsafe {
-            (self.callback.loaded.suites.parameter_get)(
-                parameter.handle,
-                &mut value as *mut *mut std::ffi::c_char,
-            )
+            let suites = &self.callback.loaded.suites;
+            let out = &mut value as *mut *mut std::ffi::c_char;
+            if let Some(time) = time {
+                (suites.parameter_get_at_time)(parameter.handle, time, out)
+            } else {
+                (suites.parameter_get)(parameter.handle, out)
+            }
         })?;
         if value.is_null() {
             return Err(Status::BAD_HANDLE);
