@@ -695,6 +695,7 @@ code {
 }
 
 .compare {
+  position: relative;
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
@@ -709,12 +710,28 @@ code {
   text-transform: uppercase;
 }
 
+/* The site's own arrow in place of the browser's, in the middle of the list's
+   44 px. The list always ends the label's last row. */
+.compare::after {
+  content: "";
+  position: absolute;
+  right: 0.85rem;
+  bottom: calc(0.4rem + 21px);
+  width: 0.5rem;
+  height: 0.5rem;
+  border: solid var(--ink);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
 .compare select {
   flex: 1 1 12rem;
   min-width: 0;
   max-width: 100%;
   min-height: 44px;
-  padding: 0 0.7rem;
+  padding: 0 1.9rem 0 0.7rem;
+  appearance: none;
   border: 1px solid var(--line);
   border-radius: 0;
   background: var(--chart-surface);
@@ -925,7 +942,12 @@ code {
   font-weight: 600;
 }
 
+/* The site's own arrow in place of the browser's: it points right, and down
+   once the table is open. */
 .chart-table summary {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
   padding: 0.85rem 0;
   color: var(--rust-dark);
   font-size: var(--text-label);
@@ -933,6 +955,23 @@ code {
   letter-spacing: 0.1em;
   text-transform: uppercase;
   cursor: pointer;
+}
+
+.chart-table summary::-webkit-details-marker {
+  display: none;
+}
+
+.chart-table summary::before {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  border: solid;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+
+.chart-table[open] summary::before {
+  transform: translateY(-2px) rotate(45deg);
 }
 
 .table-scroll {
@@ -1261,7 +1300,7 @@ code {
   color: var(--paper);
 }
 
-.comparison-range:focus-visible + .comparison-grip .comparison-handle {
+.comparison-range:focus-visible:not([data-dragged]) + .comparison-grip .comparison-handle {
   outline: 2px solid var(--rust-on-dark);
   outline-offset: 3px;
 }

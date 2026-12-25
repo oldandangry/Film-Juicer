@@ -46,8 +46,15 @@
     grip.addEventListener("lostpointercapture", () => {
       taken = null;
     });
-    // The arrow keys then carry on from where the drag ended.
-    grip.addEventListener("click", () => range.focus({ preventScroll: true }));
+    // The arrow keys then carry on from where the drag ended. Browsers show the
+    // focus ring for focus that a script gives, so it waits here for a key.
+    grip.addEventListener("click", () => {
+      range.dataset.dragged = "";
+      range.focus({ preventScroll: true });
+    });
+    for (const type of ["keydown", "blur"]) {
+      range.addEventListener(type, () => delete range.dataset.dragged);
+    }
 
     range.hidden = false;
     grip.hidden = false;
