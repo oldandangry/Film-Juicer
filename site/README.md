@@ -12,11 +12,11 @@ outside the CMake product build and is not part of the shipping archive.
 | `content/readme/` | Sections of the repository `README.md` that come from the release facts |
 | `renders/` | The [reference renders](#reference-renders) and `manifest.json`, which records what rendered them |
 | `assets/css/site.css` | Colour, type and component styles |
-| `assets/js/stocks.js` | Register filters, the comparison with a second stock, chart tabs and the chart value readout |
+| `assets/js/stocks.js` | The Stocks page's filters, the register's opening position, the comparison with a second stock, chart tabs and the chart value readout |
 | `assets/js/site.js` | The landing page's comparison divider, the manual's exhibit switches and the mark on the section being read |
 | `assets/fonts/` | Jost, its licence and [provenance](assets/fonts/PROVENANCE.md) |
 | `assets/icon.svg` | Browser tab icon: the rust block of the FJ mark |
-| `assets/paper-*.svg` | The drawings on the drafting paper, one for each kind of page |
+| `assets/paper-*.svg` | The drawings on the drafting paper, each for one kind of page |
 
 ## Build and preview
 
@@ -45,10 +45,12 @@ The stock pages come from repository data, never a hand list:
   profile's `stage`, then `type`; use from `use`.
 - The default marks come from `DEFAULT_FILM_KEY` and `DEFAULT_PRINT_KEY` in
   `rust/film-juicer-core/src/profile.rs`, each matched exactly once.
-- A film's sheet links its `target_print` as the suggested print and, where
-  a `Resources/grain/<bank>/manifest.json` names the stock, that bank's
-  notice, which holds the sources and licences of its grain data. Links to repository files name the `testing` branch,
-  which carries the grain banks, until publication settles the public branch.
+- A film's sheet names and links its `target_print` above the scenes, which are
+  printed onto it. Where a `Resources/grain/<bank>/manifest.json` names the
+  stock, the sheet also links that bank's notice, which holds the sources and
+  licences of its grain data. Links to repository files name the `testing`
+  branch, which carries the grain banks, until publication settles the public
+  branch.
 - `assets/data/compare/<key>.json` holds what another stock's sheet needs to
   compare this one: its lines for the charts, drawn by the same code as the
   sheets, and the addresses and credit of the scenes its own sheet shows. A
@@ -186,7 +188,7 @@ To render a set:
 - Use the same four frames and crops for every stock. Change only the film,
   print and route; leave every other control at its default.
 - Export at 960 px wide and 3:2, about twice the largest size the pages
-  show: about 505 px on a specimen sheet and 470 px on the landing page, in a
+  show: about 520 px on a specimen sheet and 470 px on the landing page, in a
   window of 1600 px or wider. All stocks' renders of one scene share one
   size. The pages trim a frame a few pixels off 3:2 at its edges, and never
   stretch it.
@@ -458,18 +460,21 @@ curve.
   sites stay ordinary links.
 - The footer holds the header's links, the licences and a link to the name and
   artwork terms, so every page ends with a way on.
-- Pages work without JavaScript. Scripts only add filtering, tabs,
-  comparison controls, exhibit switches, the chart value readout and the mark
-  on the section being read in a chapter's index; without them every chart and
+- Pages work without JavaScript. Scripts only add filtering, tabs, the
+  register's opening at the sheet's own stock, comparison controls, exhibit
+  switches, the chart value readout and the mark on the section being read in
+  a chapter's index; without them every chart and
   exhibit variant is shown, the comparison rests at its midpoint, and each
   chart's table lists the values the readout would give.
+- The register keeps its place beside a sheet while the sheet scrolls. Filters
+  stand on the Stocks page only.
 - A window of 1100 px or narrower has no room for the register beside a
   sheet. There the sheet comes first, with links to all stocks and to its
-  charts above it, and the full list and its filters stay on the Stocks page.
+  charts above it.
 - A second stock is chosen once for a whole sheet, above the scenes or above
   the charts. The four scenes, their credit and the pressed button change
   together, once all four pictures have loaded, and the pictures keep their
-  place. The sheet's title, facts, chart readout and tables stay with its own
+  place. The sheet's title, chart readout and tables stay with its own
   stock.
 - Controls are buttons, links or inputs with an accessible name. No `div` or
   `span` takes an interactive role, and no element has an inline event

@@ -177,16 +177,12 @@ a:hover {
   body:has(.register-hero)::before {
     --drawing: url("../paper-stocks.svg") right 431px top -48px;
   }
-
-  body:has(.sheet)::before {
-    --drawing: url("../paper-stock.svg") right -1px top 0;
-  }
 }
 
 /* In a narrower window the longest chapter title would run into the drawing. */
 @media (width >= 1440px) {
   body:has(.chapter-head-inner)::before {
-    --drawing: url("../paper-stock.svg") right -1px top 0;
+    --drawing: url("../paper-chapter.svg") right -1px top 0;
   }
 }
 
@@ -475,10 +471,9 @@ code {
   font-weight: 500;
 }
 
-/* A sheet with the register beside it, about 320 px wide. The register scrolls
-   in its own box and never wraps above the sheet: where the two no longer fit,
-   it leaves the page to the sheet. The padding keeps each record's focus ring
-   inside the box, and the margin keeps its rules in line with the page. */
+/* A sheet with the register beside it. The register keeps its place while the
+   sheet scrolls, as a chapter's index does, and scrolls in its own box. Where
+   the two no longer fit, it leaves the page to the sheet. */
 .register-layout {
   display: flex;
   align-items: flex-start;
@@ -486,27 +481,71 @@ code {
 }
 
 .register {
-  flex: 1 1 320px;
+  position: sticky;
+  top: 1.5rem;
+  flex: 0 0 288px;
+  min-width: 0;
 }
 
+/* At the top of a page the window cuts off the end of the box. The room below
+   the last record lets it scroll into view there too. The left padding keeps
+   each record's focus ring inside the box, and the left margin keeps the records
+   in line with the page. The scrollbar stands in the gap before the sheet, so
+   the records are as wide with it as without. */
 .register-list {
-  max-height: 52rem;
-  margin: 0 -5px;
-  padding: 5px;
+  max-height: calc(100vh - 3rem);
+  margin: 0 -1.25rem 0 -5px;
+  padding: 0 5px 8rem;
   overflow-y: auto;
+  scroll-padding: 2.75rem 0 0.5rem;
+  scrollbar-color: var(--line) transparent;
+  scrollbar-width: thin;
+}
+
+.register-group {
+  max-width: 288px;
+}
+
+.register-group + .register-group {
+  margin-top: 1rem;
+}
+
+.register-group ul {
+  margin: 0;
+  padding: 0;
   list-style: none;
 }
 
+/* The material of the records below stays in view while they scroll. */
+.register-material {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+  padding: 0.4rem 0.5rem 0.55rem 0;
+  background: var(--paper);
+  color: var(--rust-dark);
+  font-size: var(--text-label);
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.register-material-count {
+  color: var(--muted);
+}
+
 .record {
-  display: grid;
-  grid-template-columns: 2.6rem minmax(0, 1fr);
-  gap: 0.6rem;
-  align-items: baseline;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
   min-height: 44px;
-  padding: 0.55rem 0.5rem;
+  padding: 0.3rem 0.5rem 0.3rem 0;
   border-top: 1px solid var(--line);
   color: var(--ink);
-  font-size: 0.92rem;
   line-height: 1.3;
   text-decoration: none;
 }
@@ -520,45 +559,22 @@ code {
   padding-left: 0.9rem;
   background: rgba(255, 255, 255, 0.65);
   box-shadow: inset 0.3rem 0 0 var(--rust);
-}
-
-.record[aria-current="page"] .record-name {
   font-weight: 600;
 }
 
-.record-code {
-  color: var(--rust-dark);
-  font-size: var(--text-label);
-  font-weight: 600;
-  letter-spacing: 0.1em;
-}
-
-.record-code-print {
+.record-note {
   color: var(--muted);
-}
-
-.record-sub {
-  display: block;
-  margin-top: 0.1rem;
-  color: var(--muted);
-  font-size: 0.76rem;
+  font-size: 0.8125rem;
   font-weight: 400;
+  white-space: nowrap;
 }
 
-.register-count,
-.register-empty {
-  margin: 0.8rem 0 0;
+.no-match {
+  margin: 0;
   color: var(--muted);
   font-size: var(--text-label);
   letter-spacing: 0.1em;
   text-transform: uppercase;
-}
-
-/* The line above the count closes the list. */
-.register-count {
-  margin-top: 0;
-  padding-top: 0.8rem;
-  border-top: 1px solid var(--line);
 }
 
 /* The Stocks page: every stock's picture, by material. The 16, 4 and 8 pictures
@@ -625,11 +641,6 @@ code {
 }
 
 .sheet-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 1rem 2rem;
   padding-bottom: 1.1rem;
   border-bottom: 1px solid var(--line);
 }
@@ -652,34 +663,7 @@ code {
   text-transform: uppercase;
 }
 
-.sheet-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem 2rem;
-  margin: 0;
-  font-size: var(--text-label);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-.sheet-facts dt {
-  color: var(--muted);
-}
-
-.sheet-facts dd {
-  margin: 0;
-  font-weight: 600;
-}
-
-/* A full-height target whose text stays on the line of the other facts. */
-.sheet-facts a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  margin: calc((1lh - 44px) / 2) 0;
-}
-
-/* A part's label with the choice of a second stock on the same row. */
+/* A part's title with the choice of a second stock on the same row. */
 .sheet-row {
   display: flex;
   flex-wrap: wrap;
@@ -688,8 +672,9 @@ code {
   gap: 0 2rem;
 }
 
-.sheet-row .sheet-label {
-  margin: 0;
+.sheet-row .module-title {
+  padding: 0;
+  border: 0;
 }
 
 .chart-tabs {
@@ -990,15 +975,21 @@ code {
   font-weight: 500;
 }
 
-.sheet-provenance {
-  margin-top: 1rem;
+/* Where the sheet's data comes from, in two equal columns where both fit. */
+.sheet-sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: 1.2rem 1.5rem;
+  margin-top: 1.5rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: var(--text-note);
-  line-height: 1.5;
+  line-height: 1.45;
 }
 
-.sheet-provenance p {
-  margin: 0.25rem 0 0;
+.sheet-sources p {
+  margin: 0;
 }
 
 /* The reference scenes come first on a sheet, set off from the charts below. */
@@ -1132,20 +1123,6 @@ code {
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-}
-
-.grain {
-  max-width: 27rem;
-  margin-top: 1.25rem;
-  padding: 1rem 1.2rem;
-  border: 1px solid var(--line);
-  border-left: 0.45rem solid var(--rust);
-  background: rgba(255, 255, 255, 0.28);
-}
-
-.grain p {
-  margin: 0;
-  font-size: 0.875rem;
 }
 
 /* Landing page */
@@ -2414,8 +2391,7 @@ main:has(.chapter-head-inner) {
     display: flex;
   }
 
-  .sheet-nav ~ .facets,
-  .sheet-nav ~ .register-layout .register {
+  .register {
     display: none;
   }
 }
@@ -2523,6 +2499,10 @@ main:has(.chapter-head-inner) {
 
   .sheet-row {
     display: block;
+  }
+
+  .sheet-row .module-title {
+    margin-bottom: 0.4rem;
   }
 
   /* Smaller text makes an iPhone zoom the page when a list opens. */

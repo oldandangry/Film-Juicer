@@ -3,20 +3,16 @@
 <a href="index.html">← All stocks</a>
 <a href="#charts">Charts ↓</a>
 </nav>
-{{facets}}
 <div class="register-layout">
 {{register}}
 <article class="module sheet" aria-labelledby="page-title">
 <header class="sheet-head">
-<div>
 <p class="sheet-role">Specimen sheet / {{role}}</p>
 <h1 class="sheet-title" id="page-title">{{name}}</h1>
-</div>
-<dl class="sheet-facts">{{facts}}</dl>
 </header>
 <section class="scenes" aria-labelledby="scenes-title" data-scenes>
 <div class="sheet-row">
-<h2 class="sheet-label" id="scenes-title">Reference scenes</h2>
+<h2 class="module-title" id="scenes-title"><span class="marker" aria-hidden="true"></span>Reference scenes</h2>
 <label class="compare" data-compare-control hidden>Compare with <select data-compare="scenes">{{compare_options}}</select></label>
 </div>
 <div class="scene-bar">
@@ -35,17 +31,20 @@
 </section>
 <section class="charts" id="charts" aria-labelledby="charts-title" data-compare-data="{{root}}assets/data/compare/">
 <div class="sheet-row">
-<h2 class="sheet-label" id="charts-title">Charts</h2>
+<h2 class="module-title" id="charts-title"><span class="marker" aria-hidden="true"></span>Charts</h2>
 <label class="compare" data-compare-control hidden>Compare with <select data-compare="charts">{{compare_options}}</select></label>
 </div>
 <div class="chart-tabs" role="group" aria-label="Chart" data-chart-tabs hidden>{{chart_tabs}}</div>
 <p class="compare-status" role="status" data-chart-status></p>
 {{charts}}
 </section>
-<div class="sheet-provenance">
-<p>Data: <a href="{{spektrafilm_url}}">spektrafilm</a> profile {{version}} by <a href="{{author_url}}">Andrea Volpato</a>, <a href="{{license_url}}">CC BY-SA 4.0</a>. A gap in a line means the profile has no data there.</p>
-</div>
+<div class="sheet-sources">
+<section aria-labelledby="profile-title">
+<h2 class="sheet-label" id="profile-title">Profile data</h2>
+<p><a href="{{spektrafilm_url}}">spektrafilm</a> profile {{version}} by <a href="{{author_url}}">Andrea Volpato</a>, <a href="{{license_url}}">CC BY-SA 4.0</a>. A gap in a line means the profile has no data there.</p>
+</section>
 {{grain}}
+</div>
 </article>
 </div>
 </div>

@@ -85,7 +85,6 @@ class ProfileError(ValueError):
 
 class Material(NamedTuple):
     label: str
-    code: str  # register column
     role: str  # what the specimen sheet calls the stock
     routes: tuple[str, ...]  # the plug-in's scan routes for this material, as it labels them
 
@@ -93,9 +92,9 @@ class Material(NamedTuple):
 # Material comes from the profile's stage, then type: Kodak 2383 and 2393 are
 # film supports at the printing stage.
 MATERIALS = {
-    "negative": Material("Negative", "NEG", "Negative film", ("Negative direct scan", "Negative print scan")),
-    "reversal": Material("Reversal", "REV", "Reversal film", ("Positive direct scan", "Positive print scan")),
-    "print": Material("Print", "PRT", "Print material", ("Negative print scan", "Positive print scan")),
+    "negative": Material("Negative", "Negative film", ("Negative direct scan", "Negative print scan")),
+    "reversal": Material("Reversal", "Reversal film", ("Positive direct scan", "Positive print scan")),
+    "print": Material("Print", "Print material", ("Negative print scan", "Positive print scan")),
 }
 USES = {"still": "Stills", "cine": "Motion picture"}
 
@@ -1727,7 +1726,7 @@ def facet_counts(stocks):
 
 
 def facet_bar(stocks):
-    """Register filters, shown by stocks.js."""
+    """The Stocks page's filters, shown by stocks.js."""
     groups = []
     for facet, label in (("material", "Material"), ("use", "Use")):
         buttons = [
@@ -1751,31 +1750,30 @@ def facet_bar(stocks):
     return '<div class="facets" data-facets hidden>' + "".join(groups) + "</div>"
 
 
-# What the register and the Stocks page show when the filters leave no stock.
-NO_MATCH = (
-    '<p class="register-empty" data-register-empty hidden>No stock matches both filters. '
-    '<button type="button" class="facet-option" data-facet-reset>Show all stocks</button></p>'
-)
-
-
 def register(stocks, current):
-    """The stocks by name, beside the sheet of the current one."""
-    items = []
-    for stock in stocks:
-        material = MATERIALS[stock.material]
-        sub = USES[stock.use] + (" · default" if stock.default else "")
-        mark = ' aria-current="page"' if stock.key == current else ""
-        items.append(
-            f'<li data-material="{stock.material}" data-use="{stock.use}"><a class="record" href="{stock.key}.html"{mark}>'
-            f'<span class="record-code record-code-{stock.material}">{material.code}</span>'
-            f'<span class="record-name">{html.escape(stock.name)}<span class="record-sub">{sub}</span></span></a></li>'
+    """The stocks by material and name, beside the sheet of the current one."""
+    groups = []
+    for key, material in MATERIALS.items():
+        records = []
+        for stock in stocks:
+            if stock.material != key:
+                continue
+            mark = ' aria-current="page"' if stock.key == current else ""
+            # Most stocks are for stills, so only the others say what they are for.
+            note = "Default" if stock.default else USES[stock.use] if stock.use == "cine" else ""
+            note = f' <span class="record-note">{note}</span>' if note else ""
+            records.append(
+                f'<li><a class="record" href="{stock.key}.html"{mark}><span>{html.escape(stock.name)}</span>{note}</a></li>'
+            )
+        groups.append(
+            f'<div class="register-group">\n<p class="register-material" id="register-{key}"><span>{material.role}</span> '
+            f'<span class="register-material-count">{len(records)}</span></p>\n'
+            f'<ul aria-labelledby="register-{key}">\n' + "\n".join(records) + "\n</ul>\n</div>"
         )
     return (
-        '<nav class="register" aria-label="Stocks">\n'
-        '<ul class="register-list">\n' + "\n".join(items) + "\n</ul>\n"
-        f"{NO_MATCH}\n"
-        f'<p class="register-count" data-register-count>{len(stocks)} stocks</p>\n'
-        "</nav>"
+        '<nav class="register" aria-label="Stocks">\n<div class="register-list" data-register-list>\n'
+        + "\n".join(groups)
+        + "\n</div>\n</nav>"
     )
 
 
@@ -1859,7 +1857,6 @@ def stocks_page(stocks, renders):
         "stock_counts": stock_counts(stocks),
         "stock_count": str(len(stocks)),
         "facets": facet_bar(stocks),
-        "no_match": NO_MATCH,
         "stock_groups": stock_groups(stocks, renders, root_of(path)),
         "film_default": stock_link(film_default),
         "print_default": stock_link(print_default),
@@ -1882,8 +1879,8 @@ def grain_aside(stock):
         return ""
     notice = f"{REPOSITORY_FILES}Resources/grain/{quote(stock.grain_bank)}/NOTICE.md"
     return (
-        '<aside class="grain" aria-labelledby="grain-title">\n'
-        '<h2 class="sheet-label" id="grain-title">Grain v2</h2>\n'
+        '<aside aria-labelledby="grain-title">\n'
+        '<h2 class="sheet-label" id="grain-title">Grain v2 data</h2>\n'
         f'<p><a href="{notice}">Sources and licences</a> for this stock’s grain data.</p>\n'
         "</aside>"
     )
@@ -1891,11 +1888,7 @@ def grain_aside(stock):
 
 def sheet_page(stock, stocks, renders):
     path = sheet_path(stock)
-    by_key = {one.key: one for one in stocks}
-    material = MATERIALS[stock.material]
-    facts = [("Material", material.label), ("Use", USES[stock.use])]
-    if stock.target_print is not None:
-        facts.append(("Suggested print", stock_link(by_key[stock.target_print])))
+    role = [MATERIALS[stock.material].role, USES[stock.use]] + (["Default"] if stock.default else [])
     tabs = "".join(
         f'<button type="button" class="facet-option" data-chart-tab="{chart.slug}" '
         f'aria-pressed="{"true" if index == 0 else "false"}">{chart.tab}</button>'
@@ -1913,12 +1906,10 @@ def sheet_page(stock, stocks, renders):
     )
     values = {
         "root": root_of(path),
-        "facets": facet_bar(stocks),
         "register": register(stocks, stock.key),
-        "role": material.role + (" / Default" if stock.default else ""),
+        "role": " / ".join(role),
         "name": html.escape(stock.name),
         "switch_name": short_name(stock),
-        "facts": "".join(f"<div><dt>{term}</dt><dd>{value}</dd></div>" for term, value in facts),
         "chart_tabs": tabs,
         "compare_options": options,
         "charts": "\n".join(chart_figure(chart, stock) for chart in CHARTS),

@@ -1476,9 +1476,9 @@ class BuiltSiteTests(unittest.TestCase):
                     (key, version, digest),
                     f"{key} {slug}",
                 )
-            credit = f"Data: spektrafilm profile {version} by Andrea Volpato, CC BY-SA 4.0."
-            self.assertEqual(text.count(f"<desc>{credit}</desc>"), 3, key)
-            provenance = re.search(r'<div class="sheet-provenance">\n<p>(.*?)</p>', text).group(1)
+            credit = f"spektrafilm profile {version} by Andrea Volpato, CC BY-SA 4.0."
+            self.assertEqual(text.count(f"<desc>Data: {credit}</desc>"), 3, key)
+            provenance = re.search(r'id="profile-title">Profile data</h2>\n<p>(.*?)</p>', text).group(1)
             self.assertTrue(re.sub(r"<[^>]+>", "", provenance).startswith(credit), key)
             for address in ("SPEKTRAFILM_URL", "AUTHOR_URL", "CC_BY_SA_URL"):
                 self.assertIn(f'href="{BUILD_SITE[address]}"', provenance, key)
@@ -1569,7 +1569,8 @@ class BuiltSiteTests(unittest.TestCase):
 
     def test_pages_work_without_javascript(self):
         for key, text in self.stock_pages().items():
-            self.assertIn('<div class="facets" data-facets hidden>', text, key)
+            # Only the Stocks page has filters.
+            self.assertEqual(text.count('<div class="facets" data-facets hidden>'), int(key == "index"), key)
             if key == "index":
                 continue
             self.assertEqual(text.count('<label class="compare" data-compare-control hidden>'), 2, key)
@@ -1587,22 +1588,63 @@ class BuiltSiteTests(unittest.TestCase):
             self.assertEqual(text.count('<p class="chart-cue">'), 3, key)
             self.assertEqual(len(FIGURE.findall(text)), 3, key)
 
-    def test_register_and_sheet_links(self):
+    def test_register_lists_every_stock_by_material(self):
         stocks = BUILD_SITE["load_stocks"]()
+        expected = [
+            (heading, str(len(listed)), [(stock.key, stock.name) for stock in listed])
+            for heading, material in (
+                ("Negative film", "negative"),
+                ("Reversal film", "reversal"),
+                ("Print material", "print"),
+            )
+            for listed in [[stock for stock in stocks if stock.material == material]]
+        ]
+        notes = {stock.key: "Motion picture" for stock in stocks if stock.use == "cine"}
+        notes |= {"kodak_portra_400": "Default", "kodak_portra_endura": "Default"}
         for key, text in self.stock_pages().items():
-            records = re.findall(r'<a class="record" href="([a-z0-9_]+)\.html"( aria-current="page")?>', text)
-            self.assertEqual([href for href, _ in records], [] if key == "index" else [stock.key for stock in stocks])
-            self.assertEqual([href for href, current in records if current], [] if key == "index" else [key])
+            groups = re.findall(
+                r'<p class="register-material" id="(register-[a-z]+)"><span>([^<]+)</span> '
+                r'<span class="register-material-count">(\d+)</span></p>\n<ul aria-labelledby="\1">(.*?)</ul>',
+                text,
+                re.DOTALL,
+            )
+            if key == "index":
+                self.assertEqual(groups, [])
+                continue
+            records = [
+                re.findall(
+                    r'<a class="record" href="([a-z0-9_]+)\.html"( aria-current="page")?><span>([^<]+)</span>'
+                    r'(?: <span class="record-note">([^<]+)</span>)?</a>',
+                    group,
+                )
+                for *_, group in groups
+            ]
+            shown = [
+                (heading, count, [(href, name) for href, _, name, _ in listed])
+                for (_, heading, count, _), listed in zip(groups, records, strict=True)
+            ]
+            self.assertEqual(shown, expected, key)
+            every = [record for listed in records for record in listed]
+            self.assertEqual([href for href, current, *_ in every if current], [key])
+            self.assertEqual({href: note for href, _, _, note in every if note}, notes, key)
+
+    def test_sheet_heads_and_links(self):
+        stocks = BUILD_SITE["load_stocks"]()
+        roles = {}
         for stock in stocks:
             text = (self.output / f"stocks/{stock.key}.html").read_text(encoding="utf-8")
             notice = f"Resources/grain/{stock.grain_bank}/NOTICE.md"
             if stock.grain_bank is None:
-                self.assertNotIn('<aside class="grain"', text)
+                self.assertNotIn('id="grain-title"', text)
             else:
                 self.assertIn(f'href="{BUILD_SITE["REPOSITORY_FILES"]}{notice}"', text)
                 self.assertTrue((ROOT / notice).is_file())
+            credit = re.search(r'<p class="scene-credit">(.*?)</p>', text).group(1)
             if stock.target_print is not None:
-                self.assertIn(f'<dt>Suggested print</dt><dd><a href="{stock.target_print}.html">', text)
+                self.assertIn(f' printed onto <a href="{stock.target_print}.html">', credit)
+            roles[stock.key] = re.search(r'<p class="sheet-role">([^<]+)</p>', text).group(1)
+        self.assertEqual(roles["kodak_vision3_500t"], "Specimen sheet / Negative film / Motion picture")
+        self.assertEqual(roles["kodak_portra_endura"], "Specimen sheet / Print material / Stills / Default")
         index = (self.output / "stocks/index.html").read_text(encoding="utf-8")
         for label, count in (("Negative", 16), ("Reversal", 4), ("Print", 8), ("Stills", 21), ("Motion picture", 7)):
             self.assertIn(f'aria-pressed="false">{label} <span class="facet-count">{count}</span>', index)

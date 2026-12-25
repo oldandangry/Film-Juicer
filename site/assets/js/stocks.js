@@ -1,13 +1,14 @@
-// Stock pages: register filters, the comparison with a second stock in the
-// scenes and on the charts, chart tabs and the value readout. Progressive
-// enhancement only: every page is complete without it. Lines and positions come
-// from the generator; this script draws nothing from profile data itself.
+// Stock pages: the Stocks page's filters, the register's opening position, the
+// comparison with a second stock in the scenes and on the charts, chart tabs and
+// the value readout. Progressive enhancement only: every page is complete
+// without it. Lines and positions come from the generator; this script draws
+// nothing from profile data itself.
 "use strict";
 
 (() => {
   const storageKey = (name) => `film-juicer-stocks-${name}`;
 
-  // Session storage carries filters and the chart choice between sheets.
+  // Session storage carries the filters and the chart choice from page to page.
   function recall(name) {
     try {
       return window.sessionStorage.getItem(storageKey(name));
@@ -31,8 +32,8 @@
       return;
     }
     const buttons = [...bar.querySelectorAll("[data-facet]")];
-    const count = document.querySelector("[data-register-count]");
-    const empty = document.querySelector("[data-register-empty]");
+    const count = document.querySelector("[data-stock-count]");
+    const empty = document.querySelector("[data-no-match]");
     const groups = [...document.querySelectorAll("[data-stock-group]")];
     const state = {};
     for (const facet of ["material", "use"]) {
@@ -54,7 +55,7 @@
           shown += 1;
         }
       }
-      // On the Stocks page a group without a match leaves, and the others say how many they show.
+      // A group without a match leaves, and the others say how many they show.
       for (const group of groups) {
         const stocks = [...group.querySelectorAll("[data-material]")];
         const left = stocks.filter((stock) => !stock.hidden).length;
@@ -84,6 +85,18 @@
     // From here on a screen reader announces the count when a filter changes
     // it, but not on every page load.
     count.setAttribute("role", "status");
+  }
+
+  // The register opens with the sheet's own stock halfway down the part that the window shows.
+  function showCurrentRecord() {
+    const list = document.querySelector("[data-register-list]");
+    if (!list) {
+      return;
+    }
+    const box = list.getBoundingClientRect();
+    const record = list.querySelector("[aria-current]").getBoundingClientRect();
+    const middle = (box.top + Math.min(box.bottom, window.innerHeight)) / 2;
+    list.scrollTop += (record.top + record.bottom) / 2 - middle;
   }
 
   function setupTabs(tabs) {
@@ -407,6 +420,7 @@
   }
 
   setupFacets();
+  showCurrentRecord();
   const charts = document.querySelector("[data-compare-data]");
   if (charts) {
     setupTabs(charts.querySelector("[data-chart-tabs]"));
