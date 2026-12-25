@@ -24,6 +24,8 @@ namespace JuicerTest {
         cudaEvent_t lastUploadEvent = nullptr;
         void* lastHostFree = nullptr;
         cudaEvent_t lastDestroyedEvent = nullptr;
+        bool forceDedicatedGlareBlur = false;
+        std::size_t cachedLogDevelops = 0;
         std::size_t copies = 0;
         std::size_t copyBytes = 0;
         void (*afterGaussianCopy)(void*, std::size_t, void*) = nullptr;

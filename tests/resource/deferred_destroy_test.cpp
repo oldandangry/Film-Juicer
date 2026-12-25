@@ -705,6 +705,48 @@ namespace {
                     drain_for_context_retire(resources, failure) && ledger->snapshot().chargedBytes == 0,
                 "drain both producers before releasing the workspace");
         std::puts("PASS halation DIR scratch: partial admission, pointer identity, cross-stream fence, and retirement");
+
+        // A producer can be pending during abort. Keep the synthetic lease
+        // small and release the producer before any synchronous drain.
+        constexpr ActiveDirScratch::Layout full{Spektrafilm::DirScratchTier::Tier2, {3, 3, 3, 3}};
+        attachments.needOptics = attachments.needBlurred = attachments.aliasScannerRgbFromSpatialDirFiltered = true;
+        const auto dedicated = WorkspaceLayout::create({16, 16}, ActiveDirScratch::create(2, full, full).value(), attachments, Spektrafilm::LegacyGrainScratchShape::None).value();
+        const auto combined = dedicated.with_dir_glare_blur().with_halation_carrier_dir_filtered();
+        const auto& shared = combined.allocation();
+        const auto sharedLedger = makeLedger(16 * planeBytes);
+        Resources pool(key, epoch, sharedLedger);
+        ++transaction.leaseGeneration;
+        require(shared.dirFilteredStorage == DirFilteredStorage::HalationCarrier && !shared.needBlurred &&
+                    shared.generation != dedicated.allocation().generation &&
+                    acquire_retained_frame_scratch_lease(pool, transaction.leaseGeneration, producer, failure) &&
+                    command_prepare_spatial_dir_raw_pair(transaction, pool, shared, producer, raw, canRetry, failure) &&
+                    command_ensure_spatial_dir_scratch(transaction, pool, shared, producer, raw, canRetry, failure),
+                "admit nine owned DIR planes with borrowed filtered backing");
+        auto* const blur = pool.spatialDirScratch.filterTempC;
+        const auto active = sharedLedger->snapshot();
+        require(blur && !pool.spatialDirScratch.has_owned_filtered_plane() && active.committedBytes == 9 * planeBytes &&
+                    active.retiringBytes + active.reservedBytes == 0,
+                "combined backing charged borrowed storage");
+        PendingWork pending;
+        require(cudaLaunchHostFunc(producer, PendingWork::hold, &pending) == cudaSuccess &&
+                    cudaMemsetAsync(blur, 0, planeBytes, producer) == cudaSuccess &&
+                    record_frame_use_event(pool, producer, "pending glare blur", failure).succeeded() &&
+                    release_retained_frame_scratch_lease(pool, transaction.leaseGeneration, failure),
+                "record outstanding glare use");
+        ++transaction.leaseGeneration;
+        require(acquire_retained_frame_scratch_lease(pool, transaction.leaseGeneration, consumer, failure) &&
+                    command_prepare_spatial_dir_raw_pair(transaction, pool, shared, consumer, next, canRetry, failure) &&
+                    command_ensure_spatial_dir_scratch(transaction, pool, shared, consumer, next, canRetry, failure) &&
+                    pool.spatialDirScratch.filterTempC == blur && cudaMemsetAsync(blur, 1, planeBytes, consumer) == cudaSuccess &&
+                    cudaStreamQuery(consumer) == cudaErrorNotReady && sharedLedger->snapshot().chargedBytes == active.chargedBytes,
+                "successor waits on the last glare reader before writing temp C");
+        pending.release();
+        require(record_frame_use_event(pool, consumer, "successor DIR", failure).succeeded() &&
+                    release_retained_frame_scratch_lease(pool, transaction.leaseGeneration, failure) &&
+                    drain_for_context_retire(pool, failure) && sharedLedger->record_count_for_context(key, epoch) == 0 &&
+                    sharedLedger->snapshot().chargedBytes == 0,
+                "epoch drain releases all owned planes once");
+        std::puts("PASS combined DIR backing: nine owners, pending glare successor, epoch drain");
     }
 
 

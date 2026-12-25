@@ -102,6 +102,9 @@ namespace JuicerCuda {
             }
         };
 
+        bool is_large_frame_extent(int width, int height) noexcept;
+        bool should_shed_spatial_dir_scratch(const ScratchRequestDescriptor& request) noexcept;
+
         class ActiveDirScratch {
         public:
             struct Layout {
@@ -152,7 +155,8 @@ namespace JuicerCuda {
         enum class DirWorkspaceReuse : unsigned char {
             None,
             GlareBlur,
-            GlareBlurAndHalationCarrier
+            GlareBlurAndHalationCarrier,
+            LargeFrameCombinedOnly
         };
 
         // A resolved native value, scoped by its consumer's frame lease. It owns no resources.

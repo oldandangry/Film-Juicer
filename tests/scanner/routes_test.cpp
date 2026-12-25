@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <memory>
@@ -162,6 +163,9 @@ namespace JuicerTest {
         DirRollbackHold* dirRollbackHold = nullptr;
         void* halationCarrier = nullptr;
         std::size_t halationCarrierBytes = 0;
+        const JuicerCuda::Resources* carrierOwner = nullptr;
+        JuicerCuda::DeviceLedgerSnapshot carrierReservation{};
+        JuicerCuda::DeviceLedgerSnapshot carrierRetirement{};
         void (*beforeScannerLaunch)(void*) = nullptr;
         void* scannerLaunchUser = nullptr;
         const void* rawY = nullptr;
@@ -200,6 +204,7 @@ namespace JuicerTest {
         bool dedicatedGlareBlur = false;
         bool useNonIdentityGaussian = false;
         bool observeScannerWithoutBlur = false;
+        bool observeBackingOnly = false;
         bool guardHalationCarrier = false;
         DirPlaneFault planeFault = DirPlaneFault::None;
         bool invalidBoundary = false;
@@ -311,6 +316,10 @@ namespace JuicerTest {
                 dirObservation->rawMReissued = true;
             }
             if (carrier) {
+                if (dirObservation->observeBackingOnly) {
+                    dirObservation->carrierOwner = &resources;
+                    dirObservation->carrierReservation = resources.deviceLedger->snapshot();
+                }
                 dirObservation->halationCarrier = *pointer;
                 dirObservation->halationCarrierBytes = bytes;
                 if (guardCarrier) {
@@ -325,7 +334,7 @@ namespace JuicerTest {
     }
 
     bool use_dedicated_glare_blur() noexcept {
-        return dirObservation && dirObservation->dedicatedGlareBlur;
+        return calls.forceDedicatedGlareBlur || (dirObservation && dirObservation->dedicatedGlareBlur);
     }
 
     void observe_dir_reclaim() noexcept {
@@ -521,6 +530,7 @@ namespace JuicerTest {
     }
 
     void observe_camera_exposure_develop(bool cachedLogBgr) noexcept {
+        calls.cachedLogDevelops += cachedLogBgr;
         if (dirObservation) {
             if (cachedLogBgr) {
                 ++dirObservation->cachedLogDevelops;
@@ -579,6 +589,9 @@ namespace JuicerTest {
         observation.finalScratch = scratch;
         observation.cachedPlanes = scratch.planeRoles.cachedLogRawPlanes;
         observation.finalBuildReady = scratch.buildReady;
+        if (observation.observeBackingOnly) {
+            return;
+        }
         const std::array planes{scratch.filteredCorrectionY, scratch.filteredCorrectionM, scratch.filteredCorrectionC, scratch.logRawB, scratch.logRawG, scratch.logRawR};
         for (std::size_t channel = 0; channel < planes.size(); ++channel) {
             if (!planes[channel]) {
@@ -972,6 +985,9 @@ namespace JuicerTest {
                     before(dirObservation->pendingHalation);
                 }
             }
+        }
+        if (dirObservation && dirObservation->carrierOwner && pointer == dirObservation->halationCarrier) {
+            dirObservation->carrierRetirement = dirObservation->carrierOwner->deviceLedger->snapshot();
         }
         if (dirObservation && pointer == dirObservation->retiredGlareBlur) {
             const auto result = freeDevice(pointer);
@@ -2290,6 +2306,76 @@ namespace {
             return testing::AssertionSuccess();
         }
 
+        FjPreparedHostData thin_print(JuicerTest::CertifiedBoundary& boundary, Observation& observation) {
+            auto input = half_grid_base(FJ_ROUTE_NEGATIVE_PRINT, DirAccumulation::IdentityOnly);
+            input.effects = {};
+            input.scanner_post.glare_roughness = 0.7F;
+            input.scanner_post.glare_blur_sigma_px = 0.5F;
+            input.scanner_post.glare_blur_radius = 1;
+            input.optics = halation_dir_input(backing).optics;
+            auto& spatial = input.spatial_dir;
+            input.optics.full_frame = spatial.full_frame_extent;
+            // Both axes exceed the fixture's truncated support. Use its recurrence
+            // and terminal matrices with a distinct host key for this grid.
+            auto& view = boundary.view;
+            view.width = boundary.request.width = spatial.render_extent.width;
+            view.height = boundary.request.height = spatial.render_extent.height;
+            auto& core = boundary.request.component;
+            core.reference_operator = FJ_DIR_OPERATOR_YVV_REFLECT;
+            core.weight = 1.F;
+            view.identity = core.boundary_identity = Hash::hash_uint64_values(
+                {257, static_cast<std::uint64_t>(view.width), static_cast<std::uint64_t>(view.height)});
+            spatial.components[0] = core;
+            observation.observeBackingOnly = true;
+            observation.certifiedBoundaries = {&boundary, 1};
+            observation.useNonIdentityGaussian = true;
+            return input;
+        }
+
+        struct ThinFrame {
+            GaussianObservations* probe = nullptr;
+            bool shared = false;
+            std::size_t planeBytes = 0;
+            JuicerCuda::DeviceLedgerSnapshot live{};
+            std::uint64_t generation = 0;
+
+            static void before_scan(void* user) {
+                auto& frame = *static_cast<ThinFrame*>(user);
+                const auto& observed = *JuicerTest::dirObservation;
+                const auto& view = observed.buildScratch;
+                ASSERT_NE(observed.carrierOwner, nullptr);
+                const auto& root = *observed.carrierOwner;
+                frame.live = root.deviceLedger->snapshot();
+                frame.generation = root.retainedScratchLeaseGeneration;
+                EXPECT_NE(frame.generation, 0U);
+                EXPECT_EQ(frame.live.reservedBytes, 0U);
+                EXPECT_EQ(frame.live.chargedBytes, frame.live.committedBytes + frame.live.retiringBytes);
+                const auto& dir = root.spatialDirScratch;
+                EXPECT_EQ(dir.has_owned_filtered_plane(), !frame.shared);
+                EXPECT_EQ(root.scannerScratch.blurred == nullptr, frame.shared);
+                EXPECT_EQ(observed.glareField, root.sharedTmpPlane);
+                EXPECT_NE(observed.glareField, nullptr);
+                EXPECT_NE(observed.glareField, observed.glareBlur);
+                EXPECT_EQ(observed.glareBlur, frame.shared ? dir.filterTempC : root.scannerScratch.blurred);
+                ASSERT_NE(observed.halationCarrier, nullptr);
+                EXPECT_EQ(observed.halationCarrierBytes, 3 * frame.planeBytes);
+                auto* const base = static_cast<float*>(observed.halationCarrier);
+                const auto pixels = frame.planeBytes / sizeof(float);
+                frame.probe->candidates = {base, base + pixels, base + 2 * pixels};
+                const std::array filtered{view.filteredCorrectionC, view.filteredCorrectionM, view.filteredCorrectionY};
+                EXPECT_EQ(observed.scannerRgb, filtered);
+                if (frame.shared) {
+                    EXPECT_EQ(filtered, (std::array{base, base + pixels, base + 2 * pixels}));
+                }
+                std::array planes{view.rawCorrectionY, view.rawCorrectionM, view.rawCorrectionC, view.filterTemp, view.filterTempM, view.filterTempC, view.logRawB, view.logRawG, view.logRawR, filtered[0], filtered[1], filtered[2]};
+                std::ranges::sort(planes, std::less<>{});
+                EXPECT_EQ(std::ranges::adjacent_find(planes), planes.end());
+                for (auto* plane : planes) {
+                    EXPECT_NE(plane, nullptr);
+                }
+            }
+        };
+
         void check_half_grid_tails(std::span<const JuicerTest::CertifiedBoundary> boundaries);
         void check_half_grid_abort(unsigned tails, bool reducedBounces = false);
 
@@ -3548,7 +3634,7 @@ namespace {
                     std::copy_n(observation.planes.begin() + 3, 3, baselineCache.begin());
                 } else {
                     const auto changed = std::inner_product(words.begin(), words.end(), baseline.begin(), 0u, std::plus<>{}, std::not_equal_to<>{});
-                    std::printf("DIR differing output words %u\n", changed);
+                    EXPECT_EQ(changed, 0U);
                     for (int channel = 0; channel < cache; ++channel) {
                         EXPECT_EQ(observation.planes[static_cast<std::size_t>(3 + channel)], baselineCache[static_cast<std::size_t>(channel)]);
                     }
@@ -3642,6 +3728,248 @@ namespace {
         Words restoredPixels{};
         ASSERT_EQ(cudaMemcpy(restoredPixels.data(), output, sizeof(restoredPixels), cudaMemcpyDeviceToHost), cudaSuccess);
         EXPECT_EQ(restoredPixels, baseline);
+    }
+
+    TEST_F(DirLayouts, GrainOffPrintSharesFourPlanesOnlyAtLargeExtent) {
+        using JuicerCuda::ResourceManager::DirFilteredStorage;
+        std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
+        JuicerTest::CertifiedBoundary boundary;
+        ASSERT_NO_FATAL_FAILURE(load_boundary(Json::parse(file).at("cases"), "literal-257x129", boundary));
+        frame.session_seed = 0x984f2b76;
+        constexpr int height = 540;
+        for (const int width : {7672, 7680}) {
+            SCOPED_TRACE(width);
+            const bool large = width == 7680;
+            const auto planeBytes = static_cast<std::size_t>(width) * height * sizeof(float);
+            ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(width, height, true));
+            HalfGridPixels dedicated;
+            JuicerCuda::DeviceLedgerSnapshot control;
+            std::array<std::size_t, 4> commands{};
+            for (const bool forceDedicated : {true, false}) {
+                ASSERT_NO_FATAL_FAILURE(new_owner());
+                ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
+                GaussianObservations probe;
+                const ObserveGaussians watch(probe);
+                const bool shared = large && !forceDedicated;
+                ThinFrame current{&probe, shared, planeBytes};
+                Observation observation;
+                observation.dedicatedGlareBlur = forceDedicated;
+                observation.beforeScannerLaunch = ThinFrame::before_scan;
+                observation.scannerLaunchUser = &current;
+                const auto input = thin_print(boundary, observation);
+                const auto counts = [] {
+                    const auto& calls = JuicerTest::calls;
+                    return std::array{calls.copies, calls.copyBytes, calls.synchronizations, calls.scanErrorReadbacks};
+                };
+                const auto before = counts();
+                const auto result = observe(input, observation);
+                ASSERT_EQ(result.status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                EXPECT_EQ(result.flags, FJ_RENDER_ADMITTED);
+                ASSERT_NE(current.generation, 0U);
+                const auto& reservation = observation.carrierReservation;
+                EXPECT_EQ(reservation.reservedBytes, 3 * planeBytes);
+                EXPECT_EQ(reservation.chargedBytes, reservation.reservedBytes + reservation.committedBytes + reservation.retiringBytes);
+                check_dir_layout(observation, Spektrafilm::DirScratchTier::Tier2, 3, 3, 3);
+                EXPECT_EQ(observation.cachedPlanes, 3);
+                EXPECT_EQ(observation.finalScratch.filteredStorage, shared ? DirFilteredStorage::HalationCarrier : DirFilteredStorage::Dedicated);
+                EXPECT_EQ(observation.cachedLogDevelops, shared ? 1U : 0U);
+                EXPECT_EQ(observation.cameraDevelops, shared ? 0U : 1U);
+                const auto& root = *probe.resources;
+                const auto ledger = root.deviceLedger;
+                const auto tail = ledger->snapshot();
+                EXPECT_EQ(root.retainedScratchLeaseGeneration, 0U);
+                EXPECT_EQ(root.spatialDirScratch.rawCorrectionY == nullptr, large);
+                EXPECT_EQ(root.scannerScratch.blurred == nullptr, large);
+                EXPECT_EQ(root.sharedTmpPlane == nullptr, large);
+                EXPECT_EQ(tail.reservedBytes, 0U);
+                if (large) {
+                    EXPECT_EQ(tail.retiringBytes, 0U);
+                    EXPECT_EQ(probe.frees, (std::array<unsigned, 3>{1, 0, 0}));
+                    const auto& retiring = observation.carrierRetirement;
+                    EXPECT_GE(retiring.retiringBytes, 3 * planeBytes);
+                    EXPECT_EQ(retiring.chargedBytes, retiring.committedBytes + retiring.retiringBytes + retiring.reservedBytes);
+                    std::printf("Carrier reservation=%llu at release retiring=%llu committed=%llu\n",
+                                static_cast<unsigned long long>(reservation.reservedBytes),
+                                static_cast<unsigned long long>(retiring.retiringBytes),
+                                static_cast<unsigned long long>(retiring.committedBytes));
+                }
+                auto delta = counts();
+                for (std::size_t i = 0; i < delta.size(); ++i) {
+                    delta[i] -= before[i];
+                }
+                HalfGridPixels output;
+                ASSERT_NO_FATAL_FAILURE(read_half_grid_output(output, true));
+                if (forceDedicated) {
+                    dedicated = std::move(output);
+                    control = current.live;
+                    commands = delta;
+                } else {
+                    EXPECT_EQ(delta, commands);
+                    EXPECT_EQ(control.chargedBytes, current.live.chargedBytes + (large ? 4 * planeBytes : 0));
+                    EXPECT_EQ(control.recordCount, current.live.recordCount + (large ? 4 : 0));
+                    ASSERT_EQ(output.size(), dedicated.size());
+                    EXPECT_EQ(std::memcmp(output.data(), dedicated.data(), output.size() * sizeof(float)), 0);
+                }
+                std::printf("Print %d dedicated=%d lease=%llu live=%llu tail=%llu records=%llu words=%zu\n", width, forceDedicated, static_cast<unsigned long long>(current.generation), static_cast<unsigned long long>(current.live.chargedBytes), static_cast<unsigned long long>(tail.chargedBytes), static_cast<unsigned long long>(current.live.recordCount), dedicated.size());
+                ASSERT_NO_FATAL_FAILURE(new_owner());
+                EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
+            }
+        }
+    }
+
+    TEST_F(DirLayouts, GrainOffPrintRespectsRetainedPlanesAcrossResizes) {
+        using JuicerCuda::ResourceManager::DirFilteredStorage;
+        std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
+        JuicerTest::CertifiedBoundary boundary;
+        ASSERT_NO_FATAL_FAILURE(load_boundary(Json::parse(file).at("cases"), "literal-257x129", boundary));
+        struct Raster {
+            int width;
+            int height;
+            bool shared;
+        };
+        // The first inventory has room for the second raster. Neither its
+        // filtered planes nor its glare plane should be displaced to force reuse.
+        HalfGridPixels firstLarge;
+        for (const auto& test : {Raster{7672, 542, false}, Raster{7680, 540, false}, Raster{640, 360, false}, Raster{7680, 540, true}}) {
+            SCOPED_TRACE(test.width);
+            ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(test.width, test.height, true));
+            Observation observation;
+            const auto input = thin_print(boundary, observation);
+            ASSERT_EQ(observe(input, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            EXPECT_EQ(observation.finalScratch.filteredStorage, test.shared ? DirFilteredStorage::HalationCarrier : DirFilteredStorage::Dedicated);
+            ASSERT_NE(observation.glareBlur, nullptr);
+            EXPECT_EQ(observation.glareBlur == observation.buildScratch.filterTempC, test.shared);
+            ASSERT_NE(observation.carrierOwner, nullptr);
+            EXPECT_EQ(observation.carrierOwner->spatialDirScratch.has_owned_filtered_plane(), test.width < 7680);
+            if (test.width == 7680) {
+                HalfGridPixels output;
+                ASSERT_NO_FATAL_FAILURE(read_half_grid_output(output, true));
+                if (firstLarge.empty()) {
+                    firstLarge = std::move(output);
+                } else {
+                    ASSERT_EQ(firstLarge.size(), output.size());
+                    EXPECT_EQ(std::memcmp(firstLarge.data(), output.data(), output.size() * sizeof(float)), 0);
+                }
+            }
+        }
+    }
+
+    TEST_F(DirLayouts, MixedPrintOperatorsKeepBothDedicatedBackings) {
+        std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
+        JuicerTest::CertifiedBoundary boundary;
+        ASSERT_NO_FATAL_FAILURE(load_boundary(Json::parse(file).at("cases"), "literal-257x129", boundary));
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(7680, 540, true));
+        Observation mixed;
+        auto input = thin_print(boundary, mixed);
+        input.spatial_dir.component_count = 2;
+        input.spatial_dir.components[0].weight = 0.75F;
+        input.spatial_dir.components[1].weight = 0.25F;
+        ASSERT_EQ(observe(input, mixed).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        EXPECT_EQ(mixed.finalScratch.filteredStorage, JuicerCuda::ResourceManager::DirFilteredStorage::Dedicated);
+        EXPECT_NE(mixed.glareBlur, nullptr);
+        EXPECT_NE(mixed.glareBlur, mixed.buildScratch.filterTempC);
+        EXPECT_EQ(mixed.cameraDevelops, 1U);
+    }
+
+    TEST_F(DirLayouts, GrainOffPrintAbortsAndRecoversOnTheSameOwner) {
+        using JuicerCuda::ResourceManager::DirFilteredStorage;
+        using JuicerTest::DirPlaneFault;
+        std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
+        JuicerTest::CertifiedBoundary boundary;
+        ASSERT_NO_FATAL_FAILURE(load_boundary(Json::parse(file).at("cases"), "literal-257x129", boundary));
+        ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(7680, 540, true));
+        Observation control;
+        control.dedicatedGlareBlur = true;
+        const auto input = thin_print(boundary, control);
+        ASSERT_EQ(observe(input, control).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        HalfGridPixels dedicated;
+        ASSERT_NO_FATAL_FAILURE(read_half_grid_output(dedicated, true));
+        ASSERT_NE(control.carrierOwner, nullptr);
+        const auto& root = *control.carrierOwner;
+        const auto ledger = root.deviceLedger;
+        const auto tail = ledger->snapshot();
+        enum class Fault : std::uint8_t {
+            Carrier,
+            Build,
+            Final,
+            Rollback,
+            Log
+        };
+        for (const auto fault : {Fault::Carrier, Fault::Build, Fault::Final, Fault::Log, Fault::Rollback}) {
+            SCOPED_TRACE(static_cast<int>(fault));
+            ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
+            Observation attempt;
+            const auto request = thin_print(boundary, attempt);
+            JuicerTest::TrackedAllocationFailure refusal{"scatter halation dedicated carrier", cudaErrorMemoryAllocation, cudaErrorMemoryAllocation};
+            switch (fault) {
+                case Fault::Carrier:
+                    JuicerTest::trackedAllocationFailure = &refusal;
+                    break;
+                case Fault::Build:
+                    attempt.planeFault = DirPlaneFault::BuildTempC;
+                    break;
+                case Fault::Final:
+                    attempt.planeFault = DirPlaneFault::FinalCacheR;
+                    break;
+                case Fault::Rollback:
+                    attempt.rollbackFreeFault = cudaErrorInvalidValue;
+                    [[fallthrough]];
+                case Fault::Log:
+                    attempt.unavailablePlane = "spatial DIR logRawR";
+                    break;
+            }
+            const auto outcome = observe(request, attempt);
+            JuicerTest::trackedAllocationFailure = nullptr;
+            EXPECT_EQ(outcome.flags, FJ_RENDER_ADMITTED);
+            EXPECT_EQ(attempt.cachedLogDevelops, 0U);
+            EXPECT_EQ(attempt.builds, fault == Fault::Final || fault == Fault::Log ? 1U : 0U);
+            if (fault == Fault::Carrier) {
+                EXPECT_GT(refusal.allocations, 0U);
+                EXPECT_EQ(outcome.status.category, FJ_STATUS_ALLOCATION_FAILURE) << diagnostic;
+                EXPECT_EQ(outcome.status.native_code, cudaErrorMemoryAllocation);
+            } else if (fault == Fault::Build || fault == Fault::Final) {
+                EXPECT_EQ(attempt.buildScratch.filteredStorage, DirFilteredStorage::HalationCarrier);
+                EXPECT_EQ(outcome.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+            } else if (fault == Fault::Rollback) {
+                EXPECT_EQ(attempt.failedAllocations, 1U);
+                EXPECT_EQ(outcome.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+                EXPECT_EQ(outcome.status.native_code, cudaErrorInvalidValue);
+            } else {
+                EXPECT_GT(attempt.failedAllocations, 0U);
+                ASSERT_EQ(outcome.status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                check_dir_layout(attempt, Spektrafilm::DirScratchTier::Tier2, 3, 3, 2);
+                EXPECT_EQ(attempt.cameraDevelops, 1U);
+                EXPECT_EQ(attempt.finalScratch.filteredStorage, DirFilteredStorage::Dedicated);
+                EXPECT_NE(attempt.glareBlur, attempt.buildScratch.filterTempC);
+            }
+            HalfGridPixels actual;
+            ASSERT_NO_FATAL_FAILURE(read_half_grid_output(actual, fault == Fault::Log));
+            if (fault == Fault::Log) {
+                EXPECT_EQ(std::memcmp(actual.data(), dedicated.data(), dedicated.size() * sizeof(float)), 0);
+            }
+            EXPECT_EQ(root.retainedScratchLeaseGeneration, 0U);
+            EXPECT_EQ(ledger->snapshot().reservedBytes, 0U);
+            EXPECT_FALSE(root.spatialDirScratch.has_owned_filtered_plane());
+            ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
+            Observation recovery;
+            ASSERT_EQ(observe(thin_print(boundary, recovery), recovery).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            EXPECT_EQ(recovery.cachedLogDevelops, 1U);
+            // A failed physical free restores the unpublished record to its
+            // exact owner. It remains charged until the context drain.
+            const auto recovered = ledger->snapshot();
+            const auto held = fault == Fault::Rollback ? std::size_t{7680} * 540 * sizeof(float) : 0U;
+            EXPECT_EQ(recovered.chargedBytes, tail.chargedBytes + held);
+            EXPECT_EQ(recovered.retiringBytes, held);
+            EXPECT_EQ(recovered.reservedBytes, 0U);
+            EXPECT_EQ(recovered.committedBytes, tail.committedBytes);
+            if (fault == Fault::Rollback) {
+                EXPECT_TRUE(root.deviceAllocationRecords.contains(attempt.tempC));
+            }
+            ASSERT_NO_FATAL_FAILURE(read_half_grid_output(actual, true));
+            EXPECT_EQ(std::memcmp(actual.data(), dedicated.data(), dedicated.size() * sizeof(float)), 0);
+        }
+        ASSERT_NO_FATAL_FAILURE(new_owner());
+        EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
     }
 
     TEST_F(DirLayouts, MaterializedPrintWithDedicatedHalationCarrier) {

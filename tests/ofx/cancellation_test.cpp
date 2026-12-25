@@ -489,6 +489,173 @@ namespace {
         EXPECT_EQ(actual, expected);
     }
 
+    TEST_F(ImplicitStreamOfx, ProcessingEditsPreserveTheSampledFrame) {
+        const auto edit = [&](double stops) {
+            host.set_value(effect, "NegativePush", {stops});
+            auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "NegativePush"});
+            EXPECT_EQ(plugin->mainEntry(kOfxActionInstanceChanged, effect, change, nullptr), kOfxStatReplyDefault);
+        };
+        host.set_value(effect, "LinkCameraExposureToPush", {1});
+        std::vector<float> neutral(source.size()), pushed(source.size()), actual(source.size());
+        render_and_read(kOfxStatOK, neutral);
+        edit(1.0);
+        render_and_read(kOfxStatOK, pushed);
+        ASSERT_NE(std::memcmp(neutral.data(), pushed.data(), bytes()), 0);
+        edit(0.0);
+
+        const auto renderFrame = [&](double stops, const std::vector<float>& expected) {
+            host.clear_calls();
+            render_and_read(kOfxStatOK, actual);
+            EXPECT_EQ(std::memcmp(actual.data(), expected.data(), bytes()), 0);
+            unsigned stopReads = 0;
+            unsigned linkReads = 0;
+            for (const auto& read : host.parameter_reads()) {
+                if (!read.time) {
+                    continue;
+                }
+                if (read.name == "NegativePush") {
+                    ++stopReads;
+                    EXPECT_EQ(read.time, renderCase.time);
+                    EXPECT_EQ(read.status, kOfxStatOK);
+                    EXPECT_EQ(read.values, (std::vector<ofx_test::InstanceValue>{stops}));
+                } else if (read.name == "LinkCameraExposureToPush") {
+                    ++linkReads;
+                    EXPECT_EQ(read.time, renderCase.time);
+                    EXPECT_EQ(read.status, kOfxStatOK);
+                    EXPECT_EQ(read.values, (std::vector<ofx_test::InstanceValue>{1}));
+                }
+            }
+            EXPECT_EQ(stopReads, 1U);
+            EXPECT_EQ(linkReads, stops == 0.0 ? 0U : 1U);
+        };
+
+        unsigned edits = 0;
+        unsigned submissions = 0;
+        beforeRenderAdmission = [&](FjCuda*, const FjCudaContext&, const FjSubmission&) {
+            ++submissions;
+        };
+        host.reenter_next("param_get_time/NegativePush", [&] {
+            ++edits;
+            edit(1.0);
+        });
+        renderFrame(0.0, neutral);
+        EXPECT_EQ(edits, 1U);
+        EXPECT_EQ(submissions, 1U);
+
+        submissions = 0;
+        renderFrame(1.0, pushed);
+        EXPECT_EQ(submissions, 1U);
+        EXPECT_EQ(edits, 1U);
+
+        // A selected snapshot survives the edit. The next frame gets the new state.
+        submissions = 0;
+        beforeRenderAdmission = [&](FjCuda*, const FjCudaContext&, const FjSubmission&) {
+            ++submissions;
+            edit(0.0);
+        };
+        renderFrame(1.0, pushed);
+        EXPECT_EQ(submissions, 1U);
+
+        submissions = 0;
+        beforeRenderAdmission = [&](FjCuda*, const FjCudaContext&, const FjSubmission&) {
+            ++submissions;
+        };
+        renderFrame(0.0, neutral);
+        beforeRenderAdmission = {};
+        EXPECT_EQ(submissions, 1U);
+    }
+
+    class LargePrintOfx : public ImplicitStreamOfx {
+    protected:
+        LargePrintOfx() : ImplicitStreamOfx({"negative-print", "negative-print", "NegativePrintScan", 0, 4, 7680, 540}) {}
+
+        void edit(const char* name, ofx_test::InstanceValue value) {
+            host.set_value(effect, name, {std::move(value)});
+            auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, name});
+            ASSERT_EQ(plugin->mainEntry(kOfxActionInstanceChanged, effect, change, nullptr), kOfxStatReplyDefault);
+        }
+
+        void enable_print() {
+            edit("GlareActive", 1);
+            edit("HalationActive", 1);
+            edit("CouplersActive", 1);
+        }
+    };
+
+    TEST_F(LargePrintOfx, ProcessingAndExposureEditsMatchDedicatedThroughReturn) {
+        ASSERT_NO_FATAL_FAILURE(enable_print());
+        std::vector<float> dedicated(source.size()), actual(source.size());
+        auto& calls = JuicerTest::calls;
+        const auto compare = [&] {
+            const auto prior = calls.cachedLogDevelops;
+            calls.forceDedicatedGlareBlur = true;
+            render_and_read(kOfxStatOK, dedicated);
+            calls.forceDedicatedGlareBlur = false;
+            EXPECT_EQ(calls.cachedLogDevelops, prior);
+            render_and_read(kOfxStatOK, actual);
+            EXPECT_EQ(calls.cachedLogDevelops, prior + 1);
+            EXPECT_EQ(std::memcmp(dedicated.data(), actual.data(), bytes()), 0);
+        };
+        compare();
+        const auto neutral = actual;
+        for (const double stops : {-0.75, 1.125}) {
+            edit("NegativePush", stops);
+            compare();
+            EXPECT_NE(actual, neutral);
+            edit("LinkCameraExposureToPush", 1);
+            compare();
+            const auto linked = actual;
+            edit("LinkCameraExposureToPush", 0);
+            edit("Exposure", -stops);
+            compare();
+            EXPECT_EQ(std::memcmp(linked.data(), actual.data(), bytes()), 0);
+            edit("Exposure", 0.0);
+        }
+        edit("NegativePush", 0.0);
+        compare();
+        EXPECT_EQ(std::memcmp(neutral.data(), actual.data(), bytes()), 0);
+    }
+
+    TEST_F(LargePrintOfx, IncompatibleSchedulesKeepDedicatedStorage) {
+        ASSERT_NO_FATAL_FAILURE(enable_print());
+        std::vector<float> actual(source.size());
+        auto& calls = JuicerTest::calls;
+        const auto dedicated = [&] {
+            const auto before = calls.cachedLogDevelops;
+            render_and_read(kOfxStatOK, actual);
+            EXPECT_EQ(calls.cachedLogDevelops, before);
+        };
+        for (const auto* option : {"HalationActive", "CouplersActive", "GlareActive"}) {
+            SCOPED_TRACE(option);
+            edit(option, 0);
+            dedicated();
+            edit(option, 1);
+        }
+        for (const auto* option : {"HalationHighlightBoostEv", "FilmDustAmount", "GateWeaveAmount"}) {
+            SCOPED_TRACE(option);
+            edit(option, 0.5);
+            dedicated();
+            edit(option, 0.0);
+        }
+        // Diffusion requires a supplied producer stream. This fixture reads
+        // back on the legacy default stream.
+        host.set_property(host.action_args(), kOfxImageEffectPropCudaStream, {static_cast<void*>(cudaStreamLegacy)});
+        for (const auto* option : {"CameraDiffusionEnabled", "PrintDiffusionEnabled"}) {
+            SCOPED_TRACE(option);
+            edit(option, 1);
+            dedicated();
+            edit(option, 0);
+        }
+        edit("GrainActive", 1);
+        dedicated();
+        edit("GrainActive", 0);
+        edit("ScanRoute", std::string("NegativeDirectScan"));
+        dedicated();
+        edit("ScanRoute", std::string("NegativePrintScan"));
+        edit("FilmProfileKey", std::string("kodak_ektachrome_100"));
+        dedicated();
+    }
+
     enum class Pause : std::uint8_t {
         BeforeSelection,
         AfterSelection

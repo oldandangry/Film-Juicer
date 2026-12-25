@@ -65,7 +65,6 @@ namespace JuicerCuda {
             JuicerCuda::SpatialDirCachedLogRawStageStats& outStats,
             Failure& outError);
 
-        bool should_shed_spatial_dir_scratch(const ScratchRequestDescriptor& request) noexcept;
         bool command_shed_post_frame_scratch(
             SubmissionTransaction& transaction,
             JuicerCuda::Resources& resources,
