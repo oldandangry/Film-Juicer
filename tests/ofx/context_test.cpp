@@ -254,6 +254,7 @@ namespace {
                 "Film processing declaration order and types");
         const auto& slider = push.properties;
         require(slider.at(kOfxPropLabel) == std::vector<Value>{std::string("Film Push/Pull")} &&
+                    slider.at(kOfxParamPropHint) == std::vector<Value>{std::string("Changes development. Push for longer development, pull for shorter. Brightness and colour depend on the film. Most responses are estimates, including all -2 settings. Pre-pushed Portras and Kodachrome 64 ignore both controls.")} &&
                     slider.at(kOfxParamPropDefault) == std::vector<Value>{0.0} &&
                     slider.at(kOfxParamPropMin) == std::vector<Value>{-2.0} &&
                     slider.at(kOfxParamPropMax) == std::vector<Value>{2.0} &&
@@ -261,7 +262,8 @@ namespace {
                     slider.at(kOfxParamPropDisplayMax) == std::vector<Value>{2.0} &&
                     slider.at(kOfxParamPropAnimates) == std::vector<Value>{1},
                 "Film processing range and animation");
-        require(link.properties.at(kOfxPropLabel) == std::vector<Value>{std::string("Link Camera Exposure to Push/Pull")} &&
+        require(link.properties.at(kOfxPropLabel) == std::vector<Value>{std::string("Change camera EV with Push/Pull")} &&
+                    link.properties.at(kOfxParamPropHint) == std::vector<Value>{std::string("A +1 push gives the film one stop less light. A −1 pull gives it one stop more. Leave off for development alone. Brightness can still change.")} &&
                     link.properties.at(kOfxParamPropDefault) == std::vector<Value>{0} &&
                     link.properties.at(kOfxParamPropAnimates) == std::vector<Value>{0},
                 "Processing exposure link default");
@@ -681,6 +683,39 @@ namespace {
             properties[kOfxParamPropHint] = {std::string(hint)};
         }
     }
+    void expect_exposure_presentation(ContextHost& reference) {
+        constexpr std::array controls{
+            std::tuple{"CameraAutoExposure", "Auto exposure (camera)", "Sets starting exposure from the input. Turn off for a fixed starting exposure."},
+            std::tuple{"CameraMeteringMethod", "Metering method", "Chooses which parts of the scene influence Auto."},
+            std::tuple{"Exposure", "Camera offset (EV)", "Adds or removes light at the film, even with Auto on. +1 doubles the light. Print balance can reduce the visible change."},
+            std::tuple{"PrintExposureCompensation", "Balance print for camera EV", "Enable to include the camera offset and linked change. Disable to balance the same film at zero offset. Both agree at zero total offset. A colour cast can remain."},
+            std::tuple{"PrintExposure", "Print exposure (×)", "Adjusts light reaching the paper after balancing. 1× leaves it unchanged."},
+        };
+        for (const auto& [name, label, hint] : controls) {
+            const auto index = &definition(reference, name) - reference.definitions.data();
+            auto& properties = reference.definitions[static_cast<std::size_t>(index)].properties;
+            const auto target = static_cast<int>(index) + 7;
+            const ofx_test::ContextCall previousLabel{"string", kOfxPropLabel, {}, 0, target, properties.at(kOfxPropLabel).at(0)};
+            const auto labelCall = std::ranges::find(reference.calls, previousLabel);
+            require(labelCall != reference.calls.end(), "archived exposure label");
+            labelCall->value = properties.at(kOfxPropLabel).at(0) = std::string(label);
+            const ofx_test::ContextCall hintCall{"string", kOfxParamPropHint, {}, 0, target, std::string(hint)};
+            if (properties.contains(kOfxParamPropHint)) {
+                auto previousHint = hintCall;
+                previousHint.value = properties.at(kOfxParamPropHint).at(0);
+                const auto existing = std::ranges::find(reference.calls, previousHint);
+                require(existing != reference.calls.end(), "archived exposure hint");
+                *existing = hintCall;
+            } else {
+                const auto firstDefault = std::ranges::find_if(reference.calls, [target](const auto& row) {
+                    return row.target == target && row.property == kOfxParamPropDefault && row.index == 0;
+                });
+                require(firstDefault != reference.calls.end(), "archived exposure default");
+                reference.calls.insert(firstDefault, hintCall);
+            }
+            properties[kOfxParamPropHint] = {std::string(hint)};
+        }
+    }
     void filter_case(OfxPlugin* plugin, const ContextHost& reference) {
         ContextHost first, second;
         {
@@ -1013,6 +1048,7 @@ int main(int argc, char** argv) try {
     reference_case(oracle, oracle.startup);
     expect_retained_control_hints(oracle);
     expect_athanor_choice(oracle);
+    expect_exposure_presentation(oracle);
     ContextHost binding;
     candidate->setHost(binding.binding());
     require(call(candidate, kOfxActionLoad) == kOfxStatOK, "candidate load");

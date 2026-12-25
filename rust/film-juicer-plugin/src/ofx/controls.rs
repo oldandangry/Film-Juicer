@@ -526,31 +526,36 @@ pub(super) fn positive(catalog: &profile::Catalog, key: &[u8]) -> bool {
         .is_some_and(|entry| entry.polarity() == Polarity::Positive)
 }
 
-fn control_route(controls: &Controls<'_>) -> Result<(bool, bool), Status> {
-    let key = film_key(controls)?;
-    let positive = positive(controls.catalog()?.as_ref(), &key);
-    let selection = controls.string_bytes(ParamId::ScanRoute)?;
-    let print = matches!(
-        capture::route(positive, &selection),
-        film_juicer_core::route::ScanRoute::NegativePrint
-            | film_juicer_core::route::ScanRoute::PositivePrint
-    );
-    Ok((print, positive))
-}
-
 pub(super) fn initialize(controls: &Controls<'_>) -> Result<(), Status> {
-    refresh_route_ui(controls)?;
+    refresh_route_ui(controls, true)?;
+    update_metering(controls)?;
     update_halation(controls)?;
     update_highlight_boost(controls)?;
     update_grain_model(controls)?;
     Ok(())
 }
 
-fn refresh_route_ui(controls: &Controls<'_>) -> Result<(), Status> {
-    let (print, positive) = control_route(controls)?;
+fn refresh_route_ui(controls: &Controls<'_>, update_exposure: bool) -> Result<(), Status> {
+    let key = film_key(controls)?;
+    let positive = positive(controls.catalog()?.as_ref(), &key);
+    let selection = controls.string_bytes(ParamId::ScanRoute)?;
+    let print = capture::route(positive, &selection).is_print();
     update_diffusion(controls, print)?;
     update_gamma(controls, print, positive)?;
-    update_spectral(controls)
+    update_spectral(controls)?;
+    if update_exposure {
+        let supported = std::str::from_utf8(&key).is_ok_and(film::supports_processing);
+        controls.set_enabled(ParamId::FilmProcessing, supported)?;
+        controls.set_enabled(ParamId::LinkProcessingExposure, supported)?;
+        controls.set_enabled(ParamId::PrintExposureCompensation, print)?;
+        controls.set_enabled(ParamId::PrintExposure, print)?;
+    }
+    Ok(())
+}
+
+fn update_metering(controls: &Controls<'_>) -> Result<(), Status> {
+    let auto = controls.integer(ParamId::CameraAutoExposure)? != 0;
+    controls.set_enabled(ParamId::CameraMeteringMethod, auto)
 }
 
 fn update_halation(controls: &Controls<'_>) -> Result<(), Status> {
@@ -803,7 +808,13 @@ pub(super) fn change(
             }
         }
     }
-    refresh_route_ui(controls)?;
+    refresh_route_ui(
+        controls,
+        matches!(id, Some(ParamId::FilmProfileKey | ParamId::ScanRoute)),
+    )?;
+    if id == Some(ParamId::CameraAutoExposure) {
+        update_metering(controls)?;
+    }
     if id == Some(ParamId::GrainModel) {
         update_grain_model(controls)?;
     }

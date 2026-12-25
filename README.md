@@ -102,7 +102,7 @@ Start with a shot whose exposure and colour you know reasonably well. A familiar
 
 1. Prepare a scene-linear signal and set **Input color space** to match its primaries. Leave **Decode input CCTF** off when the input is already linear. See the colour-management section below for the supported encodings.
 2. Select a **Film stock** and **Scan route**. The defaults are Portra 400 and Negative print scan, printing onto Portra Endura.
-3. Set capture exposure with **Exposure Compensation Ev**. Camera auto exposure is on by default; turn it off when you want to set exposure manually without the meter responding to changes in the image.
+3. Use **Camera offset (EV)** to adjust capture exposure. **Auto exposure (camera)** is on by default. Turn it off for a fixed starting exposure, or choose how it reads the scene with **Metering method**.
 4. On a print route, choose **Print paper**, then adjust **Print exposure** and the enlarger Y/M/C offsets to balance the print.
 5. Set **Output color space** and **Apply output CCTF** for the signal your next node expects. The default output is encoded sRGB, so change it if you are returning to a different working space.
 6. Once the colour and tonal response are in place, set the film format and refine grain, diffusion, halation, and scanner finishing.
@@ -168,11 +168,13 @@ Printing is a substantial part of the colour rendering. Light from the enlarger 
 
 **Film Push/Pull** simulates film development from −2 to +2 stops. Positive values push and negative values pull. Zero gives normal development. Contrast, brightness and colour depend on the stock.
 
-With **Link Camera Exposure to Push/Pull** off, the camera exposure stays fixed as you change development. With the link on, a +1 push gives the film one stop less light and a −2 pull gives it two stops more. Auto exposure meters the scene first. The link applies to the camera offset for that frame, and the saved **Exposure** value stays fixed.
+Use **Auto exposure (camera)** to set the starting exposure from the input. **Metering method** controls which parts of the scene influence Auto and is available while Auto is on. **Camera offset (EV)** adjusts exposure after metering. +1 doubles the light reaching the film.
 
-**Print exposure compensation** uses the effective camera offset to select the print reference. Contrast and colour can still change with development.
+With **Change camera EV with Push/Pull** off, changing development keeps the camera offset fixed. With the link on, +1 push gives the film one stop less light and −1 pull gives it one stop more. The saved camera offset stays fixed. You can enable the link at zero stops before animating Push/Pull.
 
-The 14 normal negatives, Ektachrome 100, Provia 100F and Velvia 100 respond. The two pre-pushed Portra 800 profiles and Kodachrome 64 ignore both controls. Returning to a supported stock restores the saved settings. Push/Pull can be animated. The link is a static switch.
+On a Print route, **Balance print for camera EV** includes the camera offset and linked change when selecting the developed print reference. With it off, the reference uses the same development at zero offset. Both settings agree at zero total offset. **Print exposure (×)** adjusts light reaching the paper after balancing. These two controls are available on Print. Contrast and colour can still change. Use the enlarger Y/M/C offsets to balance a remaining cast.
+
+The 14 normal negatives, Ektachrome 100, Provia 100F and Velvia 100 support Push/Pull. The two pre-pushed Portra 800 profiles and Kodachrome 64 disable both controls. Returning to a supported stock restores the saved settings. Push/Pull can be animated. The link is a static switch.
 
 Most settings are estimates, including every −2 setting. Strong DIR settings can create false edges in smooth gradients. Check the image at full resolution, especially after pushing. [Stock data, model and limits](docs/film-processing.md)
 
@@ -304,7 +306,7 @@ On 19 November 2026, the owner tested and accepted the Windows flagged-thumbnail
 
 The enlarger combines its illuminant with spektrafilm's Custom dichroic filter model. **Enlarger Y/M/C offsets** are expressed in Kodak CC units around the neutral calibration for the selected combination. At zero, the calibration's filtration is still in place.
 
-**Print exposure** is a multiplier: 1.0 is the baseline and 2.0 doubles the exposure. It is different from the camera's exposure compensation, which is expressed in stops. **Print preflash** adds a uniform exposure before print development, changing the response most noticeably where the image contributes little exposure. **Print exposure compensation** uses a simulated mid-grey reference to compensate for the camera exposure adjustment when calculating print exposure.
+**Print exposure (×)** multiplies the light reaching the paper after balancing. Use 1× for the baseline or 2× for twice the light. **Print preflash** adds a uniform exposure before print development, changing the response most noticeably where the image contributes little exposure. **Balance print for camera EV** includes the effective camera offset when selecting the developed grey reference.
 
 **Preflash Y/M/C offsets** start from the same neutral calibration as the
 enlarger and adjust the flash light independently. Positive Y, M and C reduce

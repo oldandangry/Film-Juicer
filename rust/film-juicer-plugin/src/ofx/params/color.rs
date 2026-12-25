@@ -9,8 +9,8 @@ const RETAINED_CONTROL_HINT: &CStr =
 pub(super) const INPUT: &[Descriptor] = &[
 Descriptor::group(c"InputGroup", c"Input", &[
 ]),
-Descriptor::parameter(ParamId::Exposure, c"Exposure Compensation Ev", &[
-    Hint(c"Camera exposure compensation in EV stops. Per agx-emulsion parity: this is camera.exposure_compensation_ev, applied as 2^EV multiplication to film exposure. Positive values brighten the image."),
+Descriptor::parameter(ParamId::Exposure, c"Camera offset (EV)", &[
+    Hint(c"Adds or removes light at the film, even with Auto on. +1 doubles the light. Print balance can reduce the visible change."),
     Double(DEFAULT, &[0.0]),
     Double(MIN, &[-8.0]),
     Double(MAX, &[8.0]),
@@ -18,14 +18,15 @@ Descriptor::parameter(ParamId::Exposure, c"Exposure Compensation Ev", &[
     Double(DISPLAY_MAX, &[4.0]),
     Parent(c"InputGroup"),
 ]),
-Descriptor::parameter(ParamId::CameraMeteringMethod, c"Camera metering", &[
+Descriptor::parameter(ParamId::CameraMeteringMethod, c"Metering method", &[
     Choices(&[c"Center-weighted", c"Average", c"Median", c"Partial", c"Matrix", c"Multi-zone", c"Highlight-weighted"]),
+    Hint(c"Chooses which parts of the scene influence Auto."),
     Int(DEFAULT, 0),
     Parent(c"InputGroup"),
     Int(EVALUATE_ON_CHANGE, 1),
 ]),
-Descriptor::parameter(ParamId::CameraAutoExposure, c"Camera auto exposure", &[
-    Hint(c"Enable the camera auto meter (agx-emulsion camera.auto_exposure). Scanner auto exposure remains independent."),
+Descriptor::parameter(ParamId::CameraAutoExposure, c"Auto exposure (camera)", &[
+    Hint(c"Sets starting exposure from the input. Turn off for a fixed starting exposure."),
     Int(DEFAULT, 1),
     Parent(c"InputGroup"),
     Int(EVALUATE_ON_CHANGE, 1),
@@ -58,7 +59,7 @@ Descriptor::parameter(ParamId::FilmProfileKey, c"Film stock", &[
     Int(EVALUATE_ON_CHANGE, 1),
 ]),
 Descriptor::parameter(ParamId::FilmProcessing, c"Film Push/Pull", &[
-    Hint(c"Nominal lab compensation in stops. Positive pushes, negative pulls. Most responses are estimates, including all -2 settings. Pre-pushed Portras and Kodachrome 64 ignore both controls."),
+    Hint(c"Changes development. Push for longer development, pull for shorter. Brightness and colour depend on the film. Most responses are estimates, including all -2 settings. Pre-pushed Portras and Kodachrome 64 ignore both controls."),
     Double(DEFAULT, &[0.0]),
     Double(MIN, &[-2.0]),
     Double(MAX, &[2.0]),
@@ -68,8 +69,8 @@ Descriptor::parameter(ParamId::FilmProcessing, c"Film Push/Pull", &[
     Parent(c"InputGroup"),
     Int(EVALUATE_ON_CHANGE, 1),
 ]),
-Descriptor::parameter(ParamId::LinkProcessingExposure, c"Link Camera Exposure to Push/Pull", &[
-    Hint(c"Subtract the nominal stops from camera exposure after metering. Push reduces exposure, pull adds it. Stored Exposure stays unchanged."),
+Descriptor::parameter(ParamId::LinkProcessingExposure, c"Change camera EV with Push/Pull", &[
+    Hint(c"A +1 push gives the film one stop less light. A −1 pull gives it one stop more. Leave off for development alone. Brightness can still change."),
     Int(DEFAULT, 0),
     Int(ANIMATES, 0),
     Parent(c"InputGroup"),
@@ -132,7 +133,8 @@ Descriptor::parameter(ParamId::ScanRoute, c"Scan route", &[
     Parent(c"PrintGroup"),
     Int(EVALUATE_ON_CHANGE, 1),
 ]),
-Descriptor::parameter(ParamId::PrintExposure, c"Print exposure", &[
+Descriptor::parameter(ParamId::PrintExposure, c"Print exposure (×)", &[
+    Hint(c"Adjusts light reaching the paper after balancing. 1× leaves it unchanged."),
     Double(DEFAULT, &[1.0]),
     Double(DISPLAY_MIN, &[0.1]),
     Double(DISPLAY_MAX, &[10.0]),
@@ -171,7 +173,8 @@ Descriptor::parameter(ParamId::PrintPreflashC, c"Preflash C offset (Kodak CC)", 
     Int(ANIMATES, 1),
     Parent(c"PrintGroup"),
 ]),
-Descriptor::parameter(ParamId::PrintExposureCompensation, c"Print exposure compensation", &[
+Descriptor::parameter(ParamId::PrintExposureCompensation, c"Balance print for camera EV", &[
+    Hint(c"Enable to include the camera offset and linked change. Disable to balance the same film at zero offset. Both agree at zero total offset. A colour cast can remain."),
     Int(DEFAULT, 1),
     Parent(c"PrintGroup"),
     Int(EVALUATE_ON_CHANGE, 1),
