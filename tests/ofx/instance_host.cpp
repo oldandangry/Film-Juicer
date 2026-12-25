@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 #include "ofxImageEffectExt.h"
@@ -40,7 +43,7 @@ namespace ofx_test {
             Bag presentation;
             InstanceParamKind kind;
             std::vector<InstanceValue> values;
-            std::map<OfxTime, double> timedDoubles;
+            std::map<OfxTime, std::vector<InstanceValue>> timedValues;
         };
         struct Clip {
             Clip(Impl* owner, std::string name) : bag(owner, std::move(name)) {
@@ -97,7 +100,10 @@ namespace ofx_test {
         std::vector<std::unique_ptr<Bag>> changes;
         Effect descriptor{this, "descriptor"};
         std::vector<std::unique_ptr<Effect>> effects;
+        using Lock = std::unique_lock<std::mutex>;
+        std::mutex mutex;
         std::vector<InstanceCall> trace;
+        std::vector<InstanceParameterRead> parameterReads;
         std::string failOperation, reentryOperation, nullOperation;
         OfxStatus failStatus = kOfxStatOK;
         int failRemaining = 1;
@@ -106,15 +112,13 @@ namespace ofx_test {
         std::function<int()> abortCallback;
         std::function<void(std::string_view)> imageReleaseObserver;
         std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> messageCallback;
-        bool error = false;
+        std::atomic<bool> error = false;
         bool failAfterStore = false;
-        bool currentStoreFailure = false;
         bool returnFailedString = false;
         bool reuseStringStorage = false;
         bool stringStorageUsed = false;
         bool abortRequested = false;
         std::size_t stringReuses = 0;
-        std::array<char, 4096> stringStorage{};
 
         static Bag& bag(void* p) {
             return *reinterpret_cast<Bag*>(p);
@@ -131,31 +135,47 @@ namespace ofx_test {
         static Impl& owner(void* p) {
             return *bag(p).owner;
         }
-        OfxStatus record(InstanceCall call, std::string_view scope = {}) {
+        template <class F>
+        static auto call_unlocked(Lock& lock, const F& callback) {
+            lock.unlock();
+            if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
+                callback();
+                lock.lock();
+            } else {
+                const auto result = callback();
+                lock.lock();
+                return result;
+            }
+        }
+
+        OfxStatus record(Lock& lock, InstanceCall call, std::string_view scope = {}, bool* storeFailure = nullptr, InstanceParameterRead* read = nullptr) {
             call.scope = scope;
-            currentStoreFailure = false;
             const std::string operation = call.operation;
             const std::string qualified = operation + "/" + call.property;
             const std::string targeted = operation + "/" + call.target;
-            const auto traceIndex = trace.size();
-            trace.push_back(std::move(call));
-            OfxStatus result = kOfxStatOK;
-            bool storeFailure = false;
+            OfxStatus result = call.status;
             if ((operation == failOperation || qualified == failOperation || targeted == failOperation) && --failRemaining == 0) {
                 failOperation.clear();
                 result = failStatus;
-                storeFailure = failAfterStore;
+                if (storeFailure) {
+                    *storeFailure = failAfterStore;
+                }
                 failAfterStore = false;
             }
+            call.status = result;
+            if (read) {
+                read->order = trace.size();
+                read->status = result;
+                parameterReads.push_back(std::move(*read));
+            }
+            trace.push_back(std::move(call));
             if (operation == reentryOperation || qualified == reentryOperation || targeted == reentryOperation) {
                 reentryOperation.clear();
-                auto callback = std::move(reentry);
+                const auto callback = std::move(reentry);
                 if (callback) {
-                    callback();
+                    call_unlocked(lock, callback);
                 }
             }
-            currentStoreFailure = storeFailure;
-            trace[traceIndex].status = result;
             return result;
         }
         bool take_null(const std::string& operation) {
@@ -172,7 +192,8 @@ namespace ofx_test {
         template <class F>
         static OfxStatus guarded(Impl& self, const F& f) noexcept {
             try {
-                return f();
+                Lock lock(self.mutex);
+                return f(lock);
             } catch (...) {
                 self.error = true;
                 return kOfxStatFailed;
@@ -210,7 +231,8 @@ namespace ofx_test {
         static const void* fetch(OfxPropertySetHandle raw, const char* name, int version) noexcept {
             auto& self = owner(raw);
             try {
-                if (self.record({"fetch", "host", name, version, {}, {}}) != kOfxStatOK) {
+                Lock lock(self.mutex);
+                if (self.record(lock, {"fetch", "host", name, version, {}, {}}) != kOfxStatOK) {
                     return nullptr;
                 }
                 if (version != 1) {
@@ -240,12 +262,13 @@ namespace ofx_test {
                 return nullptr;
             }
         }
-        static OfxStatus set(Bag& b, const char* key, int index, InstanceValue value, const char* op) {
+        static OfxStatus set(Lock& lock, Bag& b, const char* key, int index, InstanceValue value, const char* op) {
             if (!key || index < 0) {
                 return kOfxStatErrBadIndex;
             }
-            auto status = b.owner->record({op, b.name, key, index, {value}, {}}, b.scope);
-            if (!accepted(status) && !b.owner->currentStoreFailure) {
+            bool storeFailure = false;
+            const auto status = b.owner->record(lock, {op, b.name, key, index, {value}, {}}, b.scope, &storeFailure);
+            if (!accepted(status) && !storeFailure) {
                 return status;
             }
             auto& values = b.properties[key];
@@ -256,11 +279,11 @@ namespace ofx_test {
             return status;
         }
         template <class T>
-        static OfxStatus get(Bag& b, const char* key, int index, T* out, const char* op) {
+        static OfxStatus get(Lock& lock, Bag& b, const char* key, int index, T* out, const char* op) {
             if (!key || !out || index < 0) {
                 return kOfxStatErrBadIndex;
             }
-            auto status = b.owner->record({op, b.name, key, index, {}, {}}, b.scope);
+            auto status = b.owner->record(lock, {op, b.name, key, index, {}, {}}, b.scope);
             if (!accepted(status)) {
                 return status;
             }
@@ -284,8 +307,8 @@ namespace ofx_test {
             return kOfxStatErrBadHandle;                                                   \
         }                                                                                  \
         auto& b = bag(h);                                                                  \
-        return guarded(*b.owner, [&] {                                                     \
-            return set(b, n, i, VALUE, #NAME);                                             \
+        return guarded(*b.owner, [&](Lock& lock) {                                         \
+            return set(lock, b, n, i, VALUE, #NAME);                                       \
         });                                                                                \
     }
         PROP_SET(set_int, int, v)
@@ -299,8 +322,8 @@ namespace ofx_test {
             return kOfxStatErrBadHandle;                                                    \
         }                                                                                   \
         auto& b = bag(h);                                                                   \
-        return guarded(*b.owner, [&] {                                                      \
-            return get(b, n, i, v, #NAME);                                                  \
+        return guarded(*b.owner, [&](Lock& lock) {                                          \
+            return get(lock, b, n, i, v, #NAME);                                            \
         });                                                                                 \
     }
         PROP_GET(get_int, int)
@@ -312,8 +335,8 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& b = bag(h);
-            return guarded(*b.owner, [&] {
-                auto status = b.owner->record({"get_string", b.name, n, i, {}, {}}, b.scope);
+            return guarded(*b.owner, [&](Lock& lock) {
+                auto status = b.owner->record(lock, {"get_string", b.name, n, i, {}, {}}, b.scope);
                 const bool returnValue = b.owner->returnFailedString && std::strcmp(n, kOfxParamPropHint) == 0;
                 if (returnValue) {
                     b.owner->returnFailedString = false;
@@ -375,8 +398,8 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& b = bag(h);
-            return guarded(*b.owner, [&] {
-                auto status = b.owner->record({"reset", b.name, n, 0, {}, {}}, b.scope);
+            return guarded(*b.owner, [&](Lock& lock) {
+                auto status = b.owner->record(lock, {"reset", b.name, n, 0, {}, {}}, b.scope);
                 if (accepted(status)) {
                     b.properties.erase(n);
                 }
@@ -388,8 +411,8 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& b = bag(h);
-            return guarded(*b.owner, [&] {
-                auto status = b.owner->record({"dimension", b.name, n, 0, {}, {}}, b.scope);
+            return guarded(*b.owner, [&](Lock& lock) {
+                auto status = b.owner->record(lock, {"dimension", b.name, n, 0, {}, {}}, b.scope);
                 if (!accepted(status)) {
                     return status;
                 }
@@ -410,8 +433,8 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& e = effect(h);
-            return guarded(*e.bag.owner, [&] {
-                auto status = e.bag.owner->record({"effect_properties", e.bag.name, {}, 0, {}, {}});
+            return guarded(*e.bag.owner, [&](Lock& lock) {
+                auto status = e.bag.owner->record(lock, {"effect_properties", e.bag.name, {}, 0, {}, {}});
                 const bool null = e.bag.owner->take_null("effect_properties");
                 *out = null ? nullptr : reinterpret_cast<OfxPropertySetHandle>(&e.bag);
                 return status;
@@ -422,8 +445,8 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& e = effect(h);
-            return guarded(*e.bag.owner, [&] {
-                auto status = e.bag.owner->record({"param_set", e.bag.name, {}, 0, {}, {}});
+            return guarded(*e.bag.owner, [&](Lock& lock) {
+                auto status = e.bag.owner->record(lock, {"param_set", e.bag.name, {}, 0, {}, {}});
                 const bool null = e.bag.owner->take_null("param_set");
                 *out = null ? nullptr : reinterpret_cast<OfxParamSetHandle>(&e.paramSet);
                 return status;
@@ -445,8 +468,8 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& e = effect(h);
-            return guarded(*e.bag.owner, [&] {
-                auto status = e.bag.owner->record({"clip_define", e.bag.name, n, 0, {}, {}});
+            return guarded(*e.bag.owner, [&](Lock& lock) {
+                auto status = e.bag.owner->record(lock, {"clip_define", e.bag.name, n, 0, {}, {}});
                 if (!accepted(status)) {
                     return status;
                 }
@@ -465,8 +488,8 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& b = bag(h);
-            return guarded(*b.owner, [&] {
-                auto status = b.owner->record({"param_define", b.name, n, 0, {std::string(t)}, {}});
+            return guarded(*b.owner, [&](Lock& lock) {
+                auto status = b.owner->record(lock, {"param_define", b.name, n, 0, {std::string(t)}, {}});
                 if (!accepted(status)) {
                     return status;
                 }
@@ -492,8 +515,8 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& b = bag(h);
-            return guarded(*b.owner, [&] {
-                auto status = b.owner->record({"param_set_properties", b.name, {}, 0, {}, {}}, b.scope);
+            return guarded(*b.owner, [&](Lock& lock) {
+                auto status = b.owner->record(lock, {"param_set_properties", b.name, {}, 0, {}, {}}, b.scope);
                 if (!accepted(status)) {
                     return status;
                 }
@@ -506,8 +529,8 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& e = effect(h);
-            return guarded(*e.bag.owner, [&] {
-                auto status = e.bag.owner->record({"clip_handle", e.bag.name, n, 0, {}, {}});
+            return guarded(*e.bag.owner, [&](Lock& lock) {
+                auto status = e.bag.owner->record(lock, {"clip_handle", e.bag.name, n, 0, {}, {}});
                 if (!accepted(status)) {
                     return status;
                 }
@@ -528,8 +551,8 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& b = bag(h);
-            return guarded(*b.owner, [&] {
-                auto status = b.owner->record({"param_handle", b.name, n, 0, {}, {}});
+            return guarded(*b.owner, [&](Lock& lock) {
+                auto status = b.owner->record(lock, {"param_handle", b.name, n, 0, {}, {}});
                 if (!accepted(status)) {
                     return status;
                 }
@@ -551,8 +574,8 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& p = param(h);
-            return guarded(*p.bag.owner, [&] {
-                auto status = p.bag.owner->record({"param_properties", p.bag.name, {}, 0, {}, {}}, p.bag.scope);
+            return guarded(*p.bag.owner, [&](Lock& lock) {
+                auto status = p.bag.owner->record(lock, {"param_properties", p.bag.name, {}, 0, {}, {}}, p.bag.scope);
                 if (!accepted(status)) {
                     return status;
                 }
@@ -573,22 +596,23 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& c = clip(raw);
-            return guarded(*c.bag.owner, [&] {
+            return guarded(*c.bag.owner, [&](Lock& lock) {
                 std::vector<InstanceValue> values{time};
                 if (region) {
                     values.insert(values.end(), {region->x1, region->y1, region->x2, region->y2});
                 }
-                const auto injected = c.bag.owner->record({"clip_get_image", c.bag.name, {}, 0, values, c.bag.scope});
+                const auto callIndex = c.bag.owner->trace.size();
+                const auto injected = c.bag.owner->record(lock, {"clip_get_image", c.bag.name, {}, 0, values, c.bag.scope});
                 if (!accepted(injected)) {
                     *out = nullptr;
                     return injected;
                 }
                 if (!accepted(c.imageStatus) || !c.imageAvailable) {
                     *out = nullptr;
-                    c.bag.owner->trace.back().status = !c.imageAvailable && accepted(c.imageStatus)
-                                                           ? kOfxStatFailed
-                                                           : c.imageStatus;
-                    return c.bag.owner->trace.back().status;
+                    c.bag.owner->trace[callIndex].status = !c.imageAvailable && accepted(c.imageStatus)
+                                                               ? kOfxStatFailed
+                                                               : c.imageStatus;
+                    return c.bag.owner->trace[callIndex].status;
                 }
                 auto image = std::make_unique<Clip::Image>(c.bag.owner, c.bag.name + ".image." + std::to_string(c.images.size()));
                 image->clipName = c.bag.name;
@@ -597,7 +621,7 @@ namespace ofx_test {
                 auto* ptr = image.get();
                 c.images.push_back(std::move(image));
                 *out = reinterpret_cast<OfxPropertySetHandle>(&ptr->bag);
-                c.bag.owner->trace.back().status = c.imageStatus;
+                c.bag.owner->trace[callIndex].status = c.imageStatus;
                 return c.imageStatus;
             });
         }
@@ -606,12 +630,16 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& b = bag(raw);
-            return guarded(*b.owner, [&] {
+            return guarded(*b.owner, [&](Lock& lock) {
                 const auto separator = b.name.find(".image.");
                 if (b.owner->imageReleaseObserver && separator != std::string::npos) {
-                    b.owner->imageReleaseObserver(std::string_view(b.name).substr(0, separator));
+                    const auto observer = b.owner->imageReleaseObserver;
+                    call_unlocked(lock, [&] {
+                        observer(std::string_view(b.name).substr(0, separator));
+                    });
                 }
-                const auto injected = b.owner->record({"clip_release_image", b.name, {}, 0, {}, b.scope});
+                const auto callIndex = b.owner->trace.size();
+                const auto injected = b.owner->record(lock, {"clip_release_image", b.name, {}, 0, {}, b.scope});
                 if (separator != std::string::npos) {
                     const auto clipName = b.name.substr(0, separator);
                     for (auto& e : b.owner->effects) {
@@ -622,7 +650,7 @@ namespace ofx_test {
                         if (found != e->clips.end()) {
                             ++found->second->releases;
                             if (injected == kOfxStatOK && found->second->releaseStatus != kOfxStatOK) {
-                                b.owner->trace.back().status = found->second->releaseStatus;
+                                b.owner->trace[callIndex].status = found->second->releaseStatus;
                                 return found->second->releaseStatus;
                             }
                             break;
@@ -637,13 +665,14 @@ namespace ofx_test {
                 return kOfxStatErrBadHandle;
             }
             auto& c = clip(raw);
-            return guarded(*c.bag.owner, [&] {
-                auto status = c.bag.owner->record({"clip_get_region", c.bag.name, {}, 0, {time}, c.bag.scope});
+            return guarded(*c.bag.owner, [&](Lock& lock) {
+                const auto callIndex = c.bag.owner->trace.size();
+                auto status = c.bag.owner->record(lock, {"clip_get_region", c.bag.name, {}, 0, {time}, c.bag.scope});
                 if (!accepted(status)) {
                     return status;
                 }
                 *out = c.region;
-                c.bag.owner->trace.back().values.insert(c.bag.owner->trace.back().values.end(), {out->x1, out->y1, out->x2, out->y2});
+                c.bag.owner->trace[callIndex].values.insert(c.bag.owner->trace[callIndex].values.end(), {out->x1, out->y1, out->x2, out->y2});
                 return status;
             });
         }
@@ -653,17 +682,36 @@ namespace ofx_test {
             }
             auto& e = effect(raw);
             try {
-                const int value = e.bag.owner->abortCallback ? e.bag.owner->abortCallback()
-                                                             : static_cast<int>(e.bag.owner->abortRequested);
-                const auto status = e.bag.owner->record({"abort", e.bag.name, {}, 0, {value}, {}});
+                Lock lock(e.bag.owner->mutex);
+                const auto callback = e.bag.owner->abortCallback;
+                const int value = callback ? call_unlocked(lock, callback) : static_cast<int>(e.bag.owner->abortRequested);
+                const auto status = e.bag.owner->record(lock, {"abort", e.bag.name, {}, 0, {value}, {}});
                 return accepted(status) ? value : 1;
             } catch (...) {
                 e.bag.owner->error = true;
                 return 1;
             }
         }
-        static OfxStatus read_value(Param& p, va_list args, const char* operation) {
-            auto status = p.bag.owner->record({operation, p.bag.name, {}, 0, p.values, {}}, p.bag.scope);
+        static OfxStatus read_value(Lock& lock, Param& p, va_list args, std::optional<OfxTime> time) {
+            auto& owner = *p.bag.owner;
+            const auto timed = time ? p.timedValues.find(*time) : p.timedValues.end();
+            const auto values = timed != p.timedValues.end() ? timed->second : p.values;
+            InstanceParameterRead read{0, p.bag.name, p.kind, time, kOfxStatOK, values};
+            auto legacyValues = values;
+            if (time) {
+                legacyValues.insert(legacyValues.begin(), *time);
+            }
+            const char* operation = time ? "param_get_time" : "param_get";
+            static thread_local std::array<char, 4096> reusedString;
+            OfxStatus initialStatus = kOfxStatOK;
+            if (p.kind == InstanceParamKind::PushButton) {
+                initialStatus = kOfxStatErrUnsupported;
+            } else if (p.kind == InstanceParamKind::StringChoice && owner.reuseStringStorage &&
+                       std::get<std::string>(values.at(0)).size() >= reusedString.size()) {
+                initialStatus = kOfxStatErrValue;
+            }
+            const bool reuseStringStorage = owner.reuseStringStorage;
+            const auto status = owner.record(lock, {operation, p.bag.name, {}, 0, std::move(legacyValues), {}, initialStatus}, p.bag.scope, nullptr, &read);
             if (!accepted(status)) {
                 return status;
             }
@@ -671,40 +719,39 @@ namespace ofx_test {
                 case InstanceParamKind::Double:
                 case InstanceParamKind::Double2D:
                 case InstanceParamKind::Double3D:
-                    for (auto& v : p.values) {
-                        *va_arg(args, double*) = std::get<double>(v);
+                    for (const auto& value : values) {
+                        *va_arg(args, double*) = std::get<double>(value);
                     }
                     break;
                 case InstanceParamKind::StringChoice: {
-                    auto& value = std::get<std::string>(p.values.at(0));
-                    auto& owner = *p.bag.owner;
-                    if (owner.reuseStringStorage) {
-                        if (value.size() >= owner.stringStorage.size()) {
-                            return kOfxStatErrValue;
-                        }
+                    const auto& value = std::get<std::string>(values.at(0));
+                    // A nested getter can finish first. Publish this call's own string
+                    // afterwards, in storage that remains live for the caller's copy.
+                    if (reuseStringStorage) {
                         if (owner.stringStorageUsed) {
                             ++owner.stringReuses;
                         }
-                        owner.stringStorage.fill('\0');
-                        std::memcpy(owner.stringStorage.data(), value.data(), value.size());
+                        std::memcpy(reusedString.data(), value.c_str(), value.size() + 1);
                         owner.stringStorageUsed = true;
-                        *va_arg(args, char**) = owner.stringStorage.data();
+                        *va_arg(args, char**) = reusedString.data();
                     } else {
-                        *va_arg(args, char**) = value.data();
+                        static thread_local std::string storage;
+                        storage = value;
+                        *va_arg(args, char**) = storage.data();
                     }
                     break;
                 }
                 case InstanceParamKind::Boolean:
                 case InstanceParamKind::Choice:
                 case InstanceParamKind::Integer:
-                    *va_arg(args, int*) = std::get<int>(p.values.at(0));
+                    *va_arg(args, int*) = std::get<int>(values.at(0));
                     break;
                 case InstanceParamKind::PushButton:
                     return kOfxStatErrUnsupported;
             }
             return status;
         }
-        static OfxStatus write_value(Param& p, va_list args, const char* operation) {
+        static OfxStatus write_value(Lock& lock, Param& p, va_list args, std::optional<OfxTime> time) {
             std::vector<InstanceValue> values;
             switch (p.kind) {
                 case InstanceParamKind::Double:
@@ -732,9 +779,19 @@ namespace ofx_test {
                 case InstanceParamKind::PushButton:
                     return kOfxStatErrUnsupported;
             }
-            auto status = p.bag.owner->record({operation, p.bag.name, {}, 0, values, {}}, p.bag.scope);
-            if (accepted(status) || p.bag.owner->currentStoreFailure) {
-                p.values = std::move(values);
+            auto traceValues = values;
+            if (time) {
+                traceValues.insert(traceValues.begin(), *time);
+            }
+            const char* operation = time ? "param_set_time" : "param_set";
+            bool storeFailure = false;
+            const auto status = p.bag.owner->record(lock, {operation, p.bag.name, {}, 0, std::move(traceValues), {}}, p.bag.scope, &storeFailure);
+            if (accepted(status) || storeFailure) {
+                if (time) {
+                    p.timedValues.insert_or_assign(*time, std::move(values));
+                } else {
+                    p.values = std::move(values);
+                }
             }
             return status;
         }
@@ -745,8 +802,8 @@ namespace ofx_test {
             auto& p = param(h);
             va_list args;
             va_start(args, h);
-            auto status = guarded(*p.bag.owner, [&] {
-                return read_value(p, args, "param_get");
+            auto status = guarded(*p.bag.owner, [&](Lock& lock) {
+                return read_value(lock, p, args, std::nullopt);
             });
             va_end(args);
             return status;
@@ -758,17 +815,8 @@ namespace ofx_test {
             auto& p = param(h);
             va_list args;
             va_start(args, time);
-            auto status = guarded(*p.bag.owner, [&] {
-                if (p.kind != InstanceParamKind::Double) {
-                    return read_value(p, args, "param_get_time");
-                }
-                const auto key = p.timedDoubles.find(time);
-                const double value = key != p.timedDoubles.end() ? key->second : std::get<double>(p.values.at(0));
-                const auto result = p.bag.owner->record({"param_get_time", p.bag.name, {}, 0, {time, value}, {}}, p.bag.scope);
-                if (accepted(result)) {
-                    *va_arg(args, double*) = value;
-                }
-                return result;
+            auto status = guarded(*p.bag.owner, [&](Lock& lock) {
+                return read_value(lock, p, args, time);
             });
             va_end(args);
             return status;
@@ -780,8 +828,8 @@ namespace ofx_test {
             auto& p = param(h);
             va_list args;
             va_start(args, h);
-            auto status = guarded(*p.bag.owner, [&] {
-                return write_value(p, args, "param_set");
+            auto status = guarded(*p.bag.owner, [&](Lock& lock) {
+                return write_value(lock, p, args, std::nullopt);
             });
             va_end(args);
             return status;
@@ -793,8 +841,8 @@ namespace ofx_test {
             auto& p = param(h);
             va_list args;
             va_start(args, time);
-            auto status = guarded(*p.bag.owner, [&] {
-                return write_value(p, args, "param_set_time");
+            auto status = guarded(*p.bag.owner, [&](Lock& lock) {
+                return write_value(lock, p, args, time);
             });
             va_end(args);
             return status;
@@ -807,7 +855,7 @@ namespace ofx_test {
             auto& e = effect(raw);
             va_list args;
             va_start(args, messageFormat);
-            const OfxStatus status = guarded(*e.bag.owner, [&] {
+            const OfxStatus status = guarded(*e.bag.owner, [&](Lock& lock) {
                 va_list copy;
                 va_copy(copy, args);
                 const int size = std::vsnprintf(nullptr, 0, messageFormat, copy);
@@ -817,11 +865,14 @@ namespace ofx_test {
                 }
                 std::vector<char> text(static_cast<std::size_t>(size) + 1);
                 std::vsnprintf(text.data(), text.size(), messageFormat, args);
-                const auto result = e.bag.owner->record({"message", e.bag.name, messageType ? messageType : "", 0, {std::string(messageId ? messageId : ""), std::string(text.data())}, {}});
+                const auto result = e.bag.owner->record(lock, {"message", e.bag.name, messageType ? messageType : "", 0, {std::string(messageId ? messageId : ""), std::string(text.data())}, {}});
                 if (!accepted(result) || !e.bag.owner->messageCallback) {
                     return result;
                 }
-                return e.bag.owner->messageCallback(messageType ? messageType : "", messageId ? messageId : "", text.data());
+                const auto callback = e.bag.owner->messageCallback;
+                return call_unlocked(lock, [&] {
+                    return callback(messageType ? messageType : "", messageId ? messageId : "", text.data());
+                });
             });
             va_end(args);
             return status;
@@ -998,9 +1049,11 @@ namespace ofx_test {
         return reinterpret_cast<OfxPropertySetHandle>(&_impl->output);
     }
     OfxImageEffectHandle InstanceHost::create_effect() {
+        const std::scoped_lock lock(_impl->mutex);
         return reinterpret_cast<OfxImageEffectHandle>(&_impl->add_effect());
     }
     OfxPropertySetHandle InstanceHost::change_args(const InstanceChange& change, double time) {
+        const std::scoped_lock lock(_impl->mutex);
         auto args = std::make_unique<Impl::Bag>(_impl.get(), "change");
         auto& p = args->properties;
         p[kOfxPropChangeReason] = {std::string(change.reason)};
@@ -1013,6 +1066,7 @@ namespace ofx_test {
         return reinterpret_cast<OfxPropertySetHandle>(result);
     }
     void InstanceHost::set_property(OfxPropertySetHandle handle, std::string_view key, std::vector<InstanceValue> values) {
+        const std::scoped_lock lock(_impl->mutex);
         if (!handle) {
             throw std::invalid_argument("property handle is null");
         }
@@ -1024,6 +1078,7 @@ namespace ofx_test {
         }
     }
     std::vector<InstanceValue> InstanceHost::property(OfxPropertySetHandle handle, std::string_view key) const {
+        const std::scoped_lock lock(_impl->mutex);
         if (!handle) {
             throw std::invalid_argument("property handle is null");
         }
@@ -1032,19 +1087,36 @@ namespace ofx_test {
         return found == properties.end() ? std::vector<InstanceValue>{} : found->second;
     }
     void InstanceHost::set_value(OfxImageEffectHandle effect, std::string_view name, std::vector<InstanceValue> values) {
+        const std::scoped_lock lock(_impl->mutex);
         Impl::effect(effect).params.at(std::string(name))->values = std::move(values);
     }
+    void InstanceHost::set_timed_value(OfxImageEffectHandle effect, std::string_view name, OfxTime time, std::vector<InstanceValue> values) {
+        const std::scoped_lock lock(_impl->mutex);
+        auto& param = *Impl::effect(effect).params.at(std::string(name));
+        if (param.kind == InstanceParamKind::PushButton || values.size() != param.values.size()) {
+            throw std::invalid_argument("timed value requires the parameter's readable type and arity");
+        }
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            if (values[i].index() != param.values[i].index()) {
+                throw std::invalid_argument("timed value has the wrong parameter type");
+            }
+        }
+        param.timedValues.insert_or_assign(time, std::move(values));
+    }
     void InstanceHost::set_timed_double(OfxImageEffectHandle effect, std::string_view name, TimedDouble key) {
+        const std::scoped_lock lock(_impl->mutex);
         auto& param = *Impl::effect(effect).params.at(std::string(name));
         if (param.kind != InstanceParamKind::Double) {
             throw std::invalid_argument("timed value requires a scalar Double");
         }
-        param.timedDoubles.insert_or_assign(key.time, key.value);
+        param.timedValues.insert_or_assign(key.time, std::vector<InstanceValue>{key.value});
     }
     std::vector<InstanceValue> InstanceHost::value(OfxImageEffectHandle effect, std::string_view name) const {
+        const std::scoped_lock lock(_impl->mutex);
         return Impl::effect(effect).params.at(std::string(name))->values;
     }
     void InstanceHost::set_effect_property(OfxImageEffectHandle effect, std::string_view key, std::vector<InstanceValue> values) {
+        const std::scoped_lock lock(_impl->mutex);
         Impl::effect(effect).bag.properties[std::string(key)] = std::move(values);
     }
     void InstanceHost::set_clip_property(OfxImageEffectHandle effect, std::string_view clipName, const char* key, std::vector<InstanceValue> values) {
@@ -1052,54 +1124,72 @@ namespace ofx_test {
         set_property(reinterpret_cast<OfxPropertySetHandle>(&clip.bag), key, std::move(values));
     }
     void InstanceHost::set_image_property(OfxImageEffectHandle effect, std::string_view clipName, const char* key, std::vector<InstanceValue> values) {
+        const std::scoped_lock lock(_impl->mutex);
         auto& clip = *Impl::effect(effect).clips.at(std::string(clipName));
         clip.imageProperties[std::string(key)] = std::move(values);
     }
     void InstanceHost::set_clip_region(OfxImageEffectHandle effect, std::string_view clipName, OfxRectD bounds) {
+        const std::scoped_lock lock(_impl->mutex);
         Impl::effect(effect).clips.at(std::string(clipName))->region = bounds;
     }
     void InstanceHost::set_image_available(OfxImageEffectHandle effect, std::string_view clipName, bool available) {
+        const std::scoped_lock lock(_impl->mutex);
         Impl::effect(effect).clips.at(std::string(clipName))->imageAvailable = available;
     }
     void InstanceHost::set_image_get_status(OfxImageEffectHandle effect, std::string_view clipName, OfxStatus status) {
+        const std::scoped_lock lock(_impl->mutex);
         Impl::effect(effect).clips.at(std::string(clipName))->imageStatus = status;
     }
     void InstanceHost::set_image_release_status(OfxImageEffectHandle effect, std::string_view clipName, OfxStatus status) {
+        const std::scoped_lock lock(_impl->mutex);
         Impl::effect(effect).clips.at(std::string(clipName))->releaseStatus = status;
     }
     std::size_t InstanceHost::image_release_count(OfxImageEffectHandle effect, std::string_view clipName) const {
+        const std::scoped_lock lock(_impl->mutex);
         return Impl::effect(effect).clips.at(std::string(clipName))->releases;
     }
     void InstanceHost::set_abort(bool abort) noexcept {
+        const std::scoped_lock lock(_impl->mutex);
         _impl->abortRequested = abort;
     }
     void InstanceHost::observe_image_release(std::function<void(std::string_view)> observer) {
+        const std::scoped_lock lock(_impl->mutex);
         _impl->imageReleaseObserver = std::move(observer);
     }
 
     std::function<int()> InstanceHost::set_abort_callback(std::function<int()> callback) {
+        const std::scoped_lock lock(_impl->mutex);
         return std::exchange(_impl->abortCallback, std::move(callback));
     }
     std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> InstanceHost::set_message_callback(
         std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> callback) {
+        const std::scoped_lock lock(_impl->mutex);
         return std::exchange(_impl->messageCallback, std::move(callback));
     }
     void InstanceHost::clear_calls() {
+        const std::scoped_lock lock(_impl->mutex);
         _impl->trace.clear();
+        _impl->parameterReads.clear();
     }
-    std::vector<InstanceCall>& InstanceHost::calls() noexcept {
+    const std::vector<InstanceCall>& InstanceHost::calls() const noexcept {
         return _impl->trace;
+    }
+    std::vector<InstanceParameterRead> InstanceHost::parameter_reads() const {
+        const std::scoped_lock lock(_impl->mutex);
+        return _impl->parameterReads;
     }
     bool InstanceHost::callback_error() const noexcept {
         return _impl->error;
     }
     void InstanceHost::fail_next(std::string operation, OfxStatus status) {
+        const std::scoped_lock lock(_impl->mutex);
         _impl->failOperation = std::move(operation);
         _impl->failRemaining = 1;
         _impl->failStatus = status;
         _impl->failAfterStore = false;
     }
     void InstanceHost::store_then_fail_next(std::string operation, OfxStatus status) {
+        const std::scoped_lock lock(_impl->mutex);
         _impl->failOperation = std::move(operation);
         _impl->failStatus = status;
         _impl->failRemaining = 1;
@@ -1109,45 +1199,56 @@ namespace ofx_test {
         null_on_nth(std::move(operation), 1);
     }
     void InstanceHost::null_on_nth(std::string operation, int occurrence) {
+        const std::scoped_lock lock(_impl->mutex);
         _impl->nullOperation = std::move(operation);
         _impl->nullRemaining = occurrence;
     }
     void InstanceHost::fail_on_nth(int occurrence, std::string operation, OfxStatus status) {
+        const std::scoped_lock lock(_impl->mutex);
         _impl->failOperation = std::move(operation);
         _impl->failRemaining = occurrence;
         _impl->failStatus = status;
         _impl->failAfterStore = false;
     }
     void InstanceHost::set_parameter_type(OfxImageEffectHandle effect, std::string_view name, std::string type) {
+        const std::scoped_lock lock(_impl->mutex);
         Impl::effect(effect).params.at(std::string(name))->bag.properties[kOfxParamPropType] = {std::move(type)};
     }
     void* InstanceHost::instance_data(OfxImageEffectHandle effect) const {
+        const std::scoped_lock lock(_impl->mutex);
         return std::get<void*>(Impl::effect(effect).bag.properties.at(kOfxPropInstanceData).at(0));
     }
     void InstanceHost::set_parameter_presentation(OfxImageEffectHandle effect, std::string_view name, std::string_view property, std::vector<InstanceValue> values) {
+        const std::scoped_lock lock(_impl->mutex);
         Impl::effect(effect).params.at(std::string(name))->presentation.properties[std::string(property)] = std::move(values);
     }
     void InstanceHost::reuse_string_getter_storage(bool enabled) noexcept {
+        const std::scoped_lock lock(_impl->mutex);
         _impl->reuseStringStorage = enabled;
         _impl->stringStorageUsed = false;
         _impl->stringReuses = 0;
     }
     std::size_t InstanceHost::string_getter_reuses() const noexcept {
+        const std::scoped_lock lock(_impl->mutex);
         return _impl->stringReuses;
     }
     void InstanceHost::return_string_on_failure_next(std::string operation, OfxStatus status) {
+        const std::scoped_lock lock(_impl->mutex);
         _impl->failOperation = std::move(operation);
         _impl->failStatus = status;
         _impl->failRemaining = 1;
         _impl->returnFailedString = true;
     }
     void InstanceHost::set_effect_context(OfxImageEffectHandle effect, std::string context) {
+        const std::scoped_lock lock(_impl->mutex);
         Impl::effect(effect).bag.properties[kOfxImageEffectPropContext] = {std::move(context)};
     }
     std::string InstanceHost::effect_scope(OfxImageEffectHandle effect) const {
+        const std::scoped_lock lock(_impl->mutex);
         return Impl::effect(effect).bag.name;
     }
     void InstanceHost::reenter_next(std::string operation, std::function<void()> callback) {
+        const std::scoped_lock lock(_impl->mutex);
         _impl->reentryOperation = std::move(operation);
         _impl->reentry = std::move(callback);
     }

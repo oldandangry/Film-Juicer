@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -1383,6 +1384,139 @@ namespace {
         std::puts("PASS final-instance rollback: original error, null detach and disposal; fatal detach failure, safe retention and terminal disposal");
     }
 
+    void typed_parameter_samples() {
+        using ofx_test::InstanceParamKind;
+        using ofx_test::InstanceValue;
+
+        InstanceHost host;
+        const auto effect = host.create_effect();
+        const auto* binding = host.binding();
+        const auto* effects = static_cast<const OfxImageEffectSuiteV1*>(
+            binding->fetchSuite(binding->host, kOfxImageEffectSuite, 1));
+        const auto* params = static_cast<const OfxParameterSuiteV1*>(
+            binding->fetchSuite(binding->host, kOfxParameterSuite, 1));
+        require(effects && params, "typed host suites");
+        OfxParamSetHandle set = nullptr;
+        require(effects->getParamSet(effect, &set) == kOfxStatOK, "typed host parameter set");
+        const auto handle = [&](const char* name) {
+            OfxParamHandle param = nullptr;
+            require(params->paramGetHandle(set, name, &param, nullptr) == kOfxStatOK && param,
+                    "typed test parameter handle");
+            return param;
+        };
+        constexpr OfxTime time = 17.25;
+        constexpr OfxTime otherTime = 19.5;
+        const auto read = [&](OfxParamHandle param, InstanceParamKind kind, std::optional<OfxTime> sampleTime) -> std::vector<InstanceValue> {
+            const auto get = [&]<class... Args>(Args... args) {
+                if (sampleTime) {
+                    return params->paramGetValueAtTime(param, *sampleTime, args...);
+                }
+                return params->paramGetValue(param, args...);
+            };
+            std::array<double, 3> lanes{};
+            int integer = 0;
+            char* string = nullptr;
+            switch (kind) {
+                case InstanceParamKind::Double:
+                    require(get(&lanes[0]) == kOfxStatOK, "typed scalar getter");
+                    return {lanes[0]};
+                case InstanceParamKind::Double2D:
+                    require(get(&lanes[0], &lanes[1]) == kOfxStatOK, "typed pair getter");
+                    return {lanes[0], lanes[1]};
+                case InstanceParamKind::Double3D:
+                    require(get(&lanes[0], &lanes[1], &lanes[2]) == kOfxStatOK, "typed triplet getter");
+                    return {lanes[0], lanes[1], lanes[2]};
+                case InstanceParamKind::Integer:
+                case InstanceParamKind::Boolean:
+                case InstanceParamKind::Choice:
+                    require(get(&integer) == kOfxStatOK, "typed integer getter");
+                    return {integer};
+                case InstanceParamKind::StringChoice:
+                    require(get(&string) == kOfxStatOK && string, "typed string getter");
+                    return {std::string(string)};
+                case InstanceParamKind::PushButton:
+                    throw std::runtime_error("push button has no readable value");
+            }
+            throw std::runtime_error("unknown typed test parameter");
+        };
+        struct Sample {
+            const char* name;
+            InstanceParamKind kind;
+            std::vector<InstanceValue> current;
+            std::vector<InstanceValue> timed;
+        };
+        const std::array samples{
+            Sample{"Exposure", InstanceParamKind::Double, {-1.25}, {0.5}},
+            Sample{"HalationBounceCount", InstanceParamKind::Integer, {1}, {3}},
+            Sample{"CameraAutoExposure", InstanceParamKind::Boolean, {0}, {1}},
+            Sample{"CameraMeteringMethod", InstanceParamKind::Choice, {0}, {1}},
+            Sample{"ScannerUnsharpMask", InstanceParamKind::Double2D, {0.25, 0.5}, {0.75, 1.0}},
+            Sample{"GrainParticleScale", InstanceParamKind::Double3D, {1.0, 2.0, 3.0}, {3.0, 2.0, 1.0}},
+            Sample{"FilmProfileKey", InstanceParamKind::StringChoice, {std::string("kodak_portra_400")}, {std::string("fujifilm_provia_100f")}},
+        };
+        for (const auto& sample : samples) {
+            const auto param = handle(sample.name);
+            host.set_value(effect, sample.name, sample.current);
+            host.set_timed_value(effect, sample.name, time, sample.timed);
+            host.clear_calls();
+            require(read(param, sample.kind, time) == sample.timed &&
+                        read(param, sample.kind, std::nullopt) == sample.current &&
+                        read(param, sample.kind, otherTime) == sample.current &&
+                        read(param, sample.kind, time) == sample.timed,
+                    "timed override is independent of current value and request order");
+            const auto records = host.parameter_reads();
+            require(records.size() == 4, "all typed reads recorded");
+            const std::array<std::optional<OfxTime>, 4> expectedTimes{time, std::nullopt, otherTime, time};
+            for (std::size_t i = 0; i < records.size(); ++i) {
+                const auto& record = records[i];
+                const auto& values = expectedTimes[i] == time ? sample.timed : sample.current;
+                require(record.order == i && record.name == sample.name && record.kind == sample.kind &&
+                            record.time == expectedTimes[i] && record.status == kOfxStatOK && record.values == values,
+                        "typed read records order, name, value, kind, time and status");
+            }
+        }
+
+        for (const auto& sample : samples) {
+            if (sample.kind != InstanceParamKind::Double3D && sample.kind != InstanceParamKind::StringChoice) {
+                continue;
+            }
+            const auto param = handle(sample.name);
+            host.clear_calls();
+            host.reuse_string_getter_storage(true);
+            bool reentered = false;
+            host.reenter_next("param_get_time/" + std::string(sample.name), [&] {
+                reentered = true;
+                const auto before = host.parameter_reads();
+                require(before.size() == 1 && before[0].status == kOfxStatOK && before[0].values == sample.timed,
+                        "outer sample recorded before reentry");
+                const auto status = sample.kind == InstanceParamKind::StringChoice
+                                        ? params->paramSetValueAtTime(param, time, std::get<std::string>(sample.current[0]).c_str())
+                                        : params->paramSetValueAtTime(param, time, std::get<double>(sample.current[0]), std::get<double>(sample.current[1]), std::get<double>(sample.current[2]));
+                require(status == kOfxStatOK, "nested timed setter");
+                require(read(param, sample.kind, time) == sample.current, "nested read sees the setter");
+            });
+            require(read(param, sample.kind, time) == sample.timed && reentered, "outer read returns its frozen sample");
+            const auto records = host.parameter_reads();
+            require(records.size() == 2 && records[0].order == 0 && records[1].order == 2 &&
+                        records[0].values == sample.timed && records[1].values == sample.current &&
+                        host.calls()[1].operation == "param_set_time",
+                    "nested setter and reads retain their actual order");
+        }
+
+        const auto triple = handle("GrainParticleScale");
+        host.clear_calls();
+        host.fail_next("param_get_time/GrainParticleScale", kOfxStatErrMemory);
+        std::array<double, 3> untouched{-1.0, -2.0, -3.0};
+        require(params->paramGetValueAtTime(triple, time, &untouched[0], &untouched[1], &untouched[2]) == kOfxStatErrMemory &&
+                    untouched == std::array{-1.0, -2.0, -3.0},
+                "failed timed getter preserves all output lanes");
+        const auto failure = host.parameter_reads();
+        require(failure.size() == 1 && failure[0].kind == InstanceParamKind::Double3D &&
+                    failure[0].time == time && failure[0].status == kOfxStatErrMemory,
+                "timed getter records the actual failure");
+        require(!host.callback_error(), "no exception escaped a typed host callback");
+    }
+
     void candidate_cohort(OfxPlugin* plugin, InstanceHost& host, const Reference& reference) {
         plugin->setHost(host.binding());
         require(call(plugin, kOfxActionLoad) == kOfxStatOK, "candidate load");
@@ -1704,6 +1838,7 @@ int main(int argc, char** argv) try {
     if (grainV2) {
         grain_v2_constructor(candidate, candidateHost, expected);
     } else {
+        typed_parameter_samples();
         reference_record_case(expected);
         candidate_cohort(candidate, candidateHost, expected);
     }

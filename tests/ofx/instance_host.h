@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -182,6 +183,15 @@ namespace ofx_test {
         bool operator==(const InstanceCall&) const = default;
     };
 
+    struct InstanceParameterRead {
+        std::size_t order;
+        std::string name;
+        InstanceParamKind kind;
+        std::optional<OfxTime> time;
+        OfxStatus status;
+        std::vector<InstanceValue> values;
+    };
+
     struct InstanceChange {
         const char* reason;
         const char* type;
@@ -205,6 +215,7 @@ namespace ofx_test {
         void set_property(OfxPropertySetHandle handle, std::string_view key, std::vector<InstanceValue> values);
         std::vector<InstanceValue> property(OfxPropertySetHandle handle, std::string_view key) const;
         void set_value(OfxImageEffectHandle effect, std::string_view name, std::vector<InstanceValue> values);
+        void set_timed_value(OfxImageEffectHandle effect, std::string_view name, OfxTime time, std::vector<InstanceValue> values);
         void set_timed_double(OfxImageEffectHandle effect, std::string_view name, TimedDouble key);
         std::vector<InstanceValue> value(OfxImageEffectHandle effect,
                                          std::string_view name) const;
@@ -224,7 +235,9 @@ namespace ofx_test {
         std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> set_message_callback(
             std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> callback);
         void clear_calls();
-        std::vector<InstanceCall>& calls() noexcept;
+        // Inspect the general trace between actions, after concurrent callbacks have joined.
+        const std::vector<InstanceCall>& calls() const noexcept;
+        std::vector<InstanceParameterRead> parameter_reads() const;
         [[nodiscard]] bool callback_error() const noexcept;
         // Invoked once at the selected operation; status applies to that operation.
         void fail_next(std::string operation, OfxStatus status);
