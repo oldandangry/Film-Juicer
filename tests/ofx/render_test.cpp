@@ -814,7 +814,16 @@ namespace {
             InstanceHost candidateHost;
             if (test.safeReference) {
                 InstanceHost referenceHost;
-                const auto expected = run(referencePlugin, referenceHost, test.input, test.id);
+                auto expected = run(referencePlugin, referenceHost, test.input, test.id);
+                if (test.id == "frame_rate_failure") {
+                    // This archived case uses Portra 400. Its zero sample precedes
+                    // timed preflash and must not read the exposure link.
+                    const auto flash = std::ranges::find_if(expected.calls, [](const auto& call) {
+                        return call.operation == "param_get_time" && call.target == "PrintPreflash";
+                    });
+                    require(test.input.film == kFallbackFilm && flash != expected.calls.end(), "archived Portra 400 print sample");
+                    expected.calls.insert(flash, {"param_get_time", "NegativePush", {}, 0, {test.input.time, 0.0}, flash->scope});
+                }
                 const auto actual = run(candidatePlugin, candidateHost, test.input);
                 same(expected, actual, test.id);
                 if (!test.input.fault.operation.empty()) {

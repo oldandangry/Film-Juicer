@@ -398,7 +398,7 @@ pub(super) fn host_data(
         print_profile_key = string_view(print_state.key());
         print_profile_asset_version = profile.asset_token();
         print.film_density_cmy = float_span(film_tables.channel_density().as_flattened());
-        print.film_base_density = float_span(film_tables.base_density());
+        print.film_base_density = float_span(development.base_density());
         print.sensitivity_cmy = float_span(profile_tables.linear_sensitivity().as_flattened());
         print.log_exposure = float_span(profile_tables.interpolation_log_exposure());
         print.density_cmy = float_span(print_state.curves().totals().as_flattened());

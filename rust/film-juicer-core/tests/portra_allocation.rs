@@ -27,15 +27,17 @@ mod allocation_fault {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct FaultAllocator;
+    static FAIL_ALIGNMENT: AtomicUsize = AtomicUsize::new(0);
     static FAIL_SIZE: AtomicUsize = AtomicUsize::new(0);
 
     // SAFETY: Successful allocations and all deallocations use System with the
     // original layout. A fault reports failure by returning null.
     unsafe impl GlobalAlloc for FaultAllocator {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            if FAIL_SIZE
-                .compare_exchange(layout.size(), 0, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
+            if layout.align() == FAIL_ALIGNMENT.load(Ordering::Relaxed)
+                && FAIL_SIZE
+                    .compare_exchange(layout.size(), 0, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
             {
                 return ptr::null_mut();
             }
@@ -52,8 +54,11 @@ mod allocation_fault {
     #[global_allocator]
     static ALLOCATOR: FaultAllocator = FaultAllocator;
 
+    // A path buffer can have the same size as the owner. Match alignment too.
     // This binary runs one test so no other test can consume the armed fault.
-    pub fn fail_once<T>(size: usize, operation: impl FnOnce() -> T) -> T {
+    pub fn fail_once<T>(layout: Layout, operation: impl FnOnce() -> T) -> T {
+        let size = layout.size();
+        FAIL_ALIGNMENT.store(layout.align(), Ordering::Relaxed);
         FAIL_SIZE.store(size, Ordering::Relaxed);
         let result = operation();
         assert_eq!(
@@ -65,14 +70,13 @@ mod allocation_fault {
     }
 }
 
-fn shared_owner_size<T>() -> usize {
+fn shared_owner_layout<T>() -> Layout {
     // triomphe 0.1.17 uses a repr(C) atomic count followed by the value.
     Layout::new::<AtomicUsize>()
         .extend(Layout::new::<T>())
         .unwrap()
         .0
         .pad_to_align()
-        .size()
 }
 
 #[test]
@@ -103,10 +107,62 @@ fn portra_allocation_failure_preserves_cache_and_retry() {
         &assets.grain_v2_bank(GrainV2Stock::Portra400).unwrap()
     ));
     assets.film(&params.film_profile_key).unwrap();
+    // Exercise the real frame admission path. The first 256-float table
+    // allocated by nonzero negative development belongs to the Legacy layers.
+    {
+        use film_juicer_core::film::{self, Processing};
+        use film_juicer_core::state::{self, Publication};
+        let publication = Publication::new();
+        let frame_input = |stops: f64| {
+            let mut controls = capture::defaults();
+            controls.film_profile_key = "kodak_portra_400".into();
+            controls.scan_route = ScanRoute::NegativeDirect;
+            controls.spectral_upsampling_mode = 1;
+            controls.grain.active = true;
+            controls.grain.sublayers_active = true;
+            let preflash = controls.preflash;
+            publication.frame_input(
+                controls,
+                preflash,
+                Processing::new(stops).unwrap(),
+                stops.to_ne_bytes().to_vec(),
+            )
+        };
+        let input = frame_input(0.0);
+        let normal = publication
+            .admit_render_frame(input, &assets, frame)
+            .unwrap();
+        let original = normal.development().hash();
+        let develop = || {
+            publication
+                .admit_render_frame(frame_input(-1.25), &assets, frame)
+                .map_err(Box::new)
+        };
+        let failure = fail_once(Layout::array::<f32>(256).unwrap(), develop);
+        assert!(matches!(
+            failure.as_ref().err().map(Box::as_ref),
+            Some(state::Error::Preparation(PrepareError::Development(
+                film::Error::Allocation
+            )))
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &normal,
+            &publication
+                .admit_render_frame(frame_input(0.0), &assets, frame)
+                .unwrap()
+        ));
+        let current = develop().unwrap();
+        assert_ne!(current.development().hash(), original);
+        assert!(current.development().density_curves_layers().is_some());
+        assert_eq!(normal.development().hash(), original);
+    }
     let old_table = assets.grain_v2_table(&bank, 0.25).unwrap();
 
     let scratch = 17 * 128 * 128 * size_of::<f64>();
-    let scratch_failure = fail_once(scratch, prepare);
+    let scratch_failure = fail_once(
+        Layout::from_size_align(scratch, align_of::<f64>()).unwrap(),
+        prepare,
+    );
     assert!(matches!(
         scratch_failure,
         Err(PrepareError::Asset(AssetError::GrainV2(
@@ -119,7 +175,7 @@ fn portra_allocation_failure_preserves_cache_and_retry() {
         &assets.grain_v2_table(&bank, 0.25).unwrap()
     ));
 
-    let owner_failure = fail_once(shared_owner_size::<GrainV2Table>(), prepare);
+    let owner_failure = fail_once(shared_owner_layout::<GrainV2Table>(), prepare);
     assert!(matches!(
         owner_failure,
         Err(PrepareError::Asset(AssetError::GrainV2(
@@ -141,7 +197,7 @@ fn portra_allocation_failure_preserves_cache_and_retry() {
     ));
 
     let assets = Assets::new(resource.clone());
-    let failed_bank = fail_once(shared_owner_size::<GrainV2Bank>(), || {
+    let failed_bank = fail_once(shared_owner_layout::<GrainV2Bank>(), || {
         assets.grain_v2_bank(GrainV2Stock::Portra400)
     });
     assert!(matches!(
@@ -155,8 +211,11 @@ fn portra_allocation_failure_preserves_cache_and_retry() {
 
     let assets = Assets::new(resource);
     let sums_bytes = 3 * 17 * 257 * 257 * size_of::<f32>();
-    let error =
-        fail_once(sums_bytes, || assets.grain_v2_bank(GrainV2Stock::Portra400)).unwrap_err();
+    let error = fail_once(
+        Layout::from_size_align(sums_bytes, align_of::<f32>()).unwrap(),
+        || assets.grain_v2_bank(GrainV2Stock::Portra400),
+    )
+    .unwrap_err();
     let cause = error
         .source()
         .unwrap()
@@ -178,7 +237,7 @@ fn portra_allocation_failure_preserves_cache_and_retry() {
     let bank_dir = scratch.join("grain/portra-400");
     fs::create_dir_all(&bank_dir).unwrap();
     let assets = Assets::new(scratch.clone());
-    let failed_io_error = fail_once(shared_owner_size::<std::io::Error>(), || {
+    let failed_io_error = fail_once(shared_owner_layout::<std::io::Error>(), || {
         assets.grain_v2_bank(GrainV2Stock::Portra400)
     });
     assert!(matches!(
@@ -192,7 +251,7 @@ fn portra_allocation_failure_preserves_cache_and_retry() {
 
     fs::write(bank_dir.join("manifest.json"), b"{").unwrap();
     let assets = Assets::new(scratch.clone());
-    let failed_manifest_error = fail_once(shared_owner_size::<serde_json::Error>(), || {
+    let failed_manifest_error = fail_once(shared_owner_layout::<serde_json::Error>(), || {
         assets.grain_v2_bank(GrainV2Stock::Portra400)
     });
     assert!(matches!(

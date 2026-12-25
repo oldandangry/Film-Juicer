@@ -328,6 +328,13 @@ add_test(NAME Ffi.Gpu.PortraPrintDiffusion
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
 set_tests_properties(Ffi.Gpu.PortraPrintDiffusion PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+add_test(NAME Ofx.Gpu.FilmProcessing
+    COMMAND JuicerProductionPreparedRenderProbe --film-processing
+        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>"
+        "${JUICER_TEST_ARTIFACT_ROOT}")
+set_tests_properties(Ofx.Gpu.FilmProcessing PROPERTIES
+    LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+
 function(juicer_add_grain_bank_failure_test stock directory profile polarity)
     add_test(NAME Ffi.Gpu.${stock}BankFailure
         COMMAND JuicerProductionPreparedRenderProbe --grain-bank-failure

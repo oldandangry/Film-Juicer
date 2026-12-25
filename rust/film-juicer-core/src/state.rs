@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::assets::Assets;
 use crate::capture::{Params, PreflashControls};
+use crate::film::Processing;
 use crate::film::grain::grain_v2::{Raster, Selection};
 use crate::recipe::{self, PrepareError, RenderState};
 
@@ -39,6 +40,7 @@ pub struct FrameInput<'a> {
     publication: &'a Publication,
     params: Params,
     preflash: PreflashControls,
+    processing: Processing,
     controls_key: Vec<u8>,
 }
 impl FrameInput<'_> {
@@ -106,12 +108,14 @@ impl Publication {
         &self,
         params: Params,
         preflash: PreflashControls,
+        processing: Processing,
         controls_key: Vec<u8>,
     ) -> FrameInput<'_> {
         FrameInput {
             publication: self,
             params,
             preflash,
+            processing,
             controls_key,
         }
     }
@@ -123,10 +127,13 @@ impl Publication {
         frame: recipe::RenderFrame,
     ) -> Result<Arc<RenderState>, Error> {
         let preflash = input.preflash;
+        let processing = input.processing;
         self.admit_frame_with(input, frame, |params, previous| {
             #[cfg(any(test, feature = "publication-test-support"))]
             test_support::pause_preparation();
-            recipe::prepare_for_frame_with_previous(assets, params, preflash, frame, previous)
+            recipe::prepare_for_frame_with_previous(
+                assets, params, preflash, frame, previous, processing,
+            )
         })
     }
 
@@ -278,7 +285,12 @@ mod tests {
     impl Publication {
         fn test_input(&self, identity: u64, params: Params) -> FrameInput<'_> {
             let preflash = params.preflash;
-            self.frame_input(params, preflash, identity.to_ne_bytes().to_vec())
+            self.frame_input(
+                params,
+                preflash,
+                Processing::default(),
+                identity.to_ne_bytes().to_vec(),
+            )
         }
 
         fn admit_frame(
@@ -1469,7 +1481,7 @@ mod tests {
             .to_ne_bytes()
         })
         .collect();
-        publication.frame_input(captured.clone(), preflash, key)
+        publication.frame_input(captured.clone(), preflash, Processing::default(), key)
     }
 
     #[test]
@@ -1583,6 +1595,7 @@ mod tests {
                                     a,
                                     ORDINARY_RASTER,
                                     previous,
+                                    Processing::default(),
                                 )
                             },
                         )

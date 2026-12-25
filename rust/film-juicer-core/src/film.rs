@@ -5,6 +5,7 @@ pub mod dir;
 pub mod density;
 pub mod grain;
 pub mod reference;
+mod processing;
 
 use std::fmt;
 use std::sync::Arc;
@@ -26,6 +27,10 @@ pub struct Development {
     profile: Arc<FilmProfile>,
     // Sampled total CMY densities after subtracting each channel's sampled minimum.
     normalized_curves_cmy: Vec<[f32; 3]>,
+    developed_minimum: Option<[f32; 81]>,
+    developed_layers: Option<Layers>,
+    translated_axis: Option<Vec<f32>>,
+    developed_authored_cmy: Option<Vec<[f32; 3]>>,
     route: ScanRoute,
     polarity: Polarity,
     gamma_rgb: [f32; 3],
@@ -45,6 +50,10 @@ pub enum Error {
     Size,
     Allocation,
     ZeroIdentity,
+    InvalidStops,
+    IncompatibleStock,
+    IncompatibleGrid,
+    LayerProportions,
 }
 
 impl fmt::Display for Error {
@@ -54,8 +63,18 @@ impl fmt::Display for Error {
                 "InvalidAuthoredControl component=film_development field=film_gamma_factor"
             }
             Self::RouteMismatch => "The selected capture profile does not match the scan route.",
+            Self::InvalidStops => "Film Push/Pull must be finite and between -2 and +2 stops.",
+            Self::IncompatibleStock => {
+                "The selected film or polarity does not match the processing data."
+            }
+            Self::IncompatibleGrid => {
+                "The selected film exposure grid does not match the processing data."
+            }
+            Self::LayerProportions => {
+                "Film development could not resolve the authored layer proportions."
+            }
             Self::Size => "film development normalized table size exceeds addressable storage",
-            Self::Allocation => "film development normalized table reservation failed",
+            Self::Allocation => "film development table reservation failed",
             Self::ZeroIdentity => {
                 "Film-Juicer could not establish the identity of the film density curves."
             }
@@ -91,12 +110,89 @@ fn normalize_curves(curves: &mut [[f32; 3]]) -> ([f32; 3], [f32; 3]) {
     (minimum, maximum)
 }
 
+/// Nominal lab compensation for one frame. A zero sample never reads or applies the link.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Processing {
+    stops: f64,
+    linked: bool,
+}
+
+impl Processing {
+    pub fn new(stops: f64) -> Result<Self, Error> {
+        if !(-2.0..=2.0).contains(&stops) {
+            return Err(Error::InvalidStops);
+        }
+        Ok(Self {
+            stops,
+            linked: false,
+        })
+    }
+
+    pub fn with_link(self, linked: bool) -> Self {
+        Self {
+            linked: self.stops != 0.0 && linked,
+            ..self
+        }
+    }
+
+    pub(crate) fn camera_ev(self, manual_ev: f64) -> f64 {
+        if self.linked {
+            manual_ev - self.stops
+        } else {
+            manual_ev
+        }
+    }
+}
+
+pub fn supports_processing(stock: &str) -> bool {
+    processing::supported(stock)
+}
+
+type Layers = [[Vec<f32>; 3]; 3];
+
+fn develop_layers(original: &Layers, targets: &[[f32; 3]]) -> Result<Layers, Error> {
+    let mut layers: Layers = std::array::from_fn(|_| std::array::from_fn(|_| Vec::new()));
+    for channel in layers.iter_mut().flatten() {
+        channel
+            .try_reserve_exact(targets.len())
+            .map_err(|_| Error::Allocation)?;
+    }
+    for (i, row) in targets.iter().enumerate() {
+        for (ch, &total) in row.iter().enumerate() {
+            let sum = original
+                .iter()
+                .map(|layer| f64::from(layer[ch][i]))
+                .sum::<f64>();
+            if !sum.is_finite() || sum < 0.0 || (sum == 0.0 && total != 0.0) {
+                return Err(Error::LayerProportions);
+            }
+            for (layer, source) in layers.iter_mut().zip(original) {
+                let fraction = if sum == 0.0 {
+                    0.0
+                } else {
+                    f64::from(source[ch][i]) / sum
+                };
+                layer[ch].push((f64::from(total) * fraction) as f32);
+            }
+        }
+    }
+    Ok(layers)
+}
+
 impl Development {
     pub fn profile(&self) -> &FilmProfile {
         &self.profile
     }
 
     pub fn new(profile: Arc<FilmProfile>, params: Params) -> Result<Self, Error> {
+        Self::with_processing(profile, params, Processing::default())
+    }
+
+    pub(crate) fn with_processing(
+        profile: Arc<FilmProfile>,
+        params: Params,
+        processing: Processing,
+    ) -> Result<Self, Error> {
         if !(GAMMA_MIN as f32..=GAMMA_MAX as f32).contains(&params.gamma_factor) {
             return Err(Error::InvalidGamma);
         }
@@ -128,11 +224,45 @@ impl Development {
             .try_reserve_exact(capacity)
             .map_err(|_| Error::Allocation)?;
         normalized_curves_cmy.extend_from_slice(authored);
-        let (minimum_cmy, maximum_cmy) = normalize_curves(&mut normalized_curves_cmy);
-        let normalized_curves_hash = curve_hash(normalized_curves_cmy.as_flattened());
+        let (minimum_cmy, mut maximum_cmy) = normalize_curves(&mut normalized_curves_cmy);
+        let mut developed_minimum = None;
+        let mut translated_axis = None;
+        let developed_authored_cmy = if processing.stops != 0.0 {
+            let changes =
+                processing::resolve(&profile, processing.stops, &mut normalized_curves_cmy)?;
+            developed_minimum = changes.base;
+            translated_axis = changes.axis;
+            // Restore the normal sampled minimum once, independently of the spectral base.
+            let mut developed = Vec::new();
+            developed
+                .try_reserve_exact(capacity)
+                .map_err(|_| Error::Allocation)?;
+            maximum_cmy = minimum_cmy;
+            for row in &normalized_curves_cmy {
+                let authored = std::array::from_fn(|channel| row[channel] + minimum_cmy[channel]);
+                for (maximum, value) in maximum_cmy.iter_mut().zip(authored) {
+                    if *maximum < value {
+                        *maximum = value;
+                    }
+                }
+                developed.push(authored);
+            }
+            Some(developed)
+        } else {
+            None
+        };
+        let mut normalized_curves_hash = curve_hash(normalized_curves_cmy.as_flattened());
+        if let Some(axis) = &translated_axis {
+            hash::update_bytes(&mut normalized_curves_hash, &curve_hash(axis).to_le_bytes());
+        }
+        let original = profile.tables().density_curves_layers();
+        let developed_layers = match &developed_authored_cmy {
+            Some(targets) if params.layers_required => Some(develop_layers(original, targets)?),
+            _ => None,
+        };
         let layers_hash = if params.layers_required {
             let mut identity = hash::FNV_OFFSET;
-            for layer in profile.tables().density_curves_layers() {
+            for layer in developed_layers.as_ref().unwrap_or(original) {
                 for channel in layer {
                     hash::update_bytes(&mut identity, &curve_hash(channel).to_le_bytes());
                 }
@@ -158,12 +288,19 @@ impl Development {
         for gamma in gamma_rgb {
             hash::update_bytes(&mut identity, &gamma.to_bits().to_le_bytes());
         }
+        if let Some(base) = &developed_minimum {
+            hash::update_bytes(&mut identity, &curve_hash(base).to_le_bytes());
+        }
         if normalized_curves_hash == 0 || identity == 0 {
             return Err(Error::ZeroIdentity);
         }
         Ok(Self {
             profile,
             normalized_curves_cmy,
+            developed_minimum,
+            developed_layers,
+            translated_axis,
+            developed_authored_cmy,
             route,
             polarity,
             gamma_rgb,
@@ -176,6 +313,11 @@ impl Development {
         })
     }
 
+    pub fn base_density(&self) -> &[f32; 81] {
+        self.developed_minimum
+            .as_ref()
+            .unwrap_or_else(|| self.profile.tables().base_density())
+    }
     pub fn route(&self) -> ScanRoute {
         self.route
     }
@@ -195,10 +337,14 @@ impl Development {
         self.layers_required
     }
     pub fn log_exposure(&self) -> &[f32] {
-        self.profile.tables().interpolation_log_exposure()
+        self.translated_axis
+            .as_deref()
+            .unwrap_or_else(|| self.profile.tables().interpolation_log_exposure())
     }
     pub fn authored_curves_cmy(&self) -> &[[f32; 3]] {
-        self.profile.tables().density_curves()
+        self.developed_authored_cmy
+            .as_deref()
+            .unwrap_or_else(|| self.profile.tables().density_curves())
     }
     pub fn normalized_curves_cmy(&self) -> &[[f32; 3]] {
         &self.normalized_curves_cmy
@@ -206,8 +352,11 @@ impl Development {
     /// Sampled layer densities in [layer][channel][exposure] order.
     /// The minimum subtraction applies to the total curves.
     pub fn density_curves_layers(&self) -> Option<&[[Vec<f32>; 3]; 3]> {
-        self.layers_required
-            .then(|| self.profile.tables().density_curves_layers())
+        self.layers_required.then(|| {
+            self.developed_layers
+                .as_ref()
+                .unwrap_or_else(|| self.profile.tables().density_curves_layers())
+        })
     }
     pub fn normalized_curves_hash(&self) -> u64 {
         self.normalized_curves_hash
@@ -347,6 +496,268 @@ mod tests {
         assert!(
             hash_cases_remaining.is_empty(),
             "missing comparisons: {hash_cases_remaining:?}"
+        );
+    }
+
+    #[test]
+    fn processing_controls_and_layer_failures() {
+        use super::{Error, Processing, develop_layers};
+        for stops in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -2.00001,
+            2.00001,
+        ] {
+            assert_eq!(Processing::new(stops), Err(Error::InvalidStops));
+        }
+        for stops in [-0.0, 0.0] {
+            assert_eq!(
+                Processing::new(stops).unwrap().with_link(true),
+                Processing::default()
+            );
+        }
+        for stock in [
+            "kodak_portra_800_push1",
+            "kodak_portra_800_push2",
+            "kodak_kodachrome_64",
+            "unknown",
+        ] {
+            assert!(!super::supports_processing(stock));
+        }
+        let mut layers: super::Layers = std::array::from_fn(|_| std::array::from_fn(|_| vec![0.0]));
+        assert_eq!(develop_layers(&layers, &[[0.0; 3]]).unwrap(), layers);
+        assert_eq!(
+            develop_layers(&layers, &[[1.0; 3]]).err(),
+            Some(Error::LayerProportions)
+        );
+        for value in [-1.0, f32::NAN, f32::INFINITY] {
+            layers[2][1][0] = value;
+            assert_eq!(
+                develop_layers(&layers, &[[0.0; 3]]).err(),
+                Some(Error::LayerProportions)
+            );
+        }
+        for (i, layer) in layers.iter_mut().enumerate() {
+            layer[1][0] = [1.0, 2.0, 5.0][i];
+        }
+        let developed = develop_layers(&layers, &[[0.0, 4.0, 0.0]]).unwrap();
+        assert_eq!(developed.map(|l| l[1][0]), [0.5, 1.0, 2.5]);
+    }
+
+    #[test]
+    fn processing_response_across_stocks_and_joins() {
+        use super::{Development, Params, Processing};
+        use crate::profile::{FilmProfile, load_film_source};
+        use crate::route::ScanRoute;
+        use std::sync::Arc;
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources/profiles");
+        // Frozen pre-integration reference. Each digest includes signed stops,
+        // three identities, all normalized knots and the full spectral base.
+        for (stock, expected) in [
+            ("fujifilm_c200", 0x428edced8ec50d8a_u64),
+            ("fujifilm_pro_400h", 0xa8237dc2222efc68_u64),
+            ("fujifilm_provia_100f", 0xe3f5026cb39e6892_u64),
+            ("fujifilm_velvia_100", 0x923037dc886d437a_u64),
+            ("fujifilm_xtra_400", 0xbaa19bc38743b6c5_u64),
+            ("kodak_ektachrome_100", 0x00165f9b1ec5d36f_u64),
+            ("kodak_ektar_100", 0x391ff6bc554ed3a1_u64),
+            ("kodak_gold_200", 0x6e7d352a0291b258_u64),
+            ("kodak_portra_160", 0x62090c4603ab8721_u64),
+            ("kodak_portra_400", 0x8f08471e9265d0df_u64),
+            ("kodak_portra_800", 0x14dee93281677347_u64),
+            ("kodak_ultramax_400", 0x01abfd8f8c6e88fc_u64),
+            ("kodak_verita_200d", 0x04ec34c586369f80_u64),
+            ("kodak_vision3_200t", 0x22ed53001e3b36e9_u64),
+            ("kodak_vision3_250d", 0x6520e2795905697f_u64),
+            ("kodak_vision3_500t", 0x6177c28dd0b39fd4_u64),
+            ("kodak_vision3_50d", 0x932b8438a14ddfbc_u64),
+        ] {
+            assert!(super::supports_processing(stock));
+            let mut digest = hash::FNV_OFFSET;
+            let profile = Arc::new(
+                FilmProfile::new(load_film_source(&root.join(format!("{stock}.json"))).unwrap())
+                    .unwrap(),
+            );
+            let positive = profile.info().polarity() == super::Polarity::Positive;
+            let prepare = |stops| {
+                Development::with_processing(
+                    Arc::clone(&profile),
+                    Params {
+                        gamma_factor: 1.0,
+                        layers_required: true,
+                        requested_route: if positive {
+                            ScanRoute::PositiveDirect
+                        } else {
+                            ScanRoute::NegativeDirect
+                        },
+                    },
+                    Processing::new(stops).unwrap(),
+                )
+                .unwrap()
+            };
+            let normal = prepare(0.0);
+            let last = 200;
+            let first = -200;
+            let mut previous = prepare(f64::from(first) / 100.0);
+            let mut samples = (first..=last)
+                .map(|i| f64::from(i) / 100.0)
+                .collect::<Vec<_>>();
+            samples.extend([-2.0 / 3.0, -0.000001, 0.000001]);
+            samples.push(-0.0);
+            samples.extend([
+                -1.999999, -1.000001, -0.999999, -0.500001, -0.499999, 0.999999, 1.000001, 1.999999,
+            ]);
+            samples.sort_by(f64::total_cmp);
+            for i in samples {
+                let current = prepare(i);
+
+                hash::update_bytes(&mut digest, &i.to_le_bytes());
+                for identity in [
+                    current.hash(),
+                    current.normalized_curves_hash(),
+                    current.layers_hash(),
+                ] {
+                    hash::update_bytes(&mut digest, &identity.to_le_bytes());
+                }
+                for value in current
+                    .normalized_curves_cmy()
+                    .as_flattened()
+                    .iter()
+                    .chain(current.base_density())
+                {
+                    hash::update_bytes(&mut digest, &value.to_le_bytes());
+                }
+                if i == 0.0 {
+                    assert_eq!(current.hash(), normal.hash());
+                    assert!(
+                        current.developed_layers.is_none()
+                            && current.translated_axis.is_none()
+                            && current.developed_minimum.is_none()
+                    );
+                }
+                let dir =
+                    super::dir::Recipe::new(&current, super::dir::capture_defaults(true, true))
+                        .unwrap();
+                assert_ne!(dir.compensated_axes_hash(), 0);
+                assert!(
+                    dir.compensated_axes_rgb()
+                        .iter()
+                        .all(|axis| axis.windows(2).all(|pair| pair[0] < pair[1])),
+                    "{stock} DIR {i}"
+                );
+                if positive {
+                    assert_eq!(
+                        current.base_density().map(f32::to_bits),
+                        normal.base_density().map(f32::to_bits)
+                    );
+                }
+                if i >= 1.0 && matches!(stock, "kodak_vision3_50d" | "kodak_verita_200d") {
+                    for amount in [1.01, 1.05, 1.10, 1.18, 1.19] {
+                        let mut params = super::dir::capture_defaults(true, true);
+                        params.amount = amount;
+                        let probe = super::dir::Recipe::new(&current, params).unwrap();
+                        let ordered = probe
+                            .compensated_axes_rgb()
+                            .iter()
+                            .all(|axis| axis.windows(2).all(|a| a[0] < a[1]));
+                        if amount <= 1.18 {
+                            assert!(ordered, "{stock} {amount} {i}");
+                        } else if i == 1.0 {
+                            assert!(!ordered);
+                        }
+                    }
+                }
+                assert!(
+                    dir.compensated_axes_rgb()
+                        .iter()
+                        .all(|axis| axis.len() == 256 && axis.iter().all(|v| v.is_finite()))
+                );
+                if stock == "fujifilm_provia_100f" && i > 0.0 {
+                    for (&before, &after) in
+                        normal.log_exposure().iter().zip(current.log_exposure())
+                    {
+                        let expected =
+                            (f64::from(before) - 0.25 * i * std::f64::consts::LOG10_2) as f32;
+                        assert_eq!(after.to_bits(), expected.to_bits());
+                    }
+                } else {
+                    assert_eq!(current.log_exposure(), normal.log_exposure());
+                }
+                assert_eq!(
+                    current.base_density().map(f32::is_finite),
+                    normal.base_density().map(f32::is_finite)
+                );
+                assert_eq!(current.minimum_cmy(), normal.minimum_cmy());
+                if i == 0. {
+                    assert_eq!(current.layers_hash(), normal.layers_hash());
+                } else {
+                    let layers = current.density_curves_layers().unwrap();
+                    for (index, row) in current.authored_curves_cmy().iter().enumerate() {
+                        for (ch, &target) in row.iter().enumerate() {
+                            let sum = layers.iter().map(|layer| layer[ch][index]).sum::<f32>();
+                            assert!((sum - target).abs() <= 4. * f32::EPSILON * target.max(1.));
+                            assert!(layers.iter().all(|l| l[ch][index] >= 0.));
+                        }
+                    }
+                    assert_eq!(current.layers_hash(), prepare(i).layers_hash());
+                }
+                for (j, row) in current.normalized_curves_cmy().iter().enumerate() {
+                    for (ch, &value) in row.iter().enumerate() {
+                        assert!(value.is_finite() && value >= 0.0);
+                        assert!(
+                            j == 0
+                                || if positive {
+                                    value <= current.normalized_curves_cmy()[j - 1][ch]
+                                } else {
+                                    value >= current.normalized_curves_cmy()[j - 1][ch]
+                                },
+                            "{stock} exposure {i} {j} {ch}"
+                        );
+                        assert!(
+                            positive || value >= previous.normalized_curves_cmy()[j][ch],
+                            "{stock} development {i} {j} {ch}"
+                        );
+                    }
+                }
+                previous = current;
+            }
+
+            assert_eq!(digest, expected, "{stock}");
+        }
+    }
+    #[test]
+    fn processing_checks_stock_and_grid_only_for_developed_tables() {
+        use super::{Development, Params, Processing, Error};
+        use crate::profile::{FilmProfile, test_film_source};
+        use crate::route::ScanRoute;
+        use std::sync::Arc;
+        let mut document: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../Resources/profiles/kodak_portra_400.json"
+        ))
+        .unwrap();
+        let prepare = |document: &serde_json::Value, stops| {
+            let profile = FilmProfile::new(test_film_source(document).unwrap()).unwrap();
+            Development::with_processing(
+                Arc::new(profile),
+                Params {
+                    gamma_factor: 1.0,
+                    layers_required: false,
+                    requested_route: ScanRoute::NegativeDirect,
+                },
+                Processing::new(stops).unwrap(),
+            )
+        };
+        document["data"]["log_exposure"][0] = serde_json::json!(-3.001);
+        assert!(prepare(&document, 0.0).is_ok());
+        assert_eq!(
+            prepare(&document, -0.5).err(),
+            Some(Error::IncompatibleGrid)
+        );
+        document["info"]["stock"] = serde_json::json!("fujifilm_provia_100f");
+        assert_eq!(
+            prepare(&document, 0.5).err(),
+            Some(Error::IncompatibleStock)
         );
     }
 }

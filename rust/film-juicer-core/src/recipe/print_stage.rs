@@ -56,6 +56,7 @@ pub(super) fn acquire_calibration(
 
 pub(super) fn route_prechecks(
     params: &Params,
+    camera_ev: f64,
     preflash: PreflashControls,
     print: Option<&PrintProfile>,
     calibration: Option<Calibration>,
@@ -86,7 +87,7 @@ pub(super) fn route_prechecks(
                 .chain(&[
                     params.print_exposure,
                     preflash.exposure,
-                    params.camera_exposure_compensation_ev,
+                    camera_ev,
                     params.glare_percent,
                     params.glare_roughness,
                     params.glare_blur_sigma_px,
@@ -114,6 +115,7 @@ pub(super) struct PrintAssembly {
 
 pub(super) fn prepare(
     params: &Params,
+    camera_ev: f64,
     preflash: PreflashControls,
     profile: Arc<PrintProfile>,
     calibration: Calibration,
@@ -134,7 +136,7 @@ pub(super) fn prepare(
     let exposure = print::Exposure::new(print::ExposureParams {
         print_exposure: params.print_exposure as f32,
         preflash_exposure: preflash.exposure as f32,
-        camera_exposure_ev: params.camera_exposure_compensation_ev as f32,
+        camera_exposure_ev: camera_ev as f32,
         normalize: params.normalize_print_exposure != 0,
         compensate: params.print_exposure_compensation != 0,
     })
@@ -173,7 +175,7 @@ pub(super) fn illuminate(
 }
 
 pub(super) fn balance(
-    film: &FilmProfile,
+    film: &crate::film::Development,
     print: &PrintAssembly,
     illumination: &PrintIllumination,
     reference: &reference::Reference,
@@ -187,8 +189,8 @@ pub(super) fn balance(
             reference_hash: reference.hash(),
             normalization_mode: print.exposure.normalization_mode(),
         },
-        film.tables().base_density(),
-        film.tables().channel_density(),
+        film.base_density(),
+        film.profile().tables().channel_density(),
         print.profile.tables().linear_sensitivity(),
         illumination.main.samples(),
     )
@@ -197,7 +199,7 @@ pub(super) fn balance(
 
 pub(super) fn finish(
     params: &Params,
-    film: &FilmProfile,
+    film: &crate::film::Development,
     print: PrintAssembly,
     illumination: PrintIllumination,
     balance: print::Balance,
@@ -224,7 +226,7 @@ pub(super) fn finish(
             print::Illuminant::new(print.filters.illumination_params(true), &source_illuminant)
                 .map_err(PrepareError::PrintIlluminant)?;
         let raw = Preflash::prepare_raw(
-            film.tables().base_density(),
+            film.base_density(),
             illuminant.samples(),
             print.profile.tables().linear_sensitivity(),
         )?;
@@ -238,8 +240,8 @@ pub(super) fn finish(
             let film_bounds = film_bounds.expect("active Print correction has film bounds");
             scanner::PrintInput {
                 tables: correction_tables(&scanner.tables),
-                film_base_density: film.tables().base_density(),
-                film_channel_density_cmy: film.tables().channel_density(),
+                film_base_density: film.base_density(),
+                film_channel_density_cmy: film.profile().tables().channel_density(),
                 print_sensitivity_cmy: print.profile.tables().linear_sensitivity(),
                 filtered_main_illuminant: main_illuminant.samples(),
                 print_base_density: print.profile.tables().base_density(),

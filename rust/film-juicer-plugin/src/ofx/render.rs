@@ -659,7 +659,9 @@ mod tests {
             enlarger_illuminant,
             ..capture::defaults()
         };
-        let input = |params, id| publication.frame_input(params, Default::default(), vec![id]);
+        let input = |params, id| {
+            publication.frame_input(params, Default::default(), Default::default(), vec![id])
+        };
         let frame = RenderFrame::Ordinary(film::grain::grain_v2::Raster {
             rendered_long_edge_px: 1920,
             candidate_full_grid: None,

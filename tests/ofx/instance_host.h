@@ -35,7 +35,7 @@ namespace ofx_test {
     inline constexpr std::array<std::string_view, 2> kPrintToneParameters{"PrintShadowCompression", "PrintHighlightCompression"};
 
     // Handle acquisition order follows the independent C++ constructor and later control additions.
-    inline constexpr std::array<InstanceParamDefinition, 129> kInstanceParameters{{{"Exposure", InstanceParamKind::Double},
+    inline constexpr std::array<InstanceParamDefinition, 131> kInstanceParameters{{{"Exposure", InstanceParamKind::Double},
                                                                                    {"CameraAutoExposure", InstanceParamKind::Boolean},
                                                                                    {"CameraFilmFormatPreset", InstanceParamKind::Choice},
                                                                                    {"CameraFilmFormatMm", InstanceParamKind::Double},
@@ -163,7 +163,9 @@ namespace ofx_test {
                                                                                    {"GlareBlurSigmaPx", InstanceParamKind::Double},
                                                                                    {"PrintShadowCompensationFactor", InstanceParamKind::Double},
                                                                                    {"PrintShadowCompensationDensity", InstanceParamKind::Double},
-                                                                                   {"PrintShadowCompensationTransition", InstanceParamKind::Double}}};
+                                                                                   {"PrintShadowCompensationTransition", InstanceParamKind::Double},
+                                                                                   {"NegativePush", InstanceParamKind::Double},
+                                                                                   {"LinkCameraExposureToPush", InstanceParamKind::Boolean}}};
 
     inline constexpr std::array<std::string_view, 2> kInstanceClips{{"Source", "Output"}};
     inline constexpr std::array<std::string_view, 3> kPreflashOffsets{"PrintPreflashY", "PrintPreflashM", "PrintPreflashC"};

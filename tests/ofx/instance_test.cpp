@@ -71,6 +71,13 @@ namespace {
         });
         project_archived_control_reads(calls);
     }
+    constexpr std::array<std::string_view, 2> kProcessingParameters{"NegativePush", "LinkCameraExposureToPush"};
+    bool processing_parameter(std::string_view name) {
+        return std::ranges::find(kProcessingParameters, name) != kProcessingParameters.end();
+    }
+    constexpr std::array<std::string_view, 5> kExposureWidgets{
+        "NegativePush", "LinkCameraExposureToPush", "PrintExposureCompensation", "PrintExposure", "CameraMeteringMethod"};
+
     bool print_tone_parameter(std::string_view name) {
         return std::ranges::find(ofx_test::kPrintToneParameters, name) != ofx_test::kPrintToneParameters.end();
     }
@@ -81,12 +88,14 @@ namespace {
     std::vector<InstanceCall> historical_instance_calls(std::vector<InstanceCall> calls, bool create = false) {
         std::erase_if(calls, [&](const InstanceCall& c) {
             if (c.operation == "param_handle") {
-                return advanced_halation_parameter(c.property) || preflash_offset_parameter(c.property) || print_tone_parameter(c.property);
+                return advanced_halation_parameter(c.property) || preflash_offset_parameter(c.property) || print_tone_parameter(c.property) || processing_parameter(c.property);
             }
             if (c.operation == "param_properties" || c.operation == "param_get" ||
                 (c.operation == "get_string" && c.property == kOfxParamPropType)) {
                 return advanced_halation_parameter(c.target) || print_tone_parameter(c.target) ||
+                       (c.operation != "param_get" && processing_parameter(c.target)) ||
                        (c.operation != "param_get" && preflash_offset_parameter(c.target)) ||
+                       (create && c.operation == "param_get" && c.target == "CameraAutoExposure") ||
                        (c.operation == "param_get" && c.target == (create ? "HalationActive" : "GrainModel"));
             }
             constexpr std::string_view presentation = ".presentation";
@@ -94,7 +103,8 @@ namespace {
                 return false;
             }
             const auto name = std::string_view(c.target).substr(0, c.target.size() - presentation.size());
-            return advanced_halation_parameter(name) || print_tone_parameter(name);
+            return advanced_halation_parameter(name) || print_tone_parameter(name) ||
+                   std::ranges::find(kExposureWidgets, name) != kExposureWidgets.end();
         });
         return calls;
     }
@@ -142,7 +152,7 @@ namespace {
         }
         std::size_t i = 0;
         for (const auto& p : ofx_test::kInstanceParameters) {
-            if (legacy && (advanced_halation_parameter(p.name) || preflash_offset_parameter(p.name) || print_tone_parameter(p.name))) {
+            if (legacy && (advanced_halation_parameter(p.name) || preflash_offset_parameter(p.name) || print_tone_parameter(p.name) || processing_parameter(p.name))) {
                 continue;
             }
             if (i == params.size() || params[i++] != p.name) {
@@ -156,14 +166,20 @@ namespace {
     }
 
     void insert_constructor_parameters(std::vector<InstanceCall>& calls, std::string_view before, std::span<const std::string_view> names) {
-        const auto next = std::ranges::find_if(calls, [before](const auto& call) {
-            return call.operation == "param_handle" && call.property == before;
+        const auto first = std::ranges::find_if(calls, [](const auto& call) {
+            return call.operation == "param_handle";
+        });
+        require(first != calls.end(), "archived parameter admission begins");
+        const auto next = std::find_if(first, calls.end(), [before](const auto& call) {
+            return (call.operation == "param_handle" && call.property == before) ||
+                   (before == "GrainPreset.presentation" && call.operation == "get_string" &&
+                    call.target == before && call.property == kOfxPropLabel);
         });
         require(next != calls.end(), "archived parameter insertion boundary");
         const auto& scope = calls.front().target;
         std::vector<InstanceCall> admissions;
         for (const auto name : names) {
-            admissions.push_back({"param_handle", next->target, std::string(name), 0, {}, {}});
+            admissions.push_back({"param_handle", first->target, std::string(name), 0, {}, {}});
             admissions.push_back({"get_string", std::string(name), kOfxParamPropType, 0, {}, scope});
             admissions.push_back({"param_properties", std::string(name), {}, 0, {}, scope});
         }
@@ -201,6 +217,7 @@ namespace {
         insert_constructor_parameters(calls, "GrainSublayersActive", kFilmParameters);
         insert_constructor_parameters(calls, "PrintExposureCompensation", ofx_test::kPreflashOffsets);
         insert_constructor_parameters(calls, "OutputColorSpace", ofx_test::kPrintToneParameters);
+        insert_constructor_parameters(calls, "GrainPreset.presentation", kProcessingParameters);
         const auto gamma = std::ranges::find_if(calls, [](const auto& call) {
             return call.operation == "set_int" && call.target == "PrintGammaFactor.presentation" && call.property == kOfxParamPropEnabled;
         });
@@ -216,13 +233,17 @@ namespace {
                 "archived final instance check");
         // Baseline descriptor defaults select active profile halation, zero
         // highlight boost and the Legacy grain model.
-        std::vector<InstanceCall> initialization{
-            {"param_get", "HalationActive", {}, 0, {1}, scope},
-            {"param_get", "HalationReflectionSource", {}, 0, {0}, scope},
-        };
+        std::vector<InstanceCall> initialization;
         const auto setUi = [&](std::string_view name, const char* property, int value) {
             initialization.push_back({"set_int", std::string(name) + ".presentation", property, 0, {value}, scope});
         };
+        for (const auto name : std::span(kExposureWidgets).first(4)) {
+            setUi(name, kOfxParamPropEnabled, 1);
+        }
+        initialization.push_back({"param_get", "CameraAutoExposure", {}, 0, {1}, scope});
+        setUi("CameraMeteringMethod", kOfxParamPropEnabled, 1);
+        initialization.push_back({"param_get", "HalationActive", {}, 0, {1}, scope});
+        initialization.push_back({"param_get", "HalationReflectionSource", {}, 0, {0}, scope});
         for (const auto* name : {"HalationScatterCoreSigmaUm", "HalationScatterTailScaleUm", "HalationScatterTailWeight", "HalationReflectionSource", "HalationBounceCount", "HalationBounceDecay", "HalationRenormalize"}) {
             setUi(name, kOfxParamPropEnabled, 1);
         }
@@ -358,7 +379,7 @@ namespace {
                 }
                 auto legacyParams = value.params;
                 std::erase_if(legacyParams, [](const auto& name) {
-                    return advanced_halation_parameter(name) || grain_v2_parameter(name) || preflash_offset_parameter(name) || print_tone_parameter(name);
+                    return advanced_halation_parameter(name) || grain_v2_parameter(name) || preflash_offset_parameter(name) || print_tone_parameter(name) || processing_parameter(name);
                 });
                 require(value.name == r.name && value.injected == r.injected && value.status == r.status && legacyParams == r.params, "handle fault membership");
                 const bool success = value.status == kOfxStatOK;
@@ -1308,6 +1329,79 @@ namespace {
         require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "destroy preflash change effect");
     }
 
+    void exposure_availability(OfxPlugin* plugin, InstanceHost& host) {
+        using Values = std::vector<ofx_test::InstanceValue>;
+        using Widget = std::pair<std::string_view, int>;
+        auto* effect = host.create_effect();
+        host.set_value(effect, "FilmProfileKey", {std::string("kodak_portra_800_push1")});
+        host.set_value(effect, "ScanRoute", {std::string("NegativeDirectScan")});
+        host.set_value(effect, "CameraAutoExposure", {0});
+        host.set_value(effect, "CouplersGammaUseStock", {0});
+        host.set_value(effect, "NegativePush", {1.5});
+        host.set_value(effect, "LinkCameraExposureToPush", {1});
+        host.set_value(effect, "PrintExposure", {0.8});
+        host.set_value(effect, "PrintExposureCompensation", {0});
+        const auto availability = [&] {
+            std::vector<Widget> values;
+            for (const auto& entry : host.calls()) {
+                if (entry.operation != "set_int" || entry.property != kOfxParamPropEnabled) {
+                    continue;
+                }
+                for (const auto name : kExposureWidgets) {
+                    if (entry.target == std::string(name) + ".presentation") {
+                        require(entry.status == kOfxStatOK, "availability setter status");
+                        values.emplace_back(name, std::get<int>(entry.values.at(0)));
+                    }
+                }
+            }
+            return values;
+        };
+        const auto notify = [&](const char* name, OfxStatus status = kOfxStatReplyDefault) {
+            host.clear_calls();
+            require(change(plugin, host, effect, kOfxChangeUserEdited, name) == status, "exposure panel notice");
+            require(panel_writes(host.calls()).empty(), "exposure availability makes no value writes");
+        };
+        host.clear_calls();
+        require(call(plugin, kOfxActionCreateInstance, effect) == kOfxStatOK, "create saved exposure grade");
+        require(availability() == std::vector<Widget>{{"NegativePush", 0}, {"LinkCameraExposureToPush", 0}, {"PrintExposureCompensation", 0}, {"PrintExposure", 0}, {"CameraMeteringMethod", 0}},
+                "reopen availability follows saved stock, route and Auto");
+
+        host.set_value(effect, "CameraAutoExposure", {1});
+        host.reenter_next("param_get/CameraAutoExposure", [&] {
+            host.fail_next("set_int/OfxParamPropEnabled", kOfxStatErrMemory);
+        });
+        notify("CameraAutoExposure", kOfxStatErrMemory);
+        require(!host.calls().empty() && host.calls().back().target == "CameraMeteringMethod.presentation",
+                "failed metering presentation terminates the callback");
+        bool reentered = false;
+        host.reenter_next("param_get/CameraAutoExposure", [&] {
+            require(change(plugin, host, effect, kOfxChangePluginEdited, "Exposure") == kOfxStatReplyDefault,
+                    "metering getter permits a reentrant notice");
+            reentered = true;
+        });
+        notify("CameraAutoExposure");
+        require(reentered && availability() == std::vector<Widget>{{"CameraMeteringMethod", 1}},
+                "metering follows Auto and recovers after failure");
+
+        host.set_value(effect, "FilmProfileKey", {std::string("kodak_portra_800")});
+        notify("FilmProfileKey");
+        require(availability() == std::vector<Widget>{{"NegativePush", 1}, {"LinkCameraExposureToPush", 1}, {"PrintExposureCompensation", 0}, {"PrintExposure", 0}},
+                "supported stock restores development controls and preserves Direct");
+        host.set_value(effect, "ScanRoute", {std::string("NegativePrintScan")});
+        notify("ScanRoute");
+        require(availability() == std::vector<Widget>{{"NegativePush", 1}, {"LinkCameraExposureToPush", 1}, {"PrintExposureCompensation", 1}, {"PrintExposure", 1}},
+                "Print restores both print exposure controls at zero offset");
+        require(host.value(effect, "NegativePush") == Values{1.5} &&
+                    host.value(effect, "LinkCameraExposureToPush") == Values{1} &&
+                    host.value(effect, "PrintExposure") == Values{0.8} &&
+                    host.value(effect, "PrintExposureCompensation") == Values{0},
+                "return preserves every saved exposure setting");
+        host.set_value(effect, "NegativePush", {0.0});
+        notify("NegativePush");
+        require(availability().empty(), "zero stops do not disable Link or trigger presentation writes");
+        require(call(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "destroy saved exposure grade");
+    }
+
     void print_tone_controls(OfxPlugin* plugin, InstanceHost& host) {
         using ofx_test::InstanceValue;
         const auto& [shadow, highlight] = ofx_test::kPrintToneParameters;
@@ -1846,6 +1940,7 @@ namespace {
         saved_control_getters(plugin, host);
         gamma_control_getters(plugin, host);
         preflash_change_getters(plugin, host);
+        exposure_availability(plugin, host);
         print_tone_controls(plugin, host);
         require(call(plugin, kOfxActionUnload) == kOfxStatOK && !host.callback_error(), "candidate unload");
         final_instance_check_rollback(plugin, host, reference);

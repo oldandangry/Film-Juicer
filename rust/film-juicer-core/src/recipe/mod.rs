@@ -800,7 +800,14 @@ fn profile_route_hash(params: &Params, film: &FilmProfile, print: Option<&PrintP
 }
 /// Complete one direct or print host state without frame-dependent grain.
 pub fn prepare(assets: &Assets, params: &Params) -> Result<RenderState, PrepareError> {
-    prepare_state(assets, params, params.preflash, None, None)
+    prepare_state(
+        assets,
+        params,
+        params.preflash,
+        None,
+        None,
+        film::Processing::default(),
+    )
 }
 
 /// A normal render with its Grain v2 sampling geometry, or a host thumbnail.
@@ -815,7 +822,14 @@ pub fn prepare_for_frame(
     params: &Params,
     frame: RenderFrame,
 ) -> Result<RenderState, PrepareError> {
-    prepare_state(assets, params, params.preflash, Some(frame), None)
+    prepare_state(
+        assets,
+        params,
+        params.preflash,
+        Some(frame),
+        None,
+        film::Processing::default(),
+    )
 }
 
 pub(crate) fn prepare_for_frame_with_previous(
@@ -824,8 +838,9 @@ pub(crate) fn prepare_for_frame_with_previous(
     preflash: PreflashControls,
     frame: RenderFrame,
     previous: Option<&RenderState>,
+    processing: film::Processing,
 ) -> Result<RenderState, PrepareError> {
-    prepare_state(assets, params, preflash, Some(frame), previous)
+    prepare_state(assets, params, preflash, Some(frame), previous, processing)
 }
 
 fn prepare_state(
@@ -834,8 +849,14 @@ fn prepare_state(
     preflash: PreflashControls,
     frame: Option<RenderFrame>,
     previous: Option<&RenderState>,
+    processing: film::Processing,
 ) -> Result<RenderState, PrepareError> {
     let profile = assets.film(&params.film_profile_key)?;
+    if processing != film::Processing::default()
+        && profile.info().stock() != params.film_profile_key
+    {
+        return Err(PrepareError::Development(film::Error::IncompatibleStock));
+    }
     let grain_v2 = film_stage::prepare_grain_v2(assets, params, frame)?;
     let thumbnail = matches!(frame, Some(RenderFrame::Thumbnail));
     let mut legacy = crate::capture::legacy_grain(params.grain, params.grain_v2);
@@ -850,6 +871,7 @@ fn prepare_state(
         params,
         profile,
         legacy.active && legacy.sublayers_active,
+        processing,
     )?;
     let film = acquired.development.profile();
     let calibration = selected_print
@@ -863,10 +885,18 @@ fn prepare_state(
             )
         })
         .transpose()?;
-    print_stage::route_prechecks(params, preflash, selected_print.as_deref(), calibration)?;
+    let camera_ev = processing.camera_ev(params.camera_exposure_compensation_ev);
+    print_stage::route_prechecks(
+        params,
+        camera_ev,
+        preflash,
+        selected_print.as_deref(),
+        calibration,
+    )?;
     let film_stage = film_stage::prepare(
         &acquired,
         params,
+        camera_ev,
         selected_print.is_some(),
         legacy,
         grain_v2.as_ref(),
@@ -885,7 +915,9 @@ fn prepare_state(
         scanner_stage::scanner_params(params, transform.space(), bounds.params, thumbnail);
     let print = selected_print
         .zip(calibration)
-        .map(|(profile, calibration)| print_stage::prepare(params, preflash, profile, calibration))
+        .map(|(profile, calibration)| {
+            print_stage::prepare(params, camera_ev, preflash, profile, calibration)
+        })
         .transpose()?;
     let exposure = film_stage::prepare_exposure(&mut acquired, &film_stage.input, previous)?;
     let illumination = print
@@ -898,7 +930,8 @@ fn prepare_state(
     let print = print
         .zip(illumination)
         .map(|(print, illumination)| {
-            let balance = print_stage::balance(film, &print, &illumination, &reference)?;
+            let balance =
+                print_stage::balance(&acquired.development, &print, &illumination, &reference)?;
             Ok::<_, PrepareError>((print, illumination, balance))
         })
         .transpose()?;
@@ -914,7 +947,7 @@ fn prepare_state(
     let route = match print {
         Some((print, illumination, balance)) => PreparedRoute::Print(print_stage::finish(
             params,
-            film,
+            &acquired.development,
             print,
             illumination,
             balance,
@@ -1240,6 +1273,132 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn processing_grain_bounds_cover_both_routes() {
+        let mut digest = hash::FNV_OFFSET;
+        let mut count = 0;
+        let assets = assets();
+        let frame = RenderFrame::Ordinary(grain::grain_v2::Raster {
+            rendered_long_edge_px: 1920,
+            candidate_full_grid: None,
+        });
+        for route in [ScanRoute::NegativeDirect, ScanRoute::NegativePrint] {
+            for stock in [
+                "kodak_portra_800",
+                "kodak_vision3_200t",
+                "kodak_vision3_50d",
+                "kodak_vision3_250d",
+                "kodak_vision3_500t",
+                "kodak_portra_160",
+                "kodak_portra_400",
+                "kodak_gold_200",
+                "kodak_ultramax_400",
+                "kodak_ektar_100",
+                "fujifilm_c200",
+                "fujifilm_pro_400h",
+                "fujifilm_xtra_400",
+                "kodak_verita_200d",
+                "kodak_ektachrome_100",
+                "fujifilm_provia_100f",
+                "fujifilm_velvia_100",
+            ] {
+                let positive = matches!(
+                    stock,
+                    "kodak_ektachrome_100" | "fujifilm_provia_100f" | "fujifilm_velvia_100"
+                );
+                let route = if !positive {
+                    route
+                } else if route == ScanRoute::NegativeDirect {
+                    ScanRoute::PositiveDirect
+                } else {
+                    ScanRoute::PositivePrint
+                };
+                let mut controls = params(route, 1);
+                controls.film_profile_key = stock.into();
+                controls.print_profile_key =
+                    if stock.starts_with("kodak_vision3_") || stock == "kodak_verita_200d" {
+                        "kodak_2383"
+                    } else if !positive && stock.starts_with("fujifilm_") {
+                        "fujifilm_crystal_archive_typeii"
+                    } else {
+                        "kodak_portra_endura"
+                    }
+                    .into();
+                controls.grain_v2 =
+                    grain::grain_v2::Selection::GrainV2(grain::grain_v2::Controls {
+                        amount_ev: 0.0,
+                        texel_pitch_um: 1.0,
+                        chroma_fraction: 1.0,
+                    });
+                for stops in [
+                    -2., -1.999999, -1.5, -1.000001, -1., -0.999999, -0.500001, -0.5, -0.499999,
+                    -0.000001, -0., 0., 0.000001, 0.5, 0.999999, 1., 1.000001, 1.5, 1.999999, 2.,
+                ] {
+                    let state = prepare_for_frame_with_previous(
+                        &assets,
+                        &controls,
+                        controls.preflash,
+                        frame,
+                        None,
+                        film::Processing::new(stops).unwrap(),
+                    )
+                    .unwrap();
+                    let bounds = state.grain_v2_bounds().unwrap();
+                    let film = state.development();
+                    for ch in 0..3 {
+                        let top = film
+                            .authored_curves_cmy()
+                            .iter()
+                            .map(|r| r[ch])
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        assert_eq!(top, film.maximum_cmy()[ch]);
+                    }
+                    assert_ne!(film.normalized_curves_hash(), 0);
+                    let warm = prepare_for_frame_with_previous(
+                        &assets,
+                        &controls,
+                        controls.preflash,
+                        frame,
+                        Some(&state),
+                        film::Processing::new(stops).unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(warm.development().hash(), film.hash());
+                    assert_eq!(
+                        warm.development().normalized_curves_hash(),
+                        film.normalized_curves_hash()
+                    );
+                    assert_eq!(
+                        bounds.authored_maximum_cmy(),
+                        state.development().maximum_cmy()
+                    );
+                    assert!(
+                        bounds
+                            .maximum_cmy()
+                            .iter()
+                            .zip(bounds.minimum_cmy())
+                            .all(|(max, min)| min.is_finite() && max.is_finite() && max > min)
+                    );
+
+                    hash::update_bytes(&mut digest, &stops.to_le_bytes());
+                    for value in bounds
+                        .minimum_cmy()
+                        .iter()
+                        .chain(bounds.maximum_cmy())
+                        .chain(bounds.authored_maximum_cmy())
+                    {
+                        hash::update_bytes(&mut digest, &value.to_le_bytes());
+                    }
+                    assert!(film.density_curves_layers().is_none());
+                    count += 1;
+                }
+            }
+        }
+        // Frozen bounds in route, stock and signed-stop order.
+        assert_eq!(count, 680);
+        assert_eq!(digest, 0x9ef9e4e683997ebd);
     }
 
     #[test]
