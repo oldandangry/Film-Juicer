@@ -630,7 +630,8 @@ mod tests {
                 chroma_fraction: 1.0,
             });
             let publication = Publication::new();
-            let input = publication.frame_input(params, Default::default(), vec![1]);
+            let input =
+                publication.frame_input(params, Default::default(), Default::default(), vec![1]);
             let admit = |candidate_full_grid| {
                 let frame = RenderFrame::Ordinary(Raster {
                     rendered_long_edge_px: 1208,

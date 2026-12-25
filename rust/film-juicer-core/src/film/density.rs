@@ -150,7 +150,7 @@ impl Bounds {
         let hi = bounds.maximum_cmy.map(f64::from);
         let tables = development.profile().tables();
         if let Err(error) =
-            check_spectral_floor(lo, hi, tables.channel_density(), tables.base_density())
+            check_spectral_floor(lo, hi, tables.channel_density(), development.base_density())
         {
             if !allow_route_check {
                 return Err(error);
@@ -161,7 +161,7 @@ impl Bounds {
                 lo,
                 hi,
                 tables.channel_density(),
-                tables.base_density(),
+                development.base_density(),
             )?);
         }
         Ok(bounds)

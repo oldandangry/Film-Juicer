@@ -244,6 +244,32 @@ namespace {
     }
     void historical_descriptor_projection(const ContextHost& actual, ContextHost& legacy) {
         using ofx_test::Value;
+        constexpr std::array<std::string_view, 2> processingParameters{"NegativePush", "LinkCameraExposureToPush"};
+        const auto& push = definition(actual, processingParameters[0]);
+        const auto& link = definition(actual, processingParameters[1]);
+        const auto& stock = definition(actual, "FilmProfileKey");
+        const auto& upsampling = definition(actual, "SpectralUpsampling");
+        require(&push == &stock + 1 && &link == &push + 1 && &upsampling == &link + 1 &&
+                    push.type == kOfxParamTypeDouble && link.type == kOfxParamTypeBoolean,
+                "Film processing declaration order and types");
+        const auto& slider = push.properties;
+        require(slider.at(kOfxPropLabel) == std::vector<Value>{std::string("Film Push/Pull")} &&
+                    slider.at(kOfxParamPropDefault) == std::vector<Value>{0.0} &&
+                    slider.at(kOfxParamPropMin) == std::vector<Value>{-2.0} &&
+                    slider.at(kOfxParamPropMax) == std::vector<Value>{2.0} &&
+                    slider.at(kOfxParamPropDisplayMin) == std::vector<Value>{-2.0} &&
+                    slider.at(kOfxParamPropDisplayMax) == std::vector<Value>{2.0} &&
+                    slider.at(kOfxParamPropAnimates) == std::vector<Value>{1},
+                "Film processing range and animation");
+        require(link.properties.at(kOfxPropLabel) == std::vector<Value>{std::string("Link Camera Exposure to Push/Pull")} &&
+                    link.properties.at(kOfxParamPropDefault) == std::vector<Value>{0} &&
+                    link.properties.at(kOfxParamPropAnimates) == std::vector<Value>{0},
+                "Processing exposure link default");
+        for (const auto* control : {&push, &link}) {
+            require(control->properties.at(kOfxParamPropParent) == std::vector<Value>{std::string("InputGroup")} &&
+                        control->properties.at(kOfxParamPropEvaluateOnChange) == std::vector<Value>{1},
+                    "Film processing parent and evaluation");
+        }
         constexpr std::array<std::pair<std::string_view, std::string_view>, 3> preflashOffsets{{
             {"PrintPreflashY", "Preflash Y offset (Kodak CC)"},
             {"PrintPreflashM", "Preflash M offset (Kodak CC)"},
@@ -434,7 +460,7 @@ namespace {
             return std::ranges::any_of(preflashOffsets, [&](const auto& offset) {
                        return d.name == offset.first;
                    }) ||
-                   std::ranges::find(ofx_test::kPrintToneParameters, d.name) != ofx_test::kPrintToneParameters.end();
+                   std::ranges::find(ofx_test::kPrintToneParameters, d.name) != ofx_test::kPrintToneParameters.end() || std::ranges::find(processingParameters, d.name) != processingParameters.end();
         });
 
         const auto dirDefaults = std::array{
@@ -473,6 +499,8 @@ namespace {
         const auto afterOffsetToken = offsetToken + static_cast<int>(preflashOffsets.size());
         const auto toneToken = static_cast<int>(firstTone - actual.definitions.begin()) + firstDefinitionToken;
         const auto afterToneToken = toneToken + static_cast<int>(ofx_test::kPrintToneParameters.size());
+        const auto processingToken = static_cast<int>(&push - actual.definitions.data()) + firstDefinitionToken;
+        const auto afterProcessingToken = processingToken + static_cast<int>(processingParameters.size());
         for (auto call : actual.calls) {
             const auto defines = [&](const auto& d) {
                 return d.first == call.property;
@@ -481,6 +509,9 @@ namespace {
                 (call.target >= grainToken && call.target < grainAfterToken) ||
                 (call.target >= offsetToken && call.target < afterOffsetToken) ||
                 (call.target >= toneToken && call.target < afterToneToken) ||
+                (call.target >= processingToken && call.target < afterProcessingToken) ||
+                (call.operation == "param_define" &&
+                 std::ranges::find(processingParameters, call.property) != processingParameters.end()) ||
                 (call.operation == "param_define" &&
                  std::ranges::find(ofx_test::kPrintToneParameters, call.property) != ofx_test::kPrintToneParameters.end()) ||
                 (call.operation == "param_define" &&
@@ -517,6 +548,9 @@ namespace {
             }
             if (target >= afterToneToken) {
                 call.target -= static_cast<int>(ofx_test::kPrintToneParameters.size());
+            }
+            if (target >= afterProcessingToken) {
+                call.target -= static_cast<int>(processingParameters.size());
             }
             legacy.calls.push_back(std::move(call));
         }

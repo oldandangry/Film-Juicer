@@ -1823,8 +1823,14 @@ namespace {
             "OutputColorSpace",
             "OutputCctfEncoding",
             "OutputGamutCompression",
+            "NegativePush",
         };
-        const auto drag = [&](double exposure, const std::vector<InstanceValue>& unsharp) {
+        struct DragControls {
+            double exposure = 0.0;
+            double stops = 0.0;
+            bool linked = false;
+        };
+        const auto drag = [&](DragControls grade, const std::vector<InstanceValue>& unsharp) {
 #if JUICER_DIAGNOSTICS_COMPILED
             const auto begin = std::filesystem::file_size(trace);
 #endif
@@ -1837,6 +1843,11 @@ namespace {
             const auto reads = host.parameter_reads();
             const auto [panelBegin, panelEnd] = std::exchange(panelCalls, {});
             auto remaining = expectedControls;
+            if (grade.stops != 0.0) {
+                remaining.insert("LinkCameraExposureToPush");
+            }
+            std::size_t previousOrder = 0;
+            std::string_view previousName;
             for (const auto& sample : reads) {
                 if (!sample.time && sample.order >= panelBegin && sample.order < panelEnd) {
                     continue;
@@ -1844,11 +1855,21 @@ namespace {
                 require(sample.time == test.time && sample.status == kOfxStatOK,
                         "drag getter must succeed at the requested subframe: " + sample.name);
                 require(remaining.erase(sample.name) == 1, "unexpected or repeated drag getter: " + sample.name);
+                require(previousName.empty() || sample.order > previousOrder, "drag getter order");
                 if (sample.name == "Exposure") {
-                    require(sample.values == std::vector<InstanceValue>{exposure}, "drag sampled the expected Exposure");
+                    require(sample.values == std::vector<InstanceValue>{grade.exposure}, "drag sampled the expected Exposure");
                 } else if (sample.name == "ScannerUnsharpMask") {
                     require(sample.values == unsharp, "drag sampled the expected unsharp tuple");
+                } else if (sample.name == "NegativePush") {
+                    require(previousName == "OutputGamutCompression" && sample.values == std::vector<InstanceValue>{grade.stops},
+                            "drag sampled development after ordinary controls");
+                } else if (sample.name == "LinkCameraExposureToPush") {
+                    require(previousName == "NegativePush" &&
+                                sample.values == std::vector<InstanceValue>{static_cast<int>(grade.linked)},
+                            "drag sampled timed Boolean immediately after development");
                 }
+                previousOrder = sample.order;
+                previousName = sample.name;
             }
             if (!remaining.empty()) {
                 throw std::runtime_error("missing drag getter: " + std::string(*remaining.begin()));
@@ -1864,7 +1885,7 @@ namespace {
             const auto still = run_pass(driver, lifecycle, host, oracle, test, {source}, device);
             host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {1});
             host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {1});
-            const auto dragged = drag(exposure, {0.6, 0.2});
+            const auto dragged = drag({.exposure = exposure}, {0.6, 0.2});
             require(still == dragged, "interactive draft request must match the full-resolution ordinary frame");
         }
         OfxStatus editStatus = kOfxStatFailed;
@@ -1880,20 +1901,49 @@ namespace {
                 panelCalls = {begin, host.calls().size()};
             });
         });
-        const auto crossed = drag(0.0, {0.9, 0.4});
+        const auto crossed = drag({.exposure = 0.0}, {0.9, 0.4});
         require(editStatus == kOfxStatReplyDefault, "the cross-thread edit ran during the reading");
         host.set_value(oracle, "ScannerUnsharpMask", {0.9, 0.4});
         require(crossed == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
                 "the crossing frame uses the early exposure and later unsharp values exactly");
         host.set_value(oracle, "Exposure", {0.875});
-        const auto settled = drag(0.875, {0.9, 0.4});
+        const auto settled = drag({.exposure = 0.875}, {0.9, 0.4});
         require(settled != crossed && settled == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
                 "the next settled frame uses both edited values exactly");
+        for (const double stops : {-2.0, -0.75, -0.0, 0.25, 1.5, 2.0, 0.0}) {
+            host.set_timed_double(moving, "NegativePush", {.time = test.time, .value = stops});
+            host.set_timed_value(moving, "LinkCameraExposureToPush", test.time, {1});
+            host.set_value(oracle, "NegativePush", {stops});
+            host.set_value(oracle, "Exposure", {0.875 - stops});
+            const auto dragged = drag({.exposure = 0.875, .stops = stops, .linked = true}, {0.9, 0.4});
+            host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {0});
+            host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {0});
+            require(dragged == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
+                    "each Push/Pull drag request matches its full-resolution manual equivalent");
+            host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {1});
+            host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {1});
+        }
+        host.set_timed_double(moving, "NegativePush", {.time = test.time, .value = 1.0});
+        host.reenter_next("param_get_time/NegativePush", [&] {
+            host.set_timed_double(moving, "NegativePush", {.time = test.time, .value = 1.5});
+            host.set_timed_value(moving, "LinkCameraExposureToPush", test.time, {0});
+        });
+        const auto processingCrossed = drag({.exposure = 0.875, .stops = 1.0}, {0.9, 0.4});
+        host.set_value(oracle, "Exposure", {0.875});
+        host.set_value(oracle, "NegativePush", {1.0});
+        require(processingCrossed == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
+                "crossing frame keeps sampled stops and reads later Link");
+        const auto processingSettled = drag({.exposure = 0.875, .stops = 1.5}, {0.9, 0.4});
+        host.set_value(oracle, "NegativePush", {1.5});
+        require(processingSettled != processingCrossed &&
+                    processingSettled == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
+                "settled Push/Pull frame uses both settled values");
         host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {0});
         host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {0});
         require(lifecycle.destroy(moving) == kOfxStatOK && lifecycle.destroy(oracle) == kOfxStatOK, "destroy drag effects");
         device.release_images();
         std::puts("Five drag requests, a crossing edit and its settled frame matched ordinary 3840 by 2160 pictures exactly");
+        std::puts("Seven Push/Pull drag requests and the crossing and settled frames matched 3840 by 2160 pictures exactly");
     }
 
     void check_typed_timed_frames(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device) {
@@ -1960,7 +2010,7 @@ namespace {
         std::puts("All seven timed control types matched independently seeded Direct and Print frames and returned exactly");
     }
 
-    std::vector<std::vector<std::uint32_t>> unpushed_dir_frames(const std::filesystem::path& path, const CudaDriver& driver) {
+    std::vector<std::vector<std::uint32_t>> dir_comparison_frames(const std::filesystem::path& path, const CudaDriver& driver, bool linked) {
         constexpr std::array ramps{
             Case{"ektar-direct", "negative-direct", "NegativeDirectScan", 1, 4, 512, 16, 0, 18.25},
             Case{"ektar-print", "negative-print", "NegativePrintScan", 1, 4, 512, 16, 0, 18.25},
@@ -1968,6 +2018,14 @@ namespace {
             Case{"provia-print", "positive-print", "PositivePrintScan", 1, 4, 512, 16, 0, 18.25},
         };
         constexpr std::array amounts{1.0, 1.14, 1.15, 1.16, 1.19, 1.20, 1.21, 1.0};
+        constexpr std::array extraRamps{
+            Case{"50d-print", "negative-print", "NegativePrintScan", 1, 4, 512, 16, 0, 18.25},
+            Case{"verita-direct", "negative-direct", "NegativeDirectScan", 1, 4, 512, 16, 0, 18.25},
+        };
+        std::vector cases(ramps.begin(), ramps.end());
+        if (linked) {
+            cases.insert(cases.end(), extraRamps.begin(), extraRamps.end());
+        }
         const Module module(path);
         InstanceHost host;
         Lifecycle lifecycle(check_discovery(module, path, "com.juicer.Juicer"), host);
@@ -1977,15 +2035,27 @@ namespace {
         DeviceBuffers device;
         require_cuda(cudaStreamCreateWithFlags(&device.stream, cudaStreamNonBlocking), "create unpushed DIR stream");
         std::vector<std::vector<std::uint32_t>> frames;
-        for (const auto& test : ramps) {
+        for (const auto& test : cases) {
             const bool positive = std::string_view(test.route).starts_with("Positive");
+            const std::string_view id(test.id);
             auto* effect = host.create_effect();
-            host.set_value(effect, "FilmProfileKey", {std::string(positive ? "fujifilm_provia_100f" : "kodak_ektar_100")});
+            const auto* stock = positive ? "fujifilm_provia_100f" : "kodak_ektar_100";
+            if (id.starts_with("50d")) {
+                stock = "kodak_vision3_50d";
+            } else if (id.starts_with("verita")) {
+                stock = "kodak_verita_200d";
+            }
+            host.set_value(effect, "FilmProfileKey", {std::string(stock)});
             host.set_value(effect, "PrintProfileKey", {std::string("kodak_2383")});
             host.set_value(effect, "ScanRoute", {std::string(test.route)});
             host.set_value(effect, "CameraAutoExposure", {0});
             host.set_value(effect, "GrainActive", {0});
             host.set_value(effect, "GlareActive", {0});
+            if (linked) {
+                host.set_value(effect, "NegativePush", {2.0});
+                host.set_value(effect, "LinkCameraExposureToPush", {1});
+                host.set_value(effect, "CouplersGammaUseStock", {1});
+            }
             require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create unpushed DIR instance");
             lifecycle.created(effect);
             auto source = initial_source(test);
@@ -2008,6 +2078,10 @@ namespace {
             const auto start = frames.size();
             for (const double amount : amounts) {
                 host.set_value(effect, "CouplersAmount", {amount});
+                if (linked && id == "provia-direct") {
+                    host.set_value(effect, "CouplersInhibitionSameLayer", {amount});
+                    host.set_value(effect, "CouplersInhibitionInterlayer", {amount});
+                }
                 auto* args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "CouplersAmount"});
                 require(lifecycle.call(kOfxActionInstanceChanged, effect, args) == kOfxStatReplyDefault, "edit unpushed DIR amount");
                 require(host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(test.route)}, "preserve comparison route");
@@ -2020,25 +2094,29 @@ namespace {
                     std::string(test.id) + " responds to DIR stress");
             require(lifecycle.destroy(effect) == kOfxStatOK, "destroy unpushed DIR instance");
             device.release_images();
-            std::printf("%s: %zu unpushed DIR grades at %s returned to the default picture\n", test.id, amounts.size(), path.string().c_str());
+            std::printf("%s: %zu %s DIR grades at %s returned to the default picture\n",
+                        test.id,
+                        amounts.size(),
+                        linked ? "linked +2" : "unpushed",
+                        path.string().c_str());
         }
         device.close();
         require(lifecycle.unload() == kOfxStatOK, "unload unpushed DIR module");
         return frames;
     }
 
-    int compare_unpushed_dir(const std::filesystem::path& parent, const std::filesystem::path& candidate) {
+    int compare_dir(const std::filesystem::path& parent, const std::filesystem::path& candidate, bool linked) {
         const CudaDriver driver;
         driver.check(driver.init(0), "initialize CUDA for DIR comparison");
         CUcontext original = nullptr;
         driver.check(driver.getCurrent(&original), "read original CUDA context");
         const ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select DIR comparison device");
-        const auto baseline = unpushed_dir_frames(parent, driver);
-        const auto proposed = unpushed_dir_frames(candidate, driver);
+        const auto baseline = dir_comparison_frames(parent, driver, linked);
+        const auto proposed = dir_comparison_frames(candidate, driver, linked);
         require(baseline.size() == proposed.size(), "DIR comparison frame count");
         for (std::size_t index = 0; index < baseline.size(); ++index) {
-            require(baseline[index] == proposed[index], "unpushed DIR frame " + std::to_string(index) + " differs from the parent");
+            require(baseline[index] == proposed[index], "DIR frame " + std::to_string(index) + " differs from the reference");
         }
         std::printf("All %zu parent and candidate DIR frames matched exactly\n", baseline.size());
         return 0;
@@ -2096,6 +2174,189 @@ namespace {
         require(compressionDelta > 1.0e-3F, "Athanor compression did not change saturated BT.2020 red");
         require(meterError <= 2.0e-5F, "Athanor meter disagrees with compressed reference exposure");
         require(wrongScaleDelta > 1.0e-3F, "Athanor meter cannot distinguish the uncompressed exposure scale");
+    }
+
+    int film_processing(const std::filesystem::path& path) {
+        const CudaDriver driver;
+        driver.check(driver.init(0), "initialize CUDA driver");
+        CUcontext original = nullptr;
+        driver.check(driver.getCurrent(&original), "read CUDA context");
+        ContextRestore restore(driver, original);
+        require_cuda(cudaSetDevice(0), "select CUDA device");
+        Module module(path);
+        InstanceHost host;
+        Lifecycle lifecycle(check_discovery(module, path, "com.juicer.Juicer"), host);
+        require(lifecycle.load() == kOfxStatOK, "load processing module");
+        require(lifecycle.call(kOfxImageEffectActionDescribeInContext, host.descriptor_handle(), host.context_args()) == kOfxStatOK,
+                "describe processing module");
+        DeviceBuffers device;
+        require_cuda(cudaStreamCreateWithFlags(&device.stream, cudaStreamNonBlocking), "create processing stream");
+        using Values = std::vector<InstanceValue>;
+        for (const auto& test : kOrdinaryCases) {
+            const bool positive = std::string_view(test.route).starts_with("Positive");
+            const auto* stock = positive ? "fujifilm_provia_100f" : "kodak_portra_400";
+            auto* effect = host.create_effect();
+            author_parameters(host, effect, test);
+            host.set_value(effect, "FilmProfileKey", {std::string(stock)});
+            host.set_value(effect, "GlareActive", {0});
+            require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create processing effect");
+            lifecycle.created(effect);
+            const auto source = initial_source(test);
+            const auto bytes = source.size() * sizeof(float);
+            require_cuda(cudaMalloc(&device.source, bytes), "allocate processing source");
+            require_cuda(cudaMalloc(&device.destination, bytes), "allocate processing destination");
+            configure(host, effect, test, device);
+            const auto edit = [&](const char* name, Values values) {
+                host.set_value(effect, name, std::move(values));
+                auto* args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, name});
+                require(lifecycle.call(kOfxActionInstanceChanged, effect, args) == kOfxStatReplyDefault, name);
+            };
+            const auto render = [&](double stops, bool active = true, std::optional<int> timedLink = std::nullopt) {
+                auto pixels = run_pass(driver, lifecycle, host, effect, test, {source}, device);
+                const auto reads = host.parameter_reads();
+                std::vector<std::string_view> suffix;
+                for (const auto& read : reads) {
+                    if (read.name == "NegativePush") {
+                        require(read.time == test.time && read.values == Values{stops}, "processing key or time");
+                        suffix.push_back(read.name);
+                    }
+                    if (read.name == "LinkCameraExposureToPush") {
+                        const auto expected = timedLink ? Values{*timedLink} : host.value(effect, read.name);
+                        require(read.time == test.time && read.values == expected, "Link Boolean or time");
+                        suffix.push_back(read.name);
+                    }
+                    if (read.name == "PrintPreflash") {
+                        suffix.push_back(read.name);
+                    }
+                }
+                std::vector<std::string_view> expected;
+                if (active) {
+                    expected.push_back("NegativePush");
+                    if (stops != 0.0) {
+                        expected.push_back("LinkCameraExposureToPush");
+                    }
+                }
+                if (std::string_view(test.route).ends_with("PrintScan")) {
+                    expected.push_back("PrintPreflash");
+                }
+                require(suffix == expected, "processing and preflash read order");
+                return pixels;
+            };
+            require(host.value(effect, "NegativePush") == Values{0.0} && host.value(effect, "LinkCameraExposureToPush") == Values{0}, "old grade defaults");
+            const auto normal = render(0.0);
+            edit("LinkCameraExposureToPush", {1});
+            edit("NegativePush", {-0.0});
+            require(render(-0.0) == normal, "linked negative zero");
+            for (const double stops : {-2.0, -0.5, 1.5, 2.0}) {
+                edit("NegativePush", {stops});
+                const auto linked = render(stops);
+                require(linked != normal && host.value(effect, "Exposure") == Values{0.0}, "nominal compensation changed saved exposure");
+                edit("LinkCameraExposureToPush", {0});
+                const auto fixed = render(stops);
+                require(fixed != normal && fixed != linked, "fixed camera response");
+                edit("Exposure", {-stops});
+                require(render(stops) == linked, "linked and manual grades differ");
+                edit("Exposure", {0.0});
+                edit("LinkCameraExposureToPush", {1});
+                require(render(stops) == linked, "warm return changed linked pixels");
+            }
+            const auto saved = render(2.0);
+            const auto selectStock = [&](const char* key) {
+                edit("FilmProfileKey", {std::string(key)});
+                require(host.value(effect, "ScanRoute") == Values{std::string(test.route)} &&
+                            host.value(effect, "NegativePush") == Values{2.0} && host.value(effect, "Exposure") == Values{0.0},
+                        "stock switch changed grade or route");
+            };
+            for (const auto* inactive : {"kodak_portra_800_push1", "kodak_portra_800_push2", "kodak_kodachrome_64"}) {
+                if (positive == (std::string_view(inactive) == "kodak_kodachrome_64")) {
+                    selectStock(inactive);
+                    const auto off = render(2.0, false);
+                    edit("NegativePush", {0.0});
+                    require(render(0.0, false) == off, "inactive stock applied processing");
+                    edit("NegativePush", {2.0});
+                }
+            }
+            selectStock(stock);
+            require(render(2.0) == saved, "stock return lost the saved grade");
+            edit("NegativePush", {-0.75});
+            const auto fractional = render(-0.75);
+            host.set_timed_double(effect, "NegativePush", {.time = test.time, .value = 2.0});
+            require(render(2.0) == saved, "keyed grade differed from static");
+            host.set_timed_double(effect, "NegativePush", {.time = test.time, .value = -0.75});
+            require(render(-0.75) == fractional, "keyed grade return changed pixels");
+            host.set_timed_value(effect, "LinkCameraExposureToPush", test.time, {0});
+            require(render(-0.75, true, 0) != fractional, "timed Boolean overrides the current Link");
+            host.set_timed_value(effect, "LinkCameraExposureToPush", test.time, {1});
+            require(render(-0.75, true, 1) == fractional, "timed Link returns exactly");
+
+            const auto reject = [&](OfxStatus status, std::string_view last) {
+                const auto sourceReleases = host.image_release_count(effect, "Source");
+                const auto outputReleases = host.image_release_count(effect, "Output");
+                host.clear_calls();
+                require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == status,
+                        "processing rejection status");
+                require(host.image_release_count(effect, "Source") == sourceReleases + 1 &&
+                            host.image_release_count(effect, "Output") == outputReleases + 1,
+                        "processing rejection releases both images once");
+                const auto reads = host.parameter_reads();
+                require(!reads.empty() && reads.back().name == last, "processing rejection stops before later getters");
+            };
+            for (const double stops : {-2.01, 2.01, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+                host.set_timed_double(effect, "NegativePush", {.time = test.time, .value = stops});
+                reject(kOfxStatFailed, "NegativePush");
+            }
+            host.set_timed_double(effect, "NegativePush", {.time = test.time, .value = -0.75});
+            host.fail_next("param_get_time/NegativePush", kOfxStatErrMemory);
+            reject(kOfxStatErrMemory, "NegativePush");
+            host.fail_next("param_get_time/LinkCameraExposureToPush", kOfxStatErrUnsupported);
+            reject(kOfxStatErrUnsupported, "LinkCameraExposureToPush");
+            require(render(-0.75, true, 1) == fractional, "processing rejected reads recover");
+
+            host.set_timed_double(effect, "NegativePush", {.time = test.time, .value = 2.0});
+            for (const int autoExposure : {0, 1}) {
+                edit("CameraAutoExposure", {autoExposure});
+                for (const double offset : {0.0, 0.5, 2.0}) {
+                    std::array<std::vector<std::uint32_t>, 2> linkedPictures;
+                    for (const int balance : {0, 1}) {
+                        edit("PrintExposureCompensation", {balance});
+                        host.set_value(effect, "Exposure", {offset});
+                        host.set_timed_value(effect, "LinkCameraExposureToPush", test.time, {1});
+                        linkedPictures[static_cast<std::size_t>(balance)] = render(2.0, true, 1);
+                        host.set_value(effect, "Exposure", {offset - 2.0});
+                        host.set_timed_value(effect, "LinkCameraExposureToPush", test.time, {0});
+                        require(render(2.0, true, 0) == linkedPictures[static_cast<std::size_t>(balance)],
+                                "metered linked and manual development match");
+                    }
+                    if (offset == 2.0 || std::string_view(test.route).ends_with("DirectScan")) {
+                        require(linkedPictures[0] == linkedPictures[1], "print balance has no effect at zero offset or on Direct");
+                    } else if (!positive) {
+                        require(linkedPictures[0] != linkedPictures[1], "print balance changes a nonzero-offset negative Print");
+                    }
+                }
+            }
+
+            auto* reopened = host.create_effect();
+            author_parameters(host, reopened, test);
+            host.set_value(reopened, "FilmProfileKey", {std::string(stock)});
+            host.set_value(reopened, "GlareActive", {0});
+            host.set_value(reopened, "NegativePush", {2.0});
+            host.set_value(reopened, "LinkCameraExposureToPush", {1});
+            require(lifecycle.call(kOfxActionCreateInstance, reopened) == kOfxStatOK, "reopen saved Push/Pull grade");
+            lifecycle.created(reopened);
+            configure(host, reopened, test, device);
+            require(run_pass(driver, lifecycle, host, reopened, test, {source}, device) == saved,
+                    "first reopened picture matches the saved grade without warming");
+            require(lifecycle.destroy(reopened) == kOfxStatOK, "destroy reopened processing effect");
+            require(lifecycle.destroy(effect) == kOfxStatOK, "destroy processing effect");
+            device.release_images();
+            std::cout << test.route << " signed processing, manual match, key and stock return passed\n";
+        }
+        device.close();
+        require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "unload processing module");
+        module.close();
+        restore.restore();
+        require(restore.restored, "processing context restoration");
+        return 0;
     }
 
     int frame_and_print_edits(const EditedRenderInputs& input) {
@@ -5180,8 +5441,11 @@ namespace {
 int main(int argc, char** argv) {
     try {
         const std::string_view mode = argc > 1 ? argv[1] : "";
-        if (argc == 4 && mode == "--compare-unpushed-dir") {
-            return compare_unpushed_dir(argv[2], argv[3]);
+        if (argc == 4 && (mode == "--compare-unpushed-dir" || mode == "--compare-linked-dir")) {
+            return compare_dir(argv[2], argv[3], mode == "--compare-linked-dir");
+        }
+        if (argc == 3 && mode == "--film-processing") {
+            return film_processing(argv[2]);
         }
         if (argc == 7) {
             constexpr std::array profiles{

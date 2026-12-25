@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use film_juicer_core::assets::Assets;
 use film_juicer_core::capture::{Params, PreflashControls};
-use film_juicer_core::{recipe, state};
+use film_juicer_core::{film, recipe, state};
 
 use crate::submission::{self, Submission};
 
@@ -57,9 +57,11 @@ impl Instance {
         &self,
         params: Params,
         preflash: PreflashControls,
+        processing: film::Processing,
         key: Vec<u8>,
     ) -> state::FrameInput<'_> {
-        self.publication.frame_input(params, preflash, key)
+        self.publication
+            .frame_input(params, preflash, processing, key)
     }
     pub(crate) fn admit_frame(
         &self,

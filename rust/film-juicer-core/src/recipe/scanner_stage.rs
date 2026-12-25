@@ -251,6 +251,10 @@ pub(super) fn prepare(
     };
     let scanner_tables = scanner::prepare_spectral_tables(spectral_input(
         scanner_profile,
+        print.map_or_else(
+            || acquired.development.base_density(),
+            |paper| paper.tables().base_density(),
+        ),
         &scanner_illuminant,
         &scanner_white,
         &acquired.observer,
@@ -328,7 +332,6 @@ pub(super) fn direct(
     scanner: &ScannerStage,
     bounds: &CorrectionBounds<'_>,
 ) -> Result<DirectState, PrepareError> {
-    let film = acquired.development.profile();
     let film_bounds = bounds.film();
     if let Some(cap) = film_bounds.and_then(density::Bounds::grain_transmission_cap) {
         for weights in scanner.tables.weighted_xyz() {
@@ -351,7 +354,7 @@ pub(super) fn direct(
             .filter(|_| bounds.required)
             .map(|film_bounds| scanner::DirectInput {
                 tables: correction_tables(&scanner.tables),
-                film_base_density: film.tables().base_density(),
+                film_base_density: acquired.development.base_density(),
                 film_log_exposure: acquired.development.log_exposure(),
                 film_authored_density_curves: acquired.development.authored_curves_cmy(),
                 minimum_density_cmy: *film_bounds.minimum_cmy(),

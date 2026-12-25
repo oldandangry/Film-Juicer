@@ -195,7 +195,7 @@ impl Exposure {
 }
 
 pub struct ResourceDescriptorInput<'a> {
-    pub film: &'a crate::profile::FilmProfile,
+    pub film: &'a crate::film::Development,
     pub profile: &'a crate::profile::PrintProfile,
     pub curves: &'a PrintDensityCurves,
     pub filters: &'a Filters,
@@ -214,10 +214,17 @@ impl ResourceDescriptors {
         let sensitivities =
             hash::f32s_with_nan_mask(input.profile.tables().linear_sensitivity().as_flattened());
         let sensitivities_hash = hash::u64s(&[sensitivities.values, sensitivities.nan_mask]);
-        let dyes = hash::f32s_with_nan_mask(input.film.tables().channel_density().as_flattened());
-        let base = hash::f32s_with_nan_mask(input.film.tables().base_density());
+        let dyes = hash::f32s_with_nan_mask(
+            input
+                .film
+                .profile()
+                .tables()
+                .channel_density()
+                .as_flattened(),
+        );
+        let base = hash::f32s_with_nan_mask(input.film.base_density());
         let density_tables_hash = hash::u64s(&[
-            hash::resource_f32s(input.film.tables().wavelengths()),
+            hash::resource_f32s(input.film.profile().tables().wavelengths()),
             dyes.values,
             dyes.nan_mask,
             base.values,
@@ -235,7 +242,7 @@ impl ResourceDescriptors {
         hash::update_bytes(&mut profile_tables_hash, &81_u32.to_le_bytes());
         let mut film_density_hash = hash::FNV_OFFSET;
         hash::update_bytes(&mut film_density_hash, &1_u32.to_le_bytes());
-        for word in [input.film.asset_token(), density_tables_hash] {
+        for word in [input.film.profile().asset_token(), density_tables_hash] {
             hash::update_bytes(&mut film_density_hash, &word.to_le_bytes());
         }
         hash::update_bytes(&mut film_density_hash, &81_u32.to_le_bytes());
@@ -262,7 +269,7 @@ impl ResourceDescriptors {
             input.curves.hash(),
             sensitivities_hash,
             profile_tables_hash,
-            input.film.asset_token(),
+            input.film.profile().asset_token(),
             density_tables_hash,
             film_density_hash,
             main_illuminant_hash,
@@ -762,7 +769,7 @@ mod preflash_tests {
                 ymc[2 - channel] = offset;
                 let filters = Filters::new(neutral, [0.0; 3], ymc).unwrap();
                 let keys = ResourceDescriptors::new(ResourceDescriptorInput {
-                    film: state.film_profile(),
+                    film: state.development(),
                     profile: print.profile(),
                     curves: print.curves(),
                     filters: &filters,

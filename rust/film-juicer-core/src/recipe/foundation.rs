@@ -94,15 +94,17 @@ pub(super) fn acquire_foundation(
     params: &Params,
     profile: Arc<FilmProfile>,
     layers_required: bool,
+    processing: film::Processing,
 ) -> Result<FoundationInput, PrepareError> {
     let illuminants = assets.illuminants()?;
-    let development = film::Development::new(
+    let development = film::Development::with_processing(
         profile,
         film::Params {
             gamma_factor: params.film_gamma_factor,
             layers_required,
             requested_route: params.scan_route,
         },
+        processing,
     )
     .map_err(PrepareError::Development)?;
     let profile = development.profile();
@@ -184,6 +186,7 @@ pub(super) fn acquire_foundation(
 
 pub(super) fn spectral_input<'a>(
     profile: &'a crate::profile::ProfileTables,
+    minimum: &'a [f32; 81],
     samples: &'a [f32; 81],
     white: &spectral::White,
     observer: &'a Observer,
@@ -193,7 +196,7 @@ pub(super) fn spectral_input<'a>(
         observer: observer.borrow(),
         illuminant: samples,
         baseline: Some(spectral::Baseline {
-            minimum: profile.base_density(),
+            minimum,
             midpoint: None,
         }),
         illuminant_hash: white.hash(),
@@ -273,11 +276,30 @@ mod tests {
             assert_eq!(hashes, expected_hashes, "choice={choice}");
             let authored = controls();
             let profile = assets.film(&authored.film_profile_key).unwrap();
-            let acquired =
-                acquire_foundation(&assets, &authored, Arc::clone(&profile), false).unwrap();
-            let without_hull =
-                acquire_foundation(&assets, &compression(), Arc::clone(&profile), false).unwrap();
-            let without_window = acquire_foundation(&assets, &window(), profile, false).unwrap();
+            let acquired = acquire_foundation(
+                &assets,
+                &authored,
+                Arc::clone(&profile),
+                false,
+                film::Processing::default(),
+            )
+            .unwrap();
+            let without_hull = acquire_foundation(
+                &assets,
+                &compression(),
+                Arc::clone(&profile),
+                false,
+                film::Processing::default(),
+            )
+            .unwrap();
+            let without_window = acquire_foundation(
+                &assets,
+                &window(),
+                profile,
+                false,
+                film::Processing::default(),
+            )
+            .unwrap();
             assert!(without_hull.hull.is_none());
             assert!(without_window.reconstructed_white.is_none());
             assert_eq!(acquired.hull.is_some(), matches!(choice, 0 | 2));
@@ -391,7 +413,14 @@ mod tests {
             );
 
             let profile = Arc::new(FilmProfile::new(source).unwrap());
-            let acquired = acquire_foundation(&assets, &params, profile, false).unwrap();
+            let acquired = acquire_foundation(
+                &assets,
+                &params,
+                profile,
+                false,
+                film::Processing::default(),
+            )
+            .unwrap();
             assert_eq!(
                 acquired
                     .reference_samples

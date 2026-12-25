@@ -164,6 +164,18 @@ Direct scanning gives you the capture material's response through the scanner. A
 
 Printing is a substantial part of the colour rendering. Light from the enlarger passes through the developed capture film and exposes the print layers. Change the capture stock, enlarger filtration, or print medium and you change that interaction. Expect to rebalance when moving between them.
 
+### Film Push/Pull
+
+**Film Push/Pull** simulates film development from −2 to +2 stops. Positive values push and negative values pull. Zero gives normal development. Contrast, brightness and colour depend on the stock.
+
+With **Link Camera Exposure to Push/Pull** off, the camera exposure stays fixed as you change development. With the link on, a +1 push gives the film one stop less light and a −2 pull gives it two stops more. Auto exposure meters the scene first. The link applies to the camera offset for that frame, and the saved **Exposure** value stays fixed.
+
+**Print exposure compensation** uses the effective camera offset to select the print reference. Contrast and colour can still change with development.
+
+The 14 normal negatives, Ektachrome 100, Provia 100F and Velvia 100 respond. The two pre-pushed Portra 800 profiles and Kodachrome 64 ignore both controls. Returning to a supported stock restores the saved settings. Push/Pull can be animated. The link is a static switch.
+
+Most settings are estimates, including every −2 setting. Strong DIR settings can create false edges in smooth gradients. Check the image at full resolution, especially after pushing. [Stock data, model and limits](docs/film-processing.md)
+
 ### Timed controls and saved grades
 
 Film-Juicer reads each applicable control once at the requested frame time, including on the first frame after reopening. Keyframed settings apply at that time. A frame that overlaps a multi-control edit can see part of the edit, and the next requested frame reads the settled settings. Interactive and draft requests use the full supplied resolution. Print preflash reads its colour offsets only when its timed amount is positive.

@@ -189,4 +189,6 @@ parameters! {
     PrintShadowCompensationFactor: Double => c"PrintShadowCompensationFactor",
     PrintShadowCompensationDensity: Double => c"PrintShadowCompensationDensity",
     PrintShadowCompensationTransition: Double => c"PrintShadowCompensationTransition",
+    FilmProcessing: Double => c"NegativePush",
+    LinkProcessingExposure: Boolean => c"LinkCameraExposureToPush",
 }

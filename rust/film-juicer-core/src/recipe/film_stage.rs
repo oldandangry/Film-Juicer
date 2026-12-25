@@ -12,7 +12,7 @@ use crate::capture::{HalationReflectionSource, Params};
 use crate::film::{density, dir, grain, input, reference};
 use crate::{color, effects, gamut, optics, reconstruction, spectral};
 
-fn input_params(params: &Params) -> Result<input::Params, PrepareError> {
+fn input_params(params: &Params, camera_ev: f64) -> Result<input::Params, PrepareError> {
     let input_space = match params.input_color_space {
         0 => color::InputSpace::DaVinciWideGamut,
         1 => color::InputSpace::Bt2020,
@@ -38,7 +38,7 @@ fn input_params(params: &Params) -> Result<input::Params, PrepareError> {
         meter,
         decode_cctf: params.input_cctf_decoding != 0,
         auto_exposure_enabled: params.camera_auto_exposure_enabled != 0,
-        manual_exposure_ev: params.camera_exposure_compensation_ev as f32,
+        manual_exposure_ev: camera_ev as f32,
         film_format_long_edge_mm: params.camera_film_format_long_edge_mm,
         filter_override: params.camera_filter_override,
         uv: params.camera_filter_uv,
@@ -200,6 +200,7 @@ pub(super) struct FilmStage {
 pub(super) fn prepare(
     acquired: &FoundationInput,
     params: &Params,
+    camera_ev: f64,
     print_domain: bool,
     legacy: grain::Params,
     grain_v2: Option<&grain::grain_v2::Recipe>,
@@ -212,7 +213,7 @@ pub(super) fn prepare(
     };
     let input = input::Recipe::new(
         film,
-        input_params(params)?,
+        input_params(params, camera_ev)?,
         input::Resources {
             reference_illuminant: reference_samples,
             reference_white_xyz: acquired.reference_white.as_ref(),
@@ -344,6 +345,7 @@ pub(super) fn prepare_exposure(
     };
     let exposure_tables = spectral::build_tables(spectral_input(
         film.tables(),
+        acquired.development.base_density(),
         &film_illuminant,
         &film_white,
         &acquired.observer,

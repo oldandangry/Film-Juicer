@@ -71,6 +71,11 @@ namespace {
         });
         project_archived_control_reads(calls);
     }
+    constexpr std::array<std::string_view, 2> kProcessingParameters{"NegativePush", "LinkCameraExposureToPush"};
+    bool processing_parameter(std::string_view name) {
+        return std::ranges::find(kProcessingParameters, name) != kProcessingParameters.end();
+    }
+
     bool print_tone_parameter(std::string_view name) {
         return std::ranges::find(ofx_test::kPrintToneParameters, name) != ofx_test::kPrintToneParameters.end();
     }
@@ -81,11 +86,12 @@ namespace {
     std::vector<InstanceCall> historical_instance_calls(std::vector<InstanceCall> calls, bool create = false) {
         std::erase_if(calls, [&](const InstanceCall& c) {
             if (c.operation == "param_handle") {
-                return advanced_halation_parameter(c.property) || preflash_offset_parameter(c.property) || print_tone_parameter(c.property);
+                return advanced_halation_parameter(c.property) || preflash_offset_parameter(c.property) || print_tone_parameter(c.property) || processing_parameter(c.property);
             }
             if (c.operation == "param_properties" || c.operation == "param_get" ||
                 (c.operation == "get_string" && c.property == kOfxParamPropType)) {
                 return advanced_halation_parameter(c.target) || print_tone_parameter(c.target) ||
+                       (c.operation != "param_get" && processing_parameter(c.target)) ||
                        (c.operation != "param_get" && preflash_offset_parameter(c.target)) ||
                        (c.operation == "param_get" && c.target == (create ? "HalationActive" : "GrainModel"));
             }
@@ -142,7 +148,7 @@ namespace {
         }
         std::size_t i = 0;
         for (const auto& p : ofx_test::kInstanceParameters) {
-            if (legacy && (advanced_halation_parameter(p.name) || preflash_offset_parameter(p.name) || print_tone_parameter(p.name))) {
+            if (legacy && (advanced_halation_parameter(p.name) || preflash_offset_parameter(p.name) || print_tone_parameter(p.name) || processing_parameter(p.name))) {
                 continue;
             }
             if (i == params.size() || params[i++] != p.name) {
@@ -156,14 +162,20 @@ namespace {
     }
 
     void insert_constructor_parameters(std::vector<InstanceCall>& calls, std::string_view before, std::span<const std::string_view> names) {
-        const auto next = std::ranges::find_if(calls, [before](const auto& call) {
-            return call.operation == "param_handle" && call.property == before;
+        const auto first = std::ranges::find_if(calls, [](const auto& call) {
+            return call.operation == "param_handle";
+        });
+        require(first != calls.end(), "archived parameter admission begins");
+        const auto next = std::find_if(first, calls.end(), [before](const auto& call) {
+            return (call.operation == "param_handle" && call.property == before) ||
+                   (before == "GrainPreset.presentation" && call.operation == "get_string" &&
+                    call.target == before && call.property == kOfxPropLabel);
         });
         require(next != calls.end(), "archived parameter insertion boundary");
         const auto& scope = calls.front().target;
         std::vector<InstanceCall> admissions;
         for (const auto name : names) {
-            admissions.push_back({"param_handle", next->target, std::string(name), 0, {}, {}});
+            admissions.push_back({"param_handle", first->target, std::string(name), 0, {}, {}});
             admissions.push_back({"get_string", std::string(name), kOfxParamPropType, 0, {}, scope});
             admissions.push_back({"param_properties", std::string(name), {}, 0, {}, scope});
         }
@@ -201,6 +213,7 @@ namespace {
         insert_constructor_parameters(calls, "GrainSublayersActive", kFilmParameters);
         insert_constructor_parameters(calls, "PrintExposureCompensation", ofx_test::kPreflashOffsets);
         insert_constructor_parameters(calls, "OutputColorSpace", ofx_test::kPrintToneParameters);
+        insert_constructor_parameters(calls, "GrainPreset.presentation", kProcessingParameters);
         const auto gamma = std::ranges::find_if(calls, [](const auto& call) {
             return call.operation == "set_int" && call.target == "PrintGammaFactor.presentation" && call.property == kOfxParamPropEnabled;
         });
@@ -358,7 +371,7 @@ namespace {
                 }
                 auto legacyParams = value.params;
                 std::erase_if(legacyParams, [](const auto& name) {
-                    return advanced_halation_parameter(name) || grain_v2_parameter(name) || preflash_offset_parameter(name) || print_tone_parameter(name);
+                    return advanced_halation_parameter(name) || grain_v2_parameter(name) || preflash_offset_parameter(name) || print_tone_parameter(name) || processing_parameter(name);
                 });
                 require(value.name == r.name && value.injected == r.injected && value.status == r.status && legacyParams == r.params, "handle fault membership");
                 const bool success = value.status == kOfxStatOK;

@@ -92,7 +92,9 @@ impl<S: FrameSource> FrameControls<S> {
         let value = self.source.double(id)?;
         // Values that narrow to zero already share a preflash result within
         // their zero sign. C selects the neutral copy for either sign.
-        let bits = if id == ParamId::PrintPreflashC && value as f32 == 0.0 {
+        let bits = if (id == ParamId::FilmProcessing && value == 0.0)
+            || (id == ParamId::PrintPreflashC && value as f32 == 0.0)
+        {
             0
         } else if matches!(
             id,
@@ -110,6 +112,20 @@ impl<S: FrameSource> FrameControls<S> {
         let value = self.source.integer(id)?;
         self.record(id, &value.to_ne_bytes(), None)?;
         Ok(value)
+    }
+    fn processing(&self, stock: &str) -> Result<film::Processing, Status> {
+        if !film::supports_processing(stock) {
+            return Ok(film::Processing::default());
+        }
+        let stops = self.double(ParamId::FilmProcessing)?;
+        let processing = film::Processing::new(stops).map_err(|_| Status::FAILED)?;
+        if stops == 0.0 {
+            return Ok(processing);
+        }
+        let id = ParamId::LinkProcessingExposure;
+        let linked = self.source.integer(id)? != 0;
+        self.record(id, &[u8::from(linked)], None)?;
+        Ok(processing.with_link(linked))
     }
     fn double2(&self, id: ParamId) -> Result<[f64; 2], Status> {
         let values = self.source.double2(id)?;
@@ -141,8 +157,8 @@ impl<S: FrameSource> FrameControls<S> {
         instance: &Instance,
         film_is_positive: impl FnOnce(&[u8]) -> Result<bool, Status>,
     ) -> Result<state::FrameInput<'_>, CaptureError> {
-        let (params, preflash) = read_controls(&self, film_is_positive)?;
-        Ok(instance.frame_input(params, preflash, self.key.into_inner()))
+        let (params, preflash, processing) = read_controls(&self, film_is_positive)?;
+        Ok(instance.frame_input(params, preflash, processing, self.key.into_inner()))
     }
 }
 
@@ -379,7 +395,7 @@ fn preflash_offsets(
 fn read_controls(
     controls: &FrameControls<impl FrameSource>,
     film_is_positive: impl FnOnce(&[u8]) -> Result<bool, Status>,
-) -> Result<(capture::Params, PreflashControls), CaptureError> {
+) -> Result<(capture::Params, PreflashControls, film::Processing), CaptureError> {
     let mut p = capture::defaults();
     p.scatter_halation = capture_halation(controls)?;
     p.highlight_boost = capture_highlight_boost(controls)?;
@@ -484,6 +500,7 @@ fn read_controls(
     let (params, _) = capture::Captured::new(p, film, print, reference_illuminant, shadow)
         .admit()
         .map_err(|_| Status::FATAL)?;
+    let processing = controls.processing(&params.film_profile_key)?;
     let preflash = if params.scan_route.is_print() {
         let amount = exposure::finite_or(controls.double(ParamId::PrintPreflash)?, 0.0);
         PreflashControls {
@@ -493,7 +510,7 @@ fn read_controls(
     } else {
         PreflashControls::default()
     };
-    Ok((params, preflash))
+    Ok((params, preflash, processing))
 }
 
 fn film_key(controls: &Controls<'_>) -> Result<Vec<u8>, Status> {
@@ -1036,6 +1053,9 @@ mod render_read_tests {
 
         fn integer(&self, id: ParamId) -> Result<i32, Status> {
             self.visited(id);
+            if let Some((_, value)) = self.scalars.iter().find(|(control, _)| *control == id) {
+                return Ok(*value as i32);
+            }
             let value = match id.name().to_bytes() {
                 b"HalationActive" | b"GrainActive" | b"CouplersActive" => i32::from(self.advanced),
                 b"HalationReflectionSource" => 1,
@@ -1238,6 +1258,8 @@ mod render_read_tests {
             "OutputColorSpace",
             "OutputCctfEncoding",
             "OutputGamutCompression",
+            "NegativePush",
+            "LinkCameraExposureToPush",
         ]);
         if print {
             names.push("PrintPreflash");
@@ -1331,6 +1353,12 @@ mod render_read_tests {
         };
         let offsets = ["PrintPreflashY", "PrintPreflashM", "PrintPreflashC"];
         let mut expected = expected_getters(print, false, advanced);
+        if scalars
+            .iter()
+            .any(|&(id, value)| id == ParamId::FilmProcessing && value == 0.0)
+        {
+            expected.retain(|name| *name != "LinkCameraExposureToPush");
+        }
         if let Some((_, amount)) = scalars.iter().find(|(id, _)| *id == ParamId::PrintPreflash) {
             expected.retain(|name| !offsets.contains(name));
             if print && *amount as f32 > 0.0 {
@@ -1416,6 +1444,95 @@ mod render_read_tests {
         }
     }
 
+    #[test]
+    fn admitted_processing_uses_original_exposure_and_exact_stops() {
+        use film_juicer_core::recipe::PreparedRoute;
+
+        let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+        let instance = Instance::new();
+        let fresh = Instance::new();
+        for print in [false, true] {
+            let admit = |instance: &Instance, exposure, stops, link| {
+                let values = [
+                    (ParamId::Exposure, exposure),
+                    (ParamId::FilmProcessing, stops),
+                    (ParamId::LinkProcessingExposure, link),
+                ];
+                instance
+                    .admit_frame(
+                        admitted_fixture(instance, print, false, None, &values),
+                        &assets,
+                        raster(1920),
+                    )
+                    .unwrap()
+            };
+            let mut last = admit(&instance, 2.0000001, 2.0, 1.0);
+            assert_eq!(2.0_f64 as f32, 2.0000001_f64 as f32);
+            for exposure in [2.0_f64, 2.0000001, 2.0] {
+                let current = admit(&instance, exposure, 2.0, 1.0);
+                let reference = admit(&fresh, exposure, 2.0, 1.0);
+                let effective = (exposure - 2.0) as f32;
+                assert!(!Arc::ptr_eq(&last, &current));
+                assert!(Arc::ptr_eq(&current, &admit(&instance, exposure, 2.0, 1.0)));
+                assert_eq!(current.input().manual_exposure_ev(), effective);
+                assert_eq!(current.hash(), reference.hash());
+                if let (PreparedRoute::Print(print), PreparedRoute::Print(reference)) =
+                    (current.route(), reference.route())
+                {
+                    assert_eq!(print.exposure().params().camera_exposure_ev, effective);
+                    assert_eq!(print.exposure().hash(), reference.exposure().hash());
+                }
+                last = current;
+            }
+            let other_tables = admit(&instance, 1.0, 1.0, 1.0);
+            assert_eq!(other_tables.input().manual_exposure_ev(), 0.0);
+            assert_ne!(other_tables.development().hash(), last.development().hash());
+            let unlinked = admit(&instance, 1.0, 1.0, 0.0);
+            assert_eq!(unlinked.input().manual_exposure_ev(), 1.0);
+            assert_eq!(
+                unlinked.development().hash(),
+                other_tables.development().hash()
+            );
+            let normal = admit(&instance, 1.0, 0.0, 0.0);
+            assert!(Arc::ptr_eq(&normal, &admit(&instance, 1.0, -0.0, 1.0)));
+            assert!(!Arc::ptr_eq(&normal, &admit(&instance, 1.0, 1.0e-100, 0.0)));
+        }
+    }
+
+    #[test]
+    fn late_processing_reading_cannot_reuse_a_newer_picture() {
+        let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+        let instance = Instance::new();
+        let at = |exposure| {
+            admitted_fixture(
+                &instance,
+                true,
+                false,
+                None,
+                &[
+                    (ParamId::Exposure, exposure),
+                    (ParamId::FilmProcessing, 2.0),
+                    (ParamId::LinkProcessingExposure, 1.0),
+                ],
+            )
+        };
+        let older = at(2.0);
+        let new = instance
+            .admit_frame(at(2.0000001), &assets, raster(1920))
+            .unwrap();
+        let old = instance.admit_frame(older, &assets, raster(1920)).unwrap();
+        let settled = instance
+            .admit_frame(at(2.0000001), &assets, raster(1920))
+            .unwrap();
+        assert_eq!(old.input().manual_exposure_ev(), 0.0);
+        assert_ne!(
+            old.input().manual_exposure_ev(),
+            new.input().manual_exposure_ev()
+        );
+        assert!(!Arc::ptr_eq(&old, &settled));
+        assert_eq!(new.hash(), settled.hash());
+    }
+
     #[cfg(feature = "publication-test-support")]
     #[test]
     fn admitted_reader_keys_are_rechecked_after_waiting() {
@@ -1423,11 +1540,22 @@ mod render_read_tests {
 
         const RENDEZVOUS: Duration = Duration::from_secs(10);
         let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
-        for changed in [false, true] {
+        for (changed, processing) in [(false, false), (true, false), (false, true), (true, true)] {
             let instance = Instance::new();
-            let change = changed.then_some((ParamId::ScanRoute, 0));
-            let a = admitted_fixture(&instance, false, false, None, &[]);
-            let waiting = admitted_fixture(&instance, false, false, change, &[]);
+            let change = (changed && !processing).then_some((ParamId::ScanRoute, 0));
+            let first = [
+                (ParamId::Exposure, 2.0),
+                (ParamId::FilmProcessing, 2.0),
+                (ParamId::LinkProcessingExposure, 1.0),
+            ];
+            let mut second = first;
+            if changed && processing {
+                second[0].1 = 2.0000001;
+            }
+            let first = if processing { first.as_slice() } else { &[] };
+            let second_values = if processing { second.as_slice() } else { &[] };
+            let a = admitted_fixture(&instance, false, false, None, first);
+            let waiting = admitted_fixture(&instance, false, false, change, second_values);
             let (entered_tx, entered_rx) = mpsc::channel();
             let (resume_tx, resume_rx) = mpsc::channel();
             let (waiting_tx, waiting_rx) = mpsc::sync_channel(1);
@@ -1449,7 +1577,7 @@ mod render_read_tests {
                 let first = builder.join().unwrap();
                 let second = waiter.join().unwrap();
                 assert_eq!(Arc::ptr_eq(&first, &second), !changed);
-                let settled = admitted_fixture(instance, false, false, change, &[]);
+                let settled = admitted_fixture(instance, false, false, change, second_values);
                 assert!(Arc::ptr_eq(
                     &second,
                     &instance.admit_frame(settled, assets, raster(1920)).unwrap()
