@@ -60,6 +60,7 @@
         const stocks = [...group.querySelectorAll("[data-material]")];
         const left = stocks.filter((stock) => !stock.hidden).length;
         group.hidden = left === 0;
+        group.toggleAttribute("data-pair", shown === 2 && left === 2);
         group.querySelector("[data-group-count]").textContent =
           left === stocks.length ? `${left} stocks` : `${left} of ${stocks.length} stocks`;
       }
@@ -87,16 +88,28 @@
     count.setAttribute("role", "status");
   }
 
-  // The register opens with the sheet's own stock halfway down the part that the window shows.
-  function showCurrentRecord() {
+  // Centre the sheet's stock once the names have their final line breaks.
+  async function showCurrentRecord() {
     const list = document.querySelector("[data-register-list]");
-    if (!list) {
+    if (!list || !list.clientHeight) {
+      return;
+    }
+    await document.fonts.ready;
+    if (list.scrollTop || !list.clientHeight) {
       return;
     }
     const box = list.getBoundingClientRect();
     const record = list.querySelector("[aria-current]").getBoundingClientRect();
     const middle = (box.top + Math.min(box.bottom, window.innerHeight)) / 2;
     list.scrollTop += (record.top + record.bottom) / 2 - middle;
+
+    // At either scroll limit the stock may be off centre. Use the actual
+    // position to uncover any name cut in two by the pinned material heading.
+    const edge = box.top + list.querySelector(".register-material").getBoundingClientRect().height;
+    const first = [...list.querySelectorAll(".record")].find((row) => row.getBoundingClientRect().bottom > edge + 1);
+    if (first) {
+      list.scrollTop += Math.min(0, first.getBoundingClientRect().top - edge);
+    }
   }
 
   function setupTabs(tabs) {
@@ -288,6 +301,16 @@
   // scenes and the charts always compare the same two.
   function setupCompare(charts) {
     const selects = [...document.querySelectorAll("[data-compare]")];
+    // Only the displayed label changes. The full option text supplies the credit.
+    const compact = window.matchMedia("(width < 22.5em)");
+    const labelOptions = () => {
+      for (const option of document.querySelectorAll("[data-compare] option[data-switch-name]")) {
+        option.label = compact.matches ? option.dataset.switchName : option.text;
+      }
+    };
+    compact.addEventListener("change", labelOptions);
+    labelOptions();
+
     const compareData = kept(async (key) => {
       const response = await fetch(`${charts.dataset.compareData}${encodeURIComponent(key)}.json`);
       if (!response.ok) {

@@ -2173,10 +2173,12 @@ def release_entry(release, rendered, latest):
 def releases_page(releases, rendered, latest):
     path = "releases/index.html"
     index = "".join(
-        f'<li><a href="#{release_anchor(release)}"><b>v{release.version}</b> {html.escape(release.title)}</a></li>'
+        f'<li><a href="#{release_anchor(release)}"><b>v{release.version}</b> '
+        f"<span>{html.escape(release.title)}</span></a></li>"
         for release in releases
     )
     values = {
+        "root": root_of(path),
         "release_count": str(len(releases)),
         "index": index,
         "releases": "\n".join(release_entry(release, rendered[release.version], latest) for release in releases),

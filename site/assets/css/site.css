@@ -487,15 +487,15 @@ code {
   min-width: 0;
 }
 
-/* At the top of a page the window cuts off the end of the box. The room below
-   the last record lets it scroll into view there too. The left padding keeps
+/* At the top of a page the window cuts off the end of the box. Leave room
+   below the last record to show it and align the top row. The left padding keeps
    each record's focus ring inside the box, and the left margin keeps the records
    in line with the page. The scrollbar stands in the gap before the sheet, so
    the records are as wide with it as without. */
 .register-list {
   max-height: calc(100vh - 3rem);
   margin: 0 -1.25rem 0 -5px;
-  padding: 0 5px 8rem;
+  padding: 0 5px 10rem;
   overflow-y: auto;
   scroll-padding: 2.75rem 0 0.5rem;
   scrollbar-color: var(--line) transparent;
@@ -597,6 +597,10 @@ code {
 @media (width > 760px) {
   .stock-groups .stock-pictures {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .stock-groups [data-pair] .stock-pictures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -2456,6 +2460,43 @@ main:has(.chapter-head-inner) {
     font-size: var(--text-note);
     line-height: 1.4;
   }
+
+  main:has(.stock-list) {
+    gap: 1.5rem;
+    padding-top: 1.75rem;
+  }
+
+  .register-hero {
+    align-items: center;
+    gap: 0.875rem 1.25rem;
+  }
+
+  .register-lede {
+    flex: 1 1 20rem;
+    font-size: var(--text-note);
+    line-height: 1.45;
+  }
+
+  .stock-list {
+    gap: 1.25rem;
+  }
+
+  .facets {
+    gap: 0.625rem;
+    border-bottom: 0;
+  }
+
+  .facet {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .facet .facet-option {
+    min-width: 44px;
+  }
+
+  .facet .facet-option[aria-pressed="true"] {
+    color: var(--rust-dark);
+  }
 }
 
 @media (max-width: 760px) {
@@ -2517,9 +2558,13 @@ main:has(.chapter-head-inner) {
     margin-left: 0;
   }
 
+  .facet,
+  .facet-pair {
+    column-gap: 0.5rem;
+  }
+
   .facet-label {
     flex-basis: 100%;
-    padding-top: 0.6rem;
   }
 }
 
@@ -2544,14 +2589,17 @@ main:has(.chapter-head-inner) {
     margin-bottom: 0.4rem;
   }
 
-  /* Smaller text makes an iPhone zoom the page when a list opens. */
-  .compare select {
-    font-size: 1rem;
-  }
-
   .compare {
     display: flex;
-    flex-wrap: nowrap;
+    gap: 0.25rem;
+    padding-top: 0.3125rem;
+  }
+
+  /* The stock name gets a full row. Smaller text makes an iPhone zoom
+     the page when a list opens. */
+  .compare select {
+    flex-basis: 100%;
+    font-size: 1rem;
   }
 
   .scene-switch {
@@ -2563,9 +2611,80 @@ main:has(.chapter-head-inner) {
     min-width: 0;
     letter-spacing: 0.06em;
   }
+
+  main:has([data-release-index]) {
+    gap: 1.75rem;
+  }
+
+  main:has([data-release-index]) .chapter-squares {
+    margin-top: 1rem;
+  }
+
+  main:has([data-release-index]) .chapter-lede {
+    margin-top: 1rem;
+    font-size: 1.125rem;
+  }
+
+  .chapter-layout:has([data-release-index]) {
+    gap: 1.5rem;
+  }
+
+  [data-release-index] .chapter-index-title {
+    margin-bottom: 0.375rem;
+  }
+
+  [data-release-index] ol {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 0.375rem;
+    border-top: 1px solid var(--line);
+  }
+
+  [data-release-index] a {
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    padding: 0 0.125rem;
+    border-top: 0;
+  }
+
+  [data-release-index] a[aria-current] {
+    box-shadow: inset 0 -2px var(--rust);
+    color: var(--rust-dark);
+  }
+
+  /* The title stays in the link's accessible name beside the version. */
+  [data-release-index] a span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
 @media (max-width: 480px) {
+  .landing-lead {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .landing-title {
+    font-size: clamp(1.75rem, (100vw - 2 * var(--gutter)) * 0.098, 2.5rem);
+    line-height: 1.02;
+  }
+
+  .landing-lead .ruler {
+    margin-top: 1.25rem;
+  }
+
+  .landing-lead .lede {
+    order: 1;
+    margin: 1.125rem 0 0;
+  }
+
   .frame-tag-maker {
     display: none;
   }

@@ -462,9 +462,9 @@ curve.
   artwork terms, so every page ends with a way on.
 - Pages work without JavaScript. Scripts only add filtering, tabs, the
   register's opening at the sheet's own stock, comparison controls, exhibit
-  switches, the chart value readout and the mark on the section being read in
-  a chapter's index; without them every chart and
-  exhibit variant is shown, the comparison rests at its midpoint, and each
+  switches, the chart value readout and the mark on the current section in
+  a chapter or the release notes. Without scripts every chart and exhibit
+  variant is shown, the comparison rests at its midpoint, and each
   chart's table lists the values the readout would give.
 - The register keeps its place beside a sheet while the sheet scrolls. Filters
   stand on the Stocks page only.

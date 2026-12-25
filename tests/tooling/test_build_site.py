@@ -1266,6 +1266,15 @@ class ContentTests(unittest.TestCase):
         with self.assertRaisesRegex(BUILD_SITE["ContentError"], "no release that is not a pre-release"):
             BUILD_SITE["latest_release"]([latest._replace(prerelease=True)])
 
+    def test_release_index_keeps_the_title_in_the_version_link(self):
+        release = BUILD_SITE["latest_release"](BUILD_SITE["load_releases"]())._replace(title="Film & print")
+        rendered = {release.version: self.render("Notes.")}
+        page = BUILD_SITE["releases_page"]([release], rendered, release)
+        version = f"v{release.version}"
+        self.assertIn(f'<a href="#{version}"><b>{version}</b> <span>Film &amp; print</span></a>', page.main)
+        self.assertIn(f'<article class="release" id="{version}"', page.main)
+        self.assertIn('<script src="../assets/js/site.js" defer></script>', page.main)
+
     def test_releases_and_chapters_are_unique_and_numbered(self):
         release = '+++\nversion = "2.0.0"\ntag = "v2"\ndate = 2027-01-02\ntitle = "T"\nkind = "K"\n+++\nBody\n'
         chapter = '+++\ntitle = "T"\nlede = "L"\n+++\nBody\n'
