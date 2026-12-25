@@ -2,10 +2,24 @@
 //! with deliberate f32 boundaries at the measured or estimated joins.
 
 mod catalogue;
-mod catalogue_data;
-mod development_data;
-mod portra_800;
-mod upper_and_reversal;
+mod exposure_grid;
+mod fujifilm_c200;
+mod fujifilm_pro_400h;
+mod fujifilm_provia_100f;
+mod fujifilm_velvia_100;
+mod fujifilm_xtra_400;
+mod kodak_ektachrome_100;
+mod kodak_ektar_100;
+mod kodak_gold_200;
+mod kodak_portra_160;
+mod kodak_portra_400;
+mod kodak_portra_800;
+mod kodak_ultramax_400;
+mod kodak_verita_200d;
+mod kodak_vision3_200t;
+mod kodak_vision3_250d;
+mod kodak_vision3_500t;
+mod kodak_vision3_50d;
 
 use std::f64::consts::LOG10_2;
 
@@ -60,10 +74,10 @@ impl Interval {
         }
     }
 
-    fn apply<T: Copy + Into<f64>>(&self, curves: &mut [[f32; 3]], end: &[[T; 3]; 256]) {
+    fn apply(&self, curves: &mut [[f32; 3]], end: &[[f64; 3]; 256]) {
         for (row, endpoint) in curves.iter_mut().zip(end) {
             for (value, &sample) in row.iter_mut().zip(endpoint) {
-                *value = self.blend(f64::from(*value), sample.into());
+                *value = self.blend(f64::from(*value), sample);
             }
         }
     }
@@ -171,17 +185,12 @@ pub(super) fn resolve(
     curves: &mut [[f32; 3]],
 ) -> Result<Changes, Error> {
     let model = response(profile.info().stock()).ok_or(Error::IncompatibleStock)?;
-    let expected = match &model {
-        Response::Portra => &portra_800::LOG_EXPOSURE,
-        Response::Still { axis, .. }
-        | Response::Motion { axis, .. }
-        | Response::Slide { axis, .. } => *axis,
-    };
     if (profile.info().polarity() == Polarity::Positive) != matches!(model, Response::Slide { .. })
     {
         return Err(Error::IncompatibleStock);
     }
-    if profile.tables().interpolation_log_exposure() != expected || curves.len() != expected.len() {
+    let axis = &exposure_grid::LOG_EXPOSURE;
+    if profile.tables().interpolation_log_exposure() != axis || curves.len() != axis.len() {
         return Err(Error::IncompatibleGrid);
     }
     let mut changes = Changes {
@@ -189,26 +198,13 @@ pub(super) fn resolve(
         axis: None,
     };
     match model {
-        Response::Portra => {
-            still(stops).apply(
-                curves,
-                if stops < 0.0 {
-                    &development_data::PORTRA_PULL
-                } else {
-                    &portra_800::PUSH_2_CMY
-                },
-            );
-        }
-        Response::Still {
-            shorter, longer, ..
-        } => {
+        Response::Still { shorter, longer } => {
             still(stops).apply(curves, if stops < 0.0 { shorter } else { longer });
         }
         Response::Motion {
             shorter,
             longer,
             upper,
-            ..
         } => {
             let mut base = *profile.tables().base_density();
             if stops > 1.0 {
@@ -232,7 +228,6 @@ pub(super) fn resolve(
             changes.base = Some(base);
         }
         Response::Slide {
-            axis,
             anchors,
             d55_offset,
             extra_push_ev,
