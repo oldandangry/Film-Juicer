@@ -345,8 +345,8 @@ These rules bind the site, the README assets, figures and later design work.
 - Write for someone deciding whether to use the plug-in, or looking something
   up. Say what a thing is or does, in plain words, without jokes or slogans.
 - A label says what its section contains.
-- Jost's lower case is small for its size. Sentences on the landing page are at
-  least 14 px, and labels at least 12 px.
+- Jost's lower case is small for its size. Sentences are at least 14 px, and
+  labels at least 12 px.
 - Scan routes stay in the background: a negative film is printed and a
   reversal film is scanned, and the plug-in sets the route when the film
   changes. The manual says so once, in its Printing section.

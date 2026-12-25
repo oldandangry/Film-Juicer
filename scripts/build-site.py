@@ -1440,6 +1440,22 @@ def download_url(release, asset):
     return f"{RELEASES_URL}/download/{release.tag}/{asset}"
 
 
+def download_list(latest):
+    """The latest release's download buttons, for the landing page and the release's own notes."""
+    buttons = (
+        (" download-button-filled", latest.windows, "Download for Windows", "Windows 10 or 11 · installer"),
+        ("", latest.linux, "Download for Linux", f"x86-64 · .tar.gz · glibc {latest.requirements['glibc']}+"),
+    )
+    items = "".join(
+        f'<li><a class="download-button{filled}" href="{download_url(latest, asset)}"><span>'
+        f'<span class="download-name">{name}</span> <span class="download-file">{file}</span></span>'
+        '<svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" '
+        'aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>\n'
+        for filled, asset, name, file in buttons
+    )
+    return f'<ul class="download-list">\n{items}</ul>'
+
+
 def spectral_samples(stocks):
     """The wavelengths every profile samples."""
     sampled = {stock.wavelengths for stock in stocks}
@@ -2000,10 +2016,8 @@ def home_page(stocks, renders, releases, summaries, latest):
         "sample_step": f"{css_number(100 / (len(wavelengths) - 1))}%",  # one short tick per sample
         "version": latest.version,
         "release_anchor": release_anchor(latest),
-        "windows_url": download_url(latest, latest.windows),
-        "linux_url": download_url(latest, latest.linux),
+        "downloads": download_list(latest),
         "cuda": latest.requirements["cuda"],
-        "glibc": latest.requirements["glibc"],
         "spektrafilm_url": SPEKTRAFILM_URL,
         "author_url": AUTHOR_URL,
         "comparison_before": comparison_side(renders.comparison.before, "before", root),
@@ -2088,13 +2102,19 @@ def manual_page(chapters, rendered):
     )
 
 
-def release_entry(release, rendered):
+def release_entry(release, rendered, latest):
+    """One release's notes. The latest release has the landing page's download buttons, the others links."""
     anchor = release_anchor(release)
-    links = [
-        f'<a href="{download_url(release, asset)}">{label}</a>'
-        for asset, label in ((release.windows, "Windows installer"), (release.linux, "Linux bundle"))
-        if asset is not None
-    ]
+    downloads = ""
+    links = []
+    if release is latest:
+        downloads = f"{download_list(release)}\n"
+    else:
+        links = [
+            f'<a href="{download_url(release, asset)}">{label}</a>'
+            for asset, label in ((release.windows, "Windows installer"), (release.linux, "Linux bundle"))
+            if asset is not None
+        ]
     links.append(f'<a href="{RELEASES_URL}/tag/{release.tag}">All files on GitHub</a>')
     requirements = ""
     if release.requirements is not None:
@@ -2109,13 +2129,13 @@ def release_entry(release, rendered):
         f'<p class="release-meta">v{release.version} · {html.escape(release.kind)} · '
         f'<time datetime="{release.date.isoformat()}">{release.date.day} {release.date:%B %Y}</time></p>\n'
         f'<h2 class="release-title" id="{anchor}-title">{html.escape(release.title)}</h2>\n'
-        f"{rendered.html}{requirements}"
+        f"{rendered.html}{requirements}{downloads}"
         f'<p class="release-links">{" · ".join(links)}</p>\n'
         "</article>"
     )
 
 
-def releases_page(releases, rendered):
+def releases_page(releases, rendered, latest):
     path = "releases/index.html"
     index = "".join(
         f'<li><a href="#{release_anchor(release)}"><b>v{release.version}</b> {html.escape(release.title)}</a></li>'
@@ -2124,7 +2144,7 @@ def releases_page(releases, rendered):
     values = {
         "release_count": str(len(releases)),
         "index": index,
-        "releases": "\n".join(release_entry(release, rendered[release.version]) for release in releases),
+        "releases": "\n".join(release_entry(release, rendered[release.version], latest) for release in releases),
     }
     return Page(
         path,
@@ -2184,7 +2204,7 @@ def site_pages(stocks, renders):
         *(sheet_page(stock, stocks, renders) for stock in stocks),
         manual_page(chapters, chapter_bodies),
         *(chapter_page(chapter, chapter_bodies[chapter.number], chapters) for chapter in chapters),
-        releases_page(releases, release_bodies),
+        releases_page(releases, release_bodies, latest),
     ]
 
 

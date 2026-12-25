@@ -517,6 +517,13 @@ class SiteRuleTests(unittest.TestCase):
             rounded[variant] += 1
         self.assertEqual(set(rounded), {"", "-top", "-bottom"})
 
+    def test_no_text_is_smaller_than_a_label(self):
+        """Labels are at least 12 px, 0.75rem."""
+        stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
+        sizes = re.findall(r"(?:font-size|--text-[a-z]+): ([\d.]+)rem;", stylesheet)
+        self.assertTrue(sizes)
+        self.assertEqual([size for size in sizes if float(size) < 0.75], [])
+
     def test_drafting_paper_keeps_small_text_legible(self):
         """Text over a grid line keeps WCAG AA's 4.5:1. The lines are solid colours, so the
         heavier tone is the darkest the paper gets."""
@@ -1682,10 +1689,13 @@ class BuiltSiteTests(unittest.TestCase):
                 if asset is not None:
                     self.assertIn(f'href="{base}/download/{release.tag}/{asset}"', notes)
         home = (self.output / "index.html").read_text(encoding="utf-8")
-        downloads = re.findall(r'<a class="download-button(?: download-button-filled)?" href="([^"]+)">', home)
-        self.assertEqual(
-            downloads, [f"{base}/download/{latest.tag}/{asset}" for asset in (latest.windows, latest.linux)]
-        )
+        # Only the latest release has the buttons, on the landing page and in its own notes.
+        latest_notes = notes[notes.index(f'id="v{latest.version}"') :].partition("</article>")[0]
+        for page in (home, notes, latest_notes):
+            self.assertEqual(
+                re.findall(r'<a class="download-button(?: download-button-filled)?" href="([^"]+)">', page),
+                [f"{base}/download/{latest.tag}/{asset}" for asset in (latest.windows, latest.linux)],
+            )
         # What it costs and needs stand with the downloads, and so does the way to a first grade.
         module = home[home.index('id="download"') : home.index('aria-labelledby="foundation-title"')]
         self.assertIn(f'<p class="module-meta">Free · v{latest.version}</p>', module)
