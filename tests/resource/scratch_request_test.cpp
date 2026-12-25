@@ -75,6 +75,29 @@ namespace {
         }
     }
 
+    TEST(ScratchRequest, SpatialDirShedsAtEitherLargeFrameBoundary) {
+        const auto dir = ActiveDirScratch::create(kDescriptorHash, kCached, kCached);
+        ASSERT_TRUE(dir);
+        ScratchRequestAttachments attachments;
+        attachments.needOptics = true;
+        attachments.needSharedTmp = true;
+        const auto check = [&](ScratchRequestExtent extent, bool large) {
+            using JuicerCuda::ResourceManager::should_shed_spatial_dir_scratch;
+            const auto active = make_scratch_request_descriptor(extent, *dir, attachments);
+            const auto inactive = make_scratch_request_descriptor(extent, std::monostate{}, attachments);
+            ASSERT_TRUE(active);
+            ASSERT_TRUE(inactive);
+            EXPECT_EQ(should_shed_spatial_dir_scratch(*active), large);
+            EXPECT_FALSE(should_shed_spatial_dir_scratch(*inactive));
+        };
+        check({7672, 540}, false);
+        check({7680, 540}, true);
+        check({540, 7672}, false);
+        check({540, 7680}, true);
+        check({5760, 5759}, false);
+        check({5760, 5760}, true);
+    }
+
     TEST(ScratchRequest, InactiveDirHasNoDependentFields) {
         ScratchRequestAttachments attachments;
         attachments.needOptics = true;

@@ -219,16 +219,17 @@ namespace JuicerCuda {
         run.printDevelop = printPayloads.develop;
         auto printCameraFilmLinear = expose_camera(CaptureRoute::Print, run, preparedFrame, input.identity, frame, snapshot, cameraDiffusionActive, printCameraDiffusion, printHalation, errors);
         const auto execution = select_capture_execution(routeDiffusionActive || halationExecutable, descriptors, captureDensityConsumerActive, gateOutputActive);
-        const bool allowDirGlareBlur = execution == CaptureExecution::MaterializedDensity &&
-                                       grainModel == GrainModel::GrainV2 &&
-                                       input.identity.capturePolarity == Spektrafilm::ProfilePolarity::Negative;
         using ResourceManager::DirWorkspaceReuse;
         auto reuse = DirWorkspaceReuse::None;
-        if (allowDirGlareBlur) {
-            reuse = halationExecutable && !routeDiffusionActive && !boostExecutable &&
-                            !grainDebugActive && !filmEffectsActive && !gateOutputActive
-                        ? DirWorkspaceReuse::GlareBlurAndHalationCarrier
-                        : DirWorkspaceReuse::GlareBlur;
+        if (execution == CaptureExecution::MaterializedDensity &&
+            input.identity.capturePolarity == Spektrafilm::ProfilePolarity::Negative) {
+            const bool allowCarrier = halationExecutable && !routeDiffusionActive && !boostExecutable &&
+                                      !grainDebugActive && !filmEffectsActive && !gateOutputActive;
+            if (grainModel == GrainModel::GrainV2) {
+                reuse = allowCarrier ? DirWorkspaceReuse::GlareBlurAndHalationCarrier : DirWorkspaceReuse::GlareBlur;
+            } else if (grainModel == GrainModel::Disabled && allowCarrier) {
+                reuse = DirWorkspaceReuse::LargeFrameCombinedOnly;
+            }
         }
         auto focusedWorkspace = prepare_capture_workspace(CaptureRoute::Print, reuse, preparedFrame, input, errors);
         std::optional<DirBuildResult> dirBuild;

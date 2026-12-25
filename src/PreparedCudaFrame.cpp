@@ -1564,7 +1564,10 @@ namespace JuicerProcess {
         bool carrierEligible = false;
         // Successful halation preparation registers one packed allocation for
         // these exact dimensions and establishes the three checked offsets.
-        if (reuse == DirWorkspaceReuse::GlareBlurAndHalationCarrier &&
+        const bool combinedOnly = reuse == DirWorkspaceReuse::LargeFrameCombinedOnly;
+        const bool allowCarrier = reuse == DirWorkspaceReuse::GlareBlurAndHalationCarrier ||
+                                  (combinedOnly && JuicerCuda::ResourceManager::should_shed_spatial_dir_scratch(workspace.layout().allocation()));
+        if (allowCarrier &&
             _state->scatterHalationCarrierBlock && _state->scatterHalationDescriptor && _state->deviceAllocations &&
             cudaStreamOpaque == _state->producerStream &&
             (cudaStreamOpaque != reinterpret_cast<void*>(cudaStreamPerThread) ||
@@ -1669,13 +1672,14 @@ namespace JuicerProcess {
                 outError = scratchAdmissionError;
                 break;
             }
-            if (strictYvv && reuse != DirWorkspaceReuse::None) {
+            // The lease stabilizes the inventory. Only Grain v2 can take temp C
+            // on its own when the carrier is unavailable.
+            const bool useCarrier = carrierEligible && !_state->resources->spatialDirScratch.has_owned_filtered_plane();
+            if (strictYvv && reuse != DirWorkspaceReuse::None && (!combinedOnly || useCarrier)) {
                 candidate = candidate.with_dir_glare_blur();
-            }
-            // The retained lease keeps physical slots stable through the
-            // allocation command, which validates its exact context owner.
-            if (carrierEligible && !_state->resources->spatialDirScratch.has_owned_filtered_plane()) {
-                candidate = candidate.with_halation_carrier_dir_filtered();
+                if (useCarrier) {
+                    candidate = candidate.with_halation_carrier_dir_filtered();
+                }
             }
 #if JUICER_DIAGNOSTICS_COMPILED
             if (JTRACE_ENABLED(1)) {

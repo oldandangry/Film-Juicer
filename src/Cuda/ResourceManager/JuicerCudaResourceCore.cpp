@@ -1,10 +1,25 @@
 #include "JuicerCudaResourceCore.h"
 
+#include <algorithm>
 #include <limits>
 
 namespace JuicerCuda::ResourceManager {
 
     namespace {
+        constexpr std::uint64_t kLargeFrameThresholdPixels = static_cast<std::uint64_t>(7680ull * 4320ull);
+
+        inline std::uint64_t area_pixels_for_extent(int width, int height) noexcept {
+            if (width <= 0 || height <= 0) {
+                return 0;
+            }
+            const std::uint64_t w = static_cast<std::uint64_t>(width);
+            const std::uint64_t h = static_cast<std::uint64_t>(height);
+            if (w != 0 && h > (std::numeric_limits<std::uint64_t>::max() / w)) {
+                return std::numeric_limits<std::uint64_t>::max();
+            }
+            return w * h;
+        }
+
         bool dir_roles_are_empty(const Spektrafilm::DirScratchPlaneRoles& roles) noexcept {
             return roles.rawCorrectionPlanes == 0 &&
                    roles.filteredCorrectionPlanes == 0 &&
@@ -20,6 +35,16 @@ namespace JuicerCuda::ResourceManager {
             return Spektrafilm::spatial_dir_roles_match_tier(layout.tier, roles);
         }
     } // namespace
+
+    bool is_large_frame_extent(int width, int height) noexcept {
+        const std::uint64_t area = area_pixels_for_extent(width, height);
+        const int maxDim = std::max(width, height);
+        return maxDim >= 7680 || area >= kLargeFrameThresholdPixels;
+    }
+
+    bool should_shed_spatial_dir_scratch(const ScratchRequestDescriptor& request) noexcept {
+        return request.needSpatialDir && is_large_frame_extent(request.requestedWidth, request.requestedHeight);
+    }
 
     std::optional<ActiveDirScratch> ActiveDirScratch::create(
         std::uint64_t descriptorHash, const Layout& source, const Layout& target) noexcept {
