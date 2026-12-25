@@ -475,33 +475,40 @@ code {
   gap: 2.5rem;
 }
 
-/* Beside its sheet the register never wraps above it: where the two no longer
-   fit, it leaves the page to the sheet. */
+/* On the Stocks page the register shows every record, in two columns beside
+   its notes and in more once the notes wrap below it. A column narrows below
+   16rem only when the list itself is narrower. */
+.register {
+  flex: 1 1 36rem;
+}
+
+.register-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr));
+  column-gap: 1.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Beside its sheet the register is about 320 px wide and scrolls in its own
+   box. It never wraps above the sheet: where the two no longer fit, it leaves
+   the page to the sheet. The padding keeps each record's focus ring inside the
+   box, and the margin keeps its rules in line with the page. */
 .register-layout:has(.sheet) {
   flex-wrap: nowrap;
 }
 
-/* The register takes the width its row leaves it: about 320 px beside a
-   sheet, which takes the free space; more beside the register notes once
-   their module reaches its 44rem limit; the whole row when the notes wrap
-   below it. Its records fill that width in columns. */
-.register {
-  flex: 1 1 320px;
+.register-layout:has(.sheet) .register {
+  flex-basis: 320px;
 }
 
-/* The padding keeps each record's focus ring inside the scrolling list. A
-   column narrows below 16rem only when the list itself is narrower. */
-.register-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr));
+.register-layout:has(.sheet) .register-list {
   align-content: start;
-  column-gap: 1.5rem;
-  max-height: 26rem;
-  margin: 0;
+  max-height: 52rem;
+  margin: 0 -5px;
   padding: 5px;
   overflow-y: auto;
-  border-bottom: 1px solid var(--line);
-  list-style: none;
 }
 
 .record {
@@ -559,6 +566,13 @@ code {
   font-size: 0.72rem;
   letter-spacing: 0.1em;
   text-transform: uppercase;
+}
+
+/* The line above the count closes the list. */
+.register-count {
+  margin-top: 0;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--line);
 }
 
 .register-about {
@@ -1850,7 +1864,6 @@ code {
 
 .chapter-index {
   flex: 1 1 220px;
-  max-width: 280px;
 }
 
 .chapter-index-title {
@@ -1913,7 +1926,8 @@ code {
   letter-spacing: -0.01em;
 }
 
-.chapter-body p {
+/* Without the weight of its class, so a component's own margins win. */
+:where(.chapter-body) p {
   margin: 0 0 1rem;
 }
 
@@ -2159,9 +2173,10 @@ code {
   color: var(--muted);
 }
 
+/* The four chapters stand in one row, in pairs or in one column, never three and
+   one. */
 .manual-chapters {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
   gap: 1.25rem;
   margin: 0;
   padding: 0;
@@ -2174,6 +2189,18 @@ code {
   border-radius: var(--continuous-corner-r12);
   clip-path: var(--continuous-corner-r12-clip);
   background: rgba(250, 249, 245, 0.85);
+}
+
+@media (min-width: 620px) {
+  .manual-chapters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1200px) {
+  .manual-chapters {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .manual-chapter-link {
@@ -2294,9 +2321,11 @@ code {
   color: var(--muted);
 }
 
+/* From about 900 px the chapter index stands beside the text; below that it has
+   the width of the page. */
 @media (min-width: 900px) {
-  .register-list {
-    max-height: 52rem;
+  .chapter-index {
+    max-width: 280px;
   }
 }
 
