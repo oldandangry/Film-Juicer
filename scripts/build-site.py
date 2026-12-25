@@ -1667,7 +1667,7 @@ class MarkdownPage:
         return (
             f'<figure class="exhibit" id="{element}" data-exhibit>\n{switch}'
             f'<div class="exhibit-surround">{panels}</div>\n'
-            f"<figcaption><b>Exhibit {number}</b> / {self.inline(fields['caption'], at)} "
+            f"<figcaption><b>Exhibit {number}</b> · {self.inline(fields['caption'], at)} "
             f"{render_credit(self.renders, exhibit)}</figcaption>\n"
             "</figure>"
         )

@@ -13,7 +13,7 @@ outside the CMake product build and is not part of the shipping archive.
 | `renders/` | The [reference renders](#reference-renders) and `manifest.json`, which records what rendered them |
 | `assets/css/site.css` | Colour, type and component styles |
 | `assets/js/stocks.js` | Register filters, the comparison with a second stock, chart tabs and the chart value readout |
-| `assets/js/site.js` | The landing page's comparison divider and the manual's exhibit switches |
+| `assets/js/site.js` | The landing page's comparison divider, the manual's exhibit switches and the mark on the section being read |
 | `assets/fonts/` | Jost, its licence and [provenance](assets/fonts/PROVENANCE.md) |
 | `assets/icon.svg` | Browser tab icon: the rust block of the FJ mark |
 | `assets/paper-*.svg` | The drawings on the drafting paper, one for each kind of page |
@@ -457,9 +457,10 @@ curve.
 - The footer holds the header's links, the licences and a link to the name and
   artwork terms, so every page ends with a way on.
 - Pages work without JavaScript. Scripts only add filtering, tabs,
-  comparison controls, exhibit switches and the chart value readout; without
-  them every chart and exhibit variant is shown, the comparison rests at its
-  midpoint, and each chart's table lists the values the readout would give.
+  comparison controls, exhibit switches, the chart value readout and the mark
+  on the section being read in a chapter's index; without them every chart and
+  exhibit variant is shown, the comparison rests at its midpoint, and each
+  chart's table lists the values the readout would give.
 - A window of 1100 px or narrower has no room for the register beside a
   sheet. There the sheet comes first, with links to all stocks and to its
   charts above it, and the register and its filters stay on their own page.

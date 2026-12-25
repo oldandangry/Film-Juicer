@@ -1186,7 +1186,7 @@ class ContentTests(unittest.TestCase):
         self.assertIn('<p class="warning-text">Set it first.</p>', rendered)
         self.assertIn('<figure class="exhibit" id="exhibit-09-2" data-exhibit>', rendered)
         self.assertIn(
-            "<figcaption><b>Exhibit 09-1</b> / Held <em>all</em> controls. Kodak Portra 400 printed", rendered
+            "<figcaption><b>Exhibit 09-1</b> · Held <em>all</em> controls. Kodak Portra 400 printed", rendered
         )
         self.assertIn(
             '<div class="exhibit-switch" role="group" aria-label="Method" data-exhibit-switch hidden>', rendered
@@ -1638,7 +1638,7 @@ class BuiltSiteTests(unittest.TestCase):
                 r'<figure class="exhibit" id="exhibit-(\d{2}-\d+)" data-exhibit>(.*?)</figure>', text, re.DOTALL
             ):
                 exhibits += 1
-                caption = re.search(rf"<figcaption><b>Exhibit {number}</b> / (.+?)</figcaption>", body)
+                caption = re.search(rf"<figcaption><b>Exhibit {number}</b> · (.+?)</figcaption>", body)
                 self.assertIsNotNone(caption, f"{path}: exhibit {number}")
                 self.assertTrue(caption.group(1).strip(), f"{path}: exhibit {number}")
         self.assertGreater(exhibits, 0)

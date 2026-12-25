@@ -1,6 +1,7 @@
-// Landing page comparison divider and manual exhibit switches. Progressive
-// enhancement only: without this script the comparison rests at its midpoint
-// and every exhibit variant is shown.
+// Landing page comparison divider, manual exhibit switches and the section
+// being read in a chapter's index. Progressive enhancement only: without this
+// script the comparison rests at its midpoint, every exhibit variant is shown
+// and the index marks no section.
 "use strict";
 
 (() => {
@@ -91,5 +92,35 @@
     } else {
       images[0].addEventListener("load", load, { once: true });
     }
+  }
+
+  for (const index of document.querySelectorAll("[data-chapter-index]")) {
+    const links = [...index.querySelectorAll("a")];
+    const headings = links.map((link) => document.getElementById(link.hash.slice(1)));
+    // The section being read is the last one whose heading is above a line a
+    // quarter down the window. Over the end of the page the line moves to the
+    // window's bottom, so the last sections get their turn although the page
+    // cannot scroll them any higher.
+    const mark = () => {
+      const page = document.documentElement;
+      const height = page.clientHeight;
+      const line = Math.max(height / 4, height - (page.scrollHeight - height - window.scrollY));
+      const tops = headings.map((heading) => heading.getBoundingClientRect().top);
+      // A section opened by its link is the one being read for as long as its
+      // heading shows, even with a later heading above the line.
+      const opened = headings.findIndex((heading, at) => heading.matches(":target") && tops[at] > -1 && tops[at] <= line);
+      const current = opened < 0 ? tops.findLastIndex((top) => top <= line) : opened;
+      for (const [at, link] of links.entries()) {
+        if (at === current) {
+          link.setAttribute("aria-current", "location");
+        } else {
+          link.removeAttribute("aria-current");
+        }
+      }
+    };
+    window.addEventListener("scroll", mark, { passive: true });
+    window.addEventListener("resize", mark);
+    window.addEventListener("hashchange", mark);
+    mark();
   }
 })();
