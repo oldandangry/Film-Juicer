@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <future>
 #include <mutex>
 #include <cstdio>
@@ -727,20 +728,40 @@ namespace {
         require(blur && !pool.spatialDirScratch.has_owned_filtered_plane() && active.committedBytes == 9 * planeBytes &&
                     active.retiringBytes + active.reservedBytes == 0,
                 "combined backing charged borrowed storage");
+        require(cudaMemsetAsync(blur, 0, planeBytes, producer) == cudaSuccess &&
+                    cudaStreamSynchronize(producer) == cudaSuccess && cudaStreamQuery(consumer) == cudaSuccess,
+                "start the successor with an idle stream and a cleared glare temporary");
+        constexpr std::uint8_t sentinel = 0x5A;
         PendingWork pending;
         require(cudaLaunchHostFunc(producer, PendingWork::hold, &pending) == cudaSuccess &&
-                    cudaMemsetAsync(blur, 0, planeBytes, producer) == cudaSuccess &&
+                    cudaMemsetAsync(blur, sentinel, planeBytes, producer) == cudaSuccess &&
                     record_frame_use_event(pool, producer, "pending glare blur", failure).succeeded() &&
                     release_retained_frame_scratch_lease(pool, transaction.leaseGeneration, failure),
                 "record outstanding glare use");
+        require(pool.pendingFrameUseEvents.size() == 1 && pool.pendingFrameUseEvents.front().recorded,
+                "retain exactly the glare producer's completion event");
+        auto* const producerDone = pool.pendingFrameUseEvents.front().event.get();
+        require(cudaEventQuery(producerDone) == cudaErrorNotReady, "keep the glare producer gated during successor admission");
         ++transaction.leaseGeneration;
-        require(acquire_retained_frame_scratch_lease(pool, transaction.leaseGeneration, consumer, failure) &&
-                    command_prepare_spatial_dir_raw_pair(transaction, pool, shared, consumer, next, canRetry, failure) &&
+        require(acquire_retained_frame_scratch_lease(pool, transaction.leaseGeneration, consumer, failure),
+                "admit successor while the glare producer is gated");
+        // The idle consumer has only the lease acquisition's wait on the
+        // single pending producer event. No successor work is queued yet.
+        require(cudaEventQuery(producerDone) == cudaErrorNotReady && cudaStreamQuery(consumer) == cudaErrorNotReady,
+                "the successor stream waits on the pending glare producer event");
+        require(command_prepare_spatial_dir_raw_pair(transaction, pool, shared, consumer, next, canRetry, failure) &&
                     command_ensure_spatial_dir_scratch(transaction, pool, shared, consumer, next, canRetry, failure) &&
-                    pool.spatialDirScratch.filterTempC == blur && cudaMemsetAsync(blur, 1, planeBytes, consumer) == cudaSuccess &&
-                    cudaStreamQuery(consumer) == cudaErrorNotReady && sharedLedger->snapshot().chargedBytes == active.chargedBytes,
-                "successor waits on the last glare reader before writing temp C");
+                    pool.spatialDirScratch.filterTempC == blur && sharedLedger->snapshot().chargedBytes == active.chargedBytes,
+                "the combined layout retains its workspace and ledger charge on the successor");
+        auto* const successorRead = pool.spatialDirScratch.rawCorrectionC;
+        require(successorRead && cudaMemcpyAsync(successorRead, blur, sizeof(sentinel), cudaMemcpyDeviceToDevice, consumer) == cudaSuccess &&
+                    cudaMemsetAsync(blur, 1, planeBytes, consumer) == cudaSuccess,
+                "read the producer sentinel before the successor writes temp C");
         pending.release();
+        std::uint8_t observed = 0;
+        require(cudaStreamSynchronize(consumer) == cudaSuccess &&
+                    cudaMemcpy(&observed, successorRead, sizeof(observed), cudaMemcpyDeviceToHost) == cudaSuccess && observed == sentinel,
+                "successor observed the gated producer write");
         require(record_frame_use_event(pool, consumer, "successor DIR", failure).succeeded() &&
                     release_retained_frame_scratch_lease(pool, transaction.leaseGeneration, failure) &&
                     drain_for_context_retire(pool, failure) && sharedLedger->record_count_for_context(key, epoch) == 0 &&

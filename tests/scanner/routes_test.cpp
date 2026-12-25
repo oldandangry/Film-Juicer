@@ -95,6 +95,10 @@ namespace JuicerLogging {
 #endif
 
 namespace JuicerTest {
+    void observe_ofx_dir_bindings(const JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView& view, bool fused);
+    void observe_ofx_scanner_bindings(const JuicerProcess::Root::PreparedCudaFrame::ScannerWorkspaceView& view) noexcept;
+    void observe_ofx_print_consumer() noexcept;
+
     enum class DirPlaneFault : std::uint8_t {
         None,
         BuildTempC,
@@ -381,6 +385,7 @@ namespace JuicerTest {
     }
 
     void observe_scanner_workspace(const JuicerProcess::Root::PreparedCudaFrame::ScannerWorkspaceView& view) noexcept {
+        observe_ofx_scanner_bindings(view);
         if (dirObservation && (view.glareBlur || (view.active && dirObservation->observeScannerWithoutBlur))) {
             const std::array rgb{view.rgbR, view.rgbG, view.rgbB};
             if (dirObservation->scannerViews++ == 0) {
@@ -580,6 +585,7 @@ namespace JuicerTest {
                            int height,
                            cudaStream_t stream,
                            bool fused) {
+        observe_ofx_dir_bindings(scratch, fused);
         if (!dirObservation) {
             return;
         }
@@ -648,12 +654,14 @@ namespace JuicerTest {
     constinit thread_local PrintLaunches* printLaunches = nullptr;
 
     void observe_print_continuation(cudaStream_t stream) noexcept {
+        observe_ofx_print_consumer();
         if (printLaunches) {
             printLaunches->append({PrintSubmission::Continuation, stream});
         }
     }
 
     void observe_print_develop_and_scan(cudaStream_t stream) noexcept {
+        observe_ofx_print_consumer();
         if (printLaunches) {
             printLaunches->append({PrintSubmission::DevelopAndScan, stream});
         }
@@ -687,6 +695,7 @@ namespace JuicerTest {
     }
 
     void observe_paper_development(JuicerCuda::EnlargerPrintLinearExposurePlanes planes, cudaStream_t stream) noexcept {
+        observe_ofx_print_consumer();
         if (printLaunches) {
             printLaunches->append({PrintSubmission::Paper, stream, {planes.redSensitiveCForming, planes.greenSensitiveMForming, planes.blueSensitiveYForming}, planes.rowStrideFloats});
         }

@@ -21,6 +21,7 @@
 
 #include "../resource/observed_operations.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
+#include "ProcessRoot.h"
 #include "juicer_cuda_api.h"
 #include "juicer_cuda_owner.h"
 #include "juicer_ofx_api.h"
@@ -32,7 +33,118 @@ namespace {
     thread_local std::function<void(FjCuda*, const FjCudaContext&, const FjSubmission&)> beforeRenderAdmission;
     thread_local std::function<void(const FjFrame&, cudaStream_t)> afterRenderWork;
     thread_local std::function<void(const FjRenderOutcome&, const FjErrorBuffer&)> renderOutcome;
+
+    using JuicerCuda::ResourceManager::DirFilteredStorage;
+    using JuicerCuda::ResourceManager::GlareBlurStorage;
+    using PreparedCudaFrame = JuicerProcess::Root::PreparedCudaFrame;
+
+    enum class ScanSchedule : std::uint8_t {
+        MaterializedPrint,
+        FusedPrint,
+        Direct
+    };
+
+    struct WorkspaceBacking {
+        std::optional<DirFilteredStorage> filtered = DirFilteredStorage::Dedicated;
+        GlareBlurStorage blur = GlareBlurStorage::Dedicated;
+        ScanSchedule scan = ScanSchedule::MaterializedPrint;
+        bool filmDust = false;
+    };
+
+    struct WorkspaceObservation {
+        void observe_aliases() noexcept {
+            if (!dir || !scanner) {
+                return;
+            }
+            blurAliasesDirTemp = scanner->glareBlur == dir->filterTempC;
+            if (scanner->rgbAliasedFromSpatialDirFiltered) {
+                rgbMatchesFiltered = scanner->rgbR == dir->filteredCorrectionC &&
+                                     scanner->rgbG == dir->filteredCorrectionM &&
+                                     scanner->rgbB == dir->filteredCorrectionY;
+            }
+        }
+
+        void check_scanner() const {
+            ASSERT_TRUE(scanner);
+            EXPECT_TRUE(scannerViewsMatch);
+            EXPECT_TRUE(scanner->active);
+            EXPECT_EQ(scanner->glareBlur != nullptr, expected.blur != GlareBlurStorage::Absent);
+            if (scanner->glareBlur) {
+                EXPECT_NE(scanner->glareBlur, scanner->tmp);
+            }
+            if (dir && expected.blur != GlareBlurStorage::Absent) {
+                EXPECT_EQ(blurAliasesDirTemp, expected.blur == GlareBlurStorage::DirTempC);
+            }
+            if (!expected.filtered) {
+                EXPECT_FALSE(scanner->rgbAliasedFromSpatialDirFiltered);
+            }
+            EXPECT_TRUE(rgbMatchesFiltered);
+            if (expected.filmDust) {
+                EXPECT_NE(scanner->filmDustTransmittance, nullptr);
+            }
+        }
+
+        WorkspaceBacking expected;
+        std::optional<PreparedCudaFrame::SpatialDirScratchView> dir;
+        std::optional<PreparedCudaFrame::ScannerWorkspaceView> scanner;
+        bool scannerViewsMatch = true;
+        bool blurAliasesDirTemp = false;
+        bool rgbMatchesFiltered = true;
+        bool printConsumed = false;
+    };
+
+    constinit thread_local WorkspaceObservation* ofxWorkspace = nullptr;
+
+    struct ObserveWorkspace {
+        explicit ObserveWorkspace(WorkspaceObservation& observation) noexcept {
+            ofxWorkspace = &observation;
+        }
+        ObserveWorkspace(const ObserveWorkspace&) = delete;
+        ObserveWorkspace& operator=(const ObserveWorkspace&) = delete;
+        ~ObserveWorkspace() {
+            ofxWorkspace = nullptr;
+        }
+    };
 } // namespace
+
+namespace JuicerTest {
+    void observe_ofx_dir_bindings(const PreparedCudaFrame::SpatialDirScratchView& view, bool fused) {
+        if (auto* const observation = ofxWorkspace) {
+            ASSERT_TRUE(observation->expected.filtered);
+            EXPECT_EQ(view.filteredStorage, *observation->expected.filtered);
+            EXPECT_EQ(fused, observation->expected.scan == ScanSchedule::FusedPrint);
+            EXPECT_NE(view.filteredCorrectionC, nullptr);
+            EXPECT_NE(view.filteredCorrectionM, nullptr);
+            EXPECT_NE(view.filteredCorrectionY, nullptr);
+            EXPECT_NE(view.filteredCorrectionC, view.filteredCorrectionM);
+            EXPECT_NE(view.filteredCorrectionC, view.filteredCorrectionY);
+            EXPECT_NE(view.filteredCorrectionM, view.filteredCorrectionY);
+            observation->dir = view;
+            observation->observe_aliases();
+        }
+    }
+
+    void observe_ofx_scanner_bindings(const PreparedCudaFrame::ScannerWorkspaceView& view) noexcept {
+        if (auto* const observation = ofxWorkspace) {
+            if (const auto& first = observation->scanner) {
+                observation->scannerViewsMatch &= first->active == view.active &&
+                                                  first->glareBlur == view.glareBlur && first->tmp == view.tmp &&
+                                                  first->rgbAliasedFromSpatialDirFiltered == view.rgbAliasedFromSpatialDirFiltered &&
+                                                  first->rgbR == view.rgbR && first->rgbG == view.rgbG && first->rgbB == view.rgbB &&
+                                                  first->filmDustTransmittance == view.filmDustTransmittance;
+            } else {
+                observation->scanner = view;
+                observation->observe_aliases();
+            }
+        }
+    }
+
+    void observe_ofx_print_consumer() noexcept {
+        if (auto* const observation = ofxWorkspace) {
+            observation->printConsumed = true;
+        }
+    }
+} // namespace JuicerTest
 
 void JuicerTest::after_render_work(const FjFrame& frame, void* stream) {
     if (afterRenderWork) {
@@ -620,40 +732,66 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(enable_print());
         std::vector<float> actual(source.size());
         auto& calls = JuicerTest::calls;
-        const auto dedicated = [&] {
+        const auto render = [&](WorkspaceBacking backing) {
+            WorkspaceObservation observation{backing, {}, {}};
+            const ObserveWorkspace observe(observation);
             const auto before = calls.cachedLogDevelops;
-            render_and_read(kOfxStatOK, actual);
-            EXPECT_EQ(calls.cachedLogDevelops, before);
+            ASSERT_NO_FATAL_FAILURE(render_and_read(kOfxStatOK, actual));
+            ASSERT_NO_FATAL_FAILURE(observation.check_scanner());
+            EXPECT_EQ(observation.dir.has_value(), backing.filtered.has_value());
+            EXPECT_EQ(observation.printConsumed, backing.scan == ScanSchedule::MaterializedPrint);
+            EXPECT_EQ(calls.cachedLogDevelops - before, backing.filtered == DirFilteredStorage::HalationCarrier ? 1U : 0U);
         };
-        for (const auto* option : {"HalationActive", "CouplersActive", "GlareActive"}) {
+        ASSERT_NO_FATAL_FAILURE(render({.filtered = DirFilteredStorage::HalationCarrier, .blur = GlareBlurStorage::DirTempC}));
+        const auto baseline = actual;
+        const auto checkEdit = [&](const char* option, ofx_test::InstanceValue value, WorkspaceBacking backing) {
             SCOPED_TRACE(option);
-            edit(option, 0);
-            dedicated();
-            edit(option, 1);
-        }
-        for (const auto* option : {"HalationHighlightBoostEv", "FilmDustAmount", "GateWeaveAmount"}) {
-            SCOPED_TRACE(option);
-            edit(option, 0.5);
-            dedicated();
+            ASSERT_NO_FATAL_FAILURE(edit(option, std::move(value)));
+            ASSERT_NO_FATAL_FAILURE(render(backing));
+            // A visible change from the same grade with this control reset
+            // establishes that the altered work reached the output.
+            EXPECT_NE(std::memcmp(actual.data(), baseline.data(), bytes()), 0);
+        };
+
+        checkEdit("HalationActive", 0, {.scan = ScanSchedule::FusedPrint});
+        edit("HalationActive", 1);
+        checkEdit("CouplersActive", 0, {.filtered = std::nullopt});
+        edit("CouplersActive", 1);
+        checkEdit("GlareActive", 0, {.blur = GlareBlurStorage::Absent});
+        const auto glareOff = actual;
+        edit("GlareActive", 1);
+        checkEdit("GlareBlurSigmaPx", 0.0, {.blur = GlareBlurStorage::Absent});
+        EXPECT_NE(std::memcmp(actual.data(), glareOff.data(), bytes()), 0);
+        edit("GlareBlurSigmaPx", 0.5);
+
+        for (const auto* option : {"HalationHighlightBoostEv", "GateWeaveAmount"}) {
+            checkEdit(option, 0.5, {});
             edit(option, 0.0);
+        }
+        {
+            SCOPED_TRACE("FilmDustAmount");
+            edit("FilmDustAmount", 0.5);
+            // Sparse dust can leave this raster clear at the sampled time.
+            // The scanner binding still supplies its transmittance to Print.
+            ASSERT_NO_FATAL_FAILURE(render({.filmDust = true}));
+            edit("FilmDustAmount", 0.0);
         }
         // Diffusion requires a supplied producer stream. This fixture reads
         // back on the legacy default stream.
         host.set_property(host.action_args(), kOfxImageEffectPropCudaStream, {static_cast<void*>(cudaStreamLegacy)});
         for (const auto* option : {"CameraDiffusionEnabled", "PrintDiffusionEnabled"}) {
-            SCOPED_TRACE(option);
-            edit(option, 1);
-            dedicated();
+            checkEdit(option, 1, {});
             edit(option, 0);
         }
-        edit("GrainActive", 1);
-        dedicated();
+        checkEdit("GrainActive", 1, {});
         edit("GrainActive", 0);
-        edit("ScanRoute", std::string("NegativeDirectScan"));
-        dedicated();
+        checkEdit("ScanRoute", std::string("NegativeDirectScan"), {.blur = GlareBlurStorage::Absent, .scan = ScanSchedule::Direct});
         edit("ScanRoute", std::string("NegativePrintScan"));
-        edit("FilmProfileKey", std::string("kodak_ektachrome_100"));
-        dedicated();
+        checkEdit("FilmProfileKey", std::string("kodak_ektachrome_100"), {.blur = GlareBlurStorage::Absent, .scan = ScanSchedule::Direct});
+        EXPECT_EQ(host.value(effect, "ScanRoute"), (std::vector<ofx_test::InstanceValue>{std::string("PositiveDirectScan")}));
+        const auto positiveDirect = actual;
+        checkEdit("ScanRoute", std::string("PositivePrintScan"), {});
+        EXPECT_NE(std::memcmp(actual.data(), positiveDirect.data(), bytes()), 0);
     }
 
     enum class Pause : std::uint8_t {
