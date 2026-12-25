@@ -590,7 +590,7 @@ mod tests {
     fn paused_supported_extent_alias_keeps_table_and_bounds() {
         use crate::recipe::{self, RenderFrame, test_support};
         use crate::route::ScanRoute;
-        use crate::state::{CaptureMode, CaptureStart, Publication, SnapshotStart};
+        use crate::state::Publication;
         use std::sync::Arc;
 
         let assets = test_support::assets();
@@ -630,26 +630,14 @@ mod tests {
                 chroma_fraction: 1.0,
             });
             let publication = Publication::new();
-            let CaptureStart::Started { capture } =
-                publication.begin_capture(CaptureMode::Change).unwrap()
-            else {
-                unreachable!()
-            };
-            let SnapshotStart::Ready { write_revision } =
-                publication.begin_snapshot(capture).unwrap()
-            else {
-                unreachable!()
-            };
-            publication
-                .install(capture, write_revision, params, 1)
-                .unwrap();
+            let input = publication.frame_input(params, Default::default(), vec![1]);
             let admit = |candidate_full_grid| {
                 let frame = RenderFrame::Ordinary(Raster {
                     rendered_long_edge_px: 1208,
                     candidate_full_grid,
                 });
                 publication
-                    .admit_render_frame_with(publication.frame_input().unwrap(), frame, |params| {
+                    .admit_render_frame_with(input.clone(), frame, |params| {
                         recipe::prepare_for_frame(&assets, params, frame)
                     })
                     .unwrap()

@@ -1110,7 +1110,8 @@ namespace {
     void require_timed_preflash(InstanceHost& host, OfxTime time, std::span<const double> values, OfxStatus lastStatus = kOfxStatOK) {
         std::size_t next = 0;
         for (const auto& call : host.calls()) {
-            if (call.operation == "param_get_time") {
+            if (call.target.starts_with("PrintPreflash")) {
+                require(call.operation == "param_get_time", "render must read preflash at the frame time");
                 require(next < values.size() && next < kPreflashParameters.size() &&
                             call.target == kPreflashParameters[next] &&
                             call.values == std::vector<InstanceValue>{time, values[next]} &&
@@ -1224,59 +1225,44 @@ namespace {
                         host.image_release_count(effect, "Output") == outputReleases + 1,
                     "rejected timed preflash frame must release both images once");
         };
-        enum class Selection : std::uint8_t {
-            Initial,
-            Refresh,
-            RenderRead,
+        enum class Request : std::uint8_t {
+            Fresh,
+            AfterStockWrite,
+            DuringStockWrite,
             Warm
         };
-        const struct {
-            Selection selection;
-            int captures;
-            int defaultWrites;
-            int currentAmounts;
-        } paths[]{
-            {Selection::Initial, 1, 4, 0},
-            {Selection::Refresh, 1, 1, 0},
-            {Selection::RenderRead, 2, 4, 1},
-            {Selection::Warm, 0, 0, 0},
-        };
-        for (const auto& [selection, expectedCaptures, expectedWrites, expectedAmounts] : paths) {
+        for (const auto request : {Request::Fresh, Request::AfterStockWrite, Request::DuringStockWrite, Request::Warm}) {
             for (std::size_t index = 0; index < kPreflashParameters.size(); ++index) {
                 auto* effect = makeEffect();
-                if (selection == Selection::Warm) {
+                if (request == Request::Warm) {
                     (void)render(effect, 10.0, kPreflashOff);
+                } else if (request == Request::AfterStockWrite) {
+                    require(change(effect, "CouplersGammaUseStock") == kOfxStatReplyDefault, "explicit stock write");
                 }
                 host.clear_calls();
                 setTime(20.0);
                 host.fail_next("param_get_time/" + std::string(kPreflashParameters[index]), kOfxStatErrMemory);
-                if (selection == Selection::RenderRead) {
+                if (request == Request::DuringStockWrite) {
                     bool nested = false;
-                    host.reenter_next("param_get/PrintExposure", [&] {
-                        reject(effect, kOfxStatErrMemory);
+                    host.reenter_next("param_set/CouplersGammaSameLayerRgb", [&] {
                         nested = true;
+                        reject(effect, kOfxStatErrMemory);
+                        require_timed_preflash(host, 20.0, std::span(kPreflashAt20).first(index + 1), kOfxStatErrMemory);
                     });
-                    require(change(effect, "Exposure") == kOfxStatReplyDefault && nested, "render read did not supersede the reading change");
+                    require(change(effect, "CouplersGammaUseStock") == kOfxStatReplyDefault && nested,
+                            "frame fault during an actual stock write did not affect the edit");
                 } else {
-                    if (selection == Selection::Refresh) {
-                        host.reenter_next("param_set/CouplersGammaSameLayerRgb", [&] {
-                            require(change(effect, "Exposure") == kOfxStatReplyDefault, "write-overlapped change deferred its capture");
-                        });
-                    }
                     reject(effect, kOfxStatErrMemory);
                 }
                 require_timed_preflash(host, 20.0, std::span(kPreflashAt20).first(index + 1), kOfxStatErrMemory);
-                const auto controlsRead = std::ranges::count_if(host.calls(), [](const auto& call) {
-                    return call.operation == "param_get" && call.target == "PrintExposure";
-                });
-                const auto defaultsWritten = std::ranges::count_if(host.calls(), [](const auto& call) {
-                    return call.operation == "param_set" && call.target.starts_with("CouplersGamma");
-                });
-                const auto currentAmounts = std::ranges::count_if(host.calls(), [](const auto& call) {
-                    return call.operation == "param_get" && call.target == "PrintPreflash";
-                });
-                require(controlsRead == expectedCaptures && defaultsWritten == expectedWrites && currentAmounts == expectedAmounts,
-                        "timed failure reached the wrong input selection path");
+                require(std::ranges::count_if(host.calls(), [](const auto& call) {
+                            return call.operation == "param_get_time" && call.target == "PrintExposure";
+                        }) == 1,
+                        "failed frame made one timed reading");
+                require(std::ranges::count_if(host.calls(), [](const auto& call) {
+                            return call.operation == "param_set" && call.target.starts_with("CouplersGamma");
+                        }) == (request == Request::DuringStockWrite ? 4 : 0),
+                        "only the explicit panel edit writes stock strengths");
                 const auto off = render(effect, 10.0, kPreflashOff);
                 require(render(effect, 30.25, kPreflashAt30) != off, "timed fault did not recover without another change");
                 require(lifecycle.destroy(effect) == kOfxStatOK, "destroy timed preflash effect");
@@ -1304,9 +1290,9 @@ namespace {
             exposure(0.0);
             exposure(0.5);
         });
-        reject(effect, kOfxStatFailed);
-        require_timed_preflash(host, 20.0, kPreflashAt20);
-        require(render(effect, 20.0, kPreflashAt20) == edited, "edit and undo did not preserve the winning snapshot");
+        require(render(effect, 20.0, kPreflashAt20) == edited,
+                "edit and undo during the reading preserve the already sampled Exposure");
+        require(render(effect, 20.0, kPreflashAt20) == edited, "settled request after undo");
 
         bool recursive = false;
         host.reenter_next("param_get_time/PrintPreflash", [&] {
@@ -1328,11 +1314,367 @@ namespace {
         host.store_then_fail_next("param_set/CameraFilmFormatMm", kOfxStatErrMemory);
         require(change(effect, "CameraFilmFormatPreset") == kOfxStatErrMemory, "physical write failure retains its status");
         host.clear_calls();
-        reject(effect, kOfxStatErrMemory);
-        require_timed_preflash(host, 20.0, {});
+        require(host.value(effect, "CameraFilmFormatMm") == std::vector<InstanceValue>{36.0},
+                "camera format actually stored before the failed setter returned");
+        (void)render(effect, 20.0, kPreflashAt20);
         require(lifecycle.destroy(effect) == kOfxStatOK, "destroy timed reentry effect");
         device.release_images();
-        std::cout << "Timed preflash four selection paths passed all 16 getter failures and recovered; reentry and write failures passed\n";
+        std::cout << "Timed preflash passed all 16 getter faults and recovered, including a frame during a real stock edit\n";
+    }
+
+    void check_first_restored_frames(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device) {
+        using Values = std::vector<InstanceValue>;
+        constexpr Case test{"first-restored-frame", "direct", "NegativeDirectScan", 1, 4, 33, 17};
+        const auto source = initial_source(test);
+        const auto bytes = source.size() * sizeof(float);
+        require_cuda(cudaMalloc(&device.source, bytes), "allocate restore source");
+        require_cuda(cudaMalloc(&device.destination, bytes), "allocate restore output");
+
+        const std::array names{"CouplersGammaSameLayerRgb", "CouplersGammaInterlayerRToGb", "CouplersGammaInterlayerGToRb", "CouplersGammaInterlayerBToRg"};
+        const auto widened = [](std::initializer_list<float> values) {
+            Values result;
+            for (float value : values) {
+                result.emplace_back(static_cast<double>(value));
+            }
+            return result;
+        };
+        const std::array portra{widened({0.5159F, 0.5934F, 0.2829F}), widened({0.4032F, 0.2488F}), widened({0.2227F, 0.4340F}), widened({0.1829F, 0.1799F})};
+        const std::array provia{widened({0.2786F, 0.1257F, 0.3480F}), widened({0.1448F, 0.2003F}), widened({0.0516F, 0.1250F}), widened({0.0518F, 0.3089F})};
+        const auto make = [&] {
+            auto* effect = host.create_effect();
+            host.set_value(effect, "GrainActive", {0});
+            host.set_value(effect, "SpectralUpsampling", {1});
+            require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create independent restore instance");
+            lifecycle.created(effect);
+            configure(host, effect, test, device);
+            return effect;
+        };
+        const auto notify = [&](OfxImageEffectHandle effect, const char* reason, const char* name) {
+            return lifecycle.call(kOfxActionInstanceChanged, effect, host.change_args({reason, kOfxTypeParameter, name}));
+        };
+        for (const bool slide : {false, true}) {
+            const char* film = slide ? "fujifilm_provia_100f" : "kodak_portra_400";
+            const char* route = slide ? "PositiveDirectScan" : "NegativeDirectScan";
+            for (const bool omitted : {false, true}) {
+                for (const char* reason : {kOfxChangeUserEdited, kOfxChangePluginEdited, kOfxChangeTime, "echo"}) {
+                    auto* effect = make();
+                    auto* oracle = make();
+                    for (auto* graded : {effect, oracle}) {
+                        host.set_value(graded, "FilmProfileKey", {std::string(film)});
+                        host.set_value(graded, "ScanRoute", {std::string(route)});
+                    }
+                    const Values explicitRgb{slide ? 0.341 : 0.2, 0.324, 0.273};
+                    if (!omitted) {
+                        host.set_value(effect, names[0], explicitRgb);
+                    }
+                    const bool stockWrite = std::string_view(reason) == kOfxChangeUserEdited ||
+                                            std::string_view(reason) == kOfxChangePluginEdited;
+                    auto predicted = stockWrite && slide ? provia : portra;
+                    if (!stockWrite && !omitted) {
+                        predicted[0] = explicitRgb;
+                    }
+                    host.clear_calls();
+                    if (std::string_view(reason) == "echo") {
+                        bool echoed = false;
+                        host.reenter_next("set_int/OfxParamPropEnabled", [&] {
+                            echoed = true;
+                            require(notify(effect, kOfxChangePluginEdited, "FilmProfileKey") == kOfxStatReplyDefault,
+                                    "guarded stock echo succeeded");
+                        });
+                        require(notify(effect, kOfxChangeTime, "FilmProfileKey") == kOfxStatReplyDefault && echoed,
+                                "restore reaches a real echo");
+                    } else {
+                        require(notify(effect, reason, "FilmProfileKey") == kOfxStatReplyDefault, "restore film notice");
+                    }
+                    std::size_t writes = 0;
+                    for (const auto& entry : host.calls()) {
+                        if (entry.operation == "param_set" && !entry.values.empty()) {
+                            require(stockWrite && writes < names.size() && entry.target == names[writes] &&
+                                        entry.values == predicted[writes] && entry.status == kOfxStatOK,
+                                    "restore panel setter has the predicted order and value");
+                            ++writes;
+                        }
+                    }
+                    require(writes == (stockWrite ? names.size() : 0) &&
+                                host.value(effect, "ScanRoute") == Values{std::string(route)},
+                            "exact restore setters preserve the literal matching route");
+                    for (std::size_t index = 0; index < names.size(); ++index) {
+                        require(host.value(effect, names[index]) == predicted[index], "restore retains the last actual assignment");
+                        host.set_value(oracle, names[index], predicted[index]);
+                    }
+                    host.set_value(effect, "CouplersGammaUseStock", {0});
+                    host.set_value(oracle, "CouplersGammaUseStock", {0});
+                    const auto first = run_pass(driver, lifecycle, host, effect, test, {source}, device);
+                    require(std::ranges::none_of(host.calls(), [](const auto& entry) {
+                                return entry.operation == "param_get" || (entry.operation == "param_set" && !entry.values.empty());
+                            }),
+                            "first restored frame uses only its timed reads and makes no panel writes");
+                    require(first == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
+                            "first picture matches the independently predicted silent grade");
+                    require(lifecycle.destroy(effect) == kOfxStatOK && lifecycle.destroy(oracle) == kOfxStatOK,
+                            "release both restore instances");
+                }
+            }
+        }
+        for (const char* reason : {kOfxChangeUserEdited, kOfxChangePluginEdited, kOfxChangeTime}) {
+            const bool mayWrite = std::string_view(reason) != kOfxChangeTime;
+            for (const bool slide : {false, true}) {
+                const auto* film = slide ? "fujifilm_provia_100f" : "kodak_ektar_100";
+                const auto* direct = slide ? "PositiveDirectScan" : "NegativeDirectScan";
+                const auto* print = slide ? "PositivePrintScan" : "NegativePrintScan";
+                for (const std::string_view stored : {"NegativeDirectScan", "NegativePrintScan", "PositiveDirectScan", "PositivePrintScan"}) {
+                    const bool writesRoute = mayWrite && (stored.starts_with("Positive") != slide);
+                    const auto predicted = writesRoute ? std::string_view(slide ? direct : print) : stored;
+                    const bool executesPrint = predicted.ends_with("PrintScan");
+                    auto* effect = make();
+                    auto* oracle = make();
+                    host.set_value(effect, "ScanRoute", {std::string(stored)});
+                    host.set_value(effect, "CouplersGammaUseStock", {0});
+                    host.set_value(effect, "FilmProfileKey", {std::string(film)});
+                    host.clear_calls();
+                    require(notify(effect, reason, "FilmProfileKey") == kOfxStatReplyDefault, "film-only route notice");
+                    std::size_t count = 0;
+                    for (const auto& entry : host.calls()) {
+                        if (entry.operation == "param_set" && !entry.values.empty()) {
+                            require(writesRoute && entry.target == "ScanRoute" && entry.values == Values{std::string(predicted)} &&
+                                        entry.status == kOfxStatOK,
+                                    "only the predicted polarity correction writes a value");
+                            ++count;
+                        }
+                    }
+                    require(count == static_cast<std::size_t>(writesRoute) && host.value(effect, "ScanRoute") == Values{std::string(predicted)},
+                            "the literal route agrees with the predicted last setter");
+                    const auto first = run_pass(driver, lifecycle, host, effect, test, {source}, device);
+                    const auto reads = host.parameter_reads();
+                    require((std::ranges::find(reads, "PrintPreflash", &ofx_test::InstanceParameterRead::name) != reads.end()) == executesPrint,
+                            "the first frame executes the predicted Print or Direct route");
+                    host.set_value(oracle, "FilmProfileKey", {std::string(film)});
+                    host.set_value(oracle, "CouplersGammaUseStock", {0});
+                    host.set_value(oracle, "ScanRoute", {std::string(executesPrint ? print : direct)});
+                    require(first == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
+                            "the first route picture matches an independent instance without resetting the tested route");
+                    require(lifecycle.destroy(effect) == kOfxStatOK && lifecycle.destroy(oracle) == kOfxStatOK,
+                            "release film-only route instances");
+                }
+            }
+        }
+        device.release_images();
+        std::puts("First restored pictures matched all 16 independent grades, including omitted RGB and guarded echoes");
+        std::puts("Twenty-four film-only notices matched the predicted route writes, route and first picture");
+    }
+
+    void check_full_resolution_drag(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device) {
+        constexpr Case test{"full-resolution-drag", "negative-direct", "NegativeDirectScan", 1, 4, 3840, 2160, 0, 37.25};
+        const auto source = initial_source(test);
+        const auto bytes = source.size() * sizeof(float);
+        require_cuda(cudaMalloc(&device.source, bytes), "allocate full resolution source");
+        require_cuda(cudaMalloc(&device.destination, bytes), "allocate full resolution output");
+        const auto make = [&] {
+            auto* effect = host.create_effect();
+            author_parameters(host, effect, test);
+            host.set_value(effect, "ScannerUnsharpMask", {0.6, 0.2});
+            require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create drag frame instance");
+            lifecycle.created(effect);
+            configure(host, effect, test, device);
+            return effect;
+        };
+        auto* moving = make();
+        auto* oracle = make();
+        for (const double exposure : {0.0, 0.125, 0.5, 0.875, 0.0}) {
+            host.set_value(oracle, "Exposure", {exposure});
+            host.set_value(moving, "Exposure", {-1.0});
+            host.set_timed_double(moving, "Exposure", {.time = test.time, .value = exposure});
+            host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {0});
+            host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {0});
+            const auto still = run_pass(driver, lifecycle, host, oracle, test, {source}, device);
+            host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {1});
+            host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {1});
+            const auto dragged = run_pass(driver, lifecycle, host, moving, test, {source}, device);
+            require(still == dragged, "interactive draft request must match the full-resolution ordinary frame");
+            const auto reads = host.parameter_reads();
+            std::set<std::string> seen;
+            for (const auto& sample : reads) {
+                require(sample.time == test.time && sample.status == kOfxStatOK && seen.insert(sample.name).second,
+                        "every applicable drag control is read once at the requested subframe");
+                if (sample.name == "Exposure") {
+                    require(sample.values == std::vector<InstanceValue>{exposure}, "drag sampled timed Exposure");
+                }
+            }
+            require(seen.contains("Exposure") && !seen.contains("PrintPreflash"), "Direct drag frame controls");
+        }
+        OfxStatus editStatus = kOfxStatFailed;
+        host.reenter_next("param_get_time/Exposure", [&] {
+            // Exposure has already been returned by the host. A later vector in
+            // this same reading sees the edit from the other thread.
+            const std::jthread edit([&] {
+                host.set_timed_double(moving, "Exposure", {.time = test.time, .value = 0.875});
+                host.set_value(moving, "ScannerUnsharpMask", {0.9, 0.4});
+                auto* args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "ScannerUnsharpMask"});
+                editStatus = lifecycle.call(kOfxActionInstanceChanged, moving, args);
+            });
+        });
+        const auto crossed = run_pass(driver, lifecycle, host, moving, test, {source}, device);
+        require(editStatus == kOfxStatReplyDefault, "the cross-thread edit ran during the reading");
+        host.set_value(oracle, "ScannerUnsharpMask", {0.9, 0.4});
+        require(crossed == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
+                "the crossing frame uses the early exposure and later unsharp values exactly");
+        host.set_value(oracle, "Exposure", {0.875});
+        const auto settled = run_pass(driver, lifecycle, host, moving, test, {source}, device);
+        require(settled != crossed && settled == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
+                "the next settled frame uses both edited values exactly");
+        host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {0});
+        host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {0});
+        require(lifecycle.destroy(moving) == kOfxStatOK && lifecycle.destroy(oracle) == kOfxStatOK, "destroy drag effects");
+        device.release_images();
+        std::puts("Five drag requests, a crossing edit and its settled frame matched ordinary 3840 by 2160 pictures exactly");
+    }
+
+    void check_typed_timed_frames(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device) {
+        using Values = std::vector<InstanceValue>;
+        struct Setting {
+            const char* name;
+            Values initial;
+            Values timed;
+        };
+        const std::array settings{
+            Setting{"Exposure", {0.0}, {0.5}},
+            Setting{"HalationActive", {1}, {0}},
+            Setting{"HalationBounceCount", {1}, {3}},
+            Setting{"OutputColorSpace", {0}, {1}},
+            Setting{"ScannerUnsharpMask", {0.5, 0.2}, {0.5, 0.8}},
+            Setting{"CouplersGammaSameLayerRgb", {0.3, 0.4, 0.5}, {0.3, 0.4, 0.7}},
+            Setting{"FilmProfileKey", {std::string("kodak_portra_400")}, {std::string("kodak_ektar_100")}},
+        };
+        constexpr std::array routes{
+            Case{"timed-control-direct", "negative-direct", "NegativeDirectScan", 1, 4, 97, 63, 0, 29.25},
+            Case{"timed-control-print", "negative-print", "NegativePrintScan", 1, 4, 97, 63, 0, 29.25},
+        };
+        for (const auto& test : routes) {
+            const auto source = initial_source(test);
+            const auto bytes = source.size() * sizeof(float);
+            require_cuda(cudaMalloc(&device.source, bytes), "allocate typed timed source");
+            require_cuda(cudaMalloc(&device.destination, bytes), "allocate typed timed output");
+            const auto make = [&](const Setting& setting, const Values& value) {
+                auto* effect = host.create_effect();
+                author_parameters(host, effect, test);
+                host.set_value(effect, "HalationActive", {1});
+                host.set_value(effect, "GrainActive", {0});
+                host.set_value(effect, "GlareActive", {0});
+                host.set_value(effect, "CouplersGammaUseStock", {0});
+                host.set_value(effect, setting.name, value);
+                require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create typed timed instance");
+                lifecycle.created(effect);
+                configure(host, effect, test, device);
+                return effect;
+            };
+            for (const auto& setting : settings) {
+                auto* effect = make(setting, setting.initial);
+                const auto initial = run_pass(driver, lifecycle, host, effect, test, {source}, device);
+                host.set_timed_value(effect, setting.name, test.time, setting.timed);
+                const auto changed = run_pass(driver, lifecycle, host, effect, test, {source}, device);
+                const auto reads = host.parameter_reads();
+                require(std::ranges::count(reads, setting.name, &ofx_test::InstanceParameterRead::name) == 1,
+                        std::string("one timed read of ") + setting.name);
+                const auto read = std::ranges::find(reads, setting.name, &ofx_test::InstanceParameterRead::name);
+                require(read->time == test.time && read->values == setting.timed && read->status == kOfxStatOK &&
+                            host.value(effect, setting.name) == setting.initial,
+                        std::string("the timed getter used its own settings for ") + setting.name);
+                auto* oracle = make(setting, setting.timed);
+                require(changed != initial && changed == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
+                        std::string("timed edit matches a fresh frame for ") + setting.name);
+                host.set_timed_value(effect, setting.name, test.time, setting.initial);
+                require(initial == run_pass(driver, lifecycle, host, effect, test, {source}, device),
+                        std::string("timed return matches the preceding grade for ") + setting.name);
+                require(lifecycle.destroy(effect) == kOfxStatOK && lifecycle.destroy(oracle) == kOfxStatOK,
+                        "destroy typed timed instances");
+            }
+            device.release_images();
+        }
+        std::puts("All seven timed control types matched independently seeded Direct and Print frames and returned exactly");
+    }
+
+    std::vector<std::vector<std::uint32_t>> unpushed_dir_frames(const std::filesystem::path& path, const CudaDriver& driver) {
+        constexpr std::array ramps{
+            Case{"ektar-direct", "negative-direct", "NegativeDirectScan", 1, 4, 512, 16, 0, 18.25},
+            Case{"ektar-print", "negative-print", "NegativePrintScan", 1, 4, 512, 16, 0, 18.25},
+            Case{"provia-direct", "positive-direct", "PositiveDirectScan", 1, 4, 512, 16, 0, 18.25},
+            Case{"provia-print", "positive-print", "PositivePrintScan", 1, 4, 512, 16, 0, 18.25},
+        };
+        constexpr std::array amounts{1.0, 1.14, 1.15, 1.16, 1.19, 1.20, 1.21, 1.0};
+        const Module module(path);
+        InstanceHost host;
+        Lifecycle lifecycle(check_discovery(module, path, "com.juicer.Juicer"), host);
+        require(lifecycle.load() == kOfxStatOK, "load unpushed DIR module");
+        require(lifecycle.call(kOfxImageEffectActionDescribeInContext, host.descriptor_handle(), host.context_args()) == kOfxStatOK,
+                "describe unpushed DIR module");
+        DeviceBuffers device;
+        require_cuda(cudaStreamCreateWithFlags(&device.stream, cudaStreamNonBlocking), "create unpushed DIR stream");
+        std::vector<std::vector<std::uint32_t>> frames;
+        for (const auto& test : ramps) {
+            const bool positive = std::string_view(test.route).starts_with("Positive");
+            auto* effect = host.create_effect();
+            host.set_value(effect, "FilmProfileKey", {std::string(positive ? "fujifilm_provia_100f" : "kodak_ektar_100")});
+            host.set_value(effect, "PrintProfileKey", {std::string("kodak_2383")});
+            host.set_value(effect, "ScanRoute", {std::string(test.route)});
+            host.set_value(effect, "CameraAutoExposure", {0});
+            host.set_value(effect, "GrainActive", {0});
+            host.set_value(effect, "GlareActive", {0});
+            require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create unpushed DIR instance");
+            lifecycle.created(effect);
+            auto source = initial_source(test);
+            const auto components = static_cast<std::size_t>(test.components);
+            const auto pitch = static_cast<std::size_t>(test.width) * components + kPitchPadding;
+            for (int row = 0; row < test.height; ++row) {
+                for (int column = 0; column < test.width; ++column) {
+                    const float level = std::exp2(-9.0F + 13.0F * static_cast<float>(column) / static_cast<float>(test.width - 1));
+                    const float color = row < test.height / 2 ? 1.0F : 0.6F;
+                    const auto pixel = static_cast<std::size_t>(row) * pitch + static_cast<std::size_t>(column) * components;
+                    source[pixel] = level * color;
+                    source[pixel + 1] = level;
+                    source[pixel + 2] = level / color;
+                }
+            }
+            const auto bytes = source.size() * sizeof(float);
+            require_cuda(cudaMalloc(&device.source, bytes), "allocate unpushed DIR source");
+            require_cuda(cudaMalloc(&device.destination, bytes), "allocate unpushed DIR output");
+            configure(host, effect, test, device);
+            const auto start = frames.size();
+            for (const double amount : amounts) {
+                host.set_value(effect, "CouplersAmount", {amount});
+                auto* args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "CouplersAmount"});
+                require(lifecycle.call(kOfxActionInstanceChanged, effect, args) == kOfxStatReplyDefault, "edit unpushed DIR amount");
+                require(host.value(effect, "ScanRoute") == std::vector<InstanceValue>{std::string(test.route)}, "preserve comparison route");
+                frames.push_back(run_pass(driver, lifecycle, host, effect, test, {source}, device));
+            }
+            require(frames[start] == frames.back(), std::string(test.id) + " return to DIR defaults");
+            require(std::ranges::any_of(std::span(frames).subspan(start + 1, amounts.size() - 2), [&](const auto& stress) {
+                        return stress != frames[start];
+                    }),
+                    std::string(test.id) + " responds to DIR stress");
+            require(lifecycle.destroy(effect) == kOfxStatOK, "destroy unpushed DIR instance");
+            device.release_images();
+            std::printf("%s: %zu unpushed DIR grades at %s returned to the default picture\n", test.id, amounts.size(), path.string().c_str());
+        }
+        device.close();
+        require(lifecycle.unload() == kOfxStatOK, "unload unpushed DIR module");
+        return frames;
+    }
+
+    int compare_unpushed_dir(const std::filesystem::path& parent, const std::filesystem::path& candidate) {
+        const CudaDriver driver;
+        driver.check(driver.init(0), "initialize CUDA for DIR comparison");
+        CUcontext original = nullptr;
+        driver.check(driver.getCurrent(&original), "read original CUDA context");
+        const ContextRestore restore(driver, original);
+        require_cuda(cudaSetDevice(0), "select DIR comparison device");
+        const auto baseline = unpushed_dir_frames(parent, driver);
+        const auto proposed = unpushed_dir_frames(candidate, driver);
+        require(baseline.size() == proposed.size(), "DIR comparison frame count");
+        for (std::size_t index = 0; index < baseline.size(); ++index) {
+            require(baseline[index] == proposed[index], "unpushed DIR frame " + std::to_string(index) + " differs from the parent");
+        }
+        std::printf("All %zu parent and candidate DIR frames matched exactly\n", baseline.size());
+        return 0;
     }
 
     template <typename Edit, typename Render>
@@ -1468,22 +1810,17 @@ namespace {
                 for (const auto& [name, defaultValue] : saved) {
                     const auto authored = host.value(effect, name);
                     host.set_value(effect, name, {defaultValue});
-                    auto* args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, name});
                     host.clear_calls();
-                    host.fail_next(std::string("param_get/") + name, kOfxStatErrMemory);
-                    require(lifecycle.call(kOfxActionInstanceChanged, effect, args) == kOfxStatErrMemory,
-                            std::string("saved capture failure: ") + name);
-                    const auto last = std::find_if(host.calls().rbegin(), host.calls().rend(), [](const auto& call) {
-                        return call.operation == "param_get";
-                    });
-                    require(last != host.calls().rend() && last->target == name && last->status == kOfxStatErrMemory,
-                            std::string("saved capture stops at getter: ") + name);
+                    host.fail_next(std::string("param_get_time/") + name, kOfxStatErrMemory);
                     const auto sourceReleases = host.image_release_count(effect, "Source");
                     const auto outputReleases = host.image_release_count(effect, "Output");
                     require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatErrMemory &&
                                 host.image_release_count(effect, "Source") == sourceReleases + 1 &&
                                 host.image_release_count(effect, "Output") == outputReleases + 1,
-                            std::string("failed capture blocks cached render and releases both images: ") + name);
+                            std::string("saved getter failure preserves status and releases both images: ") + name);
+                    const auto reads = host.parameter_reads();
+                    require(!reads.empty() && reads.back().name == name && reads.back().status == kOfxStatErrMemory,
+                            std::string("frame stops at the failed saved getter: ") + name);
                     edit(name, {defaultValue});
                     require(render(&expected[route]) == ordinary, std::string("saved control edit preserves pixels: ") + name);
                     edit(name, authored);
@@ -1801,6 +2138,9 @@ namespace {
         require(lifecycle.destroy(rampEffect) == kOfxStatOK, "destroy neutral ramp");
         device.release_images();
         check_timed_preflash_failures(driver, lifecycle, host, device);
+        check_first_restored_frames(driver, lifecycle, host, device);
+        check_full_resolution_drag(driver, lifecycle, host, device);
+        check_typed_timed_frames(driver, lifecycle, host, device);
         device.close();
         require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "unload edited-render module");
         module.close();
@@ -4473,6 +4813,9 @@ namespace {
 int main(int argc, char** argv) {
     try {
         const std::string_view mode = argc > 1 ? argv[1] : "";
+        if (argc == 4 && mode == "--compare-unpushed-dir") {
+            return compare_unpushed_dir(argv[2], argv[3]);
+        }
         if (argc == 7) {
             constexpr std::array profiles{
                 std::pair{"--gold-look", "kodak_gold_200"},

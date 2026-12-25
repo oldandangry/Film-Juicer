@@ -236,8 +236,8 @@ namespace ofx_test {
             std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> callback);
         void clear_calls();
         // Inspect the general trace between actions, after concurrent callbacks have joined.
-        const std::vector<InstanceCall>& calls() const noexcept;
-        std::vector<InstanceParameterRead> parameter_reads() const;
+        [[nodiscard]] const std::vector<InstanceCall>& calls() const noexcept;
+        [[nodiscard]] std::vector<InstanceParameterRead> parameter_reads() const;
         [[nodiscard]] bool callback_error() const noexcept;
         // Invoked once at the selected operation; status applies to that operation.
         void fail_next(std::string operation, OfxStatus status);

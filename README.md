@@ -158,11 +158,17 @@ The route determines which developed material reaches the scanner.
 | **Positive direct scan** | Positive film → scanner |
 | **Positive print scan** | Positive film → enlarger → paper or print film → scanner |
 
-The capture profile determines the negative or positive behaviour. Film-Juicer resolves the route to that profile while retaining your choice of direct scan or printing.
+The capture profile determines the negative or positive behaviour. When you select a film in the panel, Film-Juicer keeps the stored scan route if its polarity still matches. If it differs, the panel selects **Negative print scan** for a negative or **Positive direct scan** for a slide. A time change leaves the stored route alone. During rendering, the film determines the polarity and the stored route determines whether the frame goes through the enlarger.
 
 Direct scanning gives you the capture material's response through the scanner. A print route adds another material, with its own sensitivity, development response, and dyes. The **Print paper** menu includes both photographic papers and motion-picture print films.
 
 Printing is a substantial part of the colour rendering. Light from the enlarger passes through the developed capture film and exposes the print layers. Change the capture stock, enlarger filtration, or print medium and you change that interaction. Expect to rebalance when moving between them.
+
+### Timed controls and saved grades
+
+Film-Juicer reads each applicable control once at the requested frame time, including on the first frame after reopening. Keyframed settings apply at that time. A frame that overlaps a multi-control edit can see part of the edit, and the next requested frame reads the settled settings. Interactive and draft requests use the full supplied resolution. Print preflash reads its colour offsets only when its timed amount is positive.
+
+**Use stock** uses the selected film's DIR strengths. A film selection or a **Use stock** notice while the switch is on copies those strengths into the custom controls. With the switch off, the stored custom values apply. On a new instance, the four custom strength controls start at Portra 400's values. On reopening, explicitly supplied values still apply according to the host's restore order. An omitted value starts at the descriptor default and can be replaced by a panel write.
 
 ## Inside the photographic process
 

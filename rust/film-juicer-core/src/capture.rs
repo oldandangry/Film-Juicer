@@ -43,21 +43,9 @@ pub struct PreflashControls {
     pub ymc_cc: [f64; 3],
 }
 
-impl PreflashControls {
-    pub(crate) fn reuse_key(self) -> [u32; 4] {
-        let [y, m, c] = self.ymc_cc.map(|value| value as f32);
-        [
-            (self.exposure as f32).to_bits(),
-            y.to_bits(),
-            m.to_bits(),
-            // Either zero in C copies neutral. M and Y still add their offsets.
-            if c == 0.0 { 0 } else { c.to_bits() },
-        ]
-    }
-}
-
 /// Captured recipe inputs. Integer choices stay unadmitted until their
 /// owning construction stage, preserving competing-failure precedence.
+#[cfg_attr(test, derive(Clone))]
 pub struct Params {
     pub print_exposure: f64,
     pub preflash: PreflashControls,
@@ -609,7 +597,7 @@ fn mix_legacy_grain(h: &mut Mixer, grain: grain::Params) {
     }
 }
 
-/// Completed capture retains host key bytes until the ticket is admitted.
+/// Completed capture retains copied host keys until UTF-8 conversion.
 pub struct Captured {
     params: Params,
     film_key: Vec<u8>,

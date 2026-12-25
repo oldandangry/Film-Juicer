@@ -1,6 +1,8 @@
-//! Control capture, frame-time preflash sampling and host UI edits.
+//! Timed frame controls and host UI edits.
 
 #![forbid(unsafe_code)]
+
+use std::cell::RefCell;
 
 use film_juicer_core::film::grain;
 use film_juicer_core::optics::highlight_boost;
@@ -11,7 +13,8 @@ use film::dir::DirField;
 
 use super::param_id::ParamId;
 use super::host::{ParameterAccess, Status};
-use super::instance::{CaptureOrigin, Controls};
+use super::instance::Controls;
+use super::sys::OfxTime;
 
 pub(super) enum CaptureError {
     Host(Status),
@@ -23,6 +26,126 @@ impl From<Status> for CaptureError {
     }
 }
 
+// Tests replace only the typed value source. Key collection and the parameter
+// walk are identical to the host path.
+trait FrameSource {
+    fn double(&self, id: ParamId) -> Result<f64, Status>;
+    fn integer(&self, id: ParamId) -> Result<i32, Status>;
+    fn double2(&self, id: ParamId) -> Result<[f64; 2], Status>;
+    fn double3(&self, id: ParamId) -> Result<[f64; 3], Status>;
+    fn string_bytes(&self, id: ParamId) -> Result<Vec<u8>, Status>;
+}
+
+struct TimedSource<'a> {
+    access: ParameterAccess<'a>,
+    time: OfxTime,
+}
+impl FrameSource for TimedSource<'_> {
+    fn double(&self, id: ParamId) -> Result<f64, Status> {
+        self.access.double_at_time(id, self.time)
+    }
+    fn integer(&self, id: ParamId) -> Result<i32, Status> {
+        self.access.integer_at_time(id, self.time)
+    }
+    fn double2(&self, id: ParamId) -> Result<[f64; 2], Status> {
+        self.access.double2_at_time(id, self.time)
+    }
+    fn double3(&self, id: ParamId) -> Result<[f64; 3], Status> {
+        self.access.double3_at_time(id, self.time)
+    }
+    fn string_bytes(&self, id: ParamId) -> Result<Vec<u8>, Status> {
+        self.access.string_at_time(id, self.time, None)
+    }
+}
+
+struct FrameControls<S> {
+    source: S,
+    key: RefCell<Vec<u8>>,
+}
+impl<S: FrameSource> FrameControls<S> {
+    fn new(source: S) -> Self {
+        Self {
+            source,
+            key: RefCell::new(Vec::new()),
+        }
+    }
+    fn record(&self, id: ParamId, bytes: &[u8], length: Option<usize>) -> Result<(), Status> {
+        // Appending happens after the host call, with no RefCell borrow across it.
+        let mut key = self.key.borrow_mut();
+        let id = (id as usize).to_ne_bytes();
+        let length = length.map(usize::to_ne_bytes);
+        let capacity = id
+            .len()
+            .checked_add(bytes.len())
+            .and_then(|size| size.checked_add(length.as_ref().map_or(0, |bytes| bytes.len())))
+            .ok_or(Status::MEMORY)?;
+        key.try_reserve(capacity).map_err(|_| Status::MEMORY)?;
+        key.extend_from_slice(&id);
+        if let Some(length) = length {
+            key.extend_from_slice(&length);
+        }
+        key.extend_from_slice(bytes);
+        Ok(())
+    }
+    fn double(&self, id: ParamId) -> Result<f64, Status> {
+        let value = self.source.double(id)?;
+        // Values that narrow to zero already share a preflash result within
+        // their zero sign. C selects the neutral copy for either sign.
+        let bits = if id == ParamId::PrintPreflashC && value as f32 == 0.0 {
+            0
+        } else if matches!(
+            id,
+            ParamId::PrintPreflash | ParamId::PrintPreflashY | ParamId::PrintPreflashM
+        ) && value as f32 == 0.0
+        {
+            f64::from(value as f32).to_bits()
+        } else {
+            value.to_bits()
+        };
+        self.record(id, &bits.to_ne_bytes(), None)?;
+        Ok(value)
+    }
+    fn integer(&self, id: ParamId) -> Result<i32, Status> {
+        let value = self.source.integer(id)?;
+        self.record(id, &value.to_ne_bytes(), None)?;
+        Ok(value)
+    }
+    fn double2(&self, id: ParamId) -> Result<[f64; 2], Status> {
+        let values = self.source.double2(id)?;
+        let [first, second] = values.map(f64::to_ne_bytes);
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&first);
+        bytes[8..].copy_from_slice(&second);
+        self.record(id, &bytes, None)?;
+        Ok(values)
+    }
+    fn double3(&self, id: ParamId) -> Result<[f64; 3], Status> {
+        let values = self.source.double3(id)?;
+        let [first, second, third] = values.map(f64::to_ne_bytes);
+        let mut bytes = [0; 24];
+        bytes[..8].copy_from_slice(&first);
+        bytes[8..16].copy_from_slice(&second);
+        bytes[16..].copy_from_slice(&third);
+        self.record(id, &bytes, None)?;
+        Ok(values)
+    }
+    fn string_bytes(&self, id: ParamId) -> Result<Vec<u8>, Status> {
+        let value = self.source.string_bytes(id)?;
+        self.record(id, &value, Some(value.len()))?;
+        Ok(value)
+    }
+}
+
+pub(super) fn read_frame(
+    access: ParameterAccess<'_>,
+    time: OfxTime,
+    film_is_positive: impl FnOnce(&[u8]) -> Result<bool, Status>,
+) -> Result<(capture::Captured, PreflashControls, Vec<u8>), CaptureError> {
+    let controls = FrameControls::new(TimedSource { access, time });
+    let (captured, preflash) = read_controls(&controls, film_is_positive)?;
+    Ok((captured, preflash, controls.key.into_inner()))
+}
+
 fn invalid_diagnostic(text: &str) -> CaptureError {
     let mut diagnostic = String::new();
     if diagnostic.try_reserve_exact(text.len()).is_err() {
@@ -32,7 +155,10 @@ fn invalid_diagnostic(text: &str) -> CaptureError {
     CaptureError::Invalid(diagnostic)
 }
 
-fn diffusion(controls: &Controls<'_>, print: bool) -> Result<optics::DiffusionParams, Status> {
+fn diffusion(
+    controls: &FrameControls<impl FrameSource>,
+    print: bool,
+) -> Result<optics::DiffusionParams, Status> {
     let names = if print {
         [
             ParamId::PrintDiffusionEnabled,
@@ -71,7 +197,10 @@ fn diffusion(controls: &Controls<'_>, print: bool) -> Result<optics::DiffusionPa
     Ok(capture::diffusion(active, family, values))
 }
 
-fn capture_dir(controls: &Controls<'_>, positive: bool) -> Result<film::dir::Params, CaptureError> {
+fn capture_dir(
+    controls: &FrameControls<impl FrameSource>,
+    positive: bool,
+) -> Result<film::dir::Params, CaptureError> {
     let active = controls.integer(ParamId::CouplersActive)? != 0;
     let stock = controls.integer(ParamId::CouplersGammaUseStock)? != 0;
     let mut dir = film::dir::capture_defaults(active, stock);
@@ -162,7 +291,9 @@ fn invalid_halation(error: optics::Error) -> CaptureError {
     CaptureError::Invalid(diagnostic)
 }
 
-fn capture_halation(controls: &Controls<'_>) -> Result<HalationControls, CaptureError> {
+fn capture_halation(
+    controls: &FrameControls<impl FrameSource>,
+) -> Result<HalationControls, CaptureError> {
     if controls.integer(ParamId::HalationActive)? == 0 {
         return Ok(HalationControls::default());
     }
@@ -204,7 +335,7 @@ fn capture_halation(controls: &Controls<'_>) -> Result<HalationControls, Capture
 }
 
 fn capture_highlight_boost(
-    controls: &Controls<'_>,
+    controls: &FrameControls<impl FrameSource>,
 ) -> Result<highlight_boost::Controls, CaptureError> {
     let boost_ev =
         highlight_boost::Controls::validate_ev(controls.double(ParamId::HalationHighlightBoostEv)?)
@@ -236,35 +367,24 @@ fn preflash_offsets(
     }
 }
 
-pub(super) fn sample_preflash(
-    access: &ParameterAccess<'_>,
-    time: super::sys::OfxTime,
-) -> Result<PreflashControls, Status> {
-    let read = |id| access.double_at_time(id, time);
-    let exposure = exposure::finite_or(read(ParamId::PrintPreflash)?, 0.0);
-    Ok(PreflashControls {
-        exposure,
-        ymc_cc: preflash_offsets(exposure, read)?,
-    })
-}
-
-pub(super) fn capture(
-    controls: &Controls<'_>,
-    origin: CaptureOrigin,
-) -> Result<capture::Captured, CaptureError> {
+fn read_controls(
+    controls: &FrameControls<impl FrameSource>,
+    film_is_positive: impl FnOnce(&[u8]) -> Result<bool, Status>,
+) -> Result<(capture::Captured, PreflashControls), CaptureError> {
     let mut p = capture::defaults();
     p.scatter_halation = capture_halation(controls)?;
     p.highlight_boost = capture_highlight_boost(controls)?;
     p.camera_film_format_long_edge_mm =
         film::input::film_format_mm(controls.double(ParamId::CameraFilmFormatMm)?)
             .map_err(invalid_diagnostic)?;
-    let film = film_key(controls)?;
+    let film = profile::capture_key(Role::Film, controls.string_bytes(ParamId::FilmProfileKey)?)
+        .map_err(|_| Status::MEMORY)?;
     let print = profile::capture_key(
         Role::Print,
         controls.string_bytes(ParamId::PrintProfileKey)?,
     )
     .map_err(|_| Status::MEMORY)?;
-    let polarity = positive(controls, &film)?;
+    let polarity = film_is_positive(&film)?;
     let route = controls.string_bytes(ParamId::ScanRoute)?;
     p.scan_route = capture::route(polarity, &route);
     p.spectral_upsampling_mode = controls.integer(ParamId::SpectralUpsampling)?;
@@ -285,9 +405,6 @@ pub(super) fn capture(
     p.camera_diffusion = diffusion(controls, false)?;
     p.enlarger_diffusion = diffusion(controls, true)?;
     let print_exposure = controls.double(ParamId::PrintExposure)?;
-    if matches!(origin, CaptureOrigin::Change) {
-        p.preflash.exposure = exposure::finite_or(controls.double(ParamId::PrintPreflash)?, 0.0);
-    }
     capture::PrintControls {
         exposure: print_exposure,
         exposure_compensation: controls.integer(ParamId::PrintExposureCompensation)? != 0,
@@ -298,9 +415,6 @@ pub(super) fn capture(
         ],
     }
     .complete(&mut p);
-    if p.scan_route.is_print() {
-        p.preflash.ymc_cc = preflash_offsets(p.preflash.exposure, |id| controls.double(id))?;
-    }
     let shadow = capture::ShadowControls {
         factor: controls.double(ParamId::PrintShadowCompensationFactor)?,
         density: controls.double(ParamId::PrintShadowCompensationDensity)?,
@@ -358,12 +472,18 @@ pub(super) fn capture(
     p.output_cctf_encoding = i32::from(controls.integer(ParamId::OutputCctfEncoding)? != 0);
     p.output_gamut_compression_enabled =
         i32::from(controls.integer(ParamId::OutputGamutCompression)? != 0);
-    Ok(capture::Captured::new(
-        p,
-        film,
-        print,
-        reference_illuminant,
-        shadow,
+    let preflash = if p.scan_route.is_print() {
+        let amount = exposure::finite_or(controls.double(ParamId::PrintPreflash)?, 0.0);
+        PreflashControls {
+            exposure: amount,
+            ymc_cc: preflash_offsets(amount, |id| controls.double(id))?,
+        }
+    } else {
+        PreflashControls::default()
+    };
+    Ok((
+        capture::Captured::new(p, film, print, reference_illuminant, shadow),
+        preflash,
     ))
 }
 
@@ -372,18 +492,17 @@ fn film_key(controls: &Controls<'_>) -> Result<Vec<u8>, Status> {
         .map_err(|_| Status::MEMORY)
 }
 
-fn positive(controls: &Controls<'_>, key: &[u8]) -> Result<bool, Status> {
-    let catalog = controls.catalog()?;
-    Ok(catalog
+pub(super) fn positive(catalog: &profile::Catalog, key: &[u8]) -> bool {
+    catalog
         .films()
         .iter()
         .find(|entry| entry.key().as_bytes() == key)
-        .is_some_and(|entry| entry.polarity() == Polarity::Positive))
+        .is_some_and(|entry| entry.polarity() == Polarity::Positive)
 }
 
 fn control_route(controls: &Controls<'_>) -> Result<(bool, bool), Status> {
     let key = film_key(controls)?;
-    let positive = positive(controls, &key)?;
+    let positive = positive(controls.catalog()?.as_ref(), &key);
     let selection = controls.string_bytes(ParamId::ScanRoute)?;
     let print = matches!(
         capture::route(positive, &selection),
@@ -496,7 +615,7 @@ fn update_grain_label(controls: &Controls<'_>, custom: bool) -> Result<(), Statu
     controls.set_label(ParamId::GrainPreset, &label)
 }
 
-pub(super) fn apply_dir_defaults(controls: &Controls<'_>) -> Result<(), Status> {
+fn apply_dir_defaults(controls: &Controls<'_>) -> Result<(), Status> {
     if controls.integer(ParamId::CouplersGammaUseStock)? == 0 {
         return Ok(());
     }
@@ -522,13 +641,12 @@ pub(super) fn apply_dir_defaults(controls: &Controls<'_>) -> Result<(), Status> 
     Ok(())
 }
 
-// Returns true for preset/reset edits, whose native path captures immediately.
 pub(super) fn change(
     controls: &Controls<'_>,
     id: Option<ParamId>,
+    edit: bool,
     user: bool,
-    read_before_ui: bool,
-) -> Result<bool, Status> {
+) -> Result<(), Status> {
     if user && id == Some(ParamId::CameraFilmFormatPreset) {
         if let Some(mm) =
             film::input::film_format_preset(controls.integer(ParamId::CameraFilmFormatPreset)?)
@@ -551,43 +669,33 @@ pub(super) fn change(
     {
         controls.set_integer(ParamId::CouplersGammaUseStock, 0)?;
     }
-    if id == Some(ParamId::FilmProfileKey) {
+    if edit && id == Some(ParamId::FilmProfileKey) {
         let key = film_key(controls)?;
-        let route = capture::route_key(capture::default_route(positive(controls, &key)?));
-        controls.set_string_bytes(ParamId::ScanRoute, route)?;
+        let positive_film = positive(controls.catalog()?.as_ref(), &key);
+        let selection = controls.string_bytes(ParamId::ScanRoute)?;
+        let mismatch = match selection.as_slice() {
+            b"NegativeDirectScan" | b"NegativePrintScan" => positive_film,
+            b"PositiveDirectScan" | b"PositivePrintScan" => !positive_film,
+            _ => false,
+        };
+        if mismatch {
+            controls.set_string_bytes(
+                ParamId::ScanRoute,
+                capture::route_key(capture::default_route(positive_film)),
+            )?;
+        }
     }
     if user && id == Some(ParamId::GrainPreset) {
         let index = controls.integer(ParamId::GrainPreset)?;
         apply_grain_preset(controls, index)?;
-        if read_before_ui {
-            controls.begin_read()?;
-        }
         update_grain_label(controls, false)?;
         update_grain_chroma(controls)?;
-        return Ok(true);
+        return Ok(());
     }
     if user && id == Some(ParamId::GrainResetAdvanced) {
         reset_grain_advanced(controls)?;
-        if read_before_ui {
-            controls.begin_read()?;
-        }
         update_grain_chroma(controls)?;
-        return Ok(true);
-    }
-    let linked_grain_write = user
-        && matches!(
-            id,
-            Some(
-                ParamId::GrainParticleScaleMaster
-                    | ParamId::GrainParticleScaleLayersMaster
-                    | ParamId::GrainDensityMinMaster
-                    | ParamId::GrainUniformityMaster
-                    | ParamId::GrainSharpness
-                    | ParamId::GrainTexture
-            )
-        );
-    if read_before_ui && !linked_grain_write {
-        controls.begin_read()?;
+        return Ok(());
     }
     if user
         && matches!(
@@ -669,9 +777,6 @@ pub(super) fn change(
             }
         }
     }
-    if read_before_ui {
-        controls.begin_read()?;
-    }
     refresh_route_ui(controls)?;
     if id == Some(ParamId::GrainModel) {
         update_grain_model(controls)?;
@@ -685,7 +790,15 @@ pub(super) fn change(
     if id == Some(ParamId::HalationHighlightBoostEv) {
         update_highlight_boost(controls)?;
     }
-    Ok(false)
+    if edit
+        && matches!(
+            id,
+            Some(ParamId::FilmProfileKey | ParamId::CouplersGammaUseStock)
+        )
+    {
+        apply_dir_defaults(controls)?;
+    }
+    Ok(())
 }
 
 fn update_diffusion(controls: &Controls<'_>, print_route: bool) -> Result<(), Status> {
@@ -830,7 +943,9 @@ fn reset_grain_advanced(controls: &Controls<'_>) -> Result<(), Status> {
     write_grain_advanced(controls, preset, advanced, grain::GrainDefaultsEdit::Reset)
 }
 
-fn capture_legacy_grain(controls: &Controls<'_>) -> Result<grain::Params, Status> {
+fn capture_legacy_grain(
+    controls: &FrameControls<impl FrameSource>,
+) -> Result<grain::Params, Status> {
     let authored = grain::CaptureControls {
         active: controls.integer(ParamId::GrainActive)? != 0,
         preset: controls.integer(ParamId::GrainPreset)?,
@@ -855,4 +970,318 @@ fn capture_legacy_grain(controls: &Controls<'_>) -> Result<grain::Params, Status
         debug_view: controls.integer(ParamId::GrainDebugView)?,
     };
     Ok(authored.complete())
+}
+
+#[cfg(test)]
+mod render_read_tests {
+    use super::*;
+    use crate::ofx::param_id::Kind;
+
+    struct Values {
+        print: bool,
+        positive: bool,
+        advanced: bool,
+        change: Option<(ParamId, usize)>,
+        reads: RefCell<Vec<&'static str>>,
+    }
+
+    impl Values {
+        fn visited(&self, id: ParamId) {
+            self.reads.borrow_mut().push(id.name().to_str().unwrap());
+        }
+
+        fn lane(&self, id: ParamId, lane: usize, value: f64) -> f64 {
+            if self.change == Some((id, lane)) {
+                value.next_up()
+            } else {
+                value
+            }
+        }
+    }
+
+    impl FrameSource for Values {
+        fn double(&self, id: ParamId) -> Result<f64, Status> {
+            self.visited(id);
+            let value = match id.name().to_bytes() {
+                b"FilmGammaFactor"
+                | b"PrintGammaFactor"
+                | b"FilmGrainTexelPitchUm"
+                | b"HalationScatterSpatialScale"
+                | b"HalationSpatialScale" => 1.0,
+                b"CameraFilmFormatMm" => 36.0,
+                b"HalationHighlightBoostEv" | b"PrintPreflash" if !self.advanced => 0.0,
+                b"CouplersDiffusionSizeUm" | b"HalationHighlightProtectionEv" => 4.0,
+                _ => 0.25,
+            };
+            Ok(self.lane(id, 0, value))
+        }
+
+        fn integer(&self, id: ParamId) -> Result<i32, Status> {
+            self.visited(id);
+            let value = match id.name().to_bytes() {
+                b"HalationActive" | b"GrainActive" | b"CouplersActive" => i32::from(self.advanced),
+                b"HalationReflectionSource" => 1,
+                b"HalationBounceCount" => 3,
+                _ => 0,
+            };
+            Ok(if self.change == Some((id, 0)) {
+                value ^ 1
+            } else {
+                value
+            })
+        }
+
+        fn double2(&self, id: ParamId) -> Result<[f64; 2], Status> {
+            self.visited(id);
+            Ok([self.lane(id, 0, 0.25), self.lane(id, 1, 0.5)])
+        }
+
+        fn double3(&self, id: ParamId) -> Result<[f64; 3], Status> {
+            self.visited(id);
+            let values = if id == ParamId::HalationFirstBounceSigmaUm {
+                [65.0; 3]
+            } else {
+                [0.25, 0.5, 0.75]
+            };
+            Ok(std::array::from_fn(|lane| {
+                self.lane(id, lane, values[lane])
+            }))
+        }
+
+        fn string_bytes(&self, id: ParamId) -> Result<Vec<u8>, Status> {
+            self.visited(id);
+            let changed = self.change == Some((id, 0));
+            let value: &[u8] = match id.name().to_bytes() {
+                b"FilmProfileKey" if self.positive && changed => b"fujifilm_velvia_100",
+                b"FilmProfileKey" if self.positive => b"fujifilm_provia_100f",
+                b"FilmProfileKey" if changed => b"kodak_ektar_100",
+                b"FilmProfileKey" => b"kodak_portra_400",
+                b"PrintProfileKey" if changed => b"kodak_2383",
+                b"PrintProfileKey" => b"kodak_portra_endura",
+                b"ScanRoute" if self.print != changed => b"NegativePrintScan",
+                b"ScanRoute" => b"NegativeDirectScan",
+                b"GrainModel" if !changed => b"film_v1",
+                b"GrainModel" => b"current",
+                _ => unreachable!("unexpected string control"),
+            };
+            Ok(value.to_vec())
+        }
+    }
+
+    fn expected_getters(print: bool, positive: bool, advanced: bool) -> Vec<&'static str> {
+        let mut names = vec!["HalationActive"];
+        if advanced {
+            names.extend([
+                "HalationScatterAmount",
+                "HalationScatterSpatialScale",
+                "HalationAmount",
+                "HalationSpatialScale",
+                "HalationScatterCoreSigmaUm",
+                "HalationScatterTailScaleUm",
+                "HalationScatterTailWeight",
+                "HalationBounceCount",
+                "HalationBounceDecay",
+                "HalationRenormalize",
+                "HalationReflectionSource",
+                "HalationStrengthRgb",
+                "HalationFirstBounceSigmaUm",
+            ]);
+        }
+        names.push("HalationHighlightBoostEv");
+        if advanced {
+            names.extend([
+                "HalationHighlightProtectionEv",
+                "HalationHighlightBoostRange",
+            ]);
+        }
+        names.extend([
+            "CameraFilmFormatMm",
+            "FilmProfileKey",
+            "PrintProfileKey",
+            "ScanRoute",
+            "SpectralUpsampling",
+            "ReferenceIlluminant",
+            "EnlargerIlluminant",
+            "FilmGammaFactor",
+            "PrintGammaFactor",
+        ]);
+        if print {
+            names.extend(["PrintShadowCompression", "PrintHighlightCompression"]);
+        }
+        names.extend([
+            "CameraDiffusionEnabled",
+            "CameraDiffusionFamily",
+            "CameraDiffusionStrength",
+            "CameraDiffusionSpatialScale",
+            "CameraDiffusionHaloWarmth",
+            "CameraDiffusionCoreIntensity",
+            "CameraDiffusionCoreSize",
+            "CameraDiffusionHaloIntensity",
+            "CameraDiffusionHaloSize",
+            "CameraDiffusionBloomIntensity",
+            "CameraDiffusionBloomSize",
+            "PrintDiffusionEnabled",
+            "PrintDiffusionFamily",
+            "PrintDiffusionStrength",
+            "PrintDiffusionSpatialScale",
+            "PrintDiffusionHaloWarmth",
+            "PrintDiffusionCoreIntensity",
+            "PrintDiffusionCoreSize",
+            "PrintDiffusionHaloIntensity",
+            "PrintDiffusionHaloSize",
+            "PrintDiffusionBloomIntensity",
+            "PrintDiffusionBloomSize",
+            "PrintExposure",
+            "PrintExposureCompensation",
+            "EnlargerY",
+            "EnlargerM",
+            "EnlargerC",
+            "PrintShadowCompensationFactor",
+            "PrintShadowCompensationDensity",
+            "PrintShadowCompensationTransition",
+            "GlareActive",
+            "GlarePercent",
+            "GlareRoughness",
+            "GlareBlurSigmaPx",
+            "InputColorSpace",
+            "InputCctfDecoding",
+            "InputCompression",
+            "Hanatos2025AdaptationWindow",
+            "Hanatos2025AdaptationSurface",
+            "Exposure",
+            "CameraAutoExposure",
+            "CameraMeteringMethod",
+            "GrainActive",
+            "GrainPreset",
+            "GrainSublayersActive",
+            "GrainAmplitude",
+            "GrainBlur",
+            "GrainSharpness",
+            "GrainChroma",
+            "GrainTexture",
+            "GrainParticleAreaUm2",
+            "GrainSizeMixScale",
+            "GrainSizeMixWeight",
+            "GrainSizeMixWeightMid",
+            "GrainBlurDyeCloudsUm",
+            "GrainParticleScale",
+            "GrainParticleScaleLayers",
+            "GrainDensityMin",
+            "GrainUniformity",
+            "GrainClumpTemporalMix",
+            "GrainClumpMorphPeriodSec",
+            "GrainMicroStructure",
+            "GrainDebugView",
+            "GrainModel",
+        ]);
+        if advanced {
+            names.extend([
+                "FilmGrainAmountEv",
+                "FilmGrainTexelPitchUm",
+                "FilmGrainChromaFraction",
+            ]);
+        }
+        names.extend([
+            "FilmDustAmount",
+            "GateDustAmount",
+            "FilmScratchAmount",
+            "GateScratchAmount",
+            "GateWeaveAmount",
+            "CouplersActive",
+            "CouplersGammaUseStock",
+        ]);
+        if advanced {
+            names.extend([
+                "CouplersAmount",
+                "CouplersInhibitionSameLayer",
+                "CouplersInhibitionInterlayer",
+                "CouplersDiffusionSizeUm",
+                "CouplersGammaSameLayerRgb",
+                "CouplersGammaInterlayerRToGb",
+                "CouplersGammaInterlayerGToRb",
+                "CouplersGammaInterlayerBToRg",
+            ]);
+            names.push(if positive {
+                "CouplersLangmuirReceiverKRgb"
+            } else {
+                "CouplersLangmuirDonorKRgb"
+            });
+            names.extend(["CouplersDiffusionTailWeight", "CouplersDiffusionTailUm"]);
+        }
+        names.extend([
+            "ScannerLensBlurSigmaPx",
+            "ScannerUnsharpMask",
+            "ScannerBlackCorrection",
+            "ScannerWhiteCorrection",
+            "ScannerBlackLevel",
+            "ScannerWhiteLevel",
+            "OutputColorSpace",
+            "OutputCctfEncoding",
+            "OutputGamutCompression",
+        ]);
+        if print {
+            names.push("PrintPreflash");
+            if advanced {
+                names.extend(["PrintPreflashY", "PrintPreflashM", "PrintPreflashC"]);
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn key_covers_each_read_and_each_vector_component() {
+        for (print, positive) in [(false, false), (true, false), (false, true), (true, true)] {
+            let read = |advanced, change| {
+                let reader = FrameControls::new(Values {
+                    print,
+                    positive,
+                    advanced,
+                    change,
+                    reads: RefCell::new(Vec::new()),
+                });
+                match read_controls(&reader, |_| Ok(positive)) {
+                    Ok(_) => {}
+                    Err(CaptureError::Host(status)) => {
+                        panic!("fixture read failed with status {}", status.code())
+                    }
+                    Err(CaptureError::Invalid(text)) => panic!("fixture read rejected: {text}"),
+                }
+                (reader.key.into_inner(), reader.source.reads.into_inner())
+            };
+            for advanced in [true, false] {
+                let (original, reads) = read(advanced, None);
+                assert_eq!(reads, expected_getters(print, positive, advanced));
+                assert_eq!(read(advanced, None).0, original);
+                if !advanced {
+                    continue;
+                }
+                for name in reads {
+                    let id = ParamId::from_bytes(name.as_bytes()).unwrap();
+                    let lanes = match id.kind() {
+                        Kind::Double2D => 2,
+                        Kind::Double3D => 3,
+                        Kind::Boolean
+                        | Kind::Choice
+                        | Kind::Double
+                        | Kind::Integer
+                        | Kind::StringChoice => 1,
+                        Kind::Group | Kind::PushButton => {
+                            panic!("unexpected readable control: {name}")
+                        }
+                    };
+                    for lane in 0..lanes {
+                        let (key, changed_reads) = read(advanced, Some((id, lane)));
+                        assert!(key != original, "{name} lane {lane} did not change the key");
+                        if lanes > 1 {
+                            assert_eq!(
+                                changed_reads,
+                                expected_getters(print, positive, advanced),
+                                "{name} lane {lane}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

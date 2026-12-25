@@ -1,7 +1,22 @@
 //! Tuning, scanner, physical effects and diffusion descriptors.
 
+use film_juicer_core::profile::{
+    PORTRA_400_DIR_GAMMA_BLUE_TO_RG, PORTRA_400_DIR_GAMMA_GREEN_TO_RB,
+    PORTRA_400_DIR_GAMMA_RED_TO_GB, PORTRA_400_DIR_GAMMA_SAME_LAYER,
+};
+
 use super::*;
 use super::Property::*;
+
+const fn widen_dir_gamma<const N: usize>(values: [f32; N]) -> [f64; N] {
+    let mut widened = [0.0; N];
+    let mut index = 0;
+    while index < N {
+        widened[index] = values[index] as f64;
+        index += 1;
+    }
+    widened
+}
 
 pub(super) const TUNING: &[Descriptor] = &[
 Descriptor::group(c"TuningGroup", c"Tuning", &[
@@ -164,7 +179,7 @@ Descriptor::parameter(ParamId::CouplersGammaUseStock, c"Gamma_use_stock", &[
 ]),
 Descriptor::parameter(ParamId::CouplersGammaSameLayerRgb, c"Gamma_samelayer_rgb", &[
     Hint(c"Same-layer DIR gamma in donor RGB order."),
-    Double(DEFAULT, &[0.341, 0.324, 0.273]),
+    Double(DEFAULT, &widen_dir_gamma(PORTRA_400_DIR_GAMMA_SAME_LAYER)),
     Double(MIN, &[0.0, 0.0, 0.0]),
     Double(MAX, &[4.0, 4.0, 4.0]),
     Double(DISPLAY_MIN, &[0.0, 0.0, 0.0]),
@@ -176,7 +191,7 @@ Descriptor::parameter(ParamId::CouplersGammaSameLayerRgb, c"Gamma_samelayer_rgb"
 ]),
 Descriptor::parameter(ParamId::CouplersGammaInterlayerRToGb, c"Gamma_interlayer_r_to_gb", &[
     Hint(c"DIR inhibition from the R layer onto G and B."),
-    Double(DEFAULT, &[0.355, 0.305]),
+    Double(DEFAULT, &widen_dir_gamma(PORTRA_400_DIR_GAMMA_RED_TO_GB)),
     Double(MIN, &[0.0, 0.0]),
     Double(MAX, &[4.0, 4.0]),
     Double(DISPLAY_MIN, &[0.0, 0.0]),
@@ -188,7 +203,7 @@ Descriptor::parameter(ParamId::CouplersGammaInterlayerRToGb, c"Gamma_interlayer_
 ]),
 Descriptor::parameter(ParamId::CouplersGammaInterlayerGToRb, c"Gamma_interlayer_g_to_rb", &[
     Hint(c"DIR inhibition from the G layer onto R and B."),
-    Double(DEFAULT, &[0.154, 0.358]),
+    Double(DEFAULT, &widen_dir_gamma(PORTRA_400_DIR_GAMMA_GREEN_TO_RB)),
     Double(MIN, &[0.0, 0.0]),
     Double(MAX, &[4.0, 4.0]),
     Double(DISPLAY_MIN, &[0.0, 0.0]),
@@ -200,7 +215,7 @@ Descriptor::parameter(ParamId::CouplersGammaInterlayerGToRb, c"Gamma_interlayer_
 ]),
 Descriptor::parameter(ParamId::CouplersGammaInterlayerBToRg, c"Gamma_interlayer_b_to_rg", &[
     Hint(c"DIR inhibition from the B layer onto R and G."),
-    Double(DEFAULT, &[0.171, 0.225]),
+    Double(DEFAULT, &widen_dir_gamma(PORTRA_400_DIR_GAMMA_BLUE_TO_RG)),
     Double(MIN, &[0.0, 0.0]),
     Double(MAX, &[4.0, 4.0]),
     Double(DISPLAY_MIN, &[0.0, 0.0]),

@@ -4,7 +4,9 @@ mod sampled;
 pub(crate) use sampled::is_legacy_halation;
 pub use sampled::{
     FilmProcessingDefaults, FilmProfile, PrintDensityCurves, PrintDensityError, PrintProfile,
-    PrintTones, ProfileCompletionError, ProfileCompletionErrorKind, ProfileTables,
+    PORTRA_400_DIR_GAMMA_BLUE_TO_RG, PORTRA_400_DIR_GAMMA_GREEN_TO_RB,
+    PORTRA_400_DIR_GAMMA_RED_TO_GB, PORTRA_400_DIR_GAMMA_SAME_LAYER, PrintTones,
+    ProfileCompletionError, ProfileCompletionErrorKind, ProfileTables,
 };
 
 use std::collections::HashSet;
