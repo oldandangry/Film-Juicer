@@ -330,7 +330,8 @@ set_tests_properties(Ffi.Gpu.PortraPrintDiffusion PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 add_test(NAME Ofx.Gpu.FilmProcessing
     COMMAND JuicerProductionPreparedRenderProbe --film-processing
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>"
+        "${JUICER_TEST_ARTIFACT_ROOT}")
 set_tests_properties(Ofx.Gpu.FilmProcessing PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 

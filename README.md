@@ -103,7 +103,7 @@ Start with a shot whose exposure and colour you know reasonably well. A familiar
 1. Prepare a scene-linear signal and set **Input color space** to match its primaries. Leave **Decode input CCTF** off when the input is already linear. See the colour-management section below for the supported encodings.
 2. Select a **Film stock** and **Scan route**. The defaults are Portra 400 and Negative print scan, printing onto Portra Endura.
 3. Use **Camera offset (EV)** to adjust capture exposure. **Auto exposure (camera)** is on by default. Turn it off for a fixed starting exposure, or choose how it reads the scene with **Metering method**.
-4. On a print route, choose **Print paper**, then adjust **Print exposure** and the enlarger Y/M/C offsets to balance the print.
+4. On a print route, choose **Print paper**, then adjust **Print exposure (×)** and the enlarger Y/M/C offsets to balance the print.
 5. Set **Output color space** and **Apply output CCTF** for the signal your next node expects. The default output is encoded sRGB, so change it if you are returning to a different working space.
 6. Once the colour and tonal response are in place, set the film format and refine grain, diffusion, halation, and scanner finishing.
 

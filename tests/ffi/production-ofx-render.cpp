@@ -1707,6 +1707,7 @@ namespace {
 
     void check_full_resolution_drag(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device, [[maybe_unused]] const std::filesystem::path& trace) {
         constexpr Case test{"full-resolution-drag", "negative-direct", "NegativeDirectScan", 1, 4, 3840, 2160, 0, 37.25};
+        constexpr std::array printTones{-0.125, 0.25};
         const auto source = initial_source(test);
         const auto bytes = source.size() * sizeof(float);
         require_cuda(cudaMalloc(&device.source, bytes), "allocate full resolution source");
@@ -1829,8 +1830,18 @@ namespace {
             double exposure = 0.0;
             double stops = 0.0;
             bool linked = false;
+            bool print = false;
+        };
+        const auto interactive = [&](bool enabled) {
+            host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {static_cast<int>(enabled)});
+            host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {static_cast<int>(enabled)});
+        };
+        const auto still = [&] {
+            interactive(false);
+            return run_pass(driver, lifecycle, host, oracle, test, {source}, device);
         };
         const auto drag = [&](DragControls grade, const std::vector<InstanceValue>& unsharp) {
+            interactive(true);
 #if JUICER_DIAGNOSTICS_COMPILED
             const auto begin = std::filesystem::file_size(trace);
 #endif
@@ -1846,6 +1857,10 @@ namespace {
             if (grade.stops != 0.0) {
                 remaining.insert("LinkCameraExposureToPush");
             }
+            if (grade.print) {
+                remaining.insert(ofx_test::kPrintToneParameters.begin(), ofx_test::kPrintToneParameters.end());
+                remaining.insert(kPreflashParameters.begin(), kPreflashParameters.end());
+            }
             std::size_t previousOrder = 0;
             std::string_view previousName;
             for (const auto& sample : reads) {
@@ -1858,6 +1873,15 @@ namespace {
                 require(previousName.empty() || sample.order > previousOrder, "drag getter order");
                 if (sample.name == "Exposure") {
                     require(sample.values == std::vector<InstanceValue>{grade.exposure}, "drag sampled the expected Exposure");
+                } else if (sample.name == "ScanRoute") {
+                    require(sample.values == std::vector<InstanceValue>{std::string(grade.print ? "NegativePrintScan" : test.route)},
+                            "drag sampled the expected route");
+                } else if (sample.name == ofx_test::kPrintToneParameters[0]) {
+                    require(previousName == "PrintGammaFactor" && sample.values == std::vector<InstanceValue>{printTones[0]},
+                            "drag sampled Print shadow compression after Print gamma");
+                } else if (sample.name == ofx_test::kPrintToneParameters[1]) {
+                    require(previousName == ofx_test::kPrintToneParameters[0] && sample.values == std::vector<InstanceValue>{printTones[1]},
+                            "drag sampled Print highlight compression after shadow compression");
                 } else if (sample.name == "ScannerUnsharpMask") {
                     require(sample.values == unsharp, "drag sampled the expected unsharp tuple");
                 } else if (sample.name == "NegativePush") {
@@ -1867,6 +1891,9 @@ namespace {
                     require(previousName == "NegativePush" &&
                                 sample.values == std::vector<InstanceValue>{static_cast<int>(grade.linked)},
                             "drag sampled timed Boolean immediately after development");
+                } else if (sample.name == "PrintPreflash") {
+                    require(previousName == (grade.stops != 0.0 ? "LinkCameraExposureToPush" : "NegativePush"),
+                            "drag sampled preflash after the applicable processing controls");
                 }
                 previousOrder = sample.order;
                 previousName = sample.name;
@@ -1874,76 +1901,110 @@ namespace {
             if (!remaining.empty()) {
                 throw std::runtime_error("missing drag getter: " + std::string(*remaining.begin()));
             }
+            if (grade.print) {
+                require_timed_preflash(host, test.time, kPreflashAt20);
+                require(previousName == "PrintPreflashC", "drag completed its read with Print preflash");
+            }
             return words;
         };
         for (const double exposure : {0.0, 0.125, 0.5, 0.875, 0.0}) {
             host.set_value(oracle, "Exposure", {exposure});
             host.set_value(moving, "Exposure", {-1.0});
             host.set_timed_double(moving, "Exposure", {.time = test.time, .value = exposure});
-            host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {0});
-            host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {0});
-            const auto still = run_pass(driver, lifecycle, host, oracle, test, {source}, device);
-            host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {1});
-            host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {1});
+            const auto ordinary = still();
             const auto dragged = drag({.exposure = exposure}, {0.6, 0.2});
-            require(still == dragged, "interactive draft request must match the full-resolution ordinary frame");
+            require(ordinary == dragged, "interactive draft request must match the full-resolution ordinary frame");
         }
         OfxStatus editStatus = kOfxStatFailed;
-        host.reenter_next("param_get_time/Exposure", [&] {
-            // Exposure has already been returned by the host. A later vector in
-            // this same reading sees the edit from the other thread.
-            const std::jthread edit([&] {
-                host.set_timed_double(moving, "Exposure", {.time = test.time, .value = 0.875});
-                host.set_value(moving, "ScannerUnsharpMask", {0.9, 0.4});
-                auto* args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "ScannerUnsharpMask"});
-                const auto begin = host.calls().size();
-                editStatus = lifecycle.call(kOfxActionInstanceChanged, moving, args);
-                panelCalls = {begin, host.calls().size()};
+        {
+            host.reenter_next("param_get_time/Exposure", [&] {
+                // Exposure has already been returned by the host. A later vector in
+                // this same reading sees the edit from the other thread.
+                const std::jthread edit([&] {
+                    host.set_timed_double(moving, "Exposure", {.time = test.time, .value = 0.875});
+                    host.set_value(moving, "ScannerUnsharpMask", {0.9, 0.4});
+                    auto* args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "ScannerUnsharpMask"});
+                    const auto begin = host.calls().size();
+                    editStatus = lifecycle.call(kOfxActionInstanceChanged, moving, args);
+                    panelCalls = {begin, host.calls().size()};
+                });
             });
-        });
-        const auto crossed = drag({.exposure = 0.0}, {0.9, 0.4});
-        require(editStatus == kOfxStatReplyDefault, "the cross-thread edit ran during the reading");
-        host.set_value(oracle, "ScannerUnsharpMask", {0.9, 0.4});
-        require(crossed == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
-                "the crossing frame uses the early exposure and later unsharp values exactly");
-        host.set_value(oracle, "Exposure", {0.875});
-        const auto settled = drag({.exposure = 0.875}, {0.9, 0.4});
-        require(settled != crossed && settled == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
-                "the next settled frame uses both edited values exactly");
+            const auto crossed = drag({.exposure = 0.0}, {0.9, 0.4});
+            require(editStatus == kOfxStatReplyDefault, "the cross-thread edit ran during the reading");
+            host.set_value(oracle, "ScannerUnsharpMask", {0.9, 0.4});
+            require(crossed == still(),
+                    "the crossing frame uses the early exposure and later unsharp values exactly");
+            host.set_value(oracle, "Exposure", {0.875});
+            const auto settled = drag({.exposure = 0.875}, {0.9, 0.4});
+            require(settled != crossed && settled == still(),
+                    "the next settled frame uses both edited values exactly");
+        }
         for (const double stops : {-2.0, -0.75, -0.0, 0.25, 1.5, 2.0, 0.0}) {
             host.set_timed_double(moving, "NegativePush", {.time = test.time, .value = stops});
             host.set_timed_value(moving, "LinkCameraExposureToPush", test.time, {1});
             host.set_value(oracle, "NegativePush", {stops});
             host.set_value(oracle, "Exposure", {0.875 - stops});
             const auto dragged = drag({.exposure = 0.875, .stops = stops, .linked = true}, {0.9, 0.4});
-            host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {0});
-            host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {0});
-            require(dragged == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
+            require(dragged == still(),
                     "each Push/Pull drag request matches its full-resolution manual equivalent");
-            host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {1});
-            host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {1});
         }
-        host.set_timed_double(moving, "NegativePush", {.time = test.time, .value = 1.0});
-        host.reenter_next("param_get_time/NegativePush", [&] {
-            host.set_timed_double(moving, "NegativePush", {.time = test.time, .value = 1.5});
-            host.set_timed_value(moving, "LinkCameraExposureToPush", test.time, {0});
+        {
+            host.set_timed_double(moving, "NegativePush", {.time = test.time, .value = 1.0});
+            host.reenter_next("param_get_time/NegativePush", [&] {
+                host.set_timed_double(moving, "NegativePush", {.time = test.time, .value = 1.5});
+                host.set_timed_value(moving, "LinkCameraExposureToPush", test.time, {0});
+            });
+            const auto processingCrossed = drag({.exposure = 0.875, .stops = 1.0}, {0.9, 0.4});
+            host.set_value(oracle, "Exposure", {0.875});
+            host.set_value(oracle, "NegativePush", {1.0});
+            require(processingCrossed == still(),
+                    "crossing frame keeps sampled stops and reads later Link");
+            const auto processingSettled = drag({.exposure = 0.875, .stops = 1.5}, {0.9, 0.4});
+            host.set_value(oracle, "NegativePush", {1.5});
+            require(processingSettled != processingCrossed && processingSettled == still(),
+                    "settled Push/Pull frame uses both settled values");
+        }
+
+        for (std::size_t i = 0; i < printTones.size(); ++i) {
+            host.set_timed_double(moving, ofx_test::kPrintToneParameters[i], {.time = test.time, .value = printTones[i]});
+        }
+        for (std::size_t i = 0; i < kPreflashParameters.size(); ++i) {
+            host.set_timed_double(moving, kPreflashParameters[i], {.time = test.time, .value = kPreflashAt20[i]});
+        }
+        host.reenter_next("param_get_time/ScanRoute", [&] {
+            // The host has sampled Direct. Later getters see the new stop
+            // and Link, while the next request also sees the Print route.
+            host.set_value(moving, "ScanRoute", {std::string("NegativePrintScan")});
+            host.set_timed_double(moving, "NegativePush", {.time = test.time, .value = 0.75});
+            host.set_timed_value(moving, "LinkCameraExposureToPush", test.time, {1});
+            auto* args = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "ScanRoute"});
+            const auto begin = host.calls().size();
+            editStatus = lifecycle.call(kOfxActionInstanceChanged, moving, args);
+            panelCalls = {begin, host.calls().size()};
         });
-        const auto processingCrossed = drag({.exposure = 0.875, .stops = 1.0}, {0.9, 0.4});
-        host.set_value(oracle, "Exposure", {0.875});
-        host.set_value(oracle, "NegativePush", {1.0});
-        require(processingCrossed == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
-                "crossing frame keeps sampled stops and reads later Link");
-        const auto processingSettled = drag({.exposure = 0.875, .stops = 1.5}, {0.9, 0.4});
-        host.set_value(oracle, "NegativePush", {1.5});
-        require(processingSettled != processingCrossed &&
-                    processingSettled == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
-                "settled Push/Pull frame uses both settled values");
-        host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {0});
-        host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {0});
+        editStatus = kOfxStatFailed;
+        const auto routeCrossed = drag({.exposure = 0.875, .stops = 0.75, .linked = true}, {0.9, 0.4});
+        require(editStatus == kOfxStatReplyDefault, "the route notice ran during the timed route getter");
+        host.set_value(oracle, "Exposure", {0.125});
+        host.set_value(oracle, "NegativePush", {0.75});
+        require(routeCrossed == still(), "crossing route frame keeps Direct with the later linked stops");
+
+        const auto routeSettled = drag({.exposure = 0.875, .stops = 0.75, .linked = true, .print = true}, {0.9, 0.4});
+        host.set_value(oracle, "ScanRoute", {std::string("NegativePrintScan")});
+        for (std::size_t i = 0; i < printTones.size(); ++i) {
+            host.set_value(oracle, ofx_test::kPrintToneParameters[i], {printTones[i]});
+        }
+        const auto withoutPreflash = still();
+        for (std::size_t i = 0; i < kPreflashParameters.size(); ++i) {
+            host.set_value(oracle, kPreflashParameters[i], {kPreflashAt20[i]});
+        }
+        require(routeSettled != routeCrossed && routeSettled != withoutPreflash && routeSettled == still(),
+                "settled Print route matched its full-resolution manual grade with visible preflash");
         require(lifecycle.destroy(moving) == kOfxStatOK && lifecycle.destroy(oracle) == kOfxStatOK, "destroy drag effects");
         device.release_images();
         std::puts("Five drag requests, a crossing edit and its settled frame matched ordinary 3840 by 2160 pictures exactly");
         std::puts("Seven Push/Pull drag requests and the crossing and settled frames matched 3840 by 2160 pictures exactly");
+        std::puts("A 3840 by 2160 Direct-to-Print crossing and settled frame matched ordinary grades with observable timed preflash");
     }
 
     void check_typed_timed_frames(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device) {
@@ -2176,16 +2237,98 @@ namespace {
         require(wrongScaleDelta > 1.0e-3F, "Athanor meter cannot distinguish the uncompressed exposure scale");
     }
 
-    int film_processing(const std::filesystem::path& path) {
+    void check_late_processing_completion(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device) {
+        constexpr Case test{"linked-print-completion", "negative-print", "NegativePrintScan", 1, 4, 192, 96, 0, 37.25};
+        constexpr double oldExposure = 2.0;
+        constexpr double newExposure = 2.0000001;
+        static_assert(static_cast<float>(oldExposure) == static_cast<float>(newExposure));
+        const auto source = initial_source(test);
+        const auto bytes = source.size() * sizeof(float);
+        require_cuda(cudaMalloc(&device.source, bytes), "allocate linked Print source");
+        require_cuda(cudaMalloc(&device.destination, bytes), "allocate linked Print output");
+        const auto make = [&](double exposure, int link) {
+            auto* effect = host.create_effect();
+            author_parameters(host, effect, test);
+            host.set_value(effect, "Exposure", {exposure});
+            host.set_value(effect, "NegativePush", {2.0});
+            host.set_value(effect, "LinkCameraExposureToPush", {link});
+            host.set_value(effect, "GlareActive", {0});
+            require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create linked Print completion effect");
+            lifecycle.created(effect);
+            configure(host, effect, test, device);
+            return effect;
+        };
+        const auto fresh = [&](double exposure) {
+            auto* effect = make(exposure - 2.0, 0);
+            auto words = run_pass(driver, lifecycle, host, effect, test, {source}, device);
+            require(lifecycle.destroy(effect) == kOfxStatOK, "destroy fresh manual Print reference");
+            return words;
+        };
+        const auto oldReference = fresh(oldExposure);
+        const auto newReference = fresh(newExposure);
+        require(oldReference != newReference, "linked Print collision must have distinct fresh pictures");
+
+        auto* effect = make(0.0, 1);
+        host.set_timed_double(effect, "Exposure", {.time = test.time, .value = oldExposure});
+        DeviceBuffers successor;
+        require_cuda(cudaStreamCreateWithFlags(&successor.stream, cudaStreamNonBlocking), "create successor Print stream");
+        require_cuda(cudaMalloc(&successor.source, bytes), "allocate successor Print source");
+        require_cuda(cudaMalloc(&successor.destination, bytes), "allocate successor Print output");
+        const std::vector<float> canaries(source.size(), kDestinationCanary);
+        auto output = canaries;
+        PassCompletion completion(device.stream);
+        require_cuda(cudaMemcpyAsync(device.source, source.data(), bytes, cudaMemcpyHostToDevice, device.stream), "upload older Print source");
+        require_cuda(cudaMemcpyAsync(device.destination, canaries.data(), bytes, cudaMemcpyHostToDevice, device.stream), "seed older Print output");
+        require_cuda(cudaStreamSynchronize(device.stream), "complete older Print uploads");
+        std::vector<std::uint32_t> newer;
+        host.reenter_next(std::string("get_double/") + kOfxImageEffectPropFrameRate, [&] {
+            // The older callback owns its admitted Print state and both
+            // image leases here. Complete and read back the successor before
+            // returning from this one-shot host callback.
+            host.set_timed_double(effect, "Exposure", {.time = test.time, .value = newExposure});
+            configure(host, effect, test, successor);
+            newer = run_pass(driver, lifecycle, host, effect, test, {source}, successor);
+        });
+        require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatOK && !host.callback_error(),
+                "older linked Print render completes after the successor");
+        require(newer == newReference, "successor linked Print picture matches the fresh manual reference");
+        require(host.image_release_count(effect, "Source") == 2 && host.image_release_count(effect, "Output") == 2,
+                "both linked Print requests release their acquired images once");
+        completion.complete();
+        require_cuda(cudaMemcpy(output.data(), device.destination, bytes, cudaMemcpyDeviceToHost), "read older Print output");
+        require(canaries_preserved(canaries, output, test) &&
+                    std::ranges::equal(active_pixels(output, test), oldReference, {}, [](float value) {
+                        return std::bit_cast<std::uint32_t>(value);
+                    }),
+                "older linked Print picture matches its own fresh manual reference");
+        configure(host, effect, test, device);
+        require(run_pass(driver, lifecycle, host, effect, test, {source}, device) == newReference,
+                "settled linked Print picture returns to the newer fresh reference");
+        require(lifecycle.destroy(effect) == kOfxStatOK, "destroy linked Print completion effect");
+        device.release_images();
+        std::puts("An admitted linked Print frame finished after its successor, and both pictures and the settled frame matched distinct fresh references");
+    }
+
+    struct FilmProcessingInputs {
+        std::filesystem::path module;
+        std::filesystem::path artifacts;
+    };
+
+    int film_processing(const FilmProcessingInputs& input) {
         const CudaDriver driver;
         driver.check(driver.init(0), "initialize CUDA driver");
         CUcontext original = nullptr;
         driver.check(driver.getCurrent(&original), "read CUDA context");
         ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select CUDA device");
-        Module module(path);
+#if JUICER_DIAGNOSTICS_COMPILED
+        const ScratchBundle scratch(input.artifacts, "film-processing");
+        const auto trace = scratch.directory() / "native.log";
+        set_trace_environment(trace);
+#endif
+        Module module(input.module);
         InstanceHost host;
-        Lifecycle lifecycle(check_discovery(module, path, "com.juicer.Juicer"), host);
+        Lifecycle lifecycle(check_discovery(module, input.module, "com.juicer.Juicer"), host);
         require(lifecycle.load() == kOfxStatOK, "load processing module");
         require(lifecycle.call(kOfxImageEffectActionDescribeInContext, host.descriptor_handle(), host.context_args()) == kOfxStatOK,
                 "describe processing module");
@@ -2289,7 +2432,12 @@ namespace {
             host.set_timed_value(effect, "LinkCameraExposureToPush", test.time, {1});
             require(render(-0.75, true, 1) == fractional, "timed Link returns exactly");
 
+            const std::vector<float> canaries(source.size(), kDestinationCanary);
             const auto reject = [&](OfxStatus status, std::string_view last) {
+                require_cuda(cudaMemcpy(device.destination, canaries.data(), bytes, cudaMemcpyHostToDevice), "seed rejected processing output");
+#if JUICER_DIAGNOSTICS_COMPILED
+                const auto priorTrace = std::filesystem::file_size(trace);
+#endif
                 const auto sourceReleases = host.image_release_count(effect, "Source");
                 const auto outputReleases = host.image_release_count(effect, "Output");
                 host.clear_calls();
@@ -2300,6 +2448,26 @@ namespace {
                         "processing rejection releases both images once");
                 const auto reads = host.parameter_reads();
                 require(!reads.empty() && reads.back().name == last, "processing rejection stops before later getters");
+                std::vector<std::string_view> released;
+                for (const auto& entry : host.calls()) {
+                    if (entry.operation == "clip_release_image") {
+                        released.push_back(std::string_view(entry.target).substr(0, entry.target.find('.')));
+                    }
+                }
+                require(released == std::vector<std::string_view>{"Output", "Source"},
+                        "processing rejection releases Output before Source");
+                require_cuda(cudaStreamSynchronize(device.stream), "complete rejected processing stream");
+                std::vector<float> output(source.size());
+                require_cuda(cudaMemcpy(output.data(), device.destination, bytes, cudaMemcpyDeviceToHost), "read rejected processing output");
+                require(output == canaries, "processing rejection leaves the entire destination untouched");
+#if JUICER_DIAGNOSTICS_COMPILED
+                std::ifstream interval(trace, std::ios::binary);
+                interval.seekg(static_cast<std::streamoff>(priorTrace));
+                require(static_cast<bool>(interval), "read rejected processing native observation interval");
+                for (std::string line; std::getline(interval, line);) {
+                    require(!line.starts_with(kRenderReceiptPrefix), "processing rejection produced a native outcome");
+                }
+#endif
             };
             for (const double stops : {-2.01, 2.01, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
                 host.set_timed_double(effect, "NegativePush", {.time = test.time, .value = stops});
@@ -2351,6 +2519,11 @@ namespace {
             device.release_images();
             std::cout << test.route << " signed processing, manual match, key and stock return passed\n";
         }
+        std::puts("Invalid stops and timed processing getter faults stopped with untouched destination and Output then Source releases");
+#if JUICER_DIAGNOSTICS_COMPILED
+        std::puts("Rejected processing requests produced zero Debug native outcomes");
+#endif
+        check_late_processing_completion(driver, lifecycle, host, device);
         device.close();
         require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "unload processing module");
         module.close();
@@ -5444,8 +5617,8 @@ int main(int argc, char** argv) {
         if (argc == 4 && (mode == "--compare-unpushed-dir" || mode == "--compare-linked-dir")) {
             return compare_dir(argv[2], argv[3], mode == "--compare-linked-dir");
         }
-        if (argc == 3 && mode == "--film-processing") {
-            return film_processing(argv[2]);
+        if ((argc == 3 || argc == 4) && mode == "--film-processing") {
+            return film_processing({.module = argv[2], .artifacts = argc == 4 ? std::filesystem::path(argv[3]) : std::filesystem::temp_directory_path()});
         }
         if (argc == 7) {
             constexpr std::array profiles{

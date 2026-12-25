@@ -1547,6 +1547,7 @@ mod render_read_tests {
     #[cfg(feature = "publication-test-support")]
     #[test]
     fn admitted_reader_keys_are_rechecked_after_waiting() {
+        use film_juicer_core::recipe::PreparedRoute;
         use std::{sync::mpsc, thread, time::Duration};
 
         const RENDEZVOUS: Duration = Duration::from_secs(10);
@@ -1558,6 +1559,7 @@ mod render_read_tests {
                 (ParamId::Exposure, 2.0),
                 (ParamId::FilmProcessing, 2.0),
                 (ParamId::LinkProcessingExposure, 1.0),
+                (ParamId::PrintExposureCompensation, 1.0),
             ];
             let mut second = first;
             if changed && processing {
@@ -1565,8 +1567,8 @@ mod render_read_tests {
             }
             let first = if processing { first.as_slice() } else { &[] };
             let second_values = if processing { second.as_slice() } else { &[] };
-            let a = admitted_fixture(&instance, false, false, None, first);
-            let waiting = admitted_fixture(&instance, false, false, change, second_values);
+            let a = admitted_fixture(&instance, processing, false, None, first);
+            let waiting = admitted_fixture(&instance, processing, false, change, second_values);
             let (entered_tx, entered_rx) = mpsc::channel();
             let (resume_tx, resume_rx) = mpsc::channel();
             let (waiting_tx, waiting_rx) = mpsc::sync_channel(1);
@@ -1588,11 +1590,44 @@ mod render_read_tests {
                 let first = builder.join().unwrap();
                 let second = waiter.join().unwrap();
                 assert_eq!(Arc::ptr_eq(&first, &second), !changed);
-                let settled = admitted_fixture(instance, false, false, change, second_values);
+                let settled = admitted_fixture(instance, processing, false, change, second_values);
                 assert!(Arc::ptr_eq(
                     &second,
                     &instance.admit_frame(settled, assets, raster(1920)).unwrap()
                 ));
+                if processing {
+                    let fresh = Instance::new();
+                    let reference = fresh
+                        .admit_frame(
+                            admitted_fixture(&fresh, true, false, None, second_values),
+                            assets,
+                            raster(1920),
+                        )
+                        .unwrap();
+                    let expected_ev = (second_values[0].1 - 2.0) as f32;
+                    assert_eq!(
+                        second.input().manual_exposure_ev().to_bits(),
+                        expected_ev.to_bits()
+                    );
+                    let (PreparedRoute::Print(print), PreparedRoute::Print(reference)) =
+                        (second.route(), reference.route())
+                    else {
+                        panic!("the processing requests must prepare Print");
+                    };
+                    assert!(print.exposure().params().compensate);
+                    assert_eq!(
+                        print.exposure().params().camera_exposure_ev.to_bits(),
+                        expected_ev.to_bits()
+                    );
+                    assert_eq!(
+                        print.balance().compensated_raw_rgb().map(f32::to_bits),
+                        reference.balance().compensated_raw_rgb().map(f32::to_bits)
+                    );
+                    assert_eq!(
+                        print.balance().normalizer().to_bits(),
+                        reference.balance().normalizer().to_bits()
+                    );
+                }
             });
         }
     }
