@@ -72,7 +72,7 @@ CORNER_VARIANTS = {
 CORNER_TOKENS = (("r12", 12, ("", "top", "bottom")), ("r8", 8, ("",)))
 
 # A profile file stem, used unescaped in markup, URLs and output paths. "index" would
-# replace the register page.
+# replace the Stocks page.
 PROFILE_KEY = re.compile(r"[a-z0-9_]+")
 PLACEHOLDER = re.compile(r"\{\{([a-z_]+)\}\}")
 # Opening braces left once placeholders are removed: a mistyped placeholder.
@@ -609,7 +609,7 @@ class ProcessPhotographs(NamedTuple):
 class LandingStocks(NamedTuple):
     """The landing page's one reference scene through several films, each as the film's sheet shows it."""
 
-    scene: int  # index in Renders.scenes
+    scene: int  # index in Renders.scenes, for the Stocks page's pictures too
     films: tuple[Stock, ...]
 
 
@@ -1751,7 +1751,15 @@ def facet_bar(stocks):
     return '<div class="facets" data-facets hidden>' + "".join(groups) + "</div>"
 
 
+# What the register and the Stocks page show when the filters leave no stock.
+NO_MATCH = (
+    '<p class="register-empty" data-register-empty hidden>No stock matches both filters. '
+    '<button type="button" class="facet-option" data-facet-reset>Show all stocks</button></p>'
+)
+
+
 def register(stocks, current):
+    """The stocks by name, beside the sheet of the current one."""
     items = []
     for stock in stocks:
         material = MATERIALS[stock.material]
@@ -1765,8 +1773,7 @@ def register(stocks, current):
     return (
         '<nav class="register" aria-label="Stocks">\n'
         '<ul class="register-list">\n' + "\n".join(items) + "\n</ul>\n"
-        '<p class="register-empty" data-register-empty hidden>No stock matches both filters. '
-        '<button type="button" class="facet-option" data-facet-reset>Show all stocks</button></p>\n'
+        f"{NO_MATCH}\n"
         f'<p class="register-count" data-register-count>{len(stocks)} stocks</p>\n'
         "</nav>"
     )
@@ -1790,7 +1797,7 @@ def maker_and_model(stock):
 
 def short_name(stock):
     """A stock's name without its maker, for the scene switch, where two have to fit side by side on a
-    phone, and for the prints under the landing page's stock pictures."""
+    phone, and for the line under a stock picture."""
     return html.escape(maker_and_model(stock)[1].removeprefix("Professional "))
 
 
@@ -1815,14 +1822,45 @@ def stock_counts(stocks):
     return f"{len(stocks) - prints} films / {prints} print materials"
 
 
-def register_page(stocks):
+def stock_groups(stocks, renders, root):
+    """The Stocks page's pictures, by material: the landing page's scene through every stock."""
+    groups = []
+    for key, material in MATERIALS.items():
+        pictures = []
+        for stock in stocks:
+            if stock.material != key:
+                continue
+            shown = renders.by_sheet[stock.key]
+            line = USES[stock.use]
+            if key == "print":
+                line += f", printed from {short_name(shown.film)}"
+            elif shown.paper is None:
+                line += ", scanned without a print"
+            else:
+                line += f", printed onto {short_name(shown.paper)}"
+            if stock.default:
+                line += " · default"
+            data = f' data-material="{key}" data-use="{stock.use}"'
+            pictures.append(stock_picture(stock, renders, line, root, data))
+        groups.append(
+            f'<section aria-labelledby="{key}-title" data-stock-group>\n<div class="section-head">'
+            f'<h2 class="section-title" id="{key}-title"><span class="marker" aria-hidden="true"></span>'
+            f'{material.role}</h2><p class="section-meta" data-group-count>{len(pictures)} stocks</p></div>\n'
+            '<ul class="stock-pictures on-dark">\n' + "\n".join(pictures) + "\n</ul>\n</section>"
+        )
+    return "\n".join(groups)
+
+
+def stocks_page(stocks, renders):
     path = "stocks/index.html"
     film_default, print_default = default_stocks(stocks)
     values = {
         "root": root_of(path),
         "stock_counts": stock_counts(stocks),
+        "stock_count": str(len(stocks)),
         "facets": facet_bar(stocks),
-        "register": register(stocks, None),
+        "no_match": NO_MATCH,
+        "stock_groups": stock_groups(stocks, renders, root_of(path)),
         "film_default": stock_link(film_default),
         "print_default": stock_link(print_default),
         "spektrafilm_url": SPEKTRAFILM_URL,
@@ -1969,24 +2007,30 @@ def chain_stages():
     return "\n".join(items)
 
 
+def stock_picture(stock, renders, line, root, data=""):
+    """The landing page's scene through one stock, with a line under its name. It links to the stock's
+    sheet and is the render shown there. Like the scenes, it carries no description: the stock's name
+    follows it."""
+    image = renders.by_sheet[stock.key].images[renders.landing_stocks.scene]
+    return (
+        f'<li{data}><a class="stock-picture" href="{root}{sheet_path(stock)}"><img src="{root}renders/{image.path}" '
+        f'width="{image.width}" height="{image.height}" alt="" loading="lazy" decoding="async">'
+        f'<span class="stock-picture-name">{html.escape(stock.name)}</span> '
+        f'<span class="stock-picture-material">{line}</span></a></li>'
+    )
+
+
 def stock_pictures(renders, root):
-    """The landing page's one scene through several films. Each picture links to its film's sheet and
-    is the render shown there. Like the scenes, it carries no description: the film's name follows it."""
+    """The landing page's one scene through several films."""
     items = []
     for film in renders.landing_stocks.films:
         shown = renders.by_sheet[film.key]
-        image = shown.images[renders.landing_stocks.scene]
         material = MATERIALS[film.material].label
         if film.use == "cine":
             material = f"{USES[film.use]} {material.lower()}"
         if shown.paper is not None:
             material += f", printed onto {short_name(shown.paper)}"
-        items.append(
-            f'<li><a class="stock-picture" href="{root}{sheet_path(film)}"><img src="{root}renders/{image.path}" '
-            f'width="{image.width}" height="{image.height}" alt="" loading="lazy" decoding="async">'
-            f'<span class="stock-picture-name">{html.escape(film.name)}</span> '
-            f'<span class="stock-picture-material">{material}</span></a></li>'
-        )
+        items.append(stock_picture(film, renders, material, root))
     return "\n".join(items)
 
 
@@ -2200,7 +2244,7 @@ def site_pages(stocks, renders):
     summaries = {version: rendered.summary for version, rendered in release_bodies.items()}
     return [
         home_page(stocks, renders, releases, summaries, latest),
-        register_page(stocks),
+        stocks_page(stocks, renders),
         *(sheet_page(stock, stocks, renders) for stock in stocks),
         manual_page(chapters, chapter_bodies),
         *(chapter_page(chapter, chapter_bodies[chapter.number], chapters) for chapter in chapters),

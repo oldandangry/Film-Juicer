@@ -39,9 +39,10 @@ leaves that build in place.
 
 The stock pages come from repository data, never a hand list:
 
-- `stocks/index.html`, the register, and one specimen sheet
-  `stocks/<key>.html` per `Resources/profiles/<key>.json`. Material comes from
-  the profile's `stage`, then `type`; use from `use`.
+- `stocks/index.html`, a picture of every stock by material, and one specimen
+  sheet `stocks/<key>.html` per `Resources/profiles/<key>.json`, with the
+  register, the list of all stocks, beside it. Material comes from the
+  profile's `stage`, then `type`; use from `use`.
 - The default marks come from `DEFAULT_FILM_KEY` and `DEFAULT_PRINT_KEY` in
   `rust/film-juicer-core/src/profile.rs`, each matched exactly once.
 - A film's sheet links its `target_print` as the suggested print and, where
@@ -57,7 +58,7 @@ The stock pages come from repository data, never a hand list:
 A profile, bank or default that the build cannot classify or plot stops it,
 and the message names the profile file and the chart series. Profile file
 names must be profile keys (lower-case letters, digits and underscores) and
-cannot be `index`, which is the register page.
+cannot be `index`, which is the Stocks page.
 
 Placeholders in templates are written `{{name}}`, in lower case. A mistyped
 placeholder or one without a value stops the build. The site cannot be built
@@ -134,9 +135,10 @@ python scripts/check.py tooling
 The landing page opens with a before-and-after comparison, and its process
 section shows one frame as the negative and as the finished print. The
 specimen sheets show four reference scenes, rendered through every stock, and
-the landing page shows one of them through six films. The manual's exhibits
-show one frame through each setting of a control. The README banner and the
-social preview each frame one more photograph.
+the landing page shows one of them through six films and the Stocks page
+through all stocks. The manual's exhibits show one frame through each setting
+of a control. The README banner and the social preview each frame one more
+photograph.
 `renders/manifest.json` records them:
 
 - `film_juicer_version`: the release that rendered them.
@@ -159,7 +161,7 @@ social preview each frame one more photograph.
   of one scene, and `films` are six capture profiles, in the order shown. Six
   fill its rows of three and, on a phone, of two. Each picture links to the
   film's sheet and is the render shown there; the film's name, material and
-  print come from the profiles.
+  print come from the profiles. The Stocks page shows the same scene.
 - `sets`: one entry per rendering. `directory` holds its four files, `film`
   is the capture profile, `print` the print profile (`null` on a direct
   route), and `route` the plug-in's Scan route label. The build checks that
@@ -463,7 +465,7 @@ curve.
   chart's table lists the values the readout would give.
 - A window of 1100 px or narrower has no room for the register beside a
   sheet. There the sheet comes first, with links to all stocks and to its
-  charts above it, and the register and its filters stay on their own page.
+  charts above it, and the full list and its filters stay on the Stocks page.
 - A second stock is chosen once for a whole sheet, above the scenes or above
   the charts. The four scenes, their credit and the pressed button change
   together, once all four pictures have loaded, and the pictures keep their

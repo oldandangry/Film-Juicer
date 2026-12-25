@@ -26,13 +26,14 @@
 
   function setupFacets() {
     const bar = document.querySelector("[data-facets]");
-    const items = [...document.querySelectorAll(".register-list li")];
+    const items = [...document.querySelectorAll("[data-material]")];
     if (!bar || items.length === 0) {
       return;
     }
     const buttons = [...bar.querySelectorAll("[data-facet]")];
     const count = document.querySelector("[data-register-count]");
     const empty = document.querySelector("[data-register-empty]");
+    const groups = [...document.querySelectorAll("[data-stock-group]")];
     const state = {};
     for (const facet of ["material", "use"]) {
       const stored = recall(facet);
@@ -52,6 +53,14 @@
         if (visible) {
           shown += 1;
         }
+      }
+      // On the Stocks page a group without a match leaves, and the others say how many they show.
+      for (const group of groups) {
+        const stocks = [...group.querySelectorAll("[data-material]")];
+        const left = stocks.filter((stock) => !stock.hidden).length;
+        group.hidden = left === 0;
+        group.querySelector("[data-group-count]").textContent =
+          left === stocks.length ? `${left} stocks` : `${left} of ${stocks.length} stocks`;
       }
       count.textContent = `${shown} of ${items.length} stocks shown`;
       empty.hidden = shown > 0;

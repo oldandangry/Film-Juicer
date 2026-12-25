@@ -475,47 +475,26 @@ code {
   font-weight: 500;
 }
 
+/* A sheet with the register beside it, about 320 px wide. The register scrolls
+   in its own box and never wraps above the sheet: where the two no longer fit,
+   it leaves the page to the sheet. The padding keeps each record's focus ring
+   inside the box, and the margin keeps its rules in line with the page. */
 .register-layout {
   display: flex;
-  flex-wrap: wrap;
   align-items: flex-start;
   gap: 2.5rem;
 }
 
-/* On the Stocks page the register shows every record, in two columns beside
-   its notes and in more once the notes wrap below it. A column narrows below
-   16rem only when the list itself is narrower. */
 .register {
-  flex: 1 1 36rem;
+  flex: 1 1 320px;
 }
 
 .register-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr));
-  column-gap: 1.5rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-/* Beside its sheet the register is about 320 px wide and scrolls in its own
-   box. It never wraps above the sheet: where the two no longer fit, it leaves
-   the page to the sheet. The padding keeps each record's focus ring inside the
-   box, and the margin keeps its rules in line with the page. */
-.register-layout:has(.sheet) {
-  flex-wrap: nowrap;
-}
-
-.register-layout:has(.sheet) .register {
-  flex-basis: 320px;
-}
-
-.register-layout:has(.sheet) .register-list {
-  align-content: start;
   max-height: 52rem;
   margin: 0 -5px;
   padding: 5px;
   overflow-y: auto;
+  list-style: none;
 }
 
 .record {
@@ -582,12 +561,38 @@ code {
   border-top: 1px solid var(--line);
 }
 
-.register-about {
-  flex: 999 1 420px;
+/* The Stocks page: every stock's picture, by material. The 16, 4 and 8 pictures
+   fill rows of four and, on a phone, of two. */
+.stock-groups {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3.25rem;
 }
 
-.register-about p {
-  margin: 0.9rem 0 0;
+.stock-groups .section-head {
+  padding-bottom: 0.9rem;
+  border-bottom: 0;
+}
+
+.stock-list .scenes-note {
+  margin: 0;
+}
+
+@media (width > 760px) {
+  .stock-groups .stock-pictures {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1100px) {
+  .stock-list .facets {
+    display: flex;
+    gap: 0 4rem;
+  }
+
+  .stock-list .facet-label {
+    flex-basis: auto;
+  }
 }
 
 /* Specimen sheet */
@@ -2486,6 +2491,10 @@ main:has(.chapter-head-inner) {
 
   .stock-picture-material {
     font-size: 0.875rem;
+  }
+
+  .stock-groups .stock-picture-name {
+    font-size: var(--text-note);
   }
 
   /* Wrapped below its title, the link starts at the text edge like the title. */

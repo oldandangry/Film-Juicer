@@ -181,9 +181,10 @@ PROCESS_PHOTOGRAPH = re.compile(
     r'<li><img src="([^"]+)" width="(\d+)" height="(\d+)" alt="" loading="lazy" decoding="async">'
     r"<span>([^<]+)</span></li>"
 )
-# A stock picture on the landing page: stock, source, width, height, name and material.
+# A stock picture on the landing page or the Stocks page: stock, source, width, height, name and line.
 STOCK_PICTURE = re.compile(
-    r'<li><a class="stock-picture" href="stocks/([a-z0-9_]+)\.html"><img src="([^"]+)" width="(\d+)" height="(\d+)" '
+    r'<li[^>]*><a class="stock-picture" href="(?:\.\./)?stocks/([a-z0-9_]+)\.html"><img src="([^"]+)" '
+    r'width="(\d+)" height="(\d+)" '
     r'alt="" loading="lazy" decoding="async"><span class="stock-picture-name">([^<]+)</span> '
     r'<span class="stock-picture-material">([^<]+)</span></a></li>'
 )
@@ -1590,7 +1591,7 @@ class BuiltSiteTests(unittest.TestCase):
         stocks = BUILD_SITE["load_stocks"]()
         for key, text in self.stock_pages().items():
             records = re.findall(r'<a class="record" href="([a-z0-9_]+)\.html"( aria-current="page")?>', text)
-            self.assertEqual([href for href, _ in records], [stock.key for stock in stocks], key)
+            self.assertEqual([href for href, _ in records], [] if key == "index" else [stock.key for stock in stocks])
             self.assertEqual([href for href, current in records if current], [] if key == "index" else [key])
         for stock in stocks:
             text = (self.output / f"stocks/{stock.key}.html").read_text(encoding="utf-8")
@@ -1606,6 +1607,37 @@ class BuiltSiteTests(unittest.TestCase):
         for label, count in (("Negative", 16), ("Reversal", 4), ("Print", 8), ("Stills", 21), ("Motion picture", 7)):
             self.assertIn(f'aria-pressed="false">{label} <span class="facet-count">{count}</span>', index)
         self.assertIn("</span>20 films / 8 print materials</p>", index)
+
+    def test_stocks_page_shows_every_stock_by_material(self):
+        scene = json.loads((SITE / "renders/manifest.json").read_text(encoding="utf-8"))["landing_stocks"]["scene"]
+        stocks = BUILD_SITE["load_stocks"]()
+        index = (self.output / "stocks/index.html").read_text(encoding="utf-8")
+        groups = re.findall(
+            r'<section aria-labelledby="([a-z]+)-title" data-stock-group>\n(.*?)</section>', index, re.DOTALL
+        )
+        self.assertEqual([key for key, _ in groups], ["negative", "reversal", "print"])
+        lines = {}
+        for material, group in groups:
+            listed = [stock for stock in stocks if stock.material == material]
+            pictures = STOCK_PICTURE.findall(group)
+            self.assertEqual([(key, name) for key, *_, name, _ in pictures], [(s.key, s.name) for s in listed])
+            # The filters read these, and the count follows them.
+            self.assertEqual(
+                re.findall(r'<li data-material="([a-z]+)" data-use="([a-z]+)">', group),
+                [(material, stock.use) for stock in listed],
+            )
+            self.assertIn(f"data-group-count>{len(listed)} stocks</p>", group)
+            for key, source, width, height, _, line in pictures:
+                # The picture is the one on the sheet it opens.
+                sheet = (self.output / f"stocks/{key}.html").read_text(encoding="utf-8")
+                self.assertTrue(source.endswith(f"/{scene}"), source)
+                self.assertIn(source, [figure[0] for figure in SCENE_FIGURE.findall(sheet)])
+                self.assertEqual((int(width), int(height)), jpeg_size(SITE / source.removeprefix("../")))
+                lines[key] = line
+        self.assertEqual(lines["kodak_portra_400"], "Stills, printed onto Portra Endura · default")
+        self.assertEqual(lines["kodak_vision3_500t"], "Motion picture, printed onto Vision 2383")
+        self.assertEqual(lines["fujifilm_velvia_100"], "Stills, scanned without a print")
+        self.assertEqual(lines["kodak_2383"], "Motion picture, printed from Portra 400")
 
     def manual_pages(self):
         return {
