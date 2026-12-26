@@ -10,12 +10,14 @@
 #include <vector>
 #include <string_view>
 #include <string>
+#include <utility>
 
 #include <gtest/gtest.h>
 
 #include "../resource/observed_operations.h"
 #include "juicer_ofx_api.h"
 #include "Cuda/Film/FilmLaunchers.h"
+#include "Cuda/JuicerCudaBlur.h"
 #include "production_images.h"
 #include "tall_frame_pixels.h"
 
@@ -36,6 +38,7 @@ namespace {
     thread_local cudaEvent_t beginEvent = nullptr;
     thread_local cudaEvent_t endEvent = nullptr;
     thread_local JuicerTest::StrideOutput observed{};
+    thread_local cudaError_t nextSetupError = cudaSuccess;
     thread_local std::vector<float> beforeStride;
     thread_local bool simulateStop = false;
     thread_local int dedicated = -1;
@@ -54,24 +57,37 @@ namespace JuicerTest {
     void observe_output(StrideOutput output) {
         // Only the small ordinary and prepared scenes need intermediate
         // readback. The tall draws reserve a separate full-picture control.
-        if (output.width <= 67 && (output.height == 193 || output.height == 1538)) {
-            observed = output;
-        }
+        const bool capture = output.width <= 67 && (output.height == 193 || output.height == 1538);
+        observed = capture ? output : StrideOutput{};
     }
 
     namespace {
-        cudaError_t read_plane(std::vector<float>& words, cudaStream_t stream) {
-            const auto pitch = static_cast<std::size_t>(observed.width) * sizeof(float);
-            words.resize(static_cast<std::size_t>(observed.height) * observed.width);
-            const auto status = cudaMemcpy2DAsync(words.data(), pitch, observed.plane, observed.pitch * sizeof(float), pitch, observed.height, cudaMemcpyDeviceToHost, stream);
+        cudaError_t read_plane(StrideOutput output, std::vector<float>& words, cudaStream_t stream) {
+            const auto pitch = static_cast<std::size_t>(output.width) * sizeof(float);
+            words.resize(static_cast<std::size_t>(output.height) * output.width);
+            const auto status = cudaMemcpy2DAsync(words.data(), pitch, output.plane, output.pitch * sizeof(float), pitch, output.height, cudaMemcpyDeviceToHost, stream);
             return status == cudaSuccess ? cudaStreamSynchronize(stream) : status;
         }
     } // namespace
 
     cudaError_t observe_launch(const void* kernel, dim3& grid, dim3 block, std::size_t firstRow, cudaStream_t stream) {
+        // Setup errors bypass after_launch. Hand the borrowed output back
+        // for readback only once setup has succeeded.
+        const auto output = std::exchange(observed, {});
         const char* name = nullptr;
         if (const auto status = cudaFuncGetName(&name, kernel); status != cudaSuccess) {
             return status;
+        }
+        if (output.plane) {
+            auto status = std::exchange(nextSetupError, cudaSuccess);
+            if (status == cudaSuccess) {
+                status = output.overwrite
+                             ? cudaMemset2DAsync(output.plane, output.pitch * sizeof(float), 0xff, static_cast<std::size_t>(output.width) * sizeof(float), output.height, stream)
+                             : read_plane(output, beforeStride, stream);
+            }
+            if (status != cudaSuccess) {
+                return status;
+            }
         }
         launches.push_back({name, grid, block, firstRow, {}});
         if (!reject.empty() && std::string_view(name).find(reject) != std::string_view::npos && --occurrence == 0) {
@@ -79,26 +95,22 @@ namespace JuicerTest {
             // the first error before submitting another round.
             grid.y = 0;
         }
-        if (observed.plane) {
-            if (observed.overwrite) {
-                return cudaMemset2DAsync(observed.plane, observed.pitch * sizeof(float), 0xff, static_cast<std::size_t>(observed.width) * sizeof(float), observed.height, stream);
-            }
-            return read_plane(beforeStride, stream);
+        if (output.plane) {
+            observed = output;
+            return cudaSuccess;
         }
         return beginEvent ? cudaEventRecord(beginEvent, stream) : cudaSuccess;
     }
 
     cudaError_t after_launch(cudaError_t status, cudaStream_t stream) {
+        const auto output = std::exchange(observed, {});
         if (status != cudaSuccess) {
-            observed = {};
             launchError = status;
             return status;
         }
         auto& launch = launches.back();
-        if (observed.plane) {
-            status = read_plane(launch.words, stream);
-            const auto plane = observed;
-            observed = {};
+        if (output.plane) {
+            status = read_plane(output, launch.words, stream);
             if (status != cudaSuccess) {
                 return status;
             }
@@ -111,12 +123,12 @@ namespace JuicerTest {
             // In-place kernels must consume the real previous values. Look
             // for a changed word in both the second iteration and last row.
             const auto changed = [&](unsigned row) {
-                const auto offset = static_cast<std::size_t>(row) * plane.width;
-                return std::memcmp(beforeStride.data() + offset, launch.words.data() + offset, static_cast<std::size_t>(plane.width) * sizeof(float)) != 0;
+                const auto offset = static_cast<std::size_t>(row) * output.width;
+                return std::memcmp(beforeStride.data() + offset, launch.words.data() + offset, static_cast<std::size_t>(output.width) * sizeof(float)) != 0;
             };
             const auto next = launch.grid.y * launch.block.y;
-            launch.height = plane.height;
-            launch.changed = plane.overwrite || (next < static_cast<unsigned>(plane.height) && changed(next) && changed(plane.height - 1));
+            launch.height = output.height;
+            launch.changed = output.overwrite || (next < static_cast<unsigned>(output.height) && changed(next) && changed(output.height - 1));
         }
         float ms = simulateStop ? 150.F : 0.F;
         if (endEvent) {
@@ -297,6 +309,8 @@ namespace {
         }
 
         void TearDown() override {
+            observed = {};
+            nextSetupError = cudaSuccess;
             JuicerTest::forceDedicatedFilter = false;
             JuicerTest::calls.imageBlockRows = 65535;
             JuicerTest::calls.halationBandSamples = 65536;
@@ -806,6 +820,39 @@ namespace {
     }
     TEST_F(TallFrames, PrintMaterialize) {
         materialize("NegativePrintScan");
+    }
+
+    TEST_F(TallFrames, PrintObserverSetupFailure) {
+        // Keep both passes' storage live even if the failed setup leaks a borrow.
+        constexpr int width = 67;
+        constexpr int unobservedHeight = 194;
+        constexpr std::size_t count = static_cast<std::size_t>(width) * unobservedHeight;
+        constexpr std::size_t allocationBytes = (2 * count + 3) * sizeof(float);
+        float* memory = nullptr;
+        ASSERT_EQ(cudaMalloc(&memory, allocationBytes), cudaSuccess);
+        const std::unique_ptr<float, decltype(&cudaFree)> owner(memory, cudaFree);
+        ASSERT_EQ(cudaMemset(memory, 0, allocationBytes), cudaSuccess);
+        JuicerCuda::BlurPass pass{memory, memory + count, width, 193, memory + 2 * count, 1};
+        const JuicerCuda::BlurLaunch launch{dim3{3, 25}, dim3{32, 8}, nullptr};
+        constexpr float marker = 1.F;
+        ASSERT_EQ(cudaMemcpy(pass.output, &marker, sizeof(marker), cudaMemcpyHostToDevice), cudaSuccess);
+
+        launches.clear();
+        nextSetupError = cudaErrorMemoryAllocation;
+        ASSERT_EQ(JuicerCuda::launch_horizontal_blur(pass, launch, JuicerCuda::BlurPrecision::Float), cudaErrorMemoryAllocation);
+        ASSERT_EQ(observed.plane, nullptr);
+        ASSERT_TRUE(launches.empty());
+        float word = 0.F;
+        ASSERT_EQ(cudaMemcpy(&word, pass.output, sizeof(word), cudaMemcpyDeviceToHost), cudaSuccess);
+        ASSERT_EQ(word, marker);
+
+        pass.height = unobservedHeight;
+        ASSERT_EQ(JuicerCuda::launch_horizontal_blur(pass, launch, JuicerCuda::BlurPrecision::Float), cudaSuccess);
+        ASSERT_EQ(cudaMemcpy(&word, pass.output, sizeof(word), cudaMemcpyDeviceToHost), cudaSuccess);
+        ASSERT_EQ(word, 0.F);
+        ASSERT_EQ(launches.size(), 1U);
+        EXPECT_TRUE(launches.front().words.empty());
+        EXPECT_EQ(observed.plane, nullptr);
     }
 
     TEST_F(TallFrames, PrintDiffusions) {
