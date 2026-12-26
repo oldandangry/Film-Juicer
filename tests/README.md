@@ -137,8 +137,9 @@ The separate accuracy check uses unrounded double factors, feedback and
 stores. It bounds maximum absolute error by one millionth of the absolute
 reference peak for each raster. The same selection checks the first 1,200 px
 bounce after a failed frame. `Ofx.Host.Render` checks the message and lease
-order without a GPU. `Ffi.Gpu.ProductionPreparedRender` exercises the staged
-module, including the first render after reopening.
+order without a GPU. `Ofx.Gpu.FrameAndPrintEdits` runs the staged probe with
+`--frame-and-print-edits` and checks the first wide-halation picture after
+reopening. `Ffi.Gpu.ProductionPreparedRender` runs the probe with `--summary`.
 
 ### Comparing external optics captures
 
