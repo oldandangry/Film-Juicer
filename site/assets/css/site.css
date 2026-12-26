@@ -1362,13 +1362,13 @@ code {
   line-height: 1.45;
 }
 
-/* The reference scenes sit on the neutral surround, r12, with each render r8
-   inside it. A column is at least half the grid, less the gap, so there are
-   never more than two, and one where two would be narrower than
-   --scene-column. */
+/* Use at most two columns. Below the preferred width for one scene, let
+   the column shrink to the space inside the surround's padding. */
 .scene-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(max(var(--scene-column), calc((100% - var(--scene-gap)) / 2)), 1fr));
+  grid-template-columns: repeat(
+    auto-fill, minmax(clamp((100% - var(--scene-gap)) / 2, var(--scene-column), 100%), 1fr)
+  );
   gap: var(--scene-gap);
   margin: 0;
   padding: var(--scene-gap);
@@ -2471,7 +2471,10 @@ main:has(.chapter-head-inner) {
 }
 
 .manual-chapter {
-  padding: 1rem 1.2rem 1.2rem;
+  /* Keep room for “Photographic” as the card narrows. The number moves
+     above the title first, then the side padding gives way. */
+  --title-width: 11rem;
+  padding: 1rem clamp(0.5rem, (100% - var(--title-width)) / 2, 1.2rem) 1.2rem;
   border: 1px solid var(--line);
   border-radius: var(--continuous-corner-r12);
   clip-path: var(--continuous-corner-r12-clip);
@@ -2492,8 +2495,9 @@ main:has(.chapter-head-inner) {
 
 .manual-chapter-link {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.8rem;
+  gap: 0.25rem 0.8rem;
   min-height: 44px;
   color: var(--ink);
   text-decoration: none;
@@ -2506,11 +2510,14 @@ main:has(.chapter-head-inner) {
 .manual-number {
   color: var(--rust-dark);
   font-size: var(--text-label);
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
   letter-spacing: 0.1em;
 }
 
 .manual-title {
+  flex: 1 1 var(--title-width);
+  overflow-wrap: anywhere;
   font-size: 1.5rem;
   font-weight: 300;
   line-height: 1.1;
