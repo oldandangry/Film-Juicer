@@ -415,6 +415,7 @@ add_test(NAME Scanner.Gpu.PreGlareXyz COMMAND JuicerScannerSpectralTests --gtest
 set_tests_properties(Scanner.Gpu.PreGlareXyz PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
 add_executable(JuicerTallFrameTests
+    "${JUICER_TEST_ROOT}/src/PreparedCudaFrame.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Film/FilmDevelop.cu"
     "${JUICER_TEST_ROOT}/src/Cuda/Film/JuicerCudaScatterHalation.cu"
     "${JUICER_TEST_ROOT}/src/Cuda/Film/LegacyGrain.cu"
@@ -444,7 +445,7 @@ add_test(NAME Ofx.Gpu.TallFrames.Grain.Prepared COMMAND JuicerTallFrameTests
     --gtest_filter=LegacyGrain.PreparedLayers --gtest_fail_if_no_test_selected)
 set_tests_properties(Ofx.Gpu.TallFrames.Grain.Prepared PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 add_test(NAME Ofx.Gpu.TallFrames.Halation.Bands COMMAND JuicerTallFrameTests
-    --gtest_filter=HalationBands.Small --gtest_fail_if_no_test_selected)
+    --gtest_filter=HalationBands.Stop:HalationBands.Small --gtest_fail_if_no_test_selected)
 set_tests_properties(Ofx.Gpu.TallFrames.Halation.Bands PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 foreach(route IN ITEMS Direct Print)
     foreach(extent IN ITEMS 8x131070 7x131071 8x524280 7x524281 8x1048560 7x1048561 8x1048562

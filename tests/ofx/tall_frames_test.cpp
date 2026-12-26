@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <memory>
 #include <set>
@@ -24,6 +25,9 @@ namespace {
         dim3 grid;
         dim3 block;
         std::size_t firstRow;
+        std::vector<float> words;
+        bool changed = false;
+        int height = 0;
     };
 
     thread_local std::vector<Launch> launches;
@@ -31,40 +35,107 @@ namespace {
     thread_local unsigned occurrence = 0;
     thread_local cudaEvent_t beginEvent = nullptr;
     thread_local cudaEvent_t endEvent = nullptr;
+    thread_local JuicerTest::StrideOutput observed{};
+    thread_local std::vector<float> beforeStride;
+    thread_local bool simulateStop = false;
+    thread_local int dedicated = -1;
+    thread_local bool hasCarry = false;
     thread_local cudaError_t launchError = cudaSuccess;
 } // namespace
 
 namespace JuicerTest {
-    void observe_launch(const void* kernel, dim3& grid, dim3 block, std::size_t firstRow, cudaStream_t stream) {
+    thread_local bool forceDedicatedFilter = false;
+
+    void observe_filter(bool dedicatedFilter, bool carry) {
+        dedicated = static_cast<int>(dedicatedFilter);
+        hasCarry = carry;
+    }
+
+    void observe_output(StrideOutput output) {
+        // Only the small ordinary and prepared scenes need intermediate
+        // readback. The tall draws reserve a separate full-picture control.
+        if (output.width <= 67 && (output.height == 193 || output.height == 1538)) {
+            observed = output;
+        }
+    }
+
+    namespace {
+        cudaError_t read_plane(std::vector<float>& words, cudaStream_t stream) {
+            const auto pitch = static_cast<std::size_t>(observed.width) * sizeof(float);
+            words.resize(static_cast<std::size_t>(observed.height) * observed.width);
+            const auto status = cudaMemcpy2DAsync(words.data(), pitch, observed.plane, observed.pitch * sizeof(float), pitch, observed.height, cudaMemcpyDeviceToHost, stream);
+            return status == cudaSuccess ? cudaStreamSynchronize(stream) : status;
+        }
+    } // namespace
+
+    cudaError_t observe_launch(const void* kernel, dim3& grid, dim3 block, std::size_t firstRow, cudaStream_t stream) {
         const char* name = nullptr;
-        ASSERT_EQ(cudaFuncGetName(&name, kernel), cudaSuccess);
-        launches.push_back({name, grid, block, firstRow});
+        if (const auto status = cudaFuncGetName(&name, kernel); status != cudaSuccess) {
+            return status;
+        }
+        launches.push_back({name, grid, block, firstRow, {}});
         if (!reject.empty() && std::string_view(name).find(reject) != std::string_view::npos && --occurrence == 0) {
             // Refuse the actual launch. The production error path consumes
             // the first error before submitting another round.
             grid.y = 0;
         }
-        if (beginEvent) {
-            ASSERT_EQ(cudaEventRecord(beginEvent, stream), cudaSuccess);
+        if (observed.plane) {
+            if (observed.overwrite) {
+                return cudaMemset2DAsync(observed.plane, observed.pitch * sizeof(float), 0xff, static_cast<std::size_t>(observed.width) * sizeof(float), observed.height, stream);
+            }
+            return read_plane(beforeStride, stream);
         }
+        return beginEvent ? cudaEventRecord(beginEvent, stream) : cudaSuccess;
     }
 
-    void after_launch(cudaError_t status, cudaStream_t stream) {
+    cudaError_t after_launch(cudaError_t status, cudaStream_t stream) {
         if (status != cudaSuccess) {
+            observed = {};
             launchError = status;
-            return;
+            return status;
         }
+        auto& launch = launches.back();
+        if (observed.plane) {
+            status = read_plane(launch.words, stream);
+            const auto plane = observed;
+            observed = {};
+            if (status != cudaSuccess) {
+                return status;
+            }
+            if (!std::ranges::all_of(launch.words, [](float v) {
+                    return std::isfinite(v);
+                })) {
+                ADD_FAILURE() << "nonfinite intermediate " << launch.kernel;
+                return cudaErrorInvalidValue;
+            }
+            // In-place kernels must consume the real previous values. Look
+            // for a changed word in both the second iteration and last row.
+            const auto changed = [&](unsigned row) {
+                const auto offset = static_cast<std::size_t>(row) * plane.width;
+                return std::memcmp(beforeStride.data() + offset, launch.words.data() + offset, static_cast<std::size_t>(plane.width) * sizeof(float)) != 0;
+            };
+            const auto next = launch.grid.y * launch.block.y;
+            launch.height = plane.height;
+            launch.changed = plane.overwrite || (next < static_cast<unsigned>(plane.height) && changed(next) && changed(plane.height - 1));
+        }
+        float ms = simulateStop ? 150.F : 0.F;
         if (endEvent) {
-            ASSERT_EQ(cudaEventRecord(endEvent, stream), cudaSuccess);
-            ASSERT_EQ(cudaEventSynchronize(endEvent), cudaSuccess);
-            float ms = 0;
-            ASSERT_EQ(cudaEventElapsedTime(&ms, beginEvent, endEvent), cudaSuccess);
+            if ((status = cudaEventRecord(endEvent, stream)) != cudaSuccess ||
+                (status = cudaEventSynchronize(endEvent)) != cudaSuccess ||
+                (status = cudaEventElapsedTime(&ms, beginEvent, endEvent)) != cudaSuccess) {
+                return status;
+            }
             std::size_t free = 0, total = 0;
-            ASSERT_EQ(cudaMemGetInfo(&free, &total), cudaSuccess);
-            const auto& launch = launches.back();
+            if ((status = cudaMemGetInfo(&free, &total)) != cudaSuccess) {
+                return status;
+            }
             std::printf("launch %s grid=%ux%u block=%ux%u row=%zu free=%zu ms=%.6f\n", launch.kernel.c_str(), launch.grid.x, launch.grid.y, launch.block.x, launch.block.y, launch.firstRow, free, ms);
-            EXPECT_LT(ms, 150.F);
+            std::fflush(stdout);
+            if (free <= (3ULL << 30)) {
+                return cudaErrorMemoryAllocation;
+            }
         }
+        return ms < 150.F ? cudaSuccess : cudaErrorLaunchTimeout;
     }
 } // namespace JuicerTest
 
@@ -94,6 +165,12 @@ namespace {
                 EXPECT_EQ(launch.grid.y, std::min(cap, reference.grid.y - row));
                 EXPECT_EQ(launch.firstRow, row * tile);
                 if (stride) {
+                    if (!reference.words.empty()) {
+                        ASSERT_EQ(launch.words.size(), reference.words.size());
+                        ASSERT_EQ(std::memcmp(launch.words.data(), reference.words.data(), launch.words.size() * sizeof(float)), 0) << launch.kernel;
+                        ASSERT_TRUE(launch.changed) << launch.kernel;
+                        std::printf("stride cap=%u next=%u tail=%d finite exact=%zu %s\n", cap, cap * tile, launch.height - 1, reference.words.size(), launch.kernel.c_str());
+                    }
                     break;
                 }
             }
@@ -220,6 +297,9 @@ namespace {
         }
 
         void TearDown() override {
+            JuicerTest::forceDedicatedFilter = false;
+            JuicerTest::calls.imageBlockRows = 65535;
+            JuicerTest::calls.halationBandSamples = 65536;
             EXPECT_EQ(cudaStreamSynchronize(nullptr), cudaSuccess);
             if (effect) {
                 EXPECT_EQ(plugin->mainEntry(kOfxActionDestroyInstance, effect, nullptr, nullptr), kOfxStatOK);
@@ -425,6 +505,52 @@ namespace {
         int height;
     };
 
+    // The short side is seven or eight pixels. Probe both edges across
+    // every possible partition of the long side, including the last tail.
+    std::vector<std::size_t> seam_offsets(JuicerTest::Raster raster) {
+        const auto [width, height, pitch] = raster;
+        std::set<std::size_t> offsets;
+        const auto add = [&](int x, int y) {
+            offsets.insert(static_cast<std::size_t>(y) * pitch + 4U * static_cast<std::size_t>(x));
+        };
+        const auto edges = [&](int x, int y) {
+            add(x, 0);
+            add(x, height - 1);
+            add(0, y);
+            add(width - 1, y);
+        };
+        edges(0, 0);
+        edges(width - 1, height - 1);
+        edges(1, 1);
+        edges(width - 2, height - 2);
+        // Grain v2 quad, ordinary, halation and five-tap output tiles.
+        // Include reduced planes at their original full-resolution positions.
+        for (const int scale : {1, 2}) {
+            for (const int cap : {65535, 32749}) {
+                for (const int tile : {2, 8, 16, 32}) {
+                    const int stride = scale * cap * tile;
+                    for (int y = stride; y < height; y += stride) {
+                        edges(0, y - 1);
+                        edges(0, y);
+                    }
+                }
+            }
+            // Rows start at the left, columns at the last memory row.
+            for (const int band : {65536, 32749}) {
+                const int step = band * scale;
+                for (int x = step; x < width; x += step) {
+                    edges(x - 1, 0);
+                    edges(x, 0);
+                }
+                for (int y = height - step; y > 0; y -= step) {
+                    edges(0, y - 1);
+                    edges(0, y);
+                }
+            }
+        }
+        return {offsets.begin(), offsets.end()};
+    }
+
     class TallPicture : public TallFrames, public testing::WithParamInterface<Extent> {
     protected:
         void run(const char* route) {
@@ -475,39 +601,91 @@ namespace {
             }
 
             ASSERT_EQ(JuicerTest::fill_source(images.source, raster, false), cudaSuccess);
-            // Gather distinct pixels before overwriting the full output.
-            // A compact ordinary render independently evaluates the two sides
-            // of each round boundary with position-dependent effects off.
-            limit = 65535;
-            ASSERT_NO_FATAL_FAILURE(draw());
-            std::set<int> samples{0, std::max(width, height) - 1};
-            for (const int cap : {32749, 65535}) {
-                for (int pos = cap * 8; pos < std::max(width, height); pos += cap * 8) {
-                    samples.insert(pos - 1);
-                    samples.insert(pos);
+            const auto offsets = seam_offsets(raster);
+            using Pixel = std::array<float, 4>;
+            using Samples = std::vector<Pixel>;
+            auto& band = JuicerTest::calls.halationBandSamples;
+            const auto gather = [&](const char* scene, Samples& pixels) {
+                pixels.resize(offsets.size());
+                for (std::size_t i = 0; i < offsets.size(); ++i) {
+                    ASSERT_EQ(cudaMemcpy(pixels[i].data(), images.destination + offsets[i], sizeof(Pixel), cudaMemcpyDeviceToHost), cudaSuccess);
+                    ASSERT_TRUE(std::ranges::all_of(pixels[i], [](float v) {
+                        return std::isfinite(v);
+                    }));
                 }
-            }
-            std::vector<std::array<float, 4>> sampled;
-            for (const int position : samples) {
-                const auto offset = width > height ? 4 * position : position * raster.pitch;
-                ASSERT_EQ(cudaMemcpy(sampled.emplace_back().data(), images.destination + offset, 4 * sizeof(float), cudaMemcpyDeviceToHost), cudaSuccess);
-                ASSERT_EQ(cudaMemcpy(reference + (sampled.size() - 1) * 4, images.source + offset, 4 * sizeof(float), cudaMemcpyDeviceToDevice), cudaSuccess);
-            }
+                std::printf("sampled %s %dx%d cap=%u band=%d positions=%zu rows=", scene, width, height, limit, band, offsets.size());
+                for (const auto& launch : launches) {
+                    if (launch.firstRow) {
+                        std::printf("%zu,", launch.firstRow);
+                    }
+                }
+                std::printf("\n");
+            };
+            const auto same = [&](const Samples& a, const Samples& b) {
+                ASSERT_EQ(a.size(), b.size());
+                for (std::size_t i = 0; i < a.size(); ++i) {
+                    ASSERT_EQ(std::memcmp(a[i].data(), b[i].data(), sizeof(Pixel)), 0)
+                        << "row " << offsets[i] / raster.pitch << " column " << (offsets[i] % raster.pitch) / 4;
+                }
+            };
+            // Only the position-independent clean route can be compacted.
+            // Collect both actual outputs before rebinding the clips.
             const auto fullPicture = picture;
-            picture.width = static_cast<int>(samples.size());
-            picture.height = 1;
-            auto* const fullSource = images.source;
-            images.source = reference;
-            ofx_test::configure(host, effect, picture, images);
-            images.source = fullSource;
-            host.set_property(host.action_args(), kOfxImageEffectPropCudaStream, {});
-            ASSERT_NO_FATAL_FAILURE(draw());
-            std::vector<std::array<float, 4>> compact(samples.size());
-            ASSERT_EQ(cudaMemcpy(compact.data(), images.destination, 16 * samples.size(), cudaMemcpyDeviceToHost), cudaSuccess);
-            ASSERT_EQ(std::memcmp(compact.data(), sampled.data(), 16 * samples.size()), 0);
-            picture = fullPicture;
-            ofx_test::configure(host, effect, picture, images);
-            host.set_property(host.action_args(), kOfxImageEffectPropCudaStream, {});
+            for (const int active : {0, 1}) {
+                host.set_value(effect, "CouplersActive", {active});
+                Samples real, forced;
+                limit = 65535;
+                ASSERT_NO_FATAL_FAILURE(draw());
+                ASSERT_NO_FATAL_FAILURE(gather("clean", real));
+                ASSERT_EQ(cudaMemcpy(reference, images.destination, bytes, cudaMemcpyDeviceToDevice), cudaSuccess);
+                limit = 32749;
+                ASSERT_NO_FATAL_FAILURE(draw());
+                ASSERT_NO_FATAL_FAILURE(gather("clean", forced));
+                ASSERT_NO_FATAL_FAILURE(check(height));
+                for (std::size_t i = 0; i < offsets.size(); ++i) {
+                    ASSERT_EQ(cudaMemcpy(reference + i * 4, images.source + offsets[i], sizeof(Pixel), cudaMemcpyDeviceToDevice), cudaSuccess);
+                }
+                limit = 65535;
+                picture.width = static_cast<int>(offsets.size());
+                picture.height = 1;
+                auto* const fullSource = images.source;
+                images.source = reference;
+                ofx_test::configure(host, effect, picture, images);
+                images.source = fullSource;
+                host.set_property(host.action_args(), kOfxImageEffectPropCudaStream, {});
+                ASSERT_NO_FATAL_FAILURE(draw());
+                Samples compact(offsets.size());
+                ASSERT_EQ(cudaMemcpy(compact.data(), images.destination, sizeof(Pixel) * offsets.size(), cudaMemcpyDeviceToHost), cudaSuccess);
+                ASSERT_NO_FATAL_FAILURE(same(compact, real));
+                ASSERT_NO_FATAL_FAILURE(same(compact, forced));
+                picture = fullPicture;
+                ofx_test::configure(host, effect, picture, images);
+                host.set_property(host.action_args(), kOfxImageEffectPropCudaStream, {});
+            }
+            // Compare each seam to the same global pixels with the partition
+            // moved off that seam. Never relocate a position-dependent input.
+            const auto partition = [&](const char* scene, bool splitSweeps) {
+                Samples real, other;
+                limit = 65535;
+                band = 65536;
+                ASSERT_NO_FATAL_FAILURE(draw());
+                ASSERT_NO_FATAL_FAILURE(gather(scene, real));
+                ASSERT_EQ(cudaMemcpy(reference, images.destination, bytes, cudaMemcpyDeviceToDevice), cudaSuccess);
+                limit = 32749;
+                ASSERT_NO_FATAL_FAILURE(draw());
+                ASSERT_NO_FATAL_FAILURE(gather(scene, other));
+                ASSERT_NO_FATAL_FAILURE(same(real, other));
+                ASSERT_NO_FATAL_FAILURE(check(height));
+                limit = 65535;
+                if (splitSweeps) {
+                    band = 32749;
+                    ASSERT_NO_FATAL_FAILURE(draw());
+                    ASSERT_NO_FATAL_FAILURE(gather(scene, other));
+                    ASSERT_NO_FATAL_FAILURE(same(real, other));
+                    ASSERT_NO_FATAL_FAILURE(check(height));
+                    band = 65536;
+                }
+            };
             host.set_value(effect, "HalationActive", {1});
             host.set_value(effect, "HalationScatterAmount", {0.0});
             host.set_value(effect, "HalationReflectionSource", {1});
@@ -516,14 +694,7 @@ namespace {
             host.set_value(effect, "GlareActive", {1});
             host.set_value(effect, "ScannerLensBlurSigmaPx", {0.5});
             host.set_value(effect, "ScannerUnsharpMask", {0.5, 0.7});
-            limit = 65535;
-            ASSERT_NO_FATAL_FAILURE(draw());
-            ASSERT_EQ(cudaMemcpy(reference, images.destination, bytes, cudaMemcpyDeviceToDevice), cudaSuccess);
-            limit = 32749;
-            JuicerTest::calls.halationBandSamples = 32749;
-            ASSERT_NO_FATAL_FAILURE(draw());
-            ASSERT_NO_FATAL_FAILURE(check(height));
-            JuicerTest::calls.halationBandSamples = 65536;
+            ASSERT_NO_FATAL_FAILURE(partition("reflection", true));
             host.set_value(effect, "HalationActive", {0});
             // The smallest supported rendered footprint is 0.25 texels.
             // At 120 mm and 0.5 um per texel this permits 960000 pixels.
@@ -537,28 +708,24 @@ namespace {
             host.set_value(effect, "FilmDustAmount", {0.1});
             host.set_value(effect, "GateDustAmount", {0.1});
             host.set_value(effect, "ScannerUnsharpMask", {1.5, 0.7});
-            limit = 65535;
-            ASSERT_NO_FATAL_FAILURE(draw());
+            ASSERT_NO_FATAL_FAILURE(partition("grain", false));
             ASSERT_TRUE(std::ranges::any_of(launches, [&](const Launch& item) {
                 return v2 ? item.kernel.find("apply_quad") != std::string::npos && item.block.y == (height <= 131070 ? 2U : 8U) : item.kernel.find("grain_apply_simple") != std::string::npos;
             }));
-            ASSERT_EQ(cudaMemcpy(reference, images.destination, bytes, cudaMemcpyDeviceToDevice), cudaSuccess);
-            limit = 32749;
-            ASSERT_NO_FATAL_FAILURE(draw());
-            ASSERT_NO_FATAL_FAILURE(check(height));
-            limit = 65535;
+            if (v2 && height == 131070) {
+                for (const unsigned seam : {65498U, 130996U}) {
+                    ASSERT_TRUE(std::ranges::any_of(launches, [&](const Launch& item) {
+                        return item.kernel.find("apply_quad") != std::string::npos && item.firstRow == seam;
+                    }));
+                }
+            }
             host.set_value(effect, "GrainActive", {0});
             host.set_value(effect, "FilmDustAmount", {0.0});
             host.set_value(effect, "GateDustAmount", {0.0});
             host.set_property(host.action_args(), kOfxImageEffectPropCudaStream, {static_cast<void*>(cudaStreamLegacy)});
             const bool print = std::string_view(route) == "NegativePrintScan";
             host.set_value(effect, print ? "PrintDiffusionEnabled" : "CameraDiffusionEnabled", {1});
-            ASSERT_NO_FATAL_FAILURE(draw());
-            ASSERT_EQ(cudaMemcpy(reference, images.destination, bytes, cudaMemcpyDeviceToDevice), cudaSuccess);
-            limit = 32749;
-            ASSERT_NO_FATAL_FAILURE(draw());
-            ASSERT_NO_FATAL_FAILURE(check(height));
-            limit = 65535;
+            ASSERT_NO_FATAL_FAILURE(partition("diffusion", false));
         }
     };
 
@@ -572,6 +739,61 @@ namespace {
     INSTANTIATE_TEST_SUITE_P(Real, TallPicture, testing::Values(Extent{8, 4096}, Extent{8, 16384}, Extent{8, 65536}, Extent{8, 131070}, Extent{7, 131071}, Extent{8, 262144}, Extent{8, 524280}, Extent{7, 524281}, Extent{8, 1048560}, Extent{7, 1048561}, Extent{8, 1048562}, Extent{8, 2097120}, Extent{7, 2097121}, Extent{8, 2097122}, Extent{8, 3145728}, Extent{8, 4194304}, Extent{7, 5592405}, Extent{8, 5592406}, Extent{4096, 8}, Extent{16384, 8}, Extent{65536, 8}, Extent{131073, 8}, Extent{262144, 8}, Extent{524281, 8}, Extent{1048560, 8}, Extent{2097121, 8}), [](const auto& info) {
         return std::to_string(info.param.width) + "x" + std::to_string(info.param.height);
     });
+
+    TEST_F(TallFrames, DirectStop) {
+        ASSERT_NO_FATAL_FAILURE(open("NegativeDirectScan", 67, 193));
+        JuicerTest::calls.imageBlockRows = 3;
+        launches.clear();
+        simulateStop = true;
+        const auto status = plugin->mainEntry(kOfxImageEffectActionRender, effect, host.action_args(), nullptr);
+        simulateStop = false;
+        ASSERT_EQ(status, kOfxStatErrFatal);
+        ASSERT_EQ(launches.size(), 1U);
+        std::printf("controlled image stop after %zu submission\n", launches.size());
+        ASSERT_NO_FATAL_FAILURE(compare());
+    }
+
+    TEST_F(TallFrames, DirectGateTaps) {
+        // Evaluate coordinates only. No mask allocation or read for the
+        // large dimensions, including the formerly out-of-bounds case.
+        std::vector<JuicerTest::GateProbe> probes;
+        for (const int length : {2, 7, 8, 193, 33554437, 33554438, 33554439, 33554440, 33554441, 33554442, 33554443}) {
+            const int extent = (length + 1) / 2;
+            for (int i = -2; i < 16; ++i) {
+                const int pixel = length - 1 - i;
+                probes.push_back({{1, extent}, {1, pixel}, {}, {}});
+                probes.push_back({{extent, 1}, {pixel, 0}, {}, {}});
+            }
+        }
+        JuicerTest::GateProbe* memory = nullptr;
+        const auto bytesNeeded = probes.size() * sizeof(*memory);
+        ASSERT_EQ(cudaMalloc(&memory, bytesNeeded), cudaSuccess);
+        const std::unique_ptr<JuicerTest::GateProbe, decltype(&cudaFree)> owner(memory, cudaFree);
+        ASSERT_EQ(cudaMemcpy(memory, probes.data(), bytesNeeded, cudaMemcpyHostToDevice), cudaSuccess);
+        ASSERT_EQ(JuicerTest::gate_taps(memory, static_cast<int>(probes.size())), cudaSuccess);
+        ASSERT_EQ(cudaMemcpy(probes.data(), memory, bytesNeeded, cudaMemcpyDeviceToHost), cudaSuccess);
+        unsigned reproduced = 0;
+        const auto axis = [&](int pixel, int extent, int2 indices, float fraction) {
+            const auto [lo, hi] = indices;
+            const float p = std::clamp(static_cast<float>(pixel) * 0.5F - 0.25F, 0.F, static_cast<float>(extent - 1));
+            const int old = static_cast<int>(std::floor(p));
+            if (pixel == 33554439 && extent == 16777220) {
+                ASSERT_EQ(old, extent);
+                ++reproduced;
+            }
+            ASSERT_GE(lo, 0);
+            ASSERT_LT(hi, extent);
+            ASSERT_EQ(lo, std::min(old, extent - 1));
+            ASSERT_EQ(hi, std::min(old + 1, extent - 1));
+            ASSERT_EQ(std::bit_cast<unsigned>(fraction), std::bit_cast<unsigned>(p - static_cast<float>(old)));
+        };
+        for (const auto& [extent, pixel, taps, fraction] : probes) {
+            ASSERT_NO_FATAL_FAILURE(axis(pixel.x, extent.x, {taps.x, taps.y}, fraction.x));
+            ASSERT_NO_FATAL_FAILURE(axis(pixel.y, extent.y, {taps.z, taps.w}, fraction.y));
+        }
+        EXPECT_GE(reproduced, 2U);
+        std::printf("gate probes=%zu old last tap=16777220 bounded=16777219 both axes\n", probes.size());
+    }
 
     TEST_F(TallFrames, DirectOptics) {
         optics("NegativeDirectScan");
@@ -610,11 +832,20 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(compare({"develop_cached_log_bgr_density"}));
         std::vector<float> unbanded(source.size()), banded(source.size());
         ASSERT_NO_FATAL_FAILURE(render(unbanded));
-        // Re-run the same eligible P6 workspace with real sweep carries.
-        JuicerTest::calls.halationBandSamples = 64;
-        ASSERT_NO_FATAL_FAILURE(compare({"develop_cached_log_bgr_density"}));
-        ASSERT_NO_FATAL_FAILURE(render(banded));
-        EXPECT_EQ(std::memcmp(unbanded.data(), banded.data(), bytes), 0);
+        for (const bool force : {false, true}) {
+            JuicerTest::forceDedicatedFilter = force;
+            for (const int samples : {65536, 64}) {
+                JuicerTest::calls.halationBandSamples = samples;
+                dedicated = -1;
+                ASSERT_NO_FATAL_FAILURE(compare({"develop_cached_log_bgr_density"}));
+                ASSERT_NO_FATAL_FAILURE(render(banded));
+                ASSERT_EQ(dedicated, static_cast<int>(force));
+                ASSERT_EQ(hasCarry, samples == 64);
+                ASSERT_EQ(std::memcmp(unbanded.data(), banded.data(), bytes), 0);
+                std::printf("fixed P6 dedicated=%d samples=%d carry=%d exact=%zu\n", dedicated, samples, hasCarry, bytes);
+            }
+        }
+        JuicerTest::forceDedicatedFilter = false;
         JuicerTest::calls.halationBandSamples = 65536;
         host.set_value(effect, "GrainActive", {1});
         ASSERT_NO_FATAL_FAILURE(compare({"develop_camera_film_linear_density"}));

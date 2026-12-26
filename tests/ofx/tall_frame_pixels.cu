@@ -9,10 +9,10 @@ namespace JuicerTest {
         // float contraction order, including rounding g*(mean-place) before
         // the factored feedback FMA. Record state without ever reloading it.
         __global__ void reference_kernel(float* image, int width, int height, float4 b, bool direct, int samples, float3* states) {
-            for (int line = 0; line <= height; ++line) {
-                const bool vertical = line == height;
+            for (int line = 0; line < height + width; ++line) {
+                const bool vertical = line >= height;
                 const int count = vertical ? height : width;
-                const int origin = vertical ? (height - 1) * width : line * width;
+                const int origin = vertical ? (height - 1) * width + (line - height) : line * width;
                 const int step = vertical ? -width : 1;
                 for (int pass = 0; pass < 2; ++pass) {
                     const float first = image[origin + (pass ? count - 1 : 0) * step];
@@ -29,7 +29,7 @@ namespace JuicerTest {
                             state.y += state.z;
                             word = state.y;
                         }
-                        if ((line == 0 || vertical) && (pass ? j % samples == 0 : (j + 1 == count || (j + 1) % samples == 0))) {
+                        if ((line == 0 || line == height) && (pass ? j % samples == 0 : (j + 1 == count || (j + 1) % samples == 0))) {
                             *states++ = state;
                         }
                     }

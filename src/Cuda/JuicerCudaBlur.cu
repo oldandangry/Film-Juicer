@@ -151,6 +151,9 @@ namespace JuicerCuda {
         const auto sharedBytes = (kernelLength +
                                   static_cast<std::size_t>(launch.threads.y) * (launch.threads.x + 2 * pass.radius)) *
                                  sizeof(float);
+#if defined(JUICER_TALL_FRAME_TESTS)
+        JuicerTest::observe_output({pass.output, static_cast<std::size_t>(pass.width), pass.width, pass.height, true});
+#endif
         if (precision == BlurPrecision::Float) {
             return JuicerCuda::launch_strided({launch.blocks, launch.threads, sharedBytes, launch.stream}, optics_blur_horizontal_kernel<float>, pass.input, pass.output, pass.width, pass.height, pass.weights, pass.radius);
         } else {
@@ -170,6 +173,9 @@ namespace JuicerCuda {
         const auto sharedBytes = (kernelLength +
                                   static_cast<std::size_t>(launch.threads.x) * (launch.threads.y + 2 * pass.radius)) *
                                  sizeof(float);
+#if defined(JUICER_TALL_FRAME_TESTS)
+        JuicerTest::observe_output({pass.input, static_cast<std::size_t>(pass.width), pass.width, pass.height, true});
+#endif
         return JuicerCuda::launch_strided({launch.blocks, launch.threads, sharedBytes, launch.stream}, optics_blur_vertical_kernel, pass.output, pass.input, pass.width, pass.height, pass.weights, pass.radius);
     }
 

@@ -84,6 +84,9 @@ namespace {
                                   : nullptr;
         const dim3 threads(32, 8);
         const dim3 blocks(JuicerCuda::block_count(params->width, threads.x), JuicerCuda::block_count(params->height, threads.y));
+#if defined(JUICER_TALL_FRAME_TESTS)
+        JuicerTest::observe_output({planes.redSensitive, planes.rowStrideFloats, params->width, params->height, true});
+#endif
         return JuicerCuda::launch_strided({blocks, threads, 0, stream}, camera_film_linear_exposure_kernel<Params>, *params, planes);
     }
 
@@ -234,6 +237,9 @@ namespace {
                                   : nullptr;
         const dim3 threads(32, 8);
         const dim3 blocks(JuicerCuda::block_count(params->width, threads.x), JuicerCuda::block_count(params->height, threads.y));
+#if defined(JUICER_TALL_FRAME_TESTS)
+        JuicerTest::observe_output({outC, static_cast<std::size_t>(params->width), params->width, params->height, true});
+#endif
         return JuicerCuda::launch_strided({blocks, threads, 0, stream}, develop_camera_film_linear_density_kernel<Params>, *params, planes, outC, outM, outY);
     }
 

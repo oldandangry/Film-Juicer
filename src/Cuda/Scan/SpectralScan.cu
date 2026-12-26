@@ -596,6 +596,9 @@ static cudaError_t launch_focused_scan_linear_density_rgb(
     scanPlanes.outputR = rgb.r;
     scanPlanes.outputG = rgb.g;
     scanPlanes.outputB = rgb.b;
+#if defined(JUICER_TALL_FRAME_TESTS)
+    JuicerTest::observe_output({rgb.r, static_cast<std::size_t>(focusedParams.width), focusedParams.width, focusedParams.height, false});
+#endif
     return JuicerCuda::launch_strided({blocks, threads, 0, stream}, scan_linear_density_rgb_kernel, focusedParams.scanStage, focusedParams.width, focusedParams.height, scanPlanes, spectra);
 }
 

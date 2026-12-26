@@ -195,6 +195,9 @@ static cudaError_t launch_focused_print_continuation_from_capture_density(
 #if defined(JUICER_TEST_SEAMS)
     JuicerTest::observe_print_continuation(stream);
 #endif
+#if defined(JUICER_TALL_FRAME_TESTS)
+    JuicerTest::observe_output({dDensityC, static_cast<std::size_t>(hParams->width), hParams->width, hParams->height, false});
+#endif
     return JuicerCuda::launch_strided({blocks, threads, 0, stream}, develop_print_density_kernel, hParams->width, hParams->height, hParams->printExpose, hParams->printDevelop, dDensityC, dDensityM, dDensityY, filmDustTransmittance);
 }
 
@@ -252,6 +255,9 @@ static cudaError_t launch_focused_enlarger_print_linear_exposure(
 #if defined(JUICER_TEST_SEAMS)
     JuicerTest::observe_enlarger_exposure(planes, stream);
 #endif
+#if defined(JUICER_TALL_FRAME_TESTS)
+    JuicerTest::observe_output({planes.redSensitiveCForming, planes.rowStrideFloats, hParams->width, hParams->height, true});
+#endif
     return JuicerCuda::launch_strided({blocks, threads, 0, stream}, build_enlarger_print_linear_exposure_kernel, hParams->width, hParams->height, hParams->printExpose, dDensityC, dDensityM, dDensityY, planes, filmDustTransmittance, rangeCheck);
 }
 
@@ -284,6 +290,9 @@ static cudaError_t launch_focused_print_develop_from_enlarger_linear(
         JuicerCuda::block_count(hParams->height, threads.y));
 #if defined(JUICER_TEST_SEAMS)
     JuicerTest::observe_paper_development(planes, stream);
+#endif
+#if defined(JUICER_TALL_FRAME_TESTS)
+    JuicerTest::observe_output({dDensityC, static_cast<std::size_t>(hParams->width), hParams->width, hParams->height, true});
 #endif
     return JuicerCuda::launch_strided({blocks, threads, 0, stream}, develop_print_density_from_enlarger_linear_kernel, hParams->width, hParams->height, hParams->printDevelop, planes, dDensityC, dDensityM, dDensityY);
 }

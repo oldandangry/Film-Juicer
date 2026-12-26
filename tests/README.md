@@ -146,23 +146,34 @@ reopening. `Ffi.Gpu.ProductionPreparedRender` runs the probe with `--summary`.
 `Ofx.Gpu.TallFrames.*` uses [the in-process OFX host](ofx/tall_frames_test.cpp)
 with observed CUDA objects and test replacements for the block-row and band limits.
 The ordinary entries compare whole pictures at 65,535, 3 and 5 block rows.
+The small cases read a plane immediately after each striding launch. They
+poison overwrite-only outputs and compare live inputs before and after
+in-place operations. The Print carrier case holds the picture fixed through
+both scratch layouts with and without forced 64-sample carries.
 The prepared grain entry binds the dye and correlation kernels independently.
 It covers pointer sharing, cyan layers and both tiled blur paths.
 
 The extent entries run Direct and Print with fixed exposure, first with DIR off
 and then with DIR on without spatial spread. [GPU checks](ofx/tall_frame_pixels.cu)
 compare every word, including alpha and padding, with an independently indexed
-control and a second practical grid cap. A compact render checks distinct
-samples at the ends and across seams. Separate renders exercise halation,
-grain, defects, optics and diffusion. Grain v2 requires a rendered footprint
+64-row control on the repeating input. Distinct clean draws at both caps
+are sampled before reuse and checked against a compact render. Halation,
+grain, defects, optics and diffusion retain their global positions. The tests
+move the grid and sweep boundaries separately, comparing whole results and
+both sides of each seam at the original coordinates. A coordinate-only
+probe checks gate mask taps near the binary32 integer precision limit. Grain v2 requires a rendered footprint
 of at least 0.25 texels, so longer extents use legacy grain. These tests need
 substantial free device memory. They check headroom before allocation and
 share the GPU lock with other single-device tests.
 
 [Band tests](scanner/halation_bands_test.cpp) check the carried recurrence,
-the turn and recovery after a failed launch. [Long lines](scanner/halation_test.cpp)
+the turn, reduced planes and recovery after a failed launch. A controlled
+signal checks that the image and sweep pilots stop the current sequence.
+The separate `HalationBands.Preflight` filter in `JuicerTallFrameTests`
+measures staged line lengths on both axes. [Long lines](scanner/halation_test.cpp)
 repeat the exact and double-reference comparisons, including both stock
-four-column cases. The maximum custom tail has an execution and finiteness
+four-column cases with isolated blurs, weighted prefixes and RGB at both
+band lengths. The maximum custom tail has an execution and finiteness
 check. Run the group with the matching preset after building and auditing.
 
 ```sh

@@ -19,31 +19,43 @@ using JuicerCuda::reflect_index_half_sample_wide_device;
 
 namespace {
 
+    struct GateCoordinate {
+        std::int64_t pixel;
+        int extent;
+    };
+
+    struct GateAxis {
+        int lower;
+        int upper;
+        float fraction;
+    };
+
+    __device__ __forceinline__ GateAxis gate_axis(GateCoordinate coordinate) {
+        const auto [pixel, extent] = coordinate;
+        const float at = static_cast<float>(pixel) * 0.5f - 0.25f;
+        const float position = fminf(fmaxf(at, 0.0f), static_cast<float>(extent - 1));
+        // The float limit can round up past the last texel. Clamp in
+        // integer space before computing either neighbour or address.
+        const unsigned last = static_cast<unsigned>(extent - 1);
+        const int lower = static_cast<int>(min(static_cast<unsigned>(floorf(position)), last));
+        return {lower, lower < extent - 1 ? lower + 1 : lower, position - static_cast<float>(lower)};
+    }
+
     struct GateTransmittanceSample {
         const float* mask = nullptr;
-        int width = 0;
-        int height = 0;
-        float x = 0.0f;
-        float y = 0.0f;
+        GateCoordinate x{};
+        GateCoordinate y{};
     };
 
     __device__ __forceinline__ float sample_gate_transmittance_device(GateTransmittanceSample sample) {
         const float* mask = sample.mask;
-        const int width = sample.width;
-        const int height = sample.height;
-        const float x = sample.x;
-        const float y = sample.y;
+        const int width = sample.x.extent;
+        const int height = sample.y.extent;
         if (!mask || width <= 0 || height <= 0) {
             return 0.0f;
         }
-        const float fx = fminf(fmaxf(x, 0.0f), static_cast<float>(width - 1));
-        const float fy = fminf(fmaxf(y, 0.0f), static_cast<float>(height - 1));
-        const int x0 = static_cast<int>(floorf(fx));
-        const int y0 = static_cast<int>(floorf(fy));
-        const int x1 = (x0 + 1 < width) ? (x0 + 1) : x0;
-        const int y1 = (y0 + 1 < height) ? (y0 + 1) : y0;
-        const float tx = fx - static_cast<float>(x0);
-        const float ty = fy - static_cast<float>(y0);
+        const auto [x0, x1, tx] = gate_axis(sample.x);
+        const auto [y0, y1, ty] = gate_axis(sample.y);
         const auto row0 = static_cast<std::size_t>(y0) * width;
         const auto row1 = static_cast<std::size_t>(y1) * width;
         const float m00 = ldg_f(mask + row0 + x0);
@@ -368,10 +380,8 @@ namespace {
         if (gateTransmittance && gateTransmittanceWidth > 0 && gateTransmittanceHeight > 0) {
             GateTransmittanceSample maskSample{};
             maskSample.mask = gateTransmittance;
-            maskSample.width = gateTransmittanceWidth;
-            maskSample.height = gateTransmittanceHeight;
-            maskSample.x = (static_cast<float>(gateOffsetX + static_cast<std::int64_t>(x))) * 0.5f - 0.25f;
-            maskSample.y = (static_cast<float>(gateOffsetY + static_cast<std::int64_t>(y))) * 0.5f - 0.25f;
+            maskSample.x = {gateOffsetX + static_cast<std::int64_t>(x), gateTransmittanceWidth};
+            maskSample.y = {gateOffsetY + static_cast<std::int64_t>(y), gateTransmittanceHeight};
             const double transmittance = static_cast<double>(sample_gate_transmittance_device(maskSample));
             rgbOut[0] *= transmittance;
             rgbOut[1] *= transmittance;
@@ -511,6 +521,9 @@ extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
             unsharpInput.kernel = dUnsharpKernel;
             unsharpInput.radius = unsharpRadius;
             unsharpInput.amount = unsharpAmount;
+#if defined(JUICER_TALL_FRAME_TESTS)
+            JuicerTest::observe_output({plane, static_cast<std::size_t>(params.width), params.width, params.height, false});
+#endif
             return JuicerCuda::launch_strided({blocks, threads, verticalShared, stream}, optics_unsharp_vertical_combine_kernel, unsharpInput);
         };
         error = unsharpPlaneInPlace(rgb.r);
@@ -528,3 +541,25 @@ extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
     }
     return JuicerCuda::launch_rows({blocks, threads, 0, stream}, threads.y, focused_scan_output_encode_kernel, params.src, params.srcRowBytes, params.dst, params.dstRowBytes, params.width, params.height, params.nComponents, params.scanStage.scanColor.encoding, rgb.r, rgb.g, rgb.b, gateDefects ? gateDefects->roiOffsetX : 0, gateDefects ? gateDefects->roiOffsetY : 0, weave ? *weave : JuicerCuda::GateWeavePayload{}, gateTransmittance, gateTransmittanceWidth, gateTransmittanceHeight);
 }
+
+#if defined(JUICER_TALL_FRAME_TESTS)
+namespace JuicerTest {
+    namespace {
+        __global__ void gate_probe_kernel(GateProbe* probes, int count) {
+            const int i = static_cast<int>(blockDim.x * blockIdx.x + threadIdx.x);
+            if (i < count) {
+                auto& probe = probes[i];
+                const auto x = gate_axis({probe.pixel.x, probe.extent.x});
+                const auto y = gate_axis({probe.pixel.y, probe.extent.y});
+                probe.taps = {x.lower, x.upper, y.lower, y.upper};
+                probe.fraction = {x.fraction, y.fraction};
+            }
+        }
+    } // namespace
+
+    cudaError_t gate_taps(GateProbe* probes, int count) {
+        gate_probe_kernel<<<JuicerCuda::block_count(count, 64), 64>>>(probes, count);
+        return cudaGetLastError();
+    }
+} // namespace JuicerTest
+#endif

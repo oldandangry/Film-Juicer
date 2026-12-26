@@ -8,9 +8,10 @@
 #include "Cuda/JuicerCudaResourceOperations.h"
 
 #if defined(JUICER_TALL_FRAME_TESTS)
+#include "../ofx/tall_frame_pixels.h"
 namespace JuicerTest {
-    void after_launch(cudaError_t status, cudaStream_t stream);
-    void observe_launch(const void* kernel, dim3& grid, dim3 block, std::size_t firstRow, cudaStream_t stream);
+    cudaError_t after_launch(cudaError_t status, cudaStream_t stream);
+    cudaError_t observe_launch(const void* kernel, dim3& grid, dim3 block, std::size_t firstRow, cudaStream_t stream);
 } // namespace JuicerTest
 #endif
 
@@ -36,12 +37,14 @@ namespace JuicerCuda {
     cudaError_t launch_strided(ImageLaunch launch, Kernel kernel, const Args&... args) {
         launch.grid.y = std::min(launch.grid.y, ResourceOperations::image_block_rows());
 #if defined(JUICER_TALL_FRAME_TESTS)
-        JuicerTest::observe_launch(reinterpret_cast<const void*>(kernel), launch.grid, launch.block, 0, launch.stream);
+        if (const auto status = JuicerTest::observe_launch(reinterpret_cast<const void*>(kernel), launch.grid, launch.block, 0, launch.stream); status != cudaSuccess) {
+            return status;
+        }
 #endif
         kernel<<<launch.grid, launch.block, launch.sharedBytes, launch.stream>>>(args...);
-        const auto status = cudaGetLastError();
+        auto status = cudaGetLastError();
 #if defined(JUICER_TALL_FRAME_TESTS)
-        JuicerTest::after_launch(status, launch.stream);
+        status = JuicerTest::after_launch(status, launch.stream);
 #endif
         return status;
     }
@@ -54,12 +57,14 @@ namespace JuicerCuda {
             launch.grid.y = std::min(limit, total - static_cast<unsigned>(row));
             const auto firstRow = row * outputRowsPerBlock;
 #if defined(JUICER_TALL_FRAME_TESTS)
-            JuicerTest::observe_launch(reinterpret_cast<const void*>(kernel), launch.grid, launch.block, firstRow, launch.stream);
+            if (const auto status = JuicerTest::observe_launch(reinterpret_cast<const void*>(kernel), launch.grid, launch.block, firstRow, launch.stream); status != cudaSuccess) {
+                return status;
+            }
 #endif
             kernel<<<launch.grid, launch.block, launch.sharedBytes, launch.stream>>>(args..., FirstRow{firstRow});
-            const auto status = cudaGetLastError();
+            auto status = cudaGetLastError();
 #if defined(JUICER_TALL_FRAME_TESTS)
-            JuicerTest::after_launch(status, launch.stream);
+            status = JuicerTest::after_launch(status, launch.stream);
 #endif
             if (status != cudaSuccess) {
                 return status;

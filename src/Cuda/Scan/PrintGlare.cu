@@ -131,6 +131,9 @@ namespace JuicerCuda {
         glare.originY = options.glareOriginY;
         glare.percent = options.glarePercent;
         glare.roughness = options.glareRoughness;
+#if defined(JUICER_TALL_FRAME_TESTS)
+        JuicerTest::observe_output({temporary, static_cast<std::size_t>(width), width, height, true});
+#endif
         auto status = JuicerCuda::launch_strided({blocks, threads, 0, stream}, optics_glare_generate_kernel, glare);
         if (status == cudaSuccess && blur) {
             status = blur_plane_in_place(

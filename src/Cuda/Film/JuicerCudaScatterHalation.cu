@@ -13,8 +13,8 @@
 
 #if defined(JUICER_TALL_FRAME_TESTS)
 namespace JuicerTest {
-    void observe_sweep(const void* kernel, dim3& grid, unsigned threads, int begin, int end, bool reverse, cudaStream_t stream);
-    void after_sweep(const void* carry, cudaStream_t stream);
+    cudaError_t observe_sweep(const void* kernel, dim3& grid, unsigned threads, int begin, int end, bool reverse, cudaStream_t stream);
+    cudaError_t after_sweep(const void* carry, cudaStream_t stream);
 } // namespace JuicerTest
 #endif
 
@@ -319,7 +319,9 @@ namespace {
         const dim3 block(kTailPairBlockWidth, kTailPairTileHeight);
         const auto launch = [&]<int SecondRadius>() {
 #if defined(JUICER_TALL_FRAME_TESTS)
-            JuicerTest::observe_launch(reinterpret_cast<const void*>(fir_scatter_tail_pair_kernel<SecondRadius>), grid, block, 0, stream);
+            if (const auto observed = JuicerTest::observe_launch(reinterpret_cast<const void*>(fir_scatter_tail_pair_kernel<SecondRadius>), grid, block, 0, stream); observed != cudaSuccess) {
+                return observed;
+            }
 #endif
             fir_scatter_tail_pair_kernel<SecondRadius><<<grid, block, 0, stream>>>(
                 source,
@@ -331,13 +333,14 @@ namespace {
                 secondFilter,
                 Spektrafilm::kScatterHalationExponentialAmplitudes[0],
                 Spektrafilm::kScatterHalationExponentialAmplitudes[1]);
+            const auto status = cudaGetLastError();
+#if defined(JUICER_TALL_FRAME_TESTS)
+            return JuicerTest::after_launch(status, stream);
+#else
+            return status;
+#endif
         };
-        if (second.radius == 7) {
-            launch.operator()<7>();
-        } else {
-            launch.operator()<8>();
-        }
-        return cudaGetLastError();
+        return second.radius == 7 ? launch.operator()<7>() : launch.operator()<8>();
     }
 
 
@@ -432,7 +435,9 @@ namespace {
         const auto submit = [&](SweepBand band) {
 #if defined(JUICER_TALL_FRAME_TESTS)
             dim3 grid(blocks);
-            JuicerTest::observe_sweep(reinterpret_cast<const void*>(kernel), grid, threads, band.begin, band.end, band.reverse, stream);
+            if (const auto observed = JuicerTest::observe_sweep(reinterpret_cast<const void*>(kernel), grid, threads, band.begin, band.end, band.reverse, stream); observed != cudaSuccess) {
+                return observed;
+            }
 #else
             const dim3 grid(blocks);
 #endif
@@ -440,7 +445,7 @@ namespace {
             const auto status = cudaGetLastError();
 #if defined(JUICER_TALL_FRAME_TESTS)
             if (status == cudaSuccess) {
-                JuicerTest::after_sweep(band.carry, stream);
+                return JuicerTest::after_sweep(band.carry, stream);
             }
 #endif
             return status;

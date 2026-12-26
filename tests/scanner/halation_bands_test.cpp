@@ -6,6 +6,7 @@
 #include <memory>
 #include <string_view>
 #include <vector>
+#include <type_traits>
 
 #include <cuda_runtime.h>
 #include <gtest/gtest.h>
@@ -25,6 +26,7 @@ namespace {
 
     thread_local std::vector<Sweep> sweeps;
     thread_local unsigned refuse = 0;
+    thread_local bool simulateStop = false;
     thread_local bool capture = false;
     thread_local cudaEvent_t start = nullptr;
     thread_local cudaEvent_t finish = nullptr;
@@ -33,41 +35,60 @@ namespace {
 } // namespace
 
 namespace JuicerTest {
-    void observe_sweep(const void* kernel, dim3& grid, unsigned threads, int begin, int end, bool reverse, cudaStream_t stream) {
+    cudaError_t observe_sweep(const void* kernel, dim3& grid, unsigned threads, int begin, int end, bool reverse, cudaStream_t stream) {
         const char* name = nullptr;
-        ASSERT_EQ(cudaFuncGetName(&name, kernel), cudaSuccess);
+        if (const auto status = cudaFuncGetName(&name, kernel); status != cudaSuccess) {
+            return status;
+        }
         sweeps.push_back({name, begin, end, reverse});
         if (refuse == sweeps.size()) {
             grid.x = 0;
         }
         if (start) {
             std::printf("%s grid=%u threads=%u [%d,%d) reverse=%d ", name, grid.x, threads, begin, end, reverse);
-            ASSERT_EQ(cudaEventRecord(start, stream), cudaSuccess);
+            return cudaEventRecord(start, stream);
         }
+        return cudaSuccess;
     }
 
-    void after_sweep(const void* carry, cudaStream_t stream) {
+    cudaError_t after_sweep(const void* carry, cudaStream_t stream) {
+        float ms = simulateStop ? 50.F : 0.F;
         if (finish) {
-            ASSERT_EQ(cudaEventRecord(finish, stream), cudaSuccess);
-            ASSERT_EQ(cudaEventSynchronize(finish), cudaSuccess);
-            float ms = 0.F;
-            ASSERT_EQ(cudaEventElapsedTime(&ms, start, finish), cudaSuccess);
+            if (const auto status = cudaEventRecord(finish, stream); status != cudaSuccess) {
+                return status;
+            }
+            if (const auto status = cudaEventSynchronize(finish); status != cudaSuccess) {
+                return status;
+            }
+            if (const auto status = cudaEventElapsedTime(&ms, start, finish); status != cudaSuccess) {
+                return status;
+            }
             std::printf("ms=%.6f\n", ms);
             std::fflush(stdout);
-            ASSERT_LT(ms, 50.F);
+        }
+        if (!(ms < 50.F)) {
+            return cudaErrorLaunchTimeout;
         }
         if (carry && capture) {
             auto& data = sweeps.back().state;
-            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
-            ASSERT_EQ(cudaMemcpy(data.data(), carry, sizeof(data), cudaMemcpyDeviceToHost), cudaSuccess);
+            if (const auto status = cudaStreamSynchronize(stream); status != cudaSuccess) {
+                return status;
+            }
+            return cudaMemcpy(data.data(), carry, sizeof(data), cudaMemcpyDeviceToHost);
         }
+        return cudaSuccess;
     }
 } // namespace JuicerTest
 
 namespace {
-    void check_state(const std::vector<float>& input, int width, int height, const ScatterHalationGaussianDescriptor& filter, int samples) {
-        std::size_t next = 0;
-        auto work = input;
+    struct BandRange {
+        int samples = 65536;
+        std::size_t first = 0;
+    };
+
+    void check_state(std::vector<float>& work, int width, int height, const ScatterHalationGaussianDescriptor& filter, BandRange range) {
+        const auto samples = range.samples;
+        auto next = range.first;
         struct Line {
             int origin;
             int stride;
@@ -101,7 +122,9 @@ namespace {
         for (int y = 0; y < height; ++y) {
             ASSERT_NO_FATAL_FAILURE(line({y * width, 1, width}, y == 0));
         }
-        ASSERT_NO_FATAL_FAILURE(line({(height - 1) * width, -width, height}, true));
+        for (int x = 0; x < width; ++x) {
+            ASSERT_NO_FATAL_FAILURE(line({(height - 1) * width + x, -width, height}, x == 0));
+        }
     }
 
     void exercise(int width, int height, const ScatterHalationGaussianDescriptor& filter, bool reduced) {
@@ -149,6 +172,17 @@ namespace {
                 return std::isfinite(x);
             }));
         };
+        if (simulateStop) {
+            band = 64;
+            sweeps.clear();
+            const auto stopped = JuicerCuda::launch_scatter_halation(view, nullptr);
+            simulateStop = false;
+            ASSERT_EQ(stopped.status, cudaErrorLaunchTimeout);
+            ASSERT_EQ(stopped.stage, JuicerCuda::ScatterHalationLaunchStage::ScatterCore);
+            ASSERT_EQ(stopped.channel, JuicerCuda::ScatterHalationLaunchChannel::Red);
+            ASSERT_EQ(sweeps.size(), 1U);
+            std::printf("controlled sweep stop after %zu submission\n", sweeps.size());
+        }
         ASSERT_NO_FATAL_FAILURE(draw(65536, expected));
         if (start) {
             return;
@@ -175,18 +209,53 @@ namespace {
                 }
             }
             ASSERT_EQ(index, sweeps.size());
-            if (filter.kind == Kind::YvvReplicateWide) {
-                ASSERT_NO_FATAL_FAILURE(check_state(input, width, height, filter, samples));
-            } else {
-                const auto n = 2 * ((width + samples - 1) / samples + (height + samples - 1) / samples);
-                std::vector<float3> states(n);
-                ASSERT_EQ(cudaMemcpy(memory, input.data(), bytes, cudaMemcpyHostToDevice), cudaSuccess);
-                auto* observed = reinterpret_cast<float3*>(memory + area);
-                ASSERT_EQ(JuicerTest::reference_states(memory, width, height, filter, samples, observed), cudaSuccess);
-                ASSERT_EQ(cudaMemcpy(states.data(), observed, states.size() * sizeof(float3), cudaMemcpyDeviceToHost), cudaSuccess);
-                for (std::size_t i = 0; i < states.size(); ++i) {
-                    ASSERT_EQ(std::memcmp(&states[i], sweeps.at(i).state.data(), sizeof(float3)), 0) << i;
+            // The serial reference never reloads a carry. Its output
+            // also provides the input to an independently indexed 2x2 mean.
+            const auto bands = [samples](int length) {
+                return 2 * ((length + samples - 1) / samples);
+            };
+            const auto reference = [&](std::vector<float>& words, int columns, int rows, std::size_t first) {
+                if (filter.kind == Kind::YvvReplicateWide) {
+                    ASSERT_NO_FATAL_FAILURE(check_state(words, columns, rows, filter, {samples, first}));
+                    return;
                 }
+                std::vector<float3> states(bands(columns) + bands(rows));
+                const auto size = words.size() * sizeof(float);
+                ASSERT_EQ(cudaMemcpy(memory, words.data(), size, cudaMemcpyHostToDevice), cudaSuccess);
+                auto* observed = reinterpret_cast<float3*>(memory + area);
+                ASSERT_EQ(JuicerTest::reference_states(memory, columns, rows, filter, samples, observed), cudaSuccess);
+                ASSERT_EQ(cudaMemcpy(states.data(), observed, states.size() * sizeof(float3), cudaMemcpyDeviceToHost), cudaSuccess);
+                ASSERT_EQ(cudaMemcpy(words.data(), memory, size, cudaMemcpyDeviceToHost), cudaSuccess);
+                for (std::size_t i = 0; i < states.size(); ++i) {
+                    ASSERT_EQ(std::memcmp(&states[i], sweeps.at(first + i).state.data(), sizeof(float3)), 0) << first + i;
+                }
+            };
+            auto scatter = input;
+            ASSERT_NO_FATAL_FAILURE(reference(scatter, width, height, 0));
+            if (reduced) {
+                const auto quarter = area / 4;
+                std::vector<float> reducedInput(quarter), stored(quarter);
+                for (int y = 0; y < height; y += 2) {
+                    for (int x = 0; x < width; x += 2) {
+                        const int top = y * width + x;
+                        const int bottom = top + width;
+                        reducedInput[(y / 2) * (width / 2) + x / 2] =
+                            ((scatter[top] + scatter[top + 1]) + (scatter[bottom] + scatter[bottom + 1])) * 0.25F;
+                    }
+                }
+                ASSERT_EQ(cudaMemcpy(stored.data(), view.filterTemp, bytes / 4, cudaMemcpyDeviceToHost), cudaSuccess);
+                ASSERT_EQ(std::memcmp(reducedInput.data(), stored.data(), bytes / 4), 0);
+                std::size_t first = 2U * static_cast<std::size_t>(bands(width) + bands(height));
+                for (const int bounce : {2, 3}) {
+                    auto blurred = reducedInput;
+                    ASSERT_NO_FATAL_FAILURE(reference(blurred, width / 2, height / 2, first));
+                    ASSERT_EQ(cudaMemcpy(stored.data(), view.filterTemp + bounce * quarter, bytes / 4, cudaMemcpyDeviceToHost), cudaSuccess);
+                    ASSERT_EQ(std::memcmp(blurred.data(), stored.data(), bytes / 4), 0);
+                    const int triples = bands(width / 2) + bands(height / 2);
+                    std::printf("reduced kind=%d samples=%d bounce=%d triples=%d exact=%zu\n", static_cast<int>(filter.kind), samples, bounce, triples, quarter);
+                    first += triples;
+                }
+                ASSERT_EQ(first, sweeps.size());
             }
         }
         band = 64;
@@ -238,7 +307,12 @@ namespace {
         const auto status = JuicerTest::probe_halation_blur(view, filter);
         capture = false;
         ASSERT_EQ(status, cudaSuccess);
-        ASSERT_NO_FATAL_FAILURE(check_state(input, width, height, filter, 65536));
+        ASSERT_NO_FATAL_FAILURE(check_state(input, width, height, filter, {65536}));
+    }
+
+    TEST(HalationBands, Stop) {
+        simulateStop = true;
+        ASSERT_NO_FATAL_FAILURE(exercise(129, 193, JuicerTest::wide_filter(32.0), false));
     }
 
     TEST(HalationBands, Small) {
@@ -250,7 +324,9 @@ namespace {
 
     TEST(HalationBands, Preflight) {
         ASSERT_EQ(cudaEventCreate(&start), cudaSuccess);
+        const std::unique_ptr<std::remove_pointer_t<cudaEvent_t>, decltype(&cudaEventDestroy)> startOwner(start, cudaEventDestroy);
         ASSERT_EQ(cudaEventCreate(&finish), cudaSuccess);
+        const std::unique_ptr<std::remove_pointer_t<cudaEvent_t>, decltype(&cudaEventDestroy)> finishOwner(finish, cudaEventDestroy);
         for (const int length : {64, 256, 1024, 4096, 16384, 32768, 65536, 131072, 131073}) {
             std::size_t free = 0, total = 0;
             ASSERT_EQ(cudaMemGetInfo(&free, &total), cudaSuccess);
@@ -265,8 +341,6 @@ namespace {
                 break;
             }
         }
-        EXPECT_EQ(cudaEventDestroy(start), cudaSuccess);
-        EXPECT_EQ(cudaEventDestroy(finish), cudaSuccess);
         start = finish = nullptr;
     }
 } // namespace

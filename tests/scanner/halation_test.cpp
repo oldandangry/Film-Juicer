@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -265,7 +266,8 @@ namespace {
         constexpr int width = 4;
         const auto count = static_cast<std::size_t>(height) * width;
         const auto bytes = count * sizeof(float);
-        std::vector<float> input(count, 1.F), blur, expected(count, 0.F), actual(count);
+        std::vector<float> input(count, 1.F), blur, actual(count);
+        std::array<std::vector<float>, 3> sums;
         std::fill_n(input.end() - width, width, 0.F);
         ScatterHalationFrameDescriptor schedule{};
         schedule.recipeHash = 1;
@@ -283,9 +285,14 @@ namespace {
             for (auto& channel : schedule.channels) {
                 channel.bounce[i] = wide_filter(sigma);
             }
-            ASSERT_NO_FATAL_FAILURE(check_raster({width, height, sigma}, input, &blur));
+            for (const int band : {65536, 32749}) {
+                JuicerTest::calls.halationBandSamples = band;
+                ASSERT_NO_FATAL_FAILURE(check_raster({width, height, sigma}, input, &blur));
+                std::printf("band=%d isolated=%u exact=%zu\n", band, i + 1, count);
+            }
+            sums[i].resize(count);
             for (std::size_t j = 0; j < count; ++j) {
-                expected[j] = std::fma(schedule.bounceWeights[i], blur[j], expected[j]);
+                sums[i][j] = std::fma(schedule.bounceWeights[i], blur[j], i == 0 ? 0.F : sums[i - 1][j]);
             }
         }
         float* memory = nullptr;
@@ -301,10 +308,19 @@ namespace {
         view.descriptor = &schedule;
         for (const int band : {65536, 32749}) {
             JuicerTest::calls.halationBandSamples = band;
-            for (std::size_t channel = 0; channel < 3; ++channel) {
-                ASSERT_EQ(cudaMemcpy(memory + channel * count, input.data(), bytes, cudaMemcpyHostToDevice), cudaSuccess);
+            // Read each prefix before another launch can reuse the
+            // accumulator. Red and green have identical filters and input.
+            for (unsigned i = 0; i < sums.size(); ++i) {
+                schedule.bounceCount = i + 1;
+                for (std::size_t channel = 0; channel < 3; ++channel) {
+                    ASSERT_EQ(cudaMemcpy(memory + channel * count, input.data(), bytes, cudaMemcpyHostToDevice), cudaSuccess);
+                }
+                ASSERT_EQ(JuicerCuda::launch_scatter_halation(view, nullptr).status, cudaSuccess);
+                ASSERT_EQ(cudaMemcpy(actual.data(), view.weightedAccumulation, bytes, cudaMemcpyDeviceToHost), cudaSuccess);
+                ASSERT_EQ(std::memcmp(actual.data(), sums[i].data(), bytes), 0) << i;
+                std::printf("band=%d accumulated=%u exact=%zu\n", band, i + 1, count);
             }
-            ASSERT_EQ(JuicerCuda::launch_scatter_halation(view, nullptr).status, cudaSuccess);
+            const auto& expected = sums.back();
             for (std::size_t channel = 0; channel < 3; ++channel) {
                 ASSERT_EQ(cudaMemcpy(actual.data(), memory + channel * count, bytes, cudaMemcpyDeviceToHost), cudaSuccess);
                 const auto strength = schedule.channels[channel].totalStrength;

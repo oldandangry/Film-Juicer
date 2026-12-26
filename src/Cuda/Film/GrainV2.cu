@@ -76,7 +76,9 @@ namespace JuicerCuda::GrainV2 {
                 const ProxyBatch batch{pixel, first, blockCount, remaining <= samplesPerPass};
 #if defined(JUICER_TALL_FRAME_TESTS)
                 dim3 grid{blockCount, count};
-                JuicerTest::observe_launch(reinterpret_cast<const void*>(integrate_proxy_batch), grid, dim3{kProxyThreads}, 0, cudaStream);
+                if (const auto status = JuicerTest::observe_launch(reinterpret_cast<const void*>(integrate_proxy_batch), grid, dim3{kProxyThreads}, 0, cudaStream); status != cudaSuccess) {
+                    return status;
+                }
 #else
                 const dim3 grid{blockCount, count};
 #endif
@@ -84,6 +86,11 @@ namespace JuicerCuda::GrainV2 {
                 if (const auto status = cudaGetLastError(); status != cudaSuccess) {
                     return status;
                 }
+#if defined(JUICER_TALL_FRAME_TESTS)
+                if (const auto status = JuicerTest::after_launch(cudaSuccess, cudaStream); status != cudaSuccess) {
+                    return status;
+                }
+#endif
                 combine_proxy_batch<<<1, count, 0, cudaStream>>>(frame, planes, batch);
                 if (const auto status = cudaGetLastError(); status != cudaSuccess) {
                     return status;

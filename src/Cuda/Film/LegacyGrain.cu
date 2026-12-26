@@ -2128,6 +2128,9 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             return status;
         }
         input.source = filterTemp;
+#if defined(JUICER_TALL_FRAME_TESTS)
+        JuicerTest::observe_output({output, static_cast<std::size_t>(width), width, height, initialize});
+#endif
         return JuicerCuda::launch_strided({blocks2D, threads2D, shared.vertical, stream}, grain_blur_vertical_accumulate_kernel, input);
     };
 
@@ -2184,6 +2187,9 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                 return error;
             }
             finishInput.source = filterTemp;
+#if defined(JUICER_TALL_FRAME_TESTS)
+            JuicerTest::observe_output({destination, static_cast<std::size_t>(width), width, height, initializeDeltaAccum});
+#endif
             return JuicerCuda::launch_strided({blocks2D, threads2D, shared.vertical, stream}, grain_blur_vertical_accumulate_weighted_kernel, finishInput);
         }
         grain_accumulate_weighted_kernel<<<
