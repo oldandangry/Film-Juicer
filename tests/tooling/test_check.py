@@ -44,9 +44,20 @@ class CompileDatabaseTests(unittest.TestCase):
             self.arguments.append("-Xcompiler=/EHsc,/MD")
         self.host = host
 
-    def write_database(self):
-        entries = [{"directory": str(self.build), "file": str(self.source), "arguments": self.arguments}]
+    def write_database(self, *entries):
+        if not entries:
+            entries = [{"directory": str(self.build), "file": str(self.source), "arguments": self.arguments}]
         (self.build / "compile_commands.json").write_text(json.dumps(entries), encoding="utf-8")
+
+    def compile_entry(self, source, target):
+        suffix = ".obj" if os.name == "nt" else ".o"
+        output = self.build / "CMakeFiles" / f"{target}.dir" / (source + suffix)
+        return {
+            "directory": str(self.build),
+            "file": str(ROOT / source),
+            "arguments": ["c++", "-c", str(ROOT / source), "-o", str(output)],
+            "output": str(output),
+        }
 
     def translate(self):
         self.write_database()
@@ -95,6 +106,7 @@ class CompileDatabaseTests(unittest.TestCase):
 
     def test_requested_source_absent(self):
         self.write_database()
+        (self.build / "CMakeCache.txt").write_text("JUICER_RELEASE_CONSUMER:INTERNAL=ON\n", encoding="utf-8")
         check_tidy = CHECK["check_tidy"]
         args = SimpleNamespace(
             build_dir=self.build, clang_tidy="clang-tidy", files=[str(ROOT / "native/ofx_exports.cpp")]
@@ -103,24 +115,72 @@ class CompileDatabaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r"files absent .*native/ofx_exports\.cpp"):
                 check_tidy(args)
 
-    def test_full_analysis_requires_a_producer_database(self):
-        self.write_database()
+    def test_full_analysis_requires_a_producer_cache(self):
+        self.write_database(
+            self.compile_entry("src/PreparedCudaFrame.cpp", "juicer_native"),
+            self.compile_entry("src/Logging.cpp", "juicer_host"),
+        )
         check_tidy = CHECK["check_tidy"]
         args = SimpleNamespace(build_dir=self.build, files=[])
-        for consumer in (False, True):
-            with self.subTest(consumer=consumer):
-                if consumer:
-                    (self.build / "CMakeCache.txt").write_text(
-                        "JUICER_RELEASE_CONSUMER:INTERNAL=ON\n", encoding="utf-8"
-                    )
+        for cache in (None, "CMAKE_BUILD_TYPE:STRING=Release\n", "JUICER_RELEASE_CONSUMER:INTERNAL=ON\n"):
+            with self.subTest(cache=cache):
+                if cache is not None:
+                    (self.build / "CMakeCache.txt").write_text(cache, encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "Full analysis requires a producer compile database"):
                     check_tidy(args)
 
+    def test_full_analysis_rejects_stale_consumer_database_before_launch(self):
+        (self.build / "CMakeCache.txt").write_text("JUICER_RELEASE_CONSUMER:INTERNAL=OFF\n", encoding="utf-8")
+        native = self.compile_entry("src/PreparedCudaFrame.cpp", "juicer_native")
+        host = self.compile_entry("src/Logging.cpp", "juicer_host")
+        variant = self.compile_entry("src/PreparedCudaFrame.cpp", "JuicerTallFrameTests")
+        variant["arguments"].insert(1, "-DJUICER_FAILURE_TEST_SEAMS=1")
+        args = SimpleNamespace(build_dir=self.build, clang_tidy="clang-tidy", files=[], jobs=1)
+        for case, entries in {
+            "consumer": [variant, self.compile_entry("src/Logging.cpp", "JuicerHashContractTests")],
+            "no native": [variant, host],
+            "no host": [native],
+            "unknown output": [native, {k: v for k, v in host.items() if k != "output"}],
+            "other build": [
+                native,
+                dict(host, output=str(self.build / "other/CMakeFiles/juicer_host.dir/Logging.cpp.o")),
+            ],
+        }.items():
+            with self.subTest(case=case), patch("subprocess.run", side_effect=AssertionError("unexpected tool launch")):
+                self.write_database(*entries)
+                with self.assertRaisesRegex(ValueError, "Full analysis requires a producer compile database"):
+                    CHECK["check_tidy"](args)
+
+    def test_producer_and_focused_consumer_analysis(self):
+        native = self.compile_entry("src/PreparedCudaFrame.cpp", "juicer_native")
+        host = self.compile_entry("src/Logging.cpp", "juicer_host")
+        variant = self.compile_entry("src/PreparedCudaFrame.cpp", "JuicerTallFrameTests")
+        check_tidy = CHECK["check_tidy"]
+        for profile, testing, consumer, commands, files in (
+            ("Release", "OFF", "OFF", [native, host], []),
+            ("Debug", "ON", "OFF", [native, host, variant], []),
+            ("Release", "ON", "ON", [variant], [variant["file"]]),
+        ):
+            with self.subTest(profile=profile, testing=testing):
+                args = SimpleNamespace(build_dir=self.build, clang_tidy="clang-tidy", files=files, jobs=1)
+                (self.build / "CMakeCache.txt").write_text(
+                    f"CMAKE_BUILD_TYPE:STRING={profile}\nBUILD_TESTING:BOOL={testing}\n"
+                    f"JUICER_RELEASE_CONSUMER:INTERNAL={consumer}\n",
+                    encoding="utf-8",
+                )
+                self.write_database(*commands)
+                with (
+                    patch.dict(check_tidy.__globals__, pinned=lambda tool, *_: tool, run=lambda *_: None),
+                    patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=b"")) as analyze,
+                ):
+                    check_tidy(args)
+                self.assertEqual(analyze.call_count, len({command["file"] for command in commands}))
+
     def test_finding_on_either_cuda_side_fails(self):
         self.write_database()
-        (self.build / "CMakeCache.txt").write_text("JUICER_RELEASE_CONSUMER:INTERNAL=OFF\n", encoding="utf-8")
+        (self.build / "CMakeCache.txt").write_text("JUICER_RELEASE_CONSUMER:INTERNAL=ON\n", encoding="utf-8")
         check_tidy = CHECK["check_tidy"]
-        args = SimpleNamespace(build_dir=self.build, clang_tidy="clang-tidy", files=[], jobs=1)
+        args = SimpleNamespace(build_dir=self.build, clang_tidy="clang-tidy", files=[str(self.source)], jobs=1)
         for host_fails in (False, True):
 
             def analyze(command, host_fails=host_fails, **_):

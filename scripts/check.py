@@ -506,7 +506,12 @@ def prepare_cuda_overlay(root: Path, log_dir: Path) -> Path:
     return overlay
 
 
-def compilation_entries(build):
+def compilation_entries(build, *, require_producer=False):
+    # A failed reconfigure can update the cache without regenerating the database.
+    # Instrumented tests also compile product sources, so check the owning targets.
+    missing_targets = set()
+    if require_producer:
+        missing_targets = {build / "CMakeFiles/juicer_native.dir", build / "CMakeFiles/juicer_host.dir"}
     raw_entries = json.loads((build / "compile_commands.json").read_text(encoding="utf-8"))
     entries = []
     for raw in raw_entries:
@@ -514,8 +519,18 @@ def compilation_entries(build):
         path = (directory / raw["file"]).resolve()
         if not path.is_relative_to(ROOT) or not native_paths([path.relative_to(ROOT)]):
             continue
+        if missing_targets and directory.resolve() == build and isinstance(raw.get("output"), str):
+            output = (directory / raw["output"]).resolve()
+            if output.suffix in {".o", ".obj"}:
+                missing_targets.difference_update(output.parents)
         arguments = tuple(raw["arguments"]) if "arguments" in raw else split_command(raw["command"])
         entries.append(CompilationEntry(path.relative_to(ROOT).as_posix(), directory, arguments))
+    if missing_targets:
+        targets = ", ".join(sorted(target.stem for target in missing_targets))
+        raise ValueError(
+            f"Full analysis requires a producer compile database. Missing object outputs for {targets} in {build}. "
+            "Regenerate Release with testing and benchmarks OFF or Debug with testing ON."
+        )
     if not entries:
         raise ValueError(f"no Film-Juicer translation units in {build}")
     return entries
@@ -533,13 +548,13 @@ def check_tidy(args):
                 "Full analysis requires a producer compile database. Configure Release with testing and benchmarks OFF "
                 "or Debug with testing ON. In a Release consumer, select explicit files for test variants only."
             )
-    tidy = pinned(args.clang_tidy, "--version", r"(?:LLVM|clang-tidy) version 22\.")
-    run([tidy, "--verify-config"])
-    entries = compilation_entries(build)
+    entries = compilation_entries(build, require_producer=not args.files)
     selected = {Path(path).resolve().relative_to(ROOT).as_posix() for path in args.files}
     missing = selected - {entry.path for entry in entries}
     if missing:
         raise ValueError(f"files absent from the configured compile database: {sorted(missing)}")
+    tidy = pinned(args.clang_tidy, "--version", r"(?:LLVM|clang-tidy) version 22\.")
+    run([tidy, "--verify-config"])
     entries = [entry for entry in entries if not selected or entry.path in selected]
     # clang-tidy reads every native compile variant for a named C or C++ file.
     native = {entry.path for entry in entries if Path(entry.path).suffix != ".cu"}
