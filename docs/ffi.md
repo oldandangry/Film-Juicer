@@ -7,7 +7,7 @@ nextest and doctests without the CUDA toolchain.
 `Ffi.Host.ProductionCudaAbi` checks the frozen size, alignment, offset and
 value facts in [the CUDA inventory](../tests/ffi/cuda_abi_facts.inc), plus the
 flat call and preparation callback signatures and diffusion lane counts.
-Locked nextest also checks 684 size, alignment, offset and value facts against
+Locked nextest also checks 686 size, alignment, offset and value facts against
 the generated Rust bindings. The C11 OFX ABI case
 checks vendored suite field types and signatures. The loaded module and OFX
 host cases exercise discovery, variadic suite calls, reentry, and image leases.
@@ -19,6 +19,20 @@ context epoch or a distinct status for a retiring epoch. Render revalidates the
 inspected epoch, its current context, both device images and the stream before
 submitting work. A context-loss outcome identifies the producing epoch for
 retirement after host completion.
+
+Rust selects the halation grid before encoding a Gaussian. Only active reflection
+bounces 2 and 3 can use half size, with positive strength, both sides even and
+at least 8 pixels, and full-size sigma at least 15 pixels. Shorter or odd sides
+keep the full grid. At sigma **32 pixels or greater on that grid**, stock and
+custom filters use `FJ_HALATION_YVV_REPLICATE_WIDE` (8, or 12 with the existing
+half-grid bit 4). Kinds 0 through 3 and the descriptor layout are unchanged.
+
+The four floats for a wide filter are `[h, g, loss, +0]`. Each factor must be
+finite and strictly between zero and one. Radius and FIR tap count are zero.
+Loss carries the complement of the feedback directly, so tiny losses survive
+rounding. The CUDA sweeps keep three doubles locally and restart from the
+stored float at each reversal. The existing float planes and scratch retain
+their frame lifetime. See the [halation tests](../tests/README.md#wide-halation).
 
 Rust supplies resolved diffusion lanes and a synchronous preparation table.
 A cold DIR request can borrow weights through native render return. Native

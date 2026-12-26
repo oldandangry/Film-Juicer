@@ -113,6 +113,34 @@ The local trade-off is later detection of stock-specific Linux path defects,
 Debug-only render and recovery failures, or Debug-only placement and
 rounding regressions.
 
+### Wide halation
+
+[Core schedule tests](../rust/film-juicer-core/src/optics/halation_frame.rs)
+and [projection tests](../rust/film-juicer-plugin/src/cuda/frame_policy.rs)
+check the executing grid of each blur. Only positive-strength reflection
+bounces 2 and 3 can halve sigma, and only at full sigma of at least 15 px
+with both sides even and at least 8 px. Scatter, bounces 1, 4 and 5, odd
+frames and frames with a shorter side below 8 use full size. The wide path
+starts at exactly 32 px **after** this choice for stock and custom filters.
+A 40 px bounce reduced to 20 px keeps its previous words. Several paths
+can run in one frame.
+
+The [original captures](../rust/film-juicer-core/tests/fixtures/optics/halation-frame/README.md)
+remain intact. Tests compare 48 of 52 cases and 16 of 20 products unchanged,
+derive the wide words for `pixel-one`, `pixel-small` and the four `active/3`
+products, and check Gaussian errors for the two inputs whose gain rounds to
+zero. [ABI checks](../docs/ffi.md) cover the new value and existing layout.
+
+`Scanner.Gpu.Routes` runs the [device comparisons](scanner/halation_test.cpp).
+The exact check uses rounded factors, fused updates and every float store.
+The separate accuracy check uses unrounded double factors, feedback and
+stores. It bounds maximum absolute error by one millionth of the absolute
+reference peak for each raster. The same selection checks the first 1,200 px
+bounce after a failed frame. `Ofx.Host.Render` checks the message and lease
+order without a GPU. `Ofx.Gpu.FrameAndPrintEdits` runs the staged probe with
+`--frame-and-print-edits` and checks the first wide-halation picture after
+reopening. `Ffi.Gpu.ProductionPreparedRender` runs the probe with `--summary`.
+
 ### Comparing external optics captures
 
 Ordinary Gaussian and halation capture tests use the checked-in payload for

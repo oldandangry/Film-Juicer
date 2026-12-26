@@ -417,6 +417,8 @@ add_executable(JuicerScannerRouteTests
     ${juicer_failure_sources}
     "${JUICER_TEST_ROOT}/src/Cuda/Executor/FilmStages.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Film/SpatialDir.cu"
+    "${JUICER_TEST_ROOT}/src/Cuda/Film/JuicerCudaScatterHalation.cu"
+    scanner/halation_test.cpp
     "${JUICER_TEST_ROOT}/src/Cuda/Executor/ScanStages.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Diffusion/DiffusionCache.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Diffusion/JuicerCudaDiffusion.cu"

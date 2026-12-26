@@ -25,6 +25,7 @@ namespace {
     static_assert(static_cast<std::uint32_t>(ScatterHalationGaussianKind::Identity) == FJ_HALATION_IDENTITY);
     static_assert(static_cast<std::uint32_t>(ScatterHalationGaussianKind::FirReflect) == FJ_HALATION_FIR_REFLECT);
     static_assert(static_cast<std::uint32_t>(ScatterHalationGaussianKind::YvvReplicate) == FJ_HALATION_YVV_REPLICATE);
+    static_assert(static_cast<std::uint32_t>(ScatterHalationGaussianKind::YvvReplicateWide) == FJ_HALATION_YVV_REPLICATE_WIDE);
     static_assert(static_cast<std::uint32_t>(ScatterHalationGaussianKind::YvvReplicateFactored) == FJ_HALATION_YVV_REPLICATE_FACTORED);
     static_assert(kHalationTailComponents == FJ_HALATION_TAIL_COMPONENTS);
     static_assert(kHalationMaxBounces == FJ_HALATION_MAX_BOUNCES);
@@ -147,8 +148,9 @@ namespace {
         out.halfGrid = (source.kind & FJ_HALATION_HALF_GRID) != 0;
         const auto kind = source.kind & ~FJ_HALATION_HALF_GRID;
         const bool fir = kind == FJ_HALATION_FIR_REFLECT;
-        if (kind > FJ_HALATION_YVV_REPLICATE_FACTORED ||
-            (out.halfGrid && kind != FJ_HALATION_YVV_REPLICATE && kind != FJ_HALATION_YVV_REPLICATE_FACTORED) ||
+        const bool wide = kind == FJ_HALATION_YVV_REPLICATE_WIDE;
+        const bool yvv = wide || kind == FJ_HALATION_YVV_REPLICATE || kind == FJ_HALATION_YVV_REPLICATE_FACTORED;
+        if ((!fir && !yvv && kind != FJ_HALATION_IDENTITY) || (out.halfGrid && !yvv) ||
             (fir ? source.radius < 1 || source.radius > kMaxFirRadius : source.radius != 0)) {
             return invalid_descriptor(diagnostic, "optics.scatter_halation.gaussian");
         }
@@ -160,11 +162,17 @@ namespace {
                 return invalid_descriptor(diagnostic, "optics.scatter_halation.fir_weights");
             }
         }
-        if (kind == FJ_HALATION_YVV_REPLICATE || kind == FJ_HALATION_YVV_REPLICATE_FACTORED) {
+        if (yvv) {
             if (!std::all_of(std::begin(source.yvv), std::end(source.yvv), [](float value) {
                     return std::isfinite(value);
                 })) {
                 return invalid_descriptor(diagnostic, "optics.scatter_halation.yvv");
+            }
+            if (wide && (!std::all_of(source.yvv, source.yvv + 3, [](float factor) {
+                    return factor > 0.0f && factor < 1.0f;
+                }) || source.yvv[3] != 0.0f ||
+                         std::signbit(source.yvv[3]))) {
+                return invalid_descriptor(diagnostic, "optics.scatter_halation.wide_factors");
             }
             if (kind == FJ_HALATION_YVV_REPLICATE_FACTORED &&
                 (!(source.yvv[0] > 0.0f && source.yvv[0] < 1.0f &&

@@ -2708,6 +2708,54 @@ namespace {
         EXPECT_FALSE(decode(8, 8));
     }
 
+    TEST_F(DirLayouts, WideHalationValidatesKindFactorsAndGrid) {
+        auto input = halation_dir_input(backing);
+        add_reduced_bounces(input);
+        auto& red = input.optics.scatter_halation.channels[0];
+        constexpr FjHalationGaussian wide{FJ_HALATION_YVV_REPLICATE_WIDE, 0, {}, {0.03F, 0.003F, 0.07F, 0.F}};
+        red.core = wide;
+        red.bounce[1] = wide;
+        red.bounce[1].kind |= FJ_HALATION_HALF_GRID;
+        JuicerCuda::PreparedDescriptors descriptors;
+        std::string error;
+        const auto decode = [&] {
+            return JuicerCuda::decode_prepared_descriptors(input, descriptors, error, 1000.F, {0, 0, 8, 8});
+        };
+        ASSERT_TRUE(decode()) << error;
+        ASSERT_TRUE(descriptors.halation);
+        const auto& reduced = descriptors.halation->channels[0].bounce[1];
+        EXPECT_EQ(reduced.kind, ScatterHalationGaussianKind::YvvReplicateWide);
+        EXPECT_TRUE(reduced.halfGrid);
+        EXPECT_TRUE(std::ranges::equal(reduced.yvv, wide.yvv));
+        for (const auto kind : {4U, 5U, 9U, 10U, 11U, 12U, 13U, 14U, 15U, 16U, 256U}) {
+            red.core.kind = kind;
+            EXPECT_FALSE(decode()) << kind;
+        }
+        for (int i = 0; i < 3; ++i) {
+            for (const float invalid : {-1.F, 0.F, 1.F, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+                red.core = wide;
+                red.core.yvv[i] = invalid;
+                EXPECT_FALSE(decode());
+            }
+        }
+        for (const float invalid : {-0.F, 1.F}) {
+            red.core = wide;
+            red.core.yvv[3] = invalid;
+            EXPECT_FALSE(decode());
+            red.core = wide;
+            red.core.fir_weights[18] = invalid;
+            EXPECT_FALSE(decode());
+        }
+        red.core = wide;
+        red.core.radius = 1;
+        EXPECT_FALSE(decode());
+        red.core = wide;
+        red.core.kind = FJ_HALATION_YVV_REPLICATE_FACTORED;
+        ASSERT_TRUE(decode()) << error;
+        red.core.yvv[2] = 1.F;
+        EXPECT_FALSE(decode());
+    }
+
     TEST_F(DirLayouts, ReducedBouncesMatchWithBorrowedAndDedicatedScratch) {
         const auto boundary = half_grid_fixture();
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide, true));
@@ -2820,13 +2868,14 @@ namespace {
         const auto filters = red.bounce;
         const auto weights = schedule.bounceWeights;
         std::vector<float> pair;
-        for (const bool factored : {false, true}) {
-            SCOPED_TRACE(factored ? "factored YVV" : "legacy YVV");
+        using Kind = ScatterHalationGaussianKind;
+        for (const auto kind : {Kind::YvvReplicate, Kind::YvvReplicateFactored, Kind::YvvReplicateWide}) {
+            SCOPED_TRACE(static_cast<int>(kind));
             red.bounce = filters;
-            if (factored) {
+            if (kind != Kind::YvvReplicate) {
                 for (const int index : {1, 2}) {
                     auto& filter = red.bounce[index];
-                    filter.kind = ScatterHalationGaussianKind::YvvReplicateFactored;
+                    filter.kind = kind;
                     filter.yvv = {0.5F, index == 1 ? 0.5F : 0.25F, 0.125F, 0.F};
                 }
             }

@@ -4,10 +4,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 
 #include <cuda_runtime.h>
 
 #include "ScatterHalation.h"
+
+#if defined(JUICER_TEST_SEAMS)
+#include "halation_probe.h"
+#endif
 
 namespace {
     constexpr int kBlockWidth = 16;
@@ -353,9 +358,22 @@ namespace {
     }
 
 
-    template <bool Factored>
-    __device__ __forceinline__ float yvv_step(float sample, float B, float B1, float B2, float B3, float& s1, float& s2, float& s3) {
-        if constexpr (Factored) {
+    template <ScatterHalationGaussianKind Kind>
+    using SweepScalar = std::conditional_t<Kind == ScatterHalationGaussianKind::YvvReplicateWide, double, float>;
+
+    __device__ __forceinline__ void wide_step(
+        double sample, double h, double g, double loss, double& average, double& place, double& speed) {
+        average = __fma_rn(h, __dsub_rn(sample, average), average);
+        speed = __fma_rn(g, __dsub_rn(average, place), __fma_rn(-loss, speed, speed));
+        place = __dadd_rn(place, speed);
+    }
+
+    template <ScatterHalationGaussianKind Kind>
+    __device__ __forceinline__ float yvv_step(float sample, float B, float B1, float B2, float B3, SweepScalar<Kind>& s1, SweepScalar<Kind>& s2, SweepScalar<Kind>& s3) {
+        if constexpr (Kind == ScatterHalationGaussianKind::YvvReplicateWide) {
+            wide_step(sample, B, B1, B2, s1, s2, s3);
+            return __double2float_rn(s2);
+        } else if constexpr (Kind == ScatterHalationGaussianKind::YvvReplicateFactored) {
             // Coefficients [h, g, t, 0] and state [p, y, previous difference].
             s1 += B * (sample - s1);
             s3 = B2 * s3 + B1 * (s1 - s2);
@@ -370,7 +388,7 @@ namespace {
         }
     }
 
-    template <bool Factored>
+    template <ScatterHalationGaussianKind Kind>
     __global__ void yvv_horizontal_kernel(
         const float* source,
         std::size_t sourceStride,
@@ -388,9 +406,9 @@ namespace {
         const float first = y < height
                                 ? source[static_cast<std::size_t>(y) * sourceStride]
                                 : 0.0f;
-        float w1 = first;
-        float w2 = first;
-        float w3 = Factored ? 0.0f : first;
+        SweepScalar<Kind> w1 = first;
+        SweepScalar<Kind> w2 = first;
+        SweepScalar<Kind> w3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? first : 0.0f;
         // One full warp cooperatively stages columns, then each lane recurs
         // through one row. Out-of-frame lanes still reach every warp barrier.
         for (int firstColumn = 0; firstColumn < width; firstColumn += kYvvTileSize) {
@@ -411,7 +429,7 @@ namespace {
             __syncwarp();
             const int columns = min(kYvvTileSize, width - firstColumn);
             for (int column = 0; column < columns; ++column) {
-                const float w = yvv_step<Factored>(tile[lane][column], B, B1, B2, B3, w1, w2, w3);
+                const float w = yvv_step<Kind>(tile[lane][column], B, B1, B2, B3, w1, w2, w3);
                 tile[lane][column] = w;
             }
             __syncwarp();
@@ -427,9 +445,9 @@ namespace {
         const float terminal = y < height
                                    ? temporary[static_cast<std::size_t>(y) * width + width - 1]
                                    : 0.0f;
-        float y1 = terminal;
-        float y2 = terminal;
-        float y3 = Factored ? 0.0f : terminal;
+        SweepScalar<Kind> y1 = terminal;
+        SweepScalar<Kind> y2 = terminal;
+        SweepScalar<Kind> y3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? terminal : 0.0f;
         for (int firstColumn = ((width - 1) / kYvvTileSize) * kYvvTileSize;
              firstColumn >= 0;
              firstColumn -= kYvvTileSize) {
@@ -449,7 +467,7 @@ namespace {
             __syncwarp();
             const int columns = min(kYvvTileSize, width - firstColumn);
             for (int column = columns - 1; column >= 0; --column) {
-                const float value = yvv_step<Factored>(tile[lane][column], B, B1, B2, B3, y1, y2, y3);
+                const float value = yvv_step<Kind>(tile[lane][column], B, B1, B2, B3, y1, y2, y3);
                 tile[lane][column] = value;
             }
             __syncwarp();
@@ -463,7 +481,7 @@ namespace {
         }
     }
 
-    template <bool Factored>
+    template <ScatterHalationGaussianKind Kind>
     __global__ void yvv_vertical_accumulate_kernel(
         float* temporary, // NOLINT(bugprone-easily-swappable-parameters) Bind the recursion scratch before the accumulated plane.
         float* accumulation,
@@ -483,9 +501,9 @@ namespace {
         const std::size_t topIndex =
             static_cast<std::size_t>(height - 1) * width + x;
         const float first = temporary[topIndex];
-        float w1 = first;
-        float w2 = first;
-        float w3 = Factored ? 0.0f : first;
+        SweepScalar<Kind> w1 = first;
+        SweepScalar<Kind> w2 = first;
+        SweepScalar<Kind> w3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? first : 0.0f;
         // Prefetch independent inputs while preserving the ordered recurrence.
         for (int firstRow = height - 1; firstRow >= 0; firstRow -= kYvvPrefetchRows) {
             float values[kYvvPrefetchRows];
@@ -499,16 +517,16 @@ namespace {
                 const int y = firstRow - row;
                 if (y >= 0) {
                     const std::size_t index = static_cast<std::size_t>(y) * width + x;
-                    const float w = yvv_step<Factored>(values[row], B, B1, B2, B3, w1, w2, w3);
+                    const float w = yvv_step<Kind>(values[row], B, B1, B2, B3, w1, w2, w3);
                     temporary[index] = w;
                 }
             }
         }
 
         const float terminal = temporary[x];
-        float y1 = terminal;
-        float y2 = terminal;
-        float y3 = Factored ? 0.0f : terminal;
+        SweepScalar<Kind> y1 = terminal;
+        SweepScalar<Kind> y2 = terminal;
+        SweepScalar<Kind> y3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? terminal : 0.0f;
         const bool initialize = mode == AccumulationMode::Initialize;
         for (int firstRow = 0; firstRow < height; firstRow += kYvvPrefetchRows) {
             float values[kYvvPrefetchRows];
@@ -526,7 +544,7 @@ namespace {
                 const int y = firstRow + row;
                 if (y < height) {
                     const std::size_t index = static_cast<std::size_t>(y) * width + x;
-                    const float value = yvv_step<Factored>(values[row], B, B1, B2, B3, y1, y2, y3);
+                    const float value = yvv_step<Kind>(values[row], B, B1, B2, B3, y1, y2, y3);
                     accumulation[index] = initialize ? componentWeight * value
                                                      : __fmaf_rn(componentWeight, value, prior[row]);
                 }
@@ -534,7 +552,7 @@ namespace {
         }
     }
 
-    template <bool Factored>
+    template <ScatterHalationGaussianKind Kind>
     __global__ void yvv_vertical_scatter_core_kernel(
         float* temporary, // NOLINT(bugprone-easily-swappable-parameters) Bind the recursion scratch before the in-place image plane.
         float* sourceAndDestination,
@@ -556,9 +574,9 @@ namespace {
         const std::size_t topIndex =
             static_cast<std::size_t>(height - 1) * width + x;
         const float first = temporary[topIndex];
-        float w1 = first;
-        float w2 = first;
-        float w3 = Factored ? 0.0f : first;
+        SweepScalar<Kind> w1 = first;
+        SweepScalar<Kind> w2 = first;
+        SweepScalar<Kind> w3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? first : 0.0f;
         // Prefetch independent inputs while preserving the ordered recurrence.
         for (int firstRow = height - 1; firstRow >= 0; firstRow -= kYvvPrefetchRows) {
             float values[kYvvPrefetchRows];
@@ -572,16 +590,16 @@ namespace {
                 const int y = firstRow - row;
                 if (y >= 0) {
                     const std::size_t index = static_cast<std::size_t>(y) * width + x;
-                    const float w = yvv_step<Factored>(values[row], B, B1, B2, B3, w1, w2, w3);
+                    const float w = yvv_step<Kind>(values[row], B, B1, B2, B3, w1, w2, w3);
                     temporary[index] = w;
                 }
             }
         }
 
         const float terminal = temporary[x];
-        float y1 = terminal;
-        float y2 = terminal;
-        float y3 = Factored ? 0.0f : terminal;
+        SweepScalar<Kind> y1 = terminal;
+        SweepScalar<Kind> y2 = terminal;
+        SweepScalar<Kind> y3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? terminal : 0.0f;
         for (int firstRow = 0; firstRow < height; firstRow += kYvvPrefetchRows) {
             float values[kYvvPrefetchRows];
 #pragma unroll
@@ -595,7 +613,7 @@ namespace {
                 if (y < height) {
                     const std::size_t filterIndex =
                         static_cast<std::size_t>(y) * width + x;
-                    const float core = yvv_step<Factored>(values[row], B, B1, B2, B3, y1, y2, y3);
+                    const float core = yvv_step<Kind>(values[row], B, B1, B2, B3, y1, y2, y3);
                     const std::size_t sourceIndex =
                         static_cast<std::size_t>(y) * sourceStride + x;
                     const float source = sourceAndDestination[sourceIndex];
@@ -817,9 +835,10 @@ namespace {
                 return cudaGetLastError();
             }
             case ScatterHalationGaussianKind::YvvReplicate:
-            case ScatterHalationGaussianKind::YvvReplicateFactored: {
-                const auto launch = [&]<bool Factored>(const std::array<float, 4>& coefficients) {
-                    yvv_horizontal_kernel<Factored><<<
+            case ScatterHalationGaussianKind::YvvReplicateFactored:
+            case ScatterHalationGaussianKind::YvvReplicateWide: {
+                const auto launch = [&]<ScatterHalationGaussianKind Kind>(const std::array<float, 4>& coefficients) {
+                    yvv_horizontal_kernel<Kind><<<
                         (height + kYvvTileSize - 1) / kYvvTileSize,
                         kYvvTileSize,
                         0,
@@ -836,7 +855,7 @@ namespace {
                     if (const cudaError_t status = cudaGetLastError(); status != cudaSuccess) {
                         return status;
                     }
-                    yvv_vertical_accumulate_kernel<Factored><<<
+                    yvv_vertical_accumulate_kernel<Kind><<<
                         (width + kLineThreads - 1) / kLineThreads,
                         kLineThreads,
                         0,
@@ -853,9 +872,12 @@ namespace {
                         mode);
                     return cudaGetLastError();
                 };
+                if (gaussian.kind == ScatterHalationGaussianKind::YvvReplicateWide) {
+                    return launch.template operator()<ScatterHalationGaussianKind::YvvReplicateWide>(gaussian.yvv);
+                }
                 return gaussian.kind == ScatterHalationGaussianKind::YvvReplicate
-                           ? launch.template operator()<false>(gaussian.yvv)
-                           : launch.template operator()<true>(gaussian.yvv);
+                           ? launch.template operator()<ScatterHalationGaussianKind::YvvReplicate>(gaussian.yvv)
+                           : launch.template operator()<ScatterHalationGaussianKind::YvvReplicateFactored>(gaussian.yvv);
             }
         }
         return cudaErrorInvalidValue;
@@ -914,9 +936,10 @@ namespace {
                 return cudaGetLastError();
             }
             case ScatterHalationGaussianKind::YvvReplicate:
-            case ScatterHalationGaussianKind::YvvReplicateFactored: {
-                const auto launch = [&]<bool Factored>(const std::array<float, 4>& coefficients) {
-                    yvv_horizontal_kernel<Factored><<<
+            case ScatterHalationGaussianKind::YvvReplicateFactored:
+            case ScatterHalationGaussianKind::YvvReplicateWide: {
+                const auto launch = [&]<ScatterHalationGaussianKind Kind>(const std::array<float, 4>& coefficients) {
+                    yvv_horizontal_kernel<Kind><<<
                         (height + kYvvTileSize - 1) / kYvvTileSize,
                         kYvvTileSize,
                         0,
@@ -933,7 +956,7 @@ namespace {
                     if (const cudaError_t status = cudaGetLastError(); status != cudaSuccess) {
                         return status;
                     }
-                    yvv_vertical_scatter_core_kernel<Factored><<<
+                    yvv_vertical_scatter_core_kernel<Kind><<<
                         (width + kLineThreads - 1) / kLineThreads,
                         kLineThreads,
                         0,
@@ -952,9 +975,12 @@ namespace {
                         scatterAmount);
                     return cudaGetLastError();
                 };
+                if (gaussian.kind == ScatterHalationGaussianKind::YvvReplicateWide) {
+                    return launch.template operator()<ScatterHalationGaussianKind::YvvReplicateWide>(gaussian.yvv);
+                }
                 return gaussian.kind == ScatterHalationGaussianKind::YvvReplicate
-                           ? launch.template operator()<false>(gaussian.yvv)
-                           : launch.template operator()<true>(gaussian.yvv);
+                           ? launch.template operator()<ScatterHalationGaussianKind::YvvReplicate>(gaussian.yvv)
+                           : launch.template operator()<ScatterHalationGaussianKind::YvvReplicateFactored>(gaussian.yvv);
             }
         }
         return cudaErrorInvalidValue;
@@ -968,6 +994,35 @@ namespace {
         return {status, stage, channel, gaussianIndex};
     }
 } // namespace
+
+#if defined(JUICER_TEST_SEAMS)
+namespace JuicerTest {
+    namespace {
+        __global__ void wide_state_kernel(double* states, float h, float g, float loss) {
+            double average = 0.0;
+            double place = 0.0;
+            double speed = 0.0;
+            for (int i = 0; i <= 90; ++i) {
+                wide_step(i == 0 ? 0.0 : 1.0, h, g, loss, average, place, speed);
+                if (i == 3) {
+                    states[0] = average;
+                    states[1] = speed;
+                }
+            }
+            states[2] = speed;
+        }
+    } // namespace
+
+    cudaError_t probe_wide_state(double* states, const ScatterHalationGaussianDescriptor& filter) {
+        wide_state_kernel<<<1, 1>>>(states, filter.yvv[0], filter.yvv[1], filter.yvv[2]);
+        return cudaGetLastError();
+    }
+
+    cudaError_t probe_halation_blur(const JuicerCuda::ScatterHalationPreparedView& view, const ScatterHalationGaussianDescriptor& filter) {
+        return launch_weighted_gaussian(view.currentCarrier.redSensitive, view.currentCarrier.rowStrideFloats, view.filterTemp, view.weightedAccumulation, view.fullFrameWidth, view.fullFrameHeight, filter, 1.0f, AccumulationMode::Initialize, nullptr);
+    }
+} // namespace JuicerTest
+#endif
 
 namespace JuicerCuda {
     ScatterHalationLaunchResult launch_scatter_halation(
@@ -1183,6 +1238,11 @@ namespace JuicerCuda {
                         channel,
                         static_cast<int>(gaussianIndex));
                 }
+#if defined(JUICER_TEST_SEAMS)
+                if (gaussianIndex == 0 && channelIndex == 0) {
+                    JuicerTest::observe_first_red_bounce(view, stream);
+                }
+#endif
             }
 
             if (finalizedByReconstruction) {

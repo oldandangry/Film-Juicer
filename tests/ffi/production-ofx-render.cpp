@@ -2007,6 +2007,43 @@ namespace {
         std::puts("A 3840 by 2160 Direct-to-Print crossing and settled frame matched ordinary grades with observable timed preflash");
     }
 
+    void check_wide_halation(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device) {
+        constexpr Case test{"wide-halation", "negative-direct", "NegativeDirectScan", 1, 4, 16, 8, 0, 29.25};
+        const auto source = initial_source(test);
+        const auto bytes = source.size() * sizeof(float);
+        require_cuda(cudaMalloc(&device.source, bytes), "allocate wide halation source");
+        require_cuda(cudaMalloc(&device.destination, bytes), "allocate wide halation output");
+        const auto open = [&] {
+            auto* effect = host.create_effect();
+            author_parameters(host, effect, test);
+            host.set_value(effect, "CameraFilmFormatMm", {8.0});
+            host.set_value(effect, "HalationActive", {1});
+            host.set_value(effect, "HalationScatterAmount", {0.0});
+            host.set_value(effect, "HalationReflectionSource", {1});
+            host.set_value(effect, "HalationStrengthRgb", {0.05, 0.0, 0.0});
+            host.set_value(effect, "HalationFirstBounceSigmaUm", {600000.0, 65.0, 65.0});
+            require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create wide halation");
+            lifecycle.created(effect);
+            configure(host, effect, test, device);
+            return effect;
+        };
+        auto* effect = open();
+        const auto first = run_pass(driver, lifecycle, host, effect, test, {source}, device);
+        const auto reads = host.parameter_reads();
+        require(std::ranges::count_if(reads, [&](const auto& read) {
+                    return read.name == "HalationFirstBounceSigmaUm" && read.time == test.time &&
+                           read.values == std::vector<InstanceValue>{600000.0, 65.0, 65.0};
+                }) == 1,
+                "one timed read of the 1200 px bounce");
+        host.set_value(effect, "HalationActive", {0});
+        require(first != run_pass(driver, lifecycle, host, effect, test, {source}, device), "wide reflection changes the picture");
+        require(lifecycle.destroy(effect) == kOfxStatOK, "close wide halation");
+        auto* reopened = open();
+        require(first == run_pass(driver, lifecycle, host, reopened, test, {source}, device), "first restored wide picture");
+        require(lifecycle.destroy(reopened) == kOfxStatOK, "destroy restored wide halation");
+        device.release_images();
+    }
+
     void check_typed_timed_frames(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device) {
         using Values = std::vector<InstanceValue>;
         struct Setting {
@@ -2942,6 +2979,7 @@ namespace {
         check_first_restored_frames(driver, lifecycle, host, device);
         check_full_resolution_drag(driver, lifecycle, host, device, trace);
         check_typed_timed_frames(driver, lifecycle, host, device);
+        check_wide_halation(driver, lifecycle, host, device);
         device.close();
         require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "unload edited-render module");
         module.close();

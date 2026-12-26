@@ -16,6 +16,8 @@
 #undef FJ_ABI_FIELD
 #undef FJ_ABI_VALUE
 
+_Static_assert((FJ_HALATION_YVV_REPLICATE_WIDE | FJ_HALATION_HALF_GRID) == 12U, "wide reduced bounce");
+_Static_assert(sizeof(((FjHalationGaussian*)0)->yvv) == 4 * sizeof(float), "halation coefficients");
 _Static_assert(_Generic(((FjFilmGrain*)0)->records, FjFilmGrainRecord*: 1, default: 0), "Film record type");
 _Static_assert(sizeof(((FjFilmGrain*)0)->records) == 3 * sizeof(FjFilmGrainRecord), "Film records");
 _Static_assert(sizeof(((FjFilmGrainRecord*)0)->mean_light) == 17 * sizeof(float), "Film mean-light levels");

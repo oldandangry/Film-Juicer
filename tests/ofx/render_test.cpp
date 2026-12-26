@@ -413,6 +413,11 @@ namespace {
         host.set_value(effect, "HalationReflectionSource", {1});
         host.set_value(effect, "HalationStrengthRgb", {0.05, 0.0, 0.0});
         host.set_value(effect, "HalationFirstBounceSigmaUm", {600000.0, 65.0, 65.0});
+        // A finite group centre (260 * 1e305) overflows only at frame radius preparation.
+        host.set_value(effect, "CameraDiffusionEnabled", {1});
+        host.set_value(effect, "CameraDiffusionFamily", {0});
+        host.set_value(effect, "CameraDiffusionStrength", {1.0});
+        host.set_value(effect, "CameraDiffusionBloomSize", {1.0e305});
 
         unsigned messages = 0;
         std::string text;
@@ -435,22 +440,23 @@ namespace {
         const bool reachedFrameRate = std::ranges::any_of(host.calls(), [](const auto& call) {
             return call.operation == "get_double" && call.property == kOfxImageEffectPropFrameRate;
         });
-        require(status == kOfxStatErrFatal && !reachedFrameRate, "advanced halation rejects before frame submission");
+        require(status == kOfxStatErrFatal && !reachedFrameRate, "malformed diffusion rejects before frame submission");
         require(releases == std::vector<std::string>{"Output", "Source"}, "advanced halation releases Output then Source");
 
-        host.set_value(effect, "HalationFirstBounceSigmaUm", {65.0, 65.0, 65.0});
-        auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "HalationFirstBounceSigmaUm"});
-        require(action(plugin, kOfxActionInstanceChanged, effect, change) == kOfxStatReplyDefault, "restore advanced halation control");
+        host.set_value(effect, "CameraDiffusionBloomSize", {1.0});
+        auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "CameraDiffusionBloomSize"});
+        require(action(plugin, kOfxActionInstanceChanged, effect, change) == kOfxStatReplyDefault, "restore camera bloom size");
+        // Keep the 1,200 px first bounce. Stop at the last host read before GPU submission.
         host.fail_next("get_double/OfxImageEffectPropFrameRate", kOfxStatErrMemory);
         releases.clear();
-        require(action(plugin, kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatErrMemory, "restored halation reaches frame rate before any GPU work");
+        require(action(plugin, kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatErrMemory, "1200 px halation reaches frame rate before any GPU work");
         require(releases == std::vector<std::string>{"Output", "Source"}, "restored halation releases both images");
         require(action(plugin, kOfxActionDestroyInstance, effect) == kOfxStatOK, "advanced halation destroy");
         require(action(plugin, kOfxActionUnload) == kOfxStatOK, "advanced halation unload");
         require(!host.callback_error(), "advanced halation callback completed");
         require(messages == 1 && leasesLive, "advanced halation sends one message with both images live");
-        require(text == "ResourceDescriptorMismatch component=scatter_halation field=back_reflection_bounce channel=0 index=Some(0) sigma_px=1200 reason=advanced_radius",
-                "advanced halation reports the calculated radius failure");
+        require(text == "InvalidDiffusionFrameDescriptor field=camera_sample",
+                "camera diffusion reports the calculated radius failure");
     }
     void require_getters(const Result& result, ExpectedProfileReads expected, std::string_view id) {
         std::vector<const InstanceCall*> reads;
