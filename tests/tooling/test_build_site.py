@@ -566,9 +566,27 @@ class SiteRuleTests(unittest.TestCase):
     def test_drafting_paper_is_for_wide_screens_only(self):
         """Phones, print and forced colours get plain paper."""
         stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
-        guard = "@media screen and (width > 920px) and (forced-colors: none) {\n  body::before {"
+        guard = "@media screen and (width > 920px) and (forced-colors: none) {"
         self.assertEqual(stylesheet.count(guard), 1)
-        self.assertEqual(stylesheet.count("body::before"), 1)
+        before, _, rest = stylesheet.partition(guard)
+        guarded, _, after = rest.partition("\n}")
+        for layer in ("body::before", "body::after"):
+            self.assertIn(layer, guarded)
+            self.assertNotIn(layer, before + after)
+        self.assertIn("var(--drawing, none)", guarded)
+
+    def test_drafting_paper_uses_the_drawing_for_each_page(self):
+        stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
+        for selector, drawing in (
+            (".landing-hero", "landing"),
+            (".register-hero", "stocks"),
+            (".manual-index", "manual"),
+            (".chapter-head-inner", "chapter"),
+            ("[data-release-index]", "releases"),
+        ):
+            with self.subTest(selector=selector):
+                rule = rf'body:has\({re.escape(selector)}\)\s*\{{[^}}]*--drawing: url\("\.\./paper-{drawing}\.svg"\)'
+                self.assertRegex(stylesheet, rule)
 
     def test_sources_hold_no_corner_geometry(self):
         for path in sorted(SITE.rglob("*")):

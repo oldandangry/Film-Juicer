@@ -500,6 +500,10 @@ curve.
   plain paper. Its cell is a multiple of 4 px, so the lines are even at every
   common display scaling, and its lines are solid colours that keep small text
   at 4.5:1.
-- A page may have one drawing on the paper, beside its heading, in windows
-  1360 px and wider. Its corners and centres sit on grid crossings, and it
-  stays clear of text, photographs and charts.
+- Home, Stocks and Releases use the layered drawings. The Manual index and
+  its chapters use the arcs. Each drawing is anchored to the grid beside the
+  heading and may continue behind opaque cards. It stays clear of visible
+  text, photographs and charts. Stock sheets have no drawing.
+- Drawings start at 1360 px, or 1440 px for chapters to leave room for the
+  longest title. They require a 16 px root font size because the grid is
+  fixed in pixels while the type and cards scale with the reader’s settings.

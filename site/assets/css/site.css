@@ -52,7 +52,7 @@
      at 125, 150, 175 and 200 % display scaling. The tones are solid, so two
      lines crossing are no darker, and small text over them keeps 4.5:1. */
   --grid-unit: 48px;
-  --grid-line: #ebeae6;
+  --grid-line: #edece8;
   --grid-datum: #e8e7e3;
   /* The reference scenes' grid: its gap, which is also its padding, and the
      narrowest column before the grid drops to one. */
@@ -137,7 +137,8 @@ a:hover {
    cards are nine cells wide, so their edges lie on the heavier lines. It fades
    out before the reading text. Phones, print and forced colours get none. */
 @media screen and (width > 920px) and (forced-colors: none) {
-  body::before {
+  body::before,
+  body::after {
     content: "";
     position: absolute;
     z-index: -1;
@@ -145,16 +146,30 @@ a:hover {
     height: 48rem;
     padding: round(var(--head-top) + 3.5rem + var(--main-top), 1px)
       round(max(var(--gutter), (100% - var(--max)) / 2 + var(--gutter)), 1px) 0;
+    pointer-events: none;
+  }
+
+  body::before {
     background:
-      var(--drawing, none) no-repeat,
       linear-gradient(90deg, var(--grid-datum) 1px, transparent 0) right top / calc(9 * var(--grid-unit)) 100%,
       linear-gradient(var(--grid-datum) 1px, transparent 0) right top / 100% 100%,
       linear-gradient(90deg, var(--grid-line) 1px, transparent 0) right top / var(--grid-unit) 100%,
       linear-gradient(var(--grid-line) 1px, transparent 0) right top / 100% var(--grid-unit);
     background-origin: content-box;
-    mask: radial-gradient(farthest-side at 100% 0, #000 35%, transparent) right /
-      min(100%, 50% + var(--max) / 2) 100% no-repeat;
-    pointer-events: none;
+    mask:
+      radial-gradient(farthest-side at 100% 0, #000 35%, transparent) right /
+        min(100%, 50% + var(--max) / 2) 100% no-repeat,
+      var(--grid-fade, linear-gradient(#000 124px, transparent 214px));
+    mask-composite: intersect;
+  }
+
+  /* The drawing has its own ink strength and can extend past the grid.
+     Its clearances assume a 16 px root and a 432 px Download card. */
+  body::after {
+    background: var(--drawing, none) no-repeat;
+    background-origin: content-box;
+    mask-image: var(--drawing-fade, none);
+    opacity: calc(0.86 * (1 - sign(abs(1rem - 16px))));
   }
 
   /* The introduction stands beside the heavier line, as the cards' text does. */
@@ -163,26 +178,67 @@ a:hover {
   }
 }
 
-/* A drawing on the paper beside the page heading, its corners and centres on grid crossings.
-   Each offset cancels the pixel that an SVG needs for its last line. */
+/* End the grid above the first controls, cards or reading text. */
+@media (920px < width < 1360px) {
+  body:has(.landing-hero) {
+    --grid-fade: linear-gradient(#000 202px, transparent 305px);
+  }
+
+  body:has(.register-hero) {
+    --grid-fade: linear-gradient(#000 180px, transparent 275px);
+  }
+
+  body:has(.chapter-head) {
+    --grid-fade: linear-gradient(#000 245px, transparent 375px);
+  }
+
+  body:has(.chapter-head-inner) {
+    --grid-fade: linear-gradient(#000 185px, transparent 300px);
+  }
+}
+
+/* Each offset cancels the pixel that an SVG needs for its last line. */
 @media (width >= 1360px) {
-  body:has(.landing-hero)::before {
-    --drawing: url("../paper-landing.svg") right 383px top -96px;
+  body:has(.landing-hero) {
+    --drawing: url("../paper-landing.svg") right -1px top -48px;
+    --drawing-fade: linear-gradient(#000 360px, transparent 451px);
+    --grid-fade: linear-gradient(#000 297px, transparent 379px);
   }
 
-  body:has(.chapter-head:not(.chapter-head-inner))::before {
-    --drawing: url("../paper-manual.svg") right -49px top -96px;
+  body:has(.register-hero) {
+    --drawing: url("../paper-stocks.svg") right 383px top -48px;
+    --drawing-fade: linear-gradient(#000 289px, transparent 351px);
+    --grid-fade: linear-gradient(#000 292px, transparent 347px);
   }
 
-  body:has(.register-hero)::before {
-    --drawing: url("../paper-stocks.svg") right 431px top -48px;
+  body:has(.manual-index) {
+    --drawing: url("../paper-manual.svg") right -145px top -48px;
+    --drawing-fade: linear-gradient(#000 493px, transparent 566px);
+    --grid-fade: linear-gradient(#000 380px, transparent 452px);
+  }
+
+  body:has([data-release-index]) {
+    --drawing: url("../paper-releases.svg") right -97px top -48px;
+    --drawing-fade: linear-gradient(#000 366px, transparent 461px);
+    --grid-fade: linear-gradient(#000 370px, transparent 448px);
+  }
+
+  body:has(.chapter-head-inner) {
+    --grid-fade: linear-gradient(#000 248px, transparent 337px);
+  }
+
+  /* Hide the lines behind the cards, including their text. */
+  #download.module,
+  .manual-chapters .manual-chapter {
+    background-color: #f9f8f4;
   }
 }
 
 /* In a narrower window the longest chapter title would run into the drawing. */
 @media (width >= 1440px) {
-  body:has(.chapter-head-inner)::before {
-    --drawing: url("../paper-chapter.svg") right -1px top 0;
+  body:has(.chapter-head-inner) {
+    --drawing: url("../paper-chapter.svg") right -49px top -48px;
+    --drawing-fade: linear-gradient(#000 248px, transparent 342px);
   }
 }
 
