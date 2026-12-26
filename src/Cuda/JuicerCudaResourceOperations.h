@@ -25,6 +25,7 @@ namespace JuicerCuda {
         Failure& outError) noexcept;
 
     namespace ResourceOperations {
+        unsigned image_block_rows() noexcept;
         enum class MeterLaunch : std::uint8_t {
             Weights,
             Meter

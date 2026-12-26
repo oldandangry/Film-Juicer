@@ -411,6 +411,24 @@ set_property(TARGET JuicerScannerSpectralTests PROPERTY CUDA_RESOLVE_DEVICE_SYMB
 add_test(NAME Scanner.Gpu.PreGlareXyz COMMAND JuicerScannerSpectralTests --gtest_fail_if_no_test_selected)
 set_tests_properties(Scanner.Gpu.PreGlareXyz PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
+add_executable(JuicerTallFrameTests
+    "${JUICER_TEST_ROOT}/src/Cuda/Scan/SpectralScan.cu"
+    resource/observed_operations.cpp ofx/instance_host.cpp ofx/production_images.cpp
+    ofx/tall_frames_test.cpp)
+target_compile_definitions(JuicerTallFrameTests PRIVATE JUICER_TALL_FRAME_TESTS=1)
+target_link_libraries(JuicerTallFrameTests PRIVATE
+    juicer_core film_juicer_rust juicer_dependencies juicer_ofx_headers CUDA::cuda_driver
+    GTest::gtest juicer_host_gtest_main)
+set_target_properties(JuicerTallFrameTests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}" CUDA_RESOLVE_DEVICE_SYMBOLS ON)
+add_dependencies(JuicerTallFrameTests juicer_test_resources)
+foreach(route IN ITEMS Direct Print)
+    add_test(NAME Ofx.Gpu.TallFrames.${route}.Ordinary
+        COMMAND JuicerTallFrameTests --gtest_filter=TallFrames.${route} --gtest_fail_if_no_test_selected)
+    set_tests_properties(Ofx.Gpu.TallFrames.${route}.Ordinary PROPERTIES
+        LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+endforeach()
+
 # Route tests supply observed entry and launch objects instead of extracting
 # their uninstrumented copies from juicer_core. The module uses the archive.
 add_executable(JuicerScannerRouteTests
@@ -542,7 +560,7 @@ if(WIN32)
     foreach(target IN ITEMS JuicerCudaInspectTests JuicerCudaInspectGpuTests JuicerDeferredDestroyTests JuicerGrainOfxApertureTests)
         add_dependencies(${target} juicer_tests_cufft)
     endforeach()
-    foreach(target IN ITEMS JuicerOfxModuleTests JuicerOfxContextTests JuicerOfxInstanceTests JuicerOfxActionTests JuicerOfxRenderTests JuicerScannerRouteTests)
+    foreach(target IN ITEMS JuicerOfxModuleTests JuicerOfxContextTests JuicerOfxInstanceTests JuicerOfxActionTests JuicerOfxRenderTests JuicerScannerRouteTests JuicerTallFrameTests)
         add_dependencies(${target} juicer_bin_cufft)
     endforeach()
 endif()

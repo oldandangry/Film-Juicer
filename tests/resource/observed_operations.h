@@ -14,6 +14,7 @@ namespace JuicerTest {
     };
 
     struct Calls {
+        unsigned imageBlockRows = 65535;
         std::array<cudaError_t, 2> meterLaunchFaults{};
         std::array<std::size_t, 2> meterLaunches{};
         cudaError_t meterCleanupWaitFault = cudaSuccess;

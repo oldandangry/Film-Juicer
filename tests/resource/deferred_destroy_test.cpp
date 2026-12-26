@@ -1593,6 +1593,10 @@ namespace {
 } // namespace
 
 namespace JuicerCuda::ResourceOperations {
+    unsigned image_block_rows() noexcept {
+        return 65535;
+    }
+
 
     cudaError_t copy_grain_v2_bank(void* destination, const void* source, std::size_t bytes) {
         return cudaMemcpy(destination, source, bytes, cudaMemcpyHostToDevice);

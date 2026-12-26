@@ -35,6 +35,10 @@ namespace {
 
 namespace JuicerCuda::ResourceOperations {
     using JuicerTest::calls;
+    unsigned image_block_rows() noexcept {
+        return calls.imageBlockRows;
+    }
+
 
     cudaError_t meter_launch_status(MeterLaunch launch) {
         const auto index = static_cast<std::size_t>(launch);
