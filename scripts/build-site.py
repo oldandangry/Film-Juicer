@@ -2310,8 +2310,8 @@ def build(output=DEFAULT_OUTPUT):
 # README assets: SVG figures for the repository README under Resources/readme/. GitHub loads
 # no fonts into images, so text is outlined from Jost. --readme-assets writes them and the
 # README's generated sections: the stock table, and the fragments under site/content/readme/
-# filled from the latest release. --check compares all of them with a fresh render. Both need
-# fonttools (scripts/site-requirements.txt).
+# filled from the latest release and render manifest. --check compares all of them with a
+# fresh render. Both need fonttools (scripts/site-requirements.txt).
 
 README = ROOT / "README.md"
 README_ASSETS = ROOT / "Resources" / "readme"
@@ -2659,14 +2659,14 @@ def backdrop(width, height, grid_left, circle_left, circle_top, circle_size):
     ]
 
 
-def mark_row(setter, colours, x, top, kicker):
+def mark_row(setter, colours, x, top, kicker, kicker_weight=600):
     """The rust FJ block, 60 px square, and the kicker beside it, both centred on the block."""
     face = setter.faces[600]
     baseline = face.baseline(top + 30 - face.line_height(28) / 2, 28)
     return [
         f'<path fill="{RUST}" d="M{svg_number(x)} {svg_number(top)}h60v60h-60Z"/>',
         setter.line("FJ", x + 30, baseline, 28, 600, "#ffffff", -0.05, "middle"),
-        setter.line(kicker, x + 76, baseline, 28, 600, colours.muted, 0.08),
+        setter.line(kicker, x + 76, baseline, 28, kicker_weight, colours.muted, 0.08),
     ]
 
 
@@ -2679,10 +2679,12 @@ def title_line(setter, colours, x, baseline, size, words):
     return parts
 
 
-def ruler(colours, x, top, width):
+def ruler(colours, x, top, width, intervals=80):
     """The exposure scale under the title: fine and coarse ticks, its base line and the rust mark."""
     bottom = top + 12
-    fine = "".join(f"M{svg_number(x + index * width / 80)} {svg_number(bottom - 4)}h1v4h-1Z" for index in range(80))
+    fine = "".join(
+        f"M{svg_number(x + index * width / intervals)} {svg_number(bottom - 4)}h1v4h-1Z" for index in range(intervals)
+    )
     coarse = "".join(f"M{svg_number(x + index * width / 8)} {svg_number(bottom - 9)}h1v9h-1Z" for index in range(8))
     return [
         f'<path fill="{colours.tick_fine}" d="{fine}"/>',
@@ -2706,25 +2708,39 @@ def framed_photo(photo, x, y, width, height):
 
 
 def banner(faces, theme, photo):
-    """The README banner, 1168 × 316, with photo in its frame: nothing in it is under 28 px. The
-    mark and the title start at the left edge and the frame ends at the right one, in line with
-    the README's text."""
+    """The title and portrait line up with the README's left and right text edges."""
     setter = Typesetter(faces)
-    width, height, frame_width, size = 1168, 316, 420, 124
+    width, height, frame_width, size = 1168, 351, 468, 124
     parts = page_ground(theme, width, height)
-    parts += mark_row(setter, theme, 0, 0, "OPENFX FOR DAVINCI RESOLVE")
-    title_top = 60 + 34
+    parts += mark_row(setter, theme, 0, 0, "OPENFX FOR DAVINCI RESOLVE", kicker_weight=500)
+    title_top = 60 + 48
     words = (("FILM-", 200, False), ("JUICER", 300, True))
     # The F's stem, not the space before it, starts at the edge.
     bearing = faces[200].metrics["F"][1] * size / faces[200].units
     parts += title_line(setter, theme, -bearing, faces[200].baseline(title_top, size, 0.86), size, words)
-    ruler_top = title_top + 0.86 * size + 30
-    parts += ruler(theme, 0, ruler_top, 700)
-    tagline_top = ruler_top + 13 + 24
+    ruler_top = title_top + 0.86 * size + 36
+    parts += ruler(theme, 0, ruler_top, width - frame_width - 48)
+    tagline_top = ruler_top + 13 + 32
     parts.append(setter.line(TAGLINE, 0, faces[400].baseline(tagline_top, 32, 1.2), 32, 400, theme.ink))
     parts += framed_photo(photo, width - frame_width, 0, frame_width, height)
     description = f"Film-Juicer, OpenFX for DaVinci Resolve. {TAGLINE}"
     return svg_document(width, height, "Film-Juicer", description, setter, parts)
+
+
+def compact_banner(faces, theme, photo):
+    """Two lines leave room for a taller portrait. The introduction names Resolve below."""
+    setter = Typesetter(faces)
+    width, height, frame_width, size = 600, 300, 276, 98
+    parts = page_ground(theme, width, height)
+    parts += mark_row(setter, theme, 0, 0, "OPENFX", kicker_weight=500)
+    # Align the F's stem and the tail of the J with the left edge.
+    for word, weight, baseline, colour in (("FILM-", 200, 154, theme.ink), ("JUICER", 300, 240, theme.rust)):
+        face = faces[weight]
+        bearing = face.metrics[word[0]][1] * size / face.units
+        parts.append(setter.line(word, -bearing, baseline, size, weight, colour, -0.01))
+    parts += ruler(theme, 0, 283, width - frame_width - 32, intervals=32)
+    parts += framed_photo(photo, width - frame_width, 0, frame_width, height)
+    return svg_document(width, height, "Film-Juicer", "Film-Juicer, OpenFX for DaVinci Resolve.", setter, parts)
 
 
 def social_preview(faces, photo):
@@ -2763,25 +2779,28 @@ def process_description():
     return f"Film-Juicer pipeline. {stages}"
 
 
-def process_figure(faces, theme):
-    """The pipeline at 830 px, about the README's width, with text 14 px or larger."""
+def process_figure(faces, theme, *, compact=False):
+    """Four stages in one row on desktop or two rows in a narrow README."""
     setter = Typesetter(faces)
-    width, gap = 830, 28.0
-    column = (width - (len(PROCESS_STAGES) - 1) * gap) / len(PROCESS_STAGES)
-    body, bottoms = [], []
+    width, columns, size = (360, 2, 17) if compact else (830, 4, 14)
+    gap = 28
+    column = (width - (columns - 1) * gap) / columns
+    body, top, bottom = [], 0.0, 0.0
     for index, stage in enumerate(PROCESS_STAGES):
-        left, y = index * (column + gap), 0.0
+        if index and index % columns == 0:
+            top = bottom + gap
+        left, y = (index % columns) * (column + gap), top
         body.append(setter.line(f"{index + 1:02d}", left, faces[600].baseline(y, 14), 14, 600, theme.label, 0.1))
         y += faces[600].line_height(14) + 4
         body.append(setter.line(stage.title.upper(), left, faces[600].baseline(y, 18), 18, 600, theme.ink))
         y += faces[600].line_height(18) + 4
-        for line in wrap(faces[400], stage.details[:1].upper() + stage.details[1:], 14, column):
-            body.append(setter.line(line, left, faces[400].baseline(y, 14, 1.35), 14, 400, theme.muted))
-            y += 14 * 1.35
-        bottoms.append(y)
-    height = math.ceil(max(bottoms))
+        for line in wrap(faces[400], stage.details[:1].upper() + stage.details[1:], size, column):
+            body.append(setter.line(line, left, faces[400].baseline(y, size, 1.35), size, 400, theme.muted))
+            y += size * 1.35
+        bottom = max(bottom, y)
+    height = math.ceil(bottom)
     dividers = "".join(
-        f"M{svg_number(index * (column + gap) - gap / 2)} 0h1V{height}h-1Z" for index in range(1, len(PROCESS_STAGES))
+        f"M{svg_number(index * (column + gap) - gap / 2)} 0h1V{height}h-1Z" for index in range(1, columns)
     )
     body.append(f'<path fill="{theme.line}" d="{dividers}"/>')
     parts = page_ground(theme, width, height) + body
@@ -2918,7 +2937,9 @@ def readme_assets(stocks, faces, renders):
     files = {"social-preview.svg": social_preview(faces, preview_photo)}
     for theme in THEMES:
         files[f"banner-{theme.name}.svg"] = banner(faces, theme, banner_photo)
+        files[f"banner-compact-{theme.name}.svg"] = compact_banner(faces, theme, banner_photo)
         files[f"process-{theme.name}.svg"] = process_figure(faces, theme)
+        files[f"process-compact-{theme.name}.svg"] = process_figure(faces, theme, compact=True)
         for key in README_PROFILES:
             files[f"{key}-{theme.name}.svg"] = profile_figure(faces, theme, by_key[key])
     return files
@@ -2928,9 +2949,16 @@ def readme_markers(name):
     return f"<!-- {name}: written by scripts/build-site.py --readme-assets -->", f"<!-- /{name} -->"
 
 
-def readme_sections(stocks):
+def readme_sections(stocks, renders):
     """The README's generated sections by marker name."""
     values = content_values(stocks, latest_release(load_releases()))
+    comparison = renders.comparison
+    values.update(
+        before=comparison.before.path,
+        after=comparison.after.path,
+        render_version=renders.version,
+        recipe=comparison_recipe(comparison),
+    )
     sections = {"stock-table": stock_table(stocks)}
     for path in sorted(README_FRAGMENTS.glob("*.md")):
         sections[path.stem] = filled(relative(path), path.read_text(encoding="utf-8"), values).rstrip("\n")
@@ -2978,7 +3006,8 @@ def check_readme(readme=README, assets=README_ASSETS):
     when they match."""
     stocks = load_stocks()
     by_key = {stock.key: stock for stock in stocks}
-    expected = readme_assets(stocks, jost_faces(), load_renders(stocks))
+    renders = load_renders(stocks)
+    expected = readme_assets(stocks, jost_faces(), renders)
     problems = []
     for name, text in expected.items():
         path = assets / name
@@ -3003,7 +3032,7 @@ def check_readme(readme=README, assets=README_ASSETS):
     unexpected = sorted(path.name for path in assets.iterdir() if path.name not in {*expected, png})
     problems += [f"{assets / name}: not a generated README asset" for name in unexpected]
     text = readme.read_text(encoding="utf-8")
-    sections = readme_sections(stocks)
+    sections = readme_sections(stocks, renders)
     fresh = replace_readme_sections(text, sections)
     for name in sections:
         start, end = readme_markers(name)
@@ -3015,8 +3044,9 @@ def check_readme(readme=README, assets=README_ASSETS):
 def write_readme(readme=README, assets=README_ASSETS):
     """Rewrite the generated README assets and the README's generated sections."""
     stocks = load_stocks()
-    files = readme_assets(stocks, jost_faces(), load_renders(stocks))
-    text = replace_readme_sections(readme.read_text(encoding="utf-8"), readme_sections(stocks))
+    renders = load_renders(stocks)
+    files = readme_assets(stocks, jost_faces(), renders)
+    text = replace_readme_sections(readme.read_text(encoding="utf-8"), readme_sections(stocks, renders))
     for name, content in files.items():
         write_text(assets / name, content)
     write_text(readme, text)

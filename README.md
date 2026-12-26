@@ -1,26 +1,19 @@
 <p align="center">
   <picture>
+    <source media="(max-width: 960px) and (prefers-color-scheme: dark)" srcset="Resources/readme/banner-compact-dark.svg">
+    <source media="(max-width: 960px)" srcset="Resources/readme/banner-compact-light.svg">
     <source media="(prefers-color-scheme: dark)" srcset="Resources/readme/banner-dark.svg">
     <img width="100%" src="Resources/readme/banner-light.svg" alt="Film-Juicer, OpenFX for DaVinci Resolve. Exposed, developed, printed, scanned.">
   </picture>
 </p>
 
 <p align="center">
-  <strong>Film-Juicer is a free, open-source film-emulation plug-in for DaVinci Resolve on Windows and Linux.</strong><br>
-  <strong>It needs an NVIDIA GPU.</strong>
+  <strong>Free, open-source film-emulation plug-in for DaVinci&nbsp;Resolve</strong><br>
+  Windows and Linux · NVIDIA&nbsp;GPU&nbsp;required
 </p>
 
-<!-- badges: written by scripts/build-site.py --readme-assets -->
 <p align="center">
-  <a href="https://github.com/oldandangry/Film-Juicer/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/oldandangry/Film-Juicer?style=flat-square&amp;label=release&amp;labelColor=3d444d&amp;color=c44b2b"></a>
-  <img alt="Platform: Windows · Linux" src="https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux-59636e?style=flat-square&amp;labelColor=3d444d">
-  <img alt="Renderer: CUDA 13.2 · Turing+" src="https://img.shields.io/badge/renderer-CUDA%2013.2%20%C2%B7%20Turing%2B-59636e?style=flat-square&amp;labelColor=3d444d">
-  <a href="LICENSE"><img alt="Licence: GPL-3.0-only" src="https://img.shields.io/badge/licence-GPL--3.0--only-59636e?style=flat-square&amp;labelColor=3d444d"></a>
-</p>
-<!-- /badges -->
-
-<p align="center">
-  <a href="#install">Install</a> · <a href="#getting-started">Getting started</a> · <a href="#the-process">The process</a> · <a href="#stocks">Stocks</a> · <a href="#build-from-source">Build</a> · <a href="#credits-and-licence">Credits</a>
+  <a href="#install"><strong>Install</strong></a> · <a href="#getting-started">Get started</a> · <a href="#the-process">Process</a>&nbsp;·&nbsp;<a href="#stocks">Stocks</a>
 </p>
 
 > [!NOTE]
@@ -31,16 +24,25 @@ Film-Juicer models how a film stock responds to light, how it develops, and how 
 ## Install
 
 <!-- install: written by scripts/build-site.py --readme-assets -->
-- **Windows 10/11 x64**: close Resolve, run [**Juicer-Setup-1.1.1.exe**](https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/Juicer-Setup-1.1.1.exe), then find **Juicer** under **OpenFX → Negative-juice**.
-- **x86-64 Linux**: the [**juicer-Linux-v1.1.1-x86-64.tar.gz**](https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/juicer-Linux-v1.1.1-x86-64.tar.gz) bundle needs glibc 2.38 or newer and the NVIDIA driver's `libcuda.so.1`. Resolve on Linux has been reported working on Arch/CachyOS; other distributions are not yet broadly validated. Close Resolve. When updating, first move the old `juicer.ofx.bundle` out of the OFX search directories, because copying over it keeps files the new release no longer ships. Copy the whole bundle, keeping `Contents/Resources` and `Contents/Legal`:
+[Film-Juicer 1.1.1](https://github.com/oldandangry/Film-Juicer/releases/tag/v1.1.1) needs an NVIDIA Turing GPU or newer, a driver supporting CUDA 13.2 and Resolve set to CUDA processing. There is no CPU, OpenCL or Metal path. Both packages include the CUDA runtime. You don't need the CUDA Toolkit, Python or spektrafilm.
 
-  ```sh
-  tar -xzf juicer-Linux-v1.1.1-x86-64.tar.gz
-  sudo mkdir -p /usr/OFX/Plugins/
-  sudo cp -a juicer.ofx.bundle /usr/OFX/Plugins/
-  ```
+### Windows 10/11 x64
 
-- Rendering needs Resolve set up for CUDA processing, an NVIDIA Turing GPU or newer and a driver supporting CUDA 13.2. There is no CPU, OpenCL or Metal path. The packages include the CUDA runtime, so you need no CUDA Toolkit, Python or spektrafilm.
+Close Resolve and run [**Juicer-Setup-1.1.1.exe**](https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/Juicer-Setup-1.1.1.exe). Reopen Resolve and look for **Juicer** under **OpenFX → Negative-juice**.
+
+### Linux x86-64
+
+Download [**juicer-Linux-v1.1.1-x86-64.tar.gz**](https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/juicer-Linux-v1.1.1-x86-64.tar.gz). The bundle needs glibc 2.38 or newer and the NVIDIA driver's `libcuda.so.1`. Resolve on Linux has been reported working on Arch/CachyOS. Other distributions are not yet broadly validated.
+
+Close Resolve. When updating, first move the old `juicer.ofx.bundle` out of the OFX search directories. Copying over it leaves files the new release no longer ships.
+
+Copy the whole bundle, including `Contents/Resources` and `Contents/Legal`.
+
+```sh
+tar -xzf juicer-Linux-v1.1.1-x86-64.tar.gz
+sudo mkdir -p /usr/OFX/Plugins/
+sudo cp -a juicer.ofx.bundle /usr/OFX/Plugins/
+```
 <!-- /install -->
 
 ## Getting started
@@ -57,6 +59,8 @@ Get the exposure, print balance and colour management right before you add grain
 
 <p>
   <picture>
+    <source media="(max-width: 960px) and (prefers-color-scheme: dark)" srcset="Resources/readme/process-compact-dark.svg">
+    <source media="(max-width: 960px)" srcset="Resources/readme/process-compact-light.svg">
     <source media="(prefers-color-scheme: dark)" srcset="Resources/readme/process-dark.svg">
     <img width="100%" src="Resources/readme/process-light.svg" alt="Film-Juicer pipeline. 01 Capture: spectral exposure, diffusion, halation. 02 Develop: dye density, DIR couplers, grain. 03 Print: enlarger, print exposure, print material. 04 Scan: XYZ, output RGB, finishing.">
   </picture>
@@ -67,6 +71,15 @@ Light is sampled at 81 wavelengths from 380 to 780 nm. The model uses the stock'
 Negatives are printed before they are scanned. The enlarger exposes a paper or print film, which adds its own sensitivity, development and dyes. Change the film, the filtration or the print material and the print changes too, so expect to rebalance.
 
 ## Stocks
+
+<!-- comparison: written by scripts/build-site.py --readme-assets -->
+<p align="center">
+  <img width="49%" src="site/renders/hero/comparison-before.jpg" alt="Before, the window and sewing machine with Resolve’s display transform">
+  <img width="49%" src="site/renders/hero/comparison-after.jpg" alt="After, the same frame through Film-Juicer">
+</p>
+
+**Before** (left) uses Resolve’s Color Space Transform. **After** (right) uses Film-Juicer 2.0.0 with Kodak Portra 800, pulled one stop and printed onto Kodak Vision 2383.
+<!-- /comparison -->
 
 <!-- stock-table: written by scripts/build-site.py --readme-assets -->
 | Material | Profiles |

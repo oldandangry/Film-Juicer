@@ -9,7 +9,7 @@ outside the CMake product build and is not part of the shipping archive.
 | `templates/` | Page templates. `base.html` is the shared header and footer; each page type has its own body template |
 | `content/manual/` | The manual chapters, `<number>-<page>.md` |
 | `content/releases/` | One file of release notes per GitHub release |
-| `content/readme/` | Sections of the repository `README.md` that come from the release facts |
+| `content/readme/` | Installation instructions and the stock comparison in the repository `README.md` |
 | `renders/` | The [reference renders](#reference-renders) and `manifest.json`, which records what rendered them |
 | `assets/css/site.css` | Colour, type and component styles |
 | `assets/js/stocks.js` | The Stocks page's filters, the register's opening position, the comparison with a second stock, chart tabs and the chart value readout |
@@ -220,9 +220,9 @@ To render the process photographs:
 
 To change the banner or social preview photograph:
 
-- Export the banner's at 4:3, about 840 × 632, twice its 420 × 316 frame.
-  GitHub shows the banner at 1012 px or narrower, where the frame is up to
-  364 px wide, so this stays sharp on high-density screens.
+- Export the banner photograph at 4:3, about 840 × 630. At a README width
+  of 1012 px the portrait is about 406 px wide. Keep the subject near the
+  centre so it also fits the narrower 276 × 300 frame on phones.
 - Export the social preview's at exactly 512 × 528 (32:33). Its PNG is
   1280 × 640, so the frame there is always 512 × 528 pixels, and more
   resolution would only be scaled away.
@@ -278,8 +278,10 @@ facts as the site:
 
 | File | Contents |
 | --- | --- |
-| `banner-light.svg`, `banner-dark.svg` | The README banner, 1168 × 316, with the manifest's banner photograph embedded |
+| `banner-light.svg`, `banner-dark.svg` | The README banner, 1168 × 351, with the manifest's banner photograph embedded |
+| `banner-compact-light.svg`, `banner-compact-dark.svg` | A two-line wordmark and the same portrait, 600 × 300 |
 | `process-light.svg`, `process-dark.svg` | The four stages, 830 px wide |
+| `process-compact-light.svg`, `process-compact-dark.svg` | The same stages in two rows, 360 px wide |
 | `<key>-light.svg`, `<key>-dark.svg` | The three specimen-sheet charts of each README stock, 830 px wide |
 | `social-preview.svg`, `social-preview.png` | The repository's 1280 × 640 link-card image, light only, with the manifest's social preview photograph embedded |
 
@@ -287,8 +289,11 @@ GitHub loads no fonts into README images, so their text is outlined from
 `assets/fonts/Jost-Variable.ttf`: each glyph is defined once per file and
 placed with `<use>`, kerned by the font's kern feature, without ligatures.
 The README shows the light or dark file through `<picture>`, following the
-reader's GitHub theme, at the full width of the text. Under each stock's charts
-it links to the light file at full size. `?raw=true` makes GitHub open the
+reader's GitHub theme, at the full width of the text. At window widths up to
+960 px the compact banner and process diagram come first in the source list.
+This includes tablets where GitHub's sidebar narrows the README. Under each
+stock's charts the README links to the light file at full size.
+`?raw=true` makes GitHub open the
 drawing itself, not its file page.
 
 The README's images belong to GitHub's page, not to the site's paper. They have
@@ -297,8 +302,7 @@ light and dark themes; rust and the dyes are the only other colours. The light
 files have an opaque white ground, the colour of GitHub's light pages, so they
 stay readable anywhere. The dark files have none, because GitHub's dark themes
 have three different pages: `#0d1117`, `#212830` and `#010409`. Never link to a
-dark file by itself: its light text would open on white. The badges use the same
-greys in both themes.
+dark file by itself: its light text would open on white.
 
 The social preview appears on other sites, so it keeps the site's paper. It
 repeats the palette tokens of `assets/css/site.css`, as the light files do for
@@ -319,9 +323,12 @@ python scripts/build-site.py --check
 `--readme-assets` rewrites the figures and the generated sections of the
 repository `README.md`, each between its markers
 `<!-- <name>: written by scripts/build-site.py --readme-assets -->` and
-`<!-- /<name> -->`: `stock-table` from the profiles, and `badges` and
-`install` from `content/readme/<name>.md` with the latest release's
-placeholders filled. `--check` writes nothing. It reports a figure that
+`<!-- /<name> -->`. The stock table comes from the profiles.
+`content/readme/install.md` takes the downloads and requirements from the
+latest release. `content/readme/comparison.md` uses the landing page's
+original before and after frames, render version and recipe from the render
+manifest. The render version can differ from the latest release.
+`--check` writes nothing. It reports a figure that
 differs from a fresh render, a profile figure whose `data-profile-digest` is
 not its profile's SHA-256, a generated section that differs from its source,
 a missing social-preview PNG or one that is not 1280 × 640, and any other

@@ -207,7 +207,10 @@ GLYPH_DEFINITION = re.compile(r'<path id="(g\d+)" d="[^"]+"/>')
 README_SERIES = re.compile(r'<path data-chart="([a-z]+)" data-series="([a-z]+)" [^>]*\bd="([^"]*)"/>')
 README_AXES = re.compile(r'<path data-axes="([a-z]+)" [^>]*\bd="M([\d.]+) ([\d.]+)H([\d.]+)M[\d.]+ ([\d.]+)V[\d.]+"/>')
 PICTURE = re.compile(
-    r'<picture>\s*<source media="\(prefers-color-scheme: dark\)" srcset="([^"]+)">\s*'
+    r"<picture>\s*"
+    r'(?:<source media="\(max-width: 960px\) and \(prefers-color-scheme: dark\)" srcset="([^"]+)">\s*'
+    r'<source media="\(max-width: 960px\)" srcset="([^"]+)">\s*)?'
+    r'<source media="\(prefers-color-scheme: dark\)" srcset="([^"]+)">\s*'
     r'<img width="100%" src="([^"]+)" alt="([^"]+)">\s*</picture>'
 )
 MARKDOWN_TARGET = re.compile(r'\]\(([^)\s]+)\)|\b(?:href|src|srcset)="([^"]+)"')
@@ -2108,8 +2111,25 @@ class ReadmeAssetTests(unittest.TestCase):
             self.assertIn(f"]({BUILD_SITE['RELEASES_URL']}/download/{latest.tag}/{asset})", text)
         self.assertIn(f"tar -xzf {latest.linux}", text)
         self.assertIn(f"glibc {needs['glibc']} or newer", text)
-        self.assertIn(f'alt="Renderer: CUDA {needs["cuda"]} · {needs["gpu"]}+"', text)
-        self.assertIn(f"renderer-CUDA%20{needs['cuda']}%20%C2%B7%20{needs['gpu']}%2B", text)
+        install = text.split("## Install\n", 1)[1].split("## Getting started\n", 1)[0]
+        self.assertIn(f"[Film-Juicer {latest.version}]({BUILD_SITE['RELEASES_URL']}/tag/{latest.tag})", install)
+        self.assertIn(f"NVIDIA {needs['gpu']} GPU or newer", install)
+        self.assertIn(f"driver supporting CUDA {needs['cuda']}", install)
+        windows, linux = install.split("### Windows 10/11 x64\n", 1)[1].split("### Linux x86-64\n")
+        self.assertIn(latest.windows, windows)
+        self.assertIn(latest.linux, linux)
+
+    def test_readme_compares_the_landing_page_frames(self):
+        text = README.read_text(encoding="utf-8")
+        start, end = BUILD_SITE["readme_markers"]("comparison")
+        example = text.split(start)[1].split(end)[0]
+        pair = self.renders.comparison
+        self.assertEqual(
+            re.findall(r'<img width="49%" src="site/renders/([^"]+)" alt="([^,]+),', example),
+            [(pair.before.path, "Before"), (pair.after.path, "After")],
+        )
+        self.assertIn(f"Film-Juicer {self.renders.version}", example)
+        self.assertIn(BUILD_SITE["comparison_recipe"](pair), example)
 
     def test_profile_figures_plot_the_stored_samples(self):
         charts = {chart.slug: chart for chart in BUILD_SITE["CHARTS"]}
@@ -2193,8 +2213,10 @@ class ReadmeAssetTests(unittest.TestCase):
     def test_photographs_fill_their_frames(self):
         banner, preview = self.renders.banner, self.renders.social_preview
         frames = {
-            "banner-light.svg": (banner, (748, 0, 420, 316)),
-            "banner-dark.svg": (banner, (748, 0, 420, 316)),
+            "banner-light.svg": (banner, (700, 0, 468, 351)),
+            "banner-dark.svg": (banner, (700, 0, 468, 351)),
+            "banner-compact-light.svg": (banner, (324, 0, 276, 300)),
+            "banner-compact-dark.svg": (banner, (324, 0, 276, 300)),
             "social-preview.svg": (preview, (712, 56, 512, 528)),
         }
         for name, (image, (x, y, width, height)) in frames.items():
@@ -2230,10 +2252,16 @@ class ReadmeAssetTests(unittest.TestCase):
         text = README.read_text(encoding="utf-8")
         pictures = PICTURE.findall(text)
         shown = set()
-        for dark, light, alt in pictures:
+        for compact_dark, compact_light, dark, light, alt in pictures:
             self.assertRegex(light, r"^Resources/readme/[a-z0-9_]+-light\.svg$")
             self.assertEqual(dark, light.removesuffix("-light.svg") + "-dark.svg")
             shown |= {Path(dark).name, Path(light).name}
+            if Path(light).name in ("banner-light.svg", "process-light.svg"):
+                self.assertEqual(compact_dark, dark.replace("-dark.svg", "-compact-dark.svg"))
+                self.assertEqual(compact_light, light.replace("-light.svg", "-compact-light.svg"))
+                shown |= {Path(compact_dark).name, Path(compact_light).name}
+            else:
+                self.assertEqual((compact_dark, compact_light), ("", ""))
             if Path(light).name == "process-light.svg":
                 self.assertEqual(alt, BUILD_SITE["process_description"]())
         self.assertEqual(shown, set(self.assets) - {"social-preview.svg"})
@@ -2242,16 +2270,22 @@ class ReadmeAssetTests(unittest.TestCase):
         full_size = re.findall(r"\]\((Resources/readme/[^)]+)\?raw=true\)", text)
         charts = [f"Resources/readme/{key}-light.svg" for key in BUILD_SITE["README_PROFILES"]]
         self.assertEqual(full_size, charts)
-        self.assertEqual(text.count("Resources/readme/"), 2 * len(pictures) + len(charts))
+        self.assertEqual(text.count("Resources/readme/"), len(shown) + len(charts))
 
     def test_readme_opens_with_what_it_is_and_what_it_needs(self):
         text = README.read_text(encoding="utf-8")
-        opening = " ".join(re.sub(r"<[^>]+>", " ", text[: text.index("<!-- badges")]).split())
-        for words in ("free", "film-emulation plug-in for DaVinci Resolve", "Windows and Linux", "NVIDIA GPU"):
+        opening = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", text.split("> [!NOTE]")[0])).split())
+        for words in (
+            "Free, open-source",
+            "film-emulation plug-in for DaVinci Resolve",
+            "Windows and Linux",
+            "NVIDIA GPU required",
+        ):
             self.assertIn(words, opening)
+        self.assertNotIn("img.shields.io", text)
 
     def test_the_process_figure_shows_each_stage(self):
-        for theme in ("light", "dark"):
+        for theme in ("light", "dark", "compact-light", "compact-dark"):
             text = self.assets[f"process-{theme}.svg"]
             for number, stage in enumerate(BUILD_SITE["PROCESS_STAGES"], 1):
                 self.assertIn(f'data-text="{number:02d}"', text, theme)
