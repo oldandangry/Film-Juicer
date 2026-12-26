@@ -540,40 +540,66 @@ class SiteRuleTests(unittest.TestCase):
 
     def test_drafting_paper_cells_fit_the_pixels_and_the_cards(self):
         stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
-        unit = int(re.search(r"--grid-unit:\s*(\d+)px;", stylesheet).group(1))
-        self.assertEqual(unit % 4, 0)
+        units = [int(size) for size in re.findall(r"--grid-unit:\s*(\d+)px;", stylesheet)]
+        self.assertEqual(len(units), 2)
+        desktop, compact = units
+        self.assertLess(compact, desktop)
+        for unit in units:
+            self.assertEqual(unit % 4, 0)
         cards = re.search(r"\.landing-mosaic\s*\{[^}]*min\((\d+)rem,", stylesheet).group(1)
-        self.assertEqual(9 * unit, 16 * int(cards))
+        self.assertEqual(9 * desktop, 16 * int(cards))
         drawn = (
             f"@media (width >= 1360px) {{\n  .landing-mosaic {{\n    grid-template-columns: minmax(0, 1fr) {cards}rem;"
         )
         self.assertEqual(stylesheet.count(drawn), 1)
 
-    def test_drafting_paper_drawings_sit_on_the_grid(self):
+    def test_full_size_drafting_paper_drawings_sit_on_the_grid(self):
         """Offsets and sizes are whole cells, give or take the pixel that holds the last line."""
         stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
         unit = int(re.search(r"--grid-unit:\s*(\d+)px;", stylesheet).group(1))
-        placed = re.findall(
-            r'--drawing: url\("\.\./(paper-[a-z]+\.svg)"\) right (-?\d+)px top (-?\d+)(?:px)?;', stylesheet
+        drawings = dict(
+            re.findall(r'body:has\(([^)]+)\)\s*\{[^}]*--drawing: url\("\.\./(paper-[a-z]+\.svg)"\)', stylesheet)
         )
-        self.assertEqual({name for name, _, _ in placed}, {path.name for path in (SITE / "assets").glob("paper-*.svg")})
-        for name, right, top in placed:
+        placed = re.findall(
+            r"body:has\(([^)]+)\)\s*\{[^}]*--wide-drawing: var\(--drawing\) right (-?\d+)px top (-?\d+)(?:px)?;",
+            stylesheet,
+        )
+        self.assertEqual(set(drawings.values()), {path.name for path in (SITE / "assets").glob("paper-*.svg")})
+        self.assertEqual({selector for selector, _, _ in placed}, set(drawings))
+        for selector, right, top in placed:
+            name = drawings[selector]
             with self.subTest(drawing=name):
                 size = re.search(r'width="(\d+)" height="(\d+)"', (SITE / "assets" / name).read_text(encoding="utf-8"))
                 width, height = map(int, size.groups())
                 self.assertEqual([(int(right) + 1) % unit, int(top) % unit, width % unit, height % unit], [0, 0, 1, 1])
 
-    def test_drafting_paper_is_for_wide_screens_only(self):
-        """Phones, print and forced colours get plain paper."""
+    def test_drafting_paper_is_for_screens_only(self):
+        """Print and forced colours get plain paper at every width."""
         stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
-        guard = "@media screen and (width > 920px) and (forced-colors: none) {"
+        guard = "@media screen and (forced-colors: none) {"
         self.assertEqual(stylesheet.count(guard), 1)
         before, _, rest = stylesheet.partition(guard)
         guarded, _, after = rest.partition("\n}")
-        for layer in ("body::before", "body::after"):
+        for layer in (
+            "body::before",
+            "body::after",
+            ".kicker::after",
+            ".landing-lead::before",
+            ".register-hero::before",
+            ".chapter-head::before",
+            ".chapter-head-inner::before",
+        ):
             self.assertIn(layer, guarded)
             self.assertNotIn(layer, before + after)
-        self.assertIn("var(--drawing, none)", guarded)
+        self.assertIn("var(--wide-drawing, none)", guarded)
+
+    def test_drafting_paper_flows_with_the_heading(self):
+        stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")
+        phone, tablet = stylesheet.split("@media (640px < width < 1440px) {")
+        phone = phone.split("@media (width <= 640px) {")[1]
+        self.assertRegex(phone, r"\.kicker::after\s*\{[^}]*flex:[^}]*background: var\(--drawing\)")
+        self.assertRegex(tablet, r"\.chapter-head::before,[^{]*\{[^}]*background: var\(--drawing\)")
+        self.assertRegex(tablet, r"\.register-hero::before\s*\{[^}]*flex:")
 
     def test_drafting_paper_uses_the_drawing_for_each_page(self):
         stylesheet = (SITE / "assets/css/site.css").read_text(encoding="utf-8")

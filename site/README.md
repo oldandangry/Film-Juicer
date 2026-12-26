@@ -496,14 +496,16 @@ curve.
   instead fill the top of their card.
 - The drafting paper, after atq-graphics.com, lies behind the top of the page
   only and fades out before lists and reading text. It never shows through
-  photographs, their surround or charts. Phones, print and forced colours get
-  plain paper. Its cell is a multiple of 4 px, so the lines are even at every
-  common display scaling, and its lines are solid colours that keep small text
-  at 4.5:1.
+  photographs, their surround or charts. Print and forced colours get plain
+  paper. The 48 px grid tightens to 28 px when the navigation moves to a
+  second row. Both sizes keep the lines even at common display scales, and
+  their solid colours keep small text at 4.5:1.
 - Home, Stocks and Releases use the layered drawings. The Manual index and
-  its chapters use the arcs. Each drawing is anchored to the grid beside the
-  heading and may continue behind opaque cards. It stays clear of visible
-  text, photographs and charts. Stock sheets have no drawing.
-- Drawings start at 1360 px, or 1440 px for chapters to leave room for the
-  longest title. They require a 16 px root font size because the grid is
-  fixed in pixels while the type and cards scale with the reader’s settings.
+  its chapters use the arcs. Stock sheets have no drawing. Up to 640 px the
+  drawing shares the small label’s row, leaving the full width for the title.
+  In wider windows it scales beside the heading. On Home a narrow column
+  shows a close-up of the first assembly and its annotation.
+- From 1360 px, or 1440 px for chapters, the full-size drawings sit on the
+  grid and may continue behind opaque cards. Only this placement requires
+  a 16 px root font size because the grid is fixed in pixels while the type
+  and cards scale with the reader’s settings.

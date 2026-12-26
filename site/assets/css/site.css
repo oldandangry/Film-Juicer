@@ -44,9 +44,9 @@
   --text-body: 1.0625rem;
   --max: 1600px;
   --gutter: clamp(1.25rem, 4vw, 4.5rem);
-  /* The space above the header and above the page's content; the drafting
-     paper adds both to the header's 3.5rem to find the top of the content. */
+  /* The drafting paper adds these spaces to the height of the header rows. */
   --head-top: clamp(1.5rem, 3vw, 2.5rem);
+  --head-rows: 3.5rem;
   --main-top: clamp(2.25rem, 4vw, 3.5rem);
   /* The drafting paper. A cell is a multiple of 4 px, so its lines are even
      at 125, 150, 175 and 200 % display scaling. The tones are solid, so two
@@ -132,11 +132,10 @@ a:hover {
   padding: 0 var(--gutter);
 }
 
-/* Drafting paper, after atq-graphics.com: a 48 px grid behind the top of the
-   page, hung from the top right corner of the content. The landing page's
-   cards are nine cells wide, so their edges lie on the heavier lines. It fades
-   out before the reading text. Phones, print and forced colours get none. */
-@media screen and (width > 920px) and (forced-colors: none) {
+/* Drafting paper, after atq-graphics.com. The grid hangs from the top right
+   of the content. On wide screens the landing page's cards are nine cells
+   wide, so their edges lie on the heavier lines. */
+@media screen and (forced-colors: none) {
   body::before,
   body::after {
     content: "";
@@ -144,7 +143,7 @@ a:hover {
     z-index: -1;
     inset: 0 0 auto;
     height: 48rem;
-    padding: round(var(--head-top) + 3.5rem + var(--main-top), 1px)
+    padding: round(var(--head-top) + var(--head-rows) + var(--main-top), 1px)
       round(max(var(--gutter), (100% - var(--max)) / 2 + var(--gutter)), 1px) 0;
     pointer-events: none;
   }
@@ -163,18 +162,201 @@ a:hover {
     mask-composite: intersect;
   }
 
-  /* The drawing has its own ink strength and can extend past the grid.
-     Its clearances assume a 16 px root and a 432 px Download card. */
+  /* The full drawing can extend behind the cards. Its clearances assume a
+     16 px root and a 432 px Download card. Smaller versions flow with the type. */
   body::after {
-    background: var(--drawing, none) no-repeat;
+    background: var(--wide-drawing, none) no-repeat;
     background-origin: content-box;
     mask-image: var(--drawing-fade, none);
     opacity: calc(0.86 * (1 - sign(abs(1rem - 16px))));
   }
 
-  /* The introduction stands beside the heavier line, as the cards' text does. */
-  .register-lede {
-    padding-left: 1rem;
+  body:has(.landing-hero) {
+    --drawing: url("../paper-landing.svg");
+    --drawing-ratio: 2;
+    --drawing-width: clamp(6rem, 100% - max(26rem, 46vw), 23rem);
+  }
+
+  body:has(.register-hero) {
+    --drawing: url("../paper-stocks.svg");
+    --drawing-ratio: 529 / 289;
+  }
+
+  body:has(.manual-index) {
+    --drawing: url("../paper-manual.svg");
+    --drawing-ratio: 769 / 481;
+    --drawing-width: 43vw;
+  }
+
+  body:has([data-release-index]) {
+    --drawing: url("../paper-releases.svg");
+    --drawing-ratio: 673 / 385;
+    --drawing-width: 39vw;
+  }
+
+  body:has(.chapter-head-inner) {
+    --drawing: url("../paper-chapter.svg");
+    --drawing-ratio: 2;
+    --drawing-width: clamp(8.5rem, 100% - 34rem, 22vw);
+  }
+
+  @media (width <= 920px) {
+    body {
+      --head-rows: calc(3.5rem + 1rem + 44px);
+      --grid-unit: 28px;
+    }
+
+    body:has(.kicker) {
+      --grid-fade: linear-gradient(#000 186px, transparent 313px);
+    }
+  }
+
+  @media (width > 920px) {
+    .register-lede {
+      padding-left: 1rem;
+    }
+  }
+
+  /* In the narrowest columns the drawing shares the label's row. The title
+     below still has the full measure, even for long chapter names. */
+  @media (width <= 640px) {
+    .register-hero > div {
+      width: 100%;
+    }
+
+    .kicker {
+      text-wrap: balance;
+    }
+
+    .kicker::after {
+      content: "";
+      align-self: center;
+      flex: 0 0 clamp(6.5rem, 100% - 13.5rem, 9rem);
+      max-width: 42%;
+      margin: -1rem 0 0 auto;
+      aspect-ratio: var(--drawing-ratio);
+      background: var(--drawing) center / 110% auto no-repeat;
+      /* Reinforce the hairlines at a fraction of their original size. */
+      filter: drop-shadow(0 0 0 rgb(117 76 43 / 45%));
+      pointer-events: none;
+    }
+
+    /* Leave three lines for the longer Home label down to 320 px. */
+    .landing-lead .kicker::after {
+      flex-basis: clamp(5rem, 100% - 12.5rem, 8rem);
+    }
+
+    .register-hero .kicker::after {
+      flex-basis: clamp(7rem, 100% - 12rem, 11rem);
+      aspect-ratio: 1.85;
+      background-size: 122% auto;
+    }
+
+    main:has([data-release-index]) .kicker::after {
+      flex-basis: min(38vw, 9rem);
+    }
+
+    main:has(.manual-index) .kicker::after {
+      background-size: 122% auto;
+      background-position: 34% 26%;
+    }
+  }
+
+  /* In the space between phone and full-size paper, the heading and its
+     introduction wrap around the drawing. Chapters switch to full size later. */
+  @media (640px < width < 1440px) {
+    main .chapter-head {
+      max-width: none;
+    }
+
+    .landing-lead::before,
+    .chapter-head::before,
+    .register-hero::before {
+      aspect-ratio: var(--drawing-ratio);
+      background: var(--drawing) center / contain no-repeat;
+      pointer-events: none;
+    }
+
+    .landing-lead::before,
+    .chapter-head::before {
+      float: right;
+      width: var(--drawing-width);
+      margin: -1.25rem 0 0 0.75rem;
+    }
+
+    .chapter-head-inner::before {
+      content: "";
+    }
+  }
+
+  @media (640px < width < 1360px) {
+    .landing-lead::before,
+    .chapter-head::before,
+    .register-hero::before {
+      content: "";
+    }
+
+    .landing-lead .kicker {
+      text-wrap: balance;
+    }
+
+    .chapter-head:not(.chapter-head-inner) .chapter-lede {
+      text-wrap: pretty;
+    }
+
+    .landing-lead::before {
+      margin-bottom: -1.25rem;
+      background-size: 115% auto;
+      background-position: center top;
+    }
+
+    /* The register has a flex row. Put the drawing between the title and
+       the introduction, letting the latter take the next row on tablets. */
+    main .register-hero {
+      gap: 0.875rem 1.25rem;
+    }
+
+    .register-hero::before {
+      order: 1;
+      align-self: center;
+      flex: 1 1 21vw;
+      max-width: 23rem;
+      margin: -1.5rem 0;
+    }
+
+    .register-hero .register-lede {
+      order: 2;
+      flex: 1 1 20rem;
+    }
+
+    @media (width <= 920px) {
+      .chapter-head::before {
+        margin-top: -2.25rem;
+      }
+
+      .register-hero::before {
+        flex: none;
+        width: 33vw;
+        margin: -2rem 0 -1.5rem;
+      }
+
+      .register-hero .register-lede {
+        flex-basis: 100%;
+        max-width: none;
+        text-wrap: balance;
+      }
+    }
+  }
+
+  /* Frame the first assembly and its annotation in a narrow strip. */
+  @media (width <= 640px), (1100px < width < 1360px) {
+    .landing-lead .kicker::after,
+    .landing-lead::before {
+      aspect-ratio: 1.38;
+      background-size: 210% auto;
+      background-position: 25% 0;
+      mask-image: linear-gradient(to right, transparent, #000 15% 80%, transparent);
+    }
   }
 }
 
@@ -200,25 +382,25 @@ a:hover {
 /* Each offset cancels the pixel that an SVG needs for its last line. */
 @media (width >= 1360px) {
   body:has(.landing-hero) {
-    --drawing: url("../paper-landing.svg") right -1px top -48px;
+    --wide-drawing: var(--drawing) right -1px top -48px;
     --drawing-fade: linear-gradient(#000 360px, transparent 451px);
     --grid-fade: linear-gradient(#000 297px, transparent 379px);
   }
 
   body:has(.register-hero) {
-    --drawing: url("../paper-stocks.svg") right 383px top -48px;
+    --wide-drawing: var(--drawing) right 383px top -48px;
     --drawing-fade: linear-gradient(#000 289px, transparent 351px);
     --grid-fade: linear-gradient(#000 292px, transparent 347px);
   }
 
   body:has(.manual-index) {
-    --drawing: url("../paper-manual.svg") right -145px top -48px;
+    --wide-drawing: var(--drawing) right -145px top -48px;
     --drawing-fade: linear-gradient(#000 493px, transparent 566px);
     --grid-fade: linear-gradient(#000 380px, transparent 452px);
   }
 
   body:has([data-release-index]) {
-    --drawing: url("../paper-releases.svg") right -97px top -48px;
+    --wide-drawing: var(--drawing) right -97px top -48px;
     --drawing-fade: linear-gradient(#000 366px, transparent 461px);
     --grid-fade: linear-gradient(#000 370px, transparent 448px);
   }
@@ -234,10 +416,10 @@ a:hover {
   }
 }
 
-/* In a narrower window the longest chapter title would run into the drawing. */
+/* Leave the longest chapter title room before the drawing reaches full size. */
 @media (width >= 1440px) {
   body:has(.chapter-head-inner) {
-    --drawing: url("../paper-chapter.svg") right -49px top -48px;
+    --wide-drawing: var(--drawing) right -49px top -48px;
     --drawing-fade: linear-gradient(#000 248px, transparent 342px);
   }
 }
@@ -2517,9 +2699,12 @@ main:has(.chapter-head-inner) {
     line-height: 1.4;
   }
 
+  body:has(.stock-list) {
+    --main-top: 1.75rem;
+  }
+
   main:has(.stock-list) {
     gap: 1.5rem;
-    padding-top: 1.75rem;
   }
 
   .register-hero {
