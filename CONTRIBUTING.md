@@ -154,7 +154,8 @@ Use CMake presets for the native build, shipping Rust archive and staged
 bundle. Run native cases with CTest and Rust cases directly with locked
 workspace nextest and Cargo doctests in Debug and Release. Package Release
 once per platform with testing and benchmarks off. Run the isolated probes
-and audit before enabling tests in that preset. Build the test executables
+and audit on both platforms before enabling tests in either local Release
+tree. Build the test executables
 and audit the same candidate again before CTest. Keep the Release package
 setup fixture enabled. Benchmarks also require the original production
 package and a successful full audit. Only Debug stages its own
@@ -164,10 +165,15 @@ the [build](docs/building.md) and [test](tests/README.md) guides.
 
 For unrelated, low-risk changes that already warrant broad local validation,
 the [routine local selections](tests/README.md#routine-local-selections)
-retain 104 single-GPU cases and 44 Rust placement proof executions across
+retain 124 single-GPU cases and 44 Rust placement proof executions across
 the four presets. Use the full matrix when any of the listed qualification
 triggers apply. Run the focused consumers, all host checks and workspace
 doctests in either cadence. Hosted checks keep their full selections.
+
+Choose the scope once from the diff and its consumers. Record the reason
+in the existing work record. For any new recurring case, identify what
+existing tests cover, what they miss and why the proposed frequency is
+necessary. Include measured time and disk writes when available.
 
 Nextest runs each Rust test in its own process, with as many at once as the
 machine has processors. Include the process ID in the name of every file or
