@@ -1,3 +1,4 @@
+#include "Cuda/ImageLaunch.cuh"
 #include "Cuda/Scan/PostEffects.h"
 #include <cuda_runtime.h>
 
@@ -88,10 +89,10 @@ namespace {
     };
 
     struct DefectTileFootprint {
-        int pixelX;
-        int pixelY;
-        int tileX;
-        int tileY;
+        std::int64_t pixelX;
+        std::int64_t pixelY;
+        std::int64_t tileX;
+        std::int64_t tileY;
         int width;
         int height;
         float scale;
@@ -539,16 +540,16 @@ namespace {
 
 namespace {
     __global__ void apply_film_defects_kernel(
-        JuicerCuda::FilmDefectsPayload defects, int width, int height, float* ioC, float* ioM, float* ioY, float* dustTransmittance) { // NOLINT(bugprone-easily-swappable-parameters) Bind the C/M/Y destinations in channel order before the optional dust plane.
+        JuicerCuda::FilmDefectsPayload defects, int width, int height, float* ioC, float* ioM, float* ioY, float* dustTransmittance, JuicerCuda::FirstRow firstRow) { // NOLINT(bugprone-easily-swappable-parameters) Bind the C/M/Y destinations in channel order before the optional dust plane.
         __shared__ DefectPrimitive batch[32];
         const int tx = static_cast<int>(blockIdx.x * blockDim.x);
-        const int ty = static_cast<int>(blockIdx.y * blockDim.y);
+        const int ty = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y);
         const int x = tx + static_cast<int>(threadIdx.x);
         const int y = ty + static_cast<int>(threadIdx.y);
-        const int fullX = x + defects.roiOffsetX;
-        const int fullY = y + defects.roiOffsetY;
-        const float dust = evaluate_defect_family(defects, 0, DefectTileFootprint{fullX, fullY, tx + defects.roiOffsetX, ty + defects.roiOffsetY, static_cast<int>(blockDim.x), static_cast<int>(blockDim.y), 1.0f}, batch);
-        const float retained = evaluate_defect_family(defects, 1, DefectTileFootprint{fullX, fullY, tx + defects.roiOffsetX, ty + defects.roiOffsetY, static_cast<int>(blockDim.x), static_cast<int>(blockDim.y), 1.0f}, batch);
+        const auto fullX = static_cast<std::int64_t>(x) + defects.roiOffsetX;
+        const auto fullY = static_cast<std::int64_t>(y) + defects.roiOffsetY;
+        const float dust = evaluate_defect_family(defects, 0, DefectTileFootprint{fullX, fullY, static_cast<std::int64_t>(tx) + defects.roiOffsetX, static_cast<std::int64_t>(ty) + defects.roiOffsetY, static_cast<int>(blockDim.x), static_cast<int>(blockDim.y), 1.0f}, batch);
+        const float retained = evaluate_defect_family(defects, 1, DefectTileFootprint{fullX, fullY, static_cast<std::int64_t>(tx) + defects.roiOffsetX, static_cast<std::int64_t>(ty) + defects.roiOffsetY, static_cast<int>(blockDim.x), static_cast<int>(blockDim.y), 1.0f}, batch);
         if (x < width && y < height) {
             const std::size_t i = static_cast<std::size_t>(y) * width + x;
             if (dustTransmittance) {
@@ -563,10 +564,10 @@ namespace {
     }
 
     __global__ void gate_defect_transmittance_kernel(
-        JuicerCuda::FilmDefectsPayload defects, float* output, int width, int height) {
+        JuicerCuda::FilmDefectsPayload defects, float* output, int width, int height, JuicerCuda::FirstRow firstRow) {
         __shared__ DefectPrimitive batch[32];
         const int tx = static_cast<int>(blockIdx.x * blockDim.x);
-        const int ty = static_cast<int>(blockIdx.y * blockDim.y);
+        const int ty = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y);
         const int x = tx + static_cast<int>(threadIdx.x);
         const int y = ty + static_cast<int>(threadIdx.y);
         const float dust = evaluate_defect_family(defects, 2, DefectTileFootprint{x, y, tx, ty, static_cast<int>(blockDim.x), static_cast<int>(blockDim.y), 2.0f}, batch);
@@ -601,17 +602,9 @@ extern "C" cudaError_t juicer_cuda_apply_film_defects(
                               : nullptr;
     const dim3 threads(32, 8);
     const dim3 blocks(
-        (static_cast<unsigned int>(width) + threads.x - 1) / threads.x,
-        (static_cast<unsigned int>(height) + threads.y - 1) / threads.y);
-    apply_film_defects_kernel<<<blocks, threads, 0, stream>>>(
-        *defects,
-        width,
-        height,
-        densityC,
-        densityM,
-        densityY,
-        dustTransmittance);
-    return cudaGetLastError();
+        JuicerCuda::block_count(width, threads.x),
+        JuicerCuda::block_count(height, threads.y));
+    return JuicerCuda::launch_rows({blocks, threads, 0, stream}, threads.y, apply_film_defects_kernel, *defects, width, height, densityC, densityM, densityY, dustTransmittance);
 }
 
 extern "C" cudaError_t juicer_cuda_build_gate_defect_transmittance_focused(
@@ -628,12 +621,7 @@ extern "C" cudaError_t juicer_cuda_build_gate_defect_transmittance_focused(
                               : nullptr;
     const dim3 threads(32, 8);
     const dim3 blocks(
-        (static_cast<unsigned int>(gateTransmittanceWidth) + threads.x - 1) / threads.x,
-        (static_cast<unsigned int>(gateTransmittanceHeight) + threads.y - 1) / threads.y);
-    gate_defect_transmittance_kernel<<<blocks, threads, 0, stream>>>(
-        *defects,
-        gateTransmittance,
-        gateTransmittanceWidth,
-        gateTransmittanceHeight);
-    return cudaGetLastError();
+        JuicerCuda::block_count(gateTransmittanceWidth, threads.x),
+        JuicerCuda::block_count(gateTransmittanceHeight, threads.y));
+    return JuicerCuda::launch_rows({blocks, threads, 0, stream}, threads.y, gate_defect_transmittance_kernel, *defects, gateTransmittance, gateTransmittanceWidth, gateTransmittanceHeight);
 }

@@ -58,6 +58,7 @@ namespace JuicerProcess {
         Root* root = nullptr;
         JuicerCuda::Resources* resources = nullptr;
         JuicerCuda::Resources* grainStaticResources = nullptr;
+        void* scatterHalationSweep = nullptr;
         void* scatterHalationFilterBlock = nullptr;
         void* scatterHalationCarrierBlock = nullptr;
         float* scatterHalationFilterTemp = nullptr;

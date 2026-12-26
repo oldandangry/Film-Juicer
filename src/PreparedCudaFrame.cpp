@@ -4,6 +4,13 @@
 
 #include "ProcessRoot.h"
 
+#if defined(JUICER_TALL_FRAME_TESTS)
+namespace JuicerTest {
+    extern thread_local bool forceDedicatedFilter;
+    void observe_filter(bool dedicated, bool carry);
+} // namespace JuicerTest
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -730,16 +737,22 @@ namespace JuicerProcess {
                     !ensure_scratch_workspace(*workspace, cudaStreamOpaque, outError)) {
                     return false;
                 }
-                bool canRetry = false;
-                if (!JuicerCuda::ResourceManager::command_prepare_spatial_dir_raw_pair(
-                        transaction, *resources, request, cudaStreamOpaque, rawPair, canRetry, outError)) {
-                    if (!canRetry) {
-                        return false;
+#if defined(JUICER_TALL_FRAME_TESTS)
+                if (!JuicerTest::forceDedicatedFilter) {
+#endif
+                    bool canRetry = false;
+                    if (!JuicerCuda::ResourceManager::command_prepare_spatial_dir_raw_pair(
+                            transaction, *resources, request, cudaStreamOpaque, rawPair, canRetry, outError)) {
+                        if (!canRetry) {
+                            return false;
+                        }
+                        // The dedicated filter leaves the existing lower-memory DIR
+                        // candidates available if early Y/M admission runs out of capacity.
+                        outError = {};
                     }
-                    // The dedicated filter leaves the existing lower-memory DIR
-                    // candidates available if early Y/M admission runs out of capacity.
-                    outError = {};
+#if defined(JUICER_TALL_FRAME_TESTS)
                 }
+#endif
             }
         }
 
@@ -779,6 +792,7 @@ namespace JuicerProcess {
                 requestedHeight,
                 carrierSource,
                 dedicatedFilter,
+                descriptor,
                 shape,
                 failedFact)) {
             return failAdmission(failedFact, 0, {});
@@ -811,6 +825,11 @@ namespace JuicerProcess {
             return failAdmission("carrier_allocation_block", shape.filterBytes, allocationError);
         }
 
+        if (shape.sweepBytes != 0 && !allocate_device_bytes(
+                                         &scatterHalationSweep, shape.sweepBytes, "scatter halation line states", allocationError)) {
+            return failAdmission("sweep_allocation_block", shape.filterBytes + shape.carrierBytes, allocationError);
+        }
+
         scatterHalationFilterTemp = rawPair.y;
         scatterHalationWeightedAccumulation = rawPair.m;
         if (filterBlock) {
@@ -820,6 +839,11 @@ namespace JuicerProcess {
             scatterHalationWeightedAccumulation = reinterpret_cast<float*>(
                 filterBytes + shape.filterSecondPlaneOffset);
         }
+#if defined(JUICER_TALL_FRAME_TESTS)
+        if (descriptor) {
+            JuicerTest::observe_filter(filterBlock != nullptr, scatterHalationSweep != nullptr);
+        }
+#endif
         scatterHalationCarrierSource = carrierSource;
         if (carrierBlock) {
             auto* carrierBytes = static_cast<std::byte*>(carrierBlock);

@@ -63,7 +63,7 @@ namespace {
              }) {
             ScatterHalationAllocationShape shape{};
             const char* failedFact = nullptr;
-            ASSERT_TRUE(JuicerProcess::derive_scatter_halation_allocation_shape(width, height, expected.carrier, expected.dedicatedFilter, shape, failedFact));
+            ASSERT_TRUE(JuicerProcess::derive_scatter_halation_allocation_shape(width, height, expected.carrier, expected.dedicatedFilter, nullptr, shape, failedFact));
             const JuicerProcess::Root::PreparationIdentity identity{};
             ScatterHalationFrameDescriptor descriptor{};
             descriptor.recipeHash = kDescriptorHash;
@@ -73,6 +73,35 @@ namespace {
             EXPECT_NE(diagnostic.find(std::string("attempted_block_shape=") + expected.blocks + " "), std::string::npos);
             EXPECT_NE(diagnostic.find("physical_allocation_count=" + std::to_string(expected.count) + " "), std::string::npos);
         }
+    }
+
+    TEST(ScratchRequest, SweepStorageUsesTheExecutingGridAndLargestLiveTriple) {
+        using Source = JuicerCuda::ScatterHalationCarrierSource;
+        ScatterHalationFrameDescriptor descriptor{};
+        descriptor.bounceCount = 3;
+        auto& red = descriptor.channels[0];
+        red.totalStrength = 0.015F;
+        auto& filter = red.bounce[1];
+        const auto check = [&](ScratchRequestExtent extent, std::size_t expected) {
+            JuicerProcess::ScatterHalationAllocationShape shape{};
+            const char* failure = nullptr;
+            ASSERT_TRUE(JuicerProcess::derive_scatter_halation_allocation_shape(extent.requestedWidth, extent.requestedHeight, Source::CameraDiffusionStagePlanes, false, &descriptor, shape, failure));
+            EXPECT_EQ(shape.sweepBytes, expected);
+            EXPECT_EQ(shape.requestedBytes, expected);
+            EXPECT_EQ(shape.physicalAllocationCount, expected ? 1U : 0U);
+        };
+        filter.kind = ScatterHalationGaussianKind::YvvReplicateFactored;
+        check({8, 65536}, 0);
+        check({8, 65537}, 8 * std::size_t{3} * sizeof(float));
+        filter.kind = ScatterHalationGaussianKind::YvvReplicateWide;
+        filter.halfGrid = true;
+        check({8, 131072}, 0);
+        check({8, 131074}, 4 * std::size_t{3} * sizeof(double));
+        check({131074, 8}, 4 * std::size_t{3} * sizeof(double));
+        red.bounce[0] = filter;
+        red.bounce[0].halfGrid = false;
+        check({8, 131074}, 8 * std::size_t{3} * sizeof(double));
+        check({131074, 65538}, 131074 * std::size_t{3} * sizeof(double));
     }
 
     TEST(ScratchRequest, SpatialDirShedsAtEitherLargeFrameBoundary) {

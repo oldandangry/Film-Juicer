@@ -1,3 +1,4 @@
+#include "Cuda/ImageLaunch.cuh"
 #include "Cuda/Film/JuicerCudaScatterHalation.h"
 
 #include <array>
@@ -10,7 +11,14 @@
 
 #include "ScatterHalation.h"
 
-#if defined(JUICER_TEST_SEAMS)
+#if defined(JUICER_TALL_FRAME_TESTS)
+namespace JuicerTest {
+    cudaError_t observe_sweep(const void* kernel, dim3& grid, unsigned threads, int begin, int end, bool reverse, cudaStream_t stream);
+    cudaError_t after_sweep(const void* carry, cudaStream_t stream);
+} // namespace JuicerTest
+#endif
+
+#if defined(JUICER_TEST_SEAMS) || defined(JUICER_TALL_FRAME_TESTS)
 #include "halation_probe.h"
 #endif
 
@@ -34,22 +42,22 @@ namespace {
     };
 
 
-    __device__ int reflect_index(int index, int extent) {
+    __device__ int reflect_index(std::int64_t index, std::int64_t extent) {
         if (index >= 0 && index < extent) {
-            return index;
+            return static_cast<int>(index);
         }
         if (index >= -extent && index < 0) {
-            return -index - 1;
+            return static_cast<int>(-index - 1);
         }
         if (index >= extent && index < 2 * extent) {
-            return 2 * extent - 1 - index;
+            return static_cast<int>(2 * extent - 1 - index);
         }
-        const int period = 2 * extent;
+        const auto period = 2 * extent;
         index %= period;
         if (index < 0) {
             index += period;
         }
-        return index >= extent ? period - 1 - index : index;
+        return static_cast<int>(index >= extent ? period - 1 - index : index);
     }
 
     __device__ float accumulate_weighted(
@@ -76,9 +84,9 @@ namespace {
         return sourceTerm + scatteredTerm;
     }
 
-    __global__ void clear_plane_kernel(float* plane, int width, int height) {
+    __global__ void clear_plane_kernel(float* plane, int width, int height, JuicerCuda::FirstRow firstRow) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        const int y = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y);
         if (x < width && y < height) {
             plane[static_cast<std::size_t>(y) * width + x] = 0.0f;
         }
@@ -91,9 +99,10 @@ namespace {
         int width,
         int height,
         float weight,
-        AccumulationMode mode) {
+        AccumulationMode mode,
+        JuicerCuda::FirstRow firstRow) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        const int y = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y);
         if (x >= width || y >= height) {
             return;
         }
@@ -114,9 +123,10 @@ namespace {
         float* temporary,
         int width,
         int height,
-        FirKernelArguments filter) {
+        FirKernelArguments filter,
+        JuicerCuda::FirstRow firstRow) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        const int y = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y);
         if (x >= width || y >= height) {
             return;
         }
@@ -138,7 +148,7 @@ namespace {
             }
         } else {
             for (int offset = -filter.radius; offset <= filter.radius; ++offset) {
-                const int reflectedY = reflect_index(y - offset, height);
+                const int reflectedY = reflect_index(static_cast<std::int64_t>(y) - offset, height);
                 const float sample =
                     source[static_cast<std::size_t>(reflectedY) * sourceStride + x];
                 sum += sample * filter.weights[offset + filter.radius];
@@ -155,9 +165,10 @@ namespace {
         int height,
         FirKernelArguments filter,
         float componentWeight,
-        AccumulationMode mode) {
+        AccumulationMode mode,
+        JuicerCuda::FirstRow firstRow) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        const int y = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y);
         if (x >= width || y >= height) {
             return;
         }
@@ -177,7 +188,7 @@ namespace {
             }
         } else {
             for (int offset = -filter.radius; offset <= filter.radius; ++offset) {
-                const int reflectedX = reflect_index(x + offset, width);
+                const int reflectedX = reflect_index(static_cast<std::int64_t>(x) + offset, width);
                 sum += temporary[static_cast<std::size_t>(y) * width + reflectedX] *
                        filter.weights[offset + filter.radius];
             }
@@ -214,7 +225,7 @@ namespace {
         __shared__ float firstVertical[kTailPairTileHeight][tileWidth];
         __shared__ float secondVertical[kTailPairTileHeight][tileWidth];
 
-        const int baseX = static_cast<int>(blockIdx.x) * kTailPairTileWidth;
+        const auto baseX = static_cast<std::int64_t>(blockIdx.x) * kTailPairTileWidth;
         const int baseY = static_cast<int>(blockIdx.y) * kTailPairTileHeight;
         // Each warp covers one tile row in two 32-pixel passes.
         const auto threadColumn = threadIdx.x;
@@ -232,7 +243,7 @@ namespace {
             for (int chunk = 0; chunk < tileWidth; chunk += kTailPairBlockWidth) {
                 const int tileX = chunk + lane;
                 if (tileX < tileWidth) {
-                    const int sourceX = baseX + tileX - SecondRadius;
+                    const auto sourceX = baseX + tileX - SecondRadius;
                     const int reflectedX = interiorX ? sourceX : reflect_index(sourceX, width);
                     input[tileY][tileX] = sourceRow[reflectedX];
                 }
@@ -267,7 +278,7 @@ namespace {
 #pragma unroll
         for (int chunk = 0; chunk < kTailPairTileWidth; chunk += kTailPairBlockWidth) {
             const int tileX = chunk + lane;
-            const int x = baseX + tileX;
+            const auto x = baseX + tileX;
             if (x < width) {
                 float firstSum = 0.0f;
                 float secondSum = 0.0f;
@@ -304,9 +315,14 @@ namespace {
             secondFilter.weights[tap] = second.firWeights[tap];
         }
 
-        const dim3 grid((width - 1) / kTailPairTileWidth + 1, (height - 1) / kTailPairTileHeight + 1);
+        dim3 grid((width - 1) / kTailPairTileWidth + 1, (height - 1) / kTailPairTileHeight + 1);
         const dim3 block(kTailPairBlockWidth, kTailPairTileHeight);
         const auto launch = [&]<int SecondRadius>() {
+#if defined(JUICER_TALL_FRAME_TESTS)
+            if (const auto observed = JuicerTest::observe_launch(reinterpret_cast<const void*>(fir_scatter_tail_pair_kernel<SecondRadius>), grid, block, 0, stream); observed != cudaSuccess) {
+                return observed;
+            }
+#endif
             fir_scatter_tail_pair_kernel<SecondRadius><<<grid, block, 0, stream>>>(
                 source,
                 sourceStride,
@@ -317,13 +333,14 @@ namespace {
                 secondFilter,
                 Spektrafilm::kScatterHalationExponentialAmplitudes[0],
                 Spektrafilm::kScatterHalationExponentialAmplitudes[1]);
+            const auto status = cudaGetLastError();
+#if defined(JUICER_TALL_FRAME_TESTS)
+            return JuicerTest::after_launch(status, stream);
+#else
+            return status;
+#endif
         };
-        if (second.radius == 7) {
-            launch.operator()<7>();
-        } else {
-            launch.operator()<8>();
-        }
-        return cudaGetLastError();
+        return second.radius == 7 ? launch.operator()<7>() : launch.operator()<8>();
     }
 
 
@@ -336,16 +353,17 @@ namespace {
         int height,
         FirKernelArguments filter,
         float tailWeight,
-        float scatterAmount) {
+        float scatterAmount,
+        JuicerCuda::FirstRow firstRow) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        const int y = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y);
         if (x >= width || y >= height) {
             return;
         }
 
         float core = 0.0f;
         for (int offset = -filter.radius; offset <= filter.radius; ++offset) {
-            const int reflectedX = reflect_index(x + offset, width);
+            const int reflectedX = reflect_index(static_cast<std::int64_t>(x) + offset, width);
             core += temporary[static_cast<std::size_t>(y) * width + reflectedX] *
                     filter.weights[offset + filter.radius];
         }
@@ -388,6 +406,72 @@ namespace {
         }
     }
 
+    // Offsets are measured in forward sweep order, including for columns
+    // whose first sample is in the last memory row.
+    struct SweepBand {
+        void* carry;
+        int begin;
+        int end;
+        bool reverse;
+    };
+
+    template <typename Scalar>
+    struct SweepState {
+        Scalar first;
+        Scalar second;
+        Scalar third;
+    };
+
+    struct SweepExtent {
+        int length;
+        int lines;
+    };
+
+    template <typename Kernel, typename... Args>
+    cudaError_t launch_sweep(SweepExtent extent, unsigned threads, void* carry, cudaStream_t stream, Kernel kernel, const Args&... args) {
+        const int limit = JuicerCuda::ResourceOperations::halation_band_samples();
+        const auto [length, lines] = extent;
+        const auto blocks = JuicerCuda::block_count(lines, threads);
+        const auto submit = [&](SweepBand band) {
+#if defined(JUICER_TALL_FRAME_TESTS)
+            dim3 grid(blocks);
+            if (const auto observed = JuicerTest::observe_sweep(reinterpret_cast<const void*>(kernel), grid, threads, band.begin, band.end, band.reverse, stream); observed != cudaSuccess) {
+                return observed;
+            }
+#else
+            const dim3 grid(blocks);
+#endif
+            kernel<<<grid, threads, 0, stream>>>(args..., band);
+            const auto status = cudaGetLastError();
+#if defined(JUICER_TALL_FRAME_TESTS)
+            if (status == cudaSuccess) {
+                return JuicerTest::after_sweep(band.carry, stream);
+            }
+#endif
+            return status;
+        };
+        if (length <= limit) {
+            return submit({nullptr, 0, length, false});
+        }
+        if (!carry) {
+            return cudaErrorInvalidValue;
+        }
+        for (std::int64_t start = 0; start < length; start += limit) {
+            const int end = static_cast<int>(std::min<std::int64_t>(length, start + limit));
+            if (const auto status = submit({carry, static_cast<int>(start), end, false}); status != cudaSuccess) {
+                return status;
+            }
+        }
+        for (int end = length; end > 0;) {
+            const int start = (end - 1) / limit * limit;
+            if (const auto status = submit({carry, start, end, true}); status != cudaSuccess) {
+                return status;
+            }
+            end = start;
+        }
+        return cudaSuccess;
+    }
+
     template <ScatterHalationGaussianKind Kind>
     __global__ void yvv_horizontal_kernel(
         const float* source,
@@ -398,48 +482,66 @@ namespace {
         float B,
         float B1,
         float B2,
-        float B3) {
+        float B3,
+        SweepBand band) {
         __shared__ float tile[kYvvTileSize][kYvvTileSize + 1];
         const int lane = static_cast<int>(threadIdx.x);
         const int firstRow = static_cast<int>(blockIdx.x) * kYvvTileSize;
         const int y = firstRow + lane;
-        const float first = y < height
-                                ? source[static_cast<std::size_t>(y) * sourceStride]
-                                : 0.0f;
-        SweepScalar<Kind> w1 = first;
-        SweepScalar<Kind> w2 = first;
-        SweepScalar<Kind> w3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? first : 0.0f;
-        // One full warp cooperatively stages columns, then each lane recurs
-        // through one row. Out-of-frame lanes still reach every warp barrier.
-        for (int firstColumn = 0; firstColumn < width; firstColumn += kYvvTileSize) {
-            const int x = firstColumn + lane;
-            const bool prefetchNext = width - x > kYvvTileSize;
+        using State = SweepState<SweepScalar<Kind>>;
+        auto* const states = static_cast<State*>(band.carry);
+        if (!band.reverse) {
+            const float first = y < height
+                                    ? source[static_cast<std::size_t>(y) * sourceStride]
+                                    : 0.0f;
+            SweepScalar<Kind> w1 = first;
+            SweepScalar<Kind> w2 = first;
+            SweepScalar<Kind> w3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? first : 0.0f;
+            if (band.begin != 0 && y < height) {
+                const auto prior = states[y];
+                w1 = prior.first;
+                w2 = prior.second;
+                w3 = prior.third;
+            }
+            // One full warp cooperatively stages columns, then each lane recurs
+            // through one row. Out-of-frame lanes still reach every warp barrier.
+            for (std::int64_t firstColumn = band.begin; firstColumn < band.end; firstColumn += kYvvTileSize) {
+                const auto x = firstColumn + lane;
+                const bool prefetchNext = band.end - x > kYvvTileSize;
 #pragma unroll
-            for (int row = 0; row < kYvvTileSize; ++row) {
-                const int sourceY = firstRow + row;
-                const std::size_t index = static_cast<std::size_t>(sourceY) * sourceStride + x;
-                // Use the current tile's recurrence to give the next tile's reads time to arrive.
-                if (sourceY < height && prefetchNext) {
-                    asm volatile("prefetch.global.L1 [%0];" : : "l"(source + (index + kYvvTileSize)));
+                for (int row = 0; row < kYvvTileSize; ++row) {
+                    const int sourceY = firstRow + row;
+                    const std::size_t index = static_cast<std::size_t>(sourceY) * sourceStride + x;
+                    // Use the current tile's recurrence to give the next tile's reads time to arrive.
+                    if (sourceY < height && prefetchNext) {
+                        asm volatile("prefetch.global.L1 [%0];" : : "l"(source + (index + kYvvTileSize)));
+                    }
+                    tile[row][lane] = sourceY < height && x < band.end
+                                          ? source[index]
+                                          : 0.0f;
                 }
-                tile[row][lane] = sourceY < height && x < width
-                                      ? source[index]
-                                      : 0.0f;
-            }
-            __syncwarp();
-            const int columns = min(kYvvTileSize, width - firstColumn);
-            for (int column = 0; column < columns; ++column) {
-                const float w = yvv_step<Kind>(tile[lane][column], B, B1, B2, B3, w1, w2, w3);
-                tile[lane][column] = w;
-            }
-            __syncwarp();
-            for (int row = 0; row < kYvvTileSize; ++row) {
-                const int destinationY = firstRow + row;
-                if (destinationY < height && x < width) {
-                    temporary[static_cast<std::size_t>(destinationY) * width + x] = tile[row][lane];
+                __syncwarp();
+                const int columns = min(kYvvTileSize, static_cast<int>(band.end - firstColumn));
+                for (int column = 0; column < columns; ++column) {
+                    const float w = yvv_step<Kind>(tile[lane][column], B, B1, B2, B3, w1, w2, w3);
+                    tile[lane][column] = w;
                 }
+                __syncwarp();
+                for (int row = 0; row < kYvvTileSize; ++row) {
+                    const int destinationY = firstRow + row;
+                    if (destinationY < height && x < band.end) {
+                        temporary[static_cast<std::size_t>(destinationY) * width + x] = tile[row][lane];
+                    }
+                }
+                __syncwarp();
             }
-            __syncwarp();
+
+            if (states) {
+                if (y < height) {
+                    states[y] = {w1, w2, w3};
+                }
+                return;
+            }
         }
 
         const float terminal = y < height
@@ -448,11 +550,17 @@ namespace {
         SweepScalar<Kind> y1 = terminal;
         SweepScalar<Kind> y2 = terminal;
         SweepScalar<Kind> y3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? terminal : 0.0f;
-        for (int firstColumn = ((width - 1) / kYvvTileSize) * kYvvTileSize;
-             firstColumn >= 0;
+        if (states && band.end != width && y < height) {
+            const auto prior = states[y];
+            y1 = prior.first;
+            y2 = prior.second;
+            y3 = prior.third;
+        }
+        for (std::int64_t firstColumn = band.begin + ((band.end - band.begin - 1) / kYvvTileSize) * kYvvTileSize;
+             firstColumn >= band.begin;
              firstColumn -= kYvvTileSize) {
-            const int x = firstColumn + lane;
-            const bool prefetchNext = firstColumn >= kYvvTileSize;
+            const auto x = firstColumn + lane;
+            const bool prefetchNext = firstColumn - band.begin >= kYvvTileSize;
 #pragma unroll
             for (int row = 0; row < kYvvTileSize; ++row) {
                 const int sourceY = firstRow + row;
@@ -460,12 +568,12 @@ namespace {
                 if (sourceY < height && prefetchNext) {
                     asm volatile("prefetch.global.L1 [%0];" : : "l"(temporary + (index - kYvvTileSize)));
                 }
-                tile[row][lane] = sourceY < height && x < width
+                tile[row][lane] = sourceY < height && x < band.end
                                       ? temporary[index]
                                       : 0.0f;
             }
             __syncwarp();
-            const int columns = min(kYvvTileSize, width - firstColumn);
+            const int columns = min(kYvvTileSize, static_cast<int>(band.end - firstColumn));
             for (int column = columns - 1; column >= 0; --column) {
                 const float value = yvv_step<Kind>(tile[lane][column], B, B1, B2, B3, y1, y2, y3);
                 tile[lane][column] = value;
@@ -473,11 +581,14 @@ namespace {
             __syncwarp();
             for (int row = 0; row < kYvvTileSize; ++row) {
                 const int destinationY = firstRow + row;
-                if (destinationY < height && x < width) {
+                if (destinationY < height && x < band.end) {
                     temporary[static_cast<std::size_t>(destinationY) * width + x] = tile[row][lane];
                 }
             }
             __syncwarp();
+        }
+        if (states && y < height) {
+            states[y] = {y1, y2, y3};
         }
     }
 
@@ -492,34 +603,50 @@ namespace {
         float B2,
         float B3, // NOLINT(bugprone-easily-swappable-parameters) The final YVV coefficient precedes the component's contribution weight.
         float componentWeight,
-        AccumulationMode mode) {
+        AccumulationMode mode,
+        SweepBand band) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
         if (x >= width) {
             return;
         }
 
-        const std::size_t topIndex =
-            static_cast<std::size_t>(height - 1) * width + x;
-        const float first = temporary[topIndex];
-        SweepScalar<Kind> w1 = first;
-        SweepScalar<Kind> w2 = first;
-        SweepScalar<Kind> w3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? first : 0.0f;
-        // Prefetch independent inputs while preserving the ordered recurrence.
-        for (int firstRow = height - 1; firstRow >= 0; firstRow -= kYvvPrefetchRows) {
-            float values[kYvvPrefetchRows];
-#pragma unroll
-            for (int row = 0; row < kYvvPrefetchRows; ++row) {
-                const int y = firstRow - row;
-                values[row] = y >= 0 ? temporary[static_cast<std::size_t>(y) * width + x] : 0.0f;
+        using State = SweepState<SweepScalar<Kind>>;
+        auto* const states = static_cast<State*>(band.carry);
+        if (!band.reverse) {
+            const std::size_t topIndex =
+                static_cast<std::size_t>(height - 1) * width + x;
+            const float first = temporary[topIndex];
+            SweepScalar<Kind> w1 = first;
+            SweepScalar<Kind> w2 = first;
+            SweepScalar<Kind> w3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? first : 0.0f;
+            if (band.begin != 0) {
+                const auto prior = states[x];
+                w1 = prior.first;
+                w2 = prior.second;
+                w3 = prior.third;
             }
+            // Prefetch independent inputs while preserving the ordered recurrence.
+            for (std::int64_t firstRow = height - 1 - band.begin; firstRow >= height - band.end; firstRow -= kYvvPrefetchRows) {
+                float values[kYvvPrefetchRows];
 #pragma unroll
-            for (int row = 0; row < kYvvPrefetchRows; ++row) {
-                const int y = firstRow - row;
-                if (y >= 0) {
-                    const std::size_t index = static_cast<std::size_t>(y) * width + x;
-                    const float w = yvv_step<Kind>(values[row], B, B1, B2, B3, w1, w2, w3);
-                    temporary[index] = w;
+                for (int row = 0; row < kYvvPrefetchRows; ++row) {
+                    const auto y = firstRow - row;
+                    values[row] = y >= height - band.end ? temporary[static_cast<std::size_t>(y) * width + x] : 0.0f;
                 }
+#pragma unroll
+                for (int row = 0; row < kYvvPrefetchRows; ++row) {
+                    const auto y = firstRow - row;
+                    if (y >= height - band.end) {
+                        const std::size_t index = static_cast<std::size_t>(y) * width + x;
+                        const float w = yvv_step<Kind>(values[row], B, B1, B2, B3, w1, w2, w3);
+                        temporary[index] = w;
+                    }
+                }
+            }
+
+            if (states) {
+                states[x] = {w1, w2, w3};
+                return;
             }
         }
 
@@ -527,28 +654,37 @@ namespace {
         SweepScalar<Kind> y1 = terminal;
         SweepScalar<Kind> y2 = terminal;
         SweepScalar<Kind> y3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? terminal : 0.0f;
+        if (states && band.end != height) {
+            const auto prior = states[x];
+            y1 = prior.first;
+            y2 = prior.second;
+            y3 = prior.third;
+        }
         const bool initialize = mode == AccumulationMode::Initialize;
-        for (int firstRow = 0; firstRow < height; firstRow += kYvvPrefetchRows) {
+        for (std::int64_t firstRow = height - band.end; firstRow < height - band.begin; firstRow += kYvvPrefetchRows) {
             float values[kYvvPrefetchRows];
             float prior[kYvvPrefetchRows];
             // Issue the independent accumulator reads alongside the reverse-sweep inputs.
 #pragma unroll
             for (int row = 0; row < kYvvPrefetchRows; ++row) {
-                const int y = firstRow + row;
+                const auto y = firstRow + row;
                 const std::size_t index = static_cast<std::size_t>(y) * width + x;
-                values[row] = y < height ? temporary[index] : 0.0f;
-                prior[row] = !initialize && y < height ? accumulation[index] : 0.0f;
+                values[row] = y < height - band.begin ? temporary[index] : 0.0f;
+                prior[row] = !initialize && y < height - band.begin ? accumulation[index] : 0.0f;
             }
 #pragma unroll
             for (int row = 0; row < kYvvPrefetchRows; ++row) {
-                const int y = firstRow + row;
-                if (y < height) {
+                const auto y = firstRow + row;
+                if (y < height - band.begin) {
                     const std::size_t index = static_cast<std::size_t>(y) * width + x;
                     const float value = yvv_step<Kind>(values[row], B, B1, B2, B3, y1, y2, y3);
                     accumulation[index] = initialize ? componentWeight * value
                                                      : __fmaf_rn(componentWeight, value, prior[row]);
                 }
             }
+        }
+        if (states) {
+            states[x] = {y1, y2, y3};
         }
     }
 
@@ -565,34 +701,50 @@ namespace {
         float B2,
         float B3, // NOLINT(bugprone-easily-swappable-parameters) Finish the YVV coefficients before supplying the tail mix and scatter amount.
         float tailWeight,
-        float scatterAmount) {
+        float scatterAmount,
+        SweepBand band) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
         if (x >= width) {
             return;
         }
 
-        const std::size_t topIndex =
-            static_cast<std::size_t>(height - 1) * width + x;
-        const float first = temporary[topIndex];
-        SweepScalar<Kind> w1 = first;
-        SweepScalar<Kind> w2 = first;
-        SweepScalar<Kind> w3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? first : 0.0f;
-        // Prefetch independent inputs while preserving the ordered recurrence.
-        for (int firstRow = height - 1; firstRow >= 0; firstRow -= kYvvPrefetchRows) {
-            float values[kYvvPrefetchRows];
-#pragma unroll
-            for (int row = 0; row < kYvvPrefetchRows; ++row) {
-                const int y = firstRow - row;
-                values[row] = y >= 0 ? temporary[static_cast<std::size_t>(y) * width + x] : 0.0f;
+        using State = SweepState<SweepScalar<Kind>>;
+        auto* const states = static_cast<State*>(band.carry);
+        if (!band.reverse) {
+            const std::size_t topIndex =
+                static_cast<std::size_t>(height - 1) * width + x;
+            const float first = temporary[topIndex];
+            SweepScalar<Kind> w1 = first;
+            SweepScalar<Kind> w2 = first;
+            SweepScalar<Kind> w3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? first : 0.0f;
+            if (band.begin != 0) {
+                const auto prior = states[x];
+                w1 = prior.first;
+                w2 = prior.second;
+                w3 = prior.third;
             }
+            // Prefetch independent inputs while preserving the ordered recurrence.
+            for (std::int64_t firstRow = height - 1 - band.begin; firstRow >= height - band.end; firstRow -= kYvvPrefetchRows) {
+                float values[kYvvPrefetchRows];
 #pragma unroll
-            for (int row = 0; row < kYvvPrefetchRows; ++row) {
-                const int y = firstRow - row;
-                if (y >= 0) {
-                    const std::size_t index = static_cast<std::size_t>(y) * width + x;
-                    const float w = yvv_step<Kind>(values[row], B, B1, B2, B3, w1, w2, w3);
-                    temporary[index] = w;
+                for (int row = 0; row < kYvvPrefetchRows; ++row) {
+                    const auto y = firstRow - row;
+                    values[row] = y >= height - band.end ? temporary[static_cast<std::size_t>(y) * width + x] : 0.0f;
                 }
+#pragma unroll
+                for (int row = 0; row < kYvvPrefetchRows; ++row) {
+                    const auto y = firstRow - row;
+                    if (y >= height - band.end) {
+                        const std::size_t index = static_cast<std::size_t>(y) * width + x;
+                        const float w = yvv_step<Kind>(values[row], B, B1, B2, B3, w1, w2, w3);
+                        temporary[index] = w;
+                    }
+                }
+            }
+
+            if (states) {
+                states[x] = {w1, w2, w3};
+                return;
             }
         }
 
@@ -600,17 +752,23 @@ namespace {
         SweepScalar<Kind> y1 = terminal;
         SweepScalar<Kind> y2 = terminal;
         SweepScalar<Kind> y3 = Kind == ScatterHalationGaussianKind::YvvReplicate ? terminal : 0.0f;
-        for (int firstRow = 0; firstRow < height; firstRow += kYvvPrefetchRows) {
+        if (states && band.end != height) {
+            const auto prior = states[x];
+            y1 = prior.first;
+            y2 = prior.second;
+            y3 = prior.third;
+        }
+        for (std::int64_t firstRow = height - band.end; firstRow < height - band.begin; firstRow += kYvvPrefetchRows) {
             float values[kYvvPrefetchRows];
 #pragma unroll
             for (int row = 0; row < kYvvPrefetchRows; ++row) {
-                const int y = firstRow + row;
-                values[row] = y < height ? temporary[static_cast<std::size_t>(y) * width + x] : 0.0f;
+                const auto y = firstRow + row;
+                values[row] = y < height - band.begin ? temporary[static_cast<std::size_t>(y) * width + x] : 0.0f;
             }
 #pragma unroll
             for (int row = 0; row < kYvvPrefetchRows; ++row) {
-                const int y = firstRow + row;
-                if (y < height) {
+                const auto y = firstRow + row;
+                if (y < height - band.begin) {
                     const std::size_t filterIndex =
                         static_cast<std::size_t>(y) * width + x;
                     const float core = yvv_step<Kind>(values[row], B, B1, B2, B3, y1, y2, y3);
@@ -626,6 +784,9 @@ namespace {
                 }
             }
         }
+        if (states) {
+            states[x] = {y1, y2, y3};
+        }
     }
 
     __global__ void identity_scatter_core_kernel(
@@ -635,9 +796,10 @@ namespace {
         int width,
         int height, // NOLINT(bugprone-easily-swappable-parameters) The launch passes the image height before the tail fraction.
         float tailWeight,
-        float scatterAmount) {
+        float scatterAmount,
+        JuicerCuda::FirstRow firstRow) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        const int y = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y);
         if (x >= width || y >= height) {
             return;
         }
@@ -650,9 +812,9 @@ namespace {
     }
 
     __global__ void bounce_downsample_kernel(
-        const float* source, std::size_t stride, float* reduced, int width, int height) {
+        const float* source, std::size_t stride, float* reduced, int width, int height, JuicerCuda::FirstRow firstRow) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        const int y = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y);
         if (x >= width || y >= height) {
             return;
         }
@@ -701,9 +863,9 @@ namespace {
     }
 
     __global__ void bounce_reconstruct_kernel(
-        const float* first, const float* second, float* accumulation, int width, int height, float firstWeight, float secondWeight) {
+        const float* first, const float* second, float* accumulation, int width, int height, float firstWeight, float secondWeight, JuicerCuda::FirstRow firstRow) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        const int y = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y);
         if (x >= width || y >= height) {
             return;
         }
@@ -722,9 +884,10 @@ namespace {
         float firstWeight,
         float secondWeight, // NOLINT(bugprone-easily-swappable-parameters) The second bounce weight precedes the overall reflection strength.
         float totalStrength,
-        bool renormalize) {
+        bool renormalize,
+        JuicerCuda::FirstRow firstRow) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        const int y = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y);
         if (x >= width || y >= height) {
             return;
         }
@@ -743,9 +906,10 @@ namespace {
         int width,
         int height, // NOLINT(bugprone-easily-swappable-parameters) The image extent precedes the overall reflection strength.
         float totalStrength,
-        bool renormalize) {
+        bool renormalize,
+        JuicerCuda::FirstRow firstRow) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-        const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+        const int y = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y);
         if (x >= width || y >= height) {
             return;
         }
@@ -760,8 +924,8 @@ namespace {
 
     dim3 image_grid(int width, int height) {
         return dim3(
-            static_cast<unsigned int>((width + kBlockWidth - 1) / kBlockWidth),
-            static_cast<unsigned int>((height + kBlockHeight - 1) / kBlockHeight));
+            JuicerCuda::block_count(width, kBlockWidth),
+            JuicerCuda::block_count(height, kBlockHeight));
     }
 
     cudaError_t launch_clear(
@@ -769,15 +933,12 @@ namespace {
         int width,
         int height,
         cudaStream_t stream) {
-        clear_plane_kernel<<<image_grid(width, height),
-                             dim3(kBlockWidth, kBlockHeight),
-                             0,
-                             stream>>>(plane, width, height);
-        return cudaGetLastError();
+        return JuicerCuda::launch_rows({image_grid(width, height), dim3(kBlockWidth, kBlockHeight), 0, stream}, kBlockHeight, clear_plane_kernel, plane, width, height);
     }
 
 
     cudaError_t launch_weighted_gaussian(
+        void* sweep,
         const float* source,
         std::size_t sourceStride,
         float* temporary,
@@ -792,85 +953,33 @@ namespace {
         const dim3 block(kBlockWidth, kBlockHeight);
         switch (gaussian.kind) {
             case ScatterHalationGaussianKind::Identity:
-                weighted_identity_kernel<<<grid, block, 0, stream>>>(
-                    source,
-                    sourceStride,
-                    accumulation,
-                    width,
-                    height,
-                    componentWeight,
-                    mode);
-                return cudaGetLastError();
+                return JuicerCuda::launch_rows({grid, block, 0, stream}, kBlockHeight, weighted_identity_kernel, source, sourceStride, accumulation, width, height, componentWeight, mode);
             case ScatterHalationGaussianKind::FirReflect: {
                 FirKernelArguments filter{};
                 filter.radius = gaussian.radius;
                 for (std::size_t index = 0; index < gaussian.firWeights.size(); ++index) {
                     filter.weights[index] = gaussian.firWeights[index];
                 }
-                fir_vertical_kernel<<<grid, block, 0, stream>>>(
-                    source,
-                    sourceStride,
-                    temporary,
-                    width,
-                    height,
-                    filter);
-                if (const cudaError_t status = cudaGetLastError(); status != cudaSuccess) {
+                if (const cudaError_t status = JuicerCuda::launch_rows({grid, block, 0, stream}, kBlockHeight, fir_vertical_kernel, source, sourceStride, temporary, width, height, filter); status != cudaSuccess) {
                     return status;
                 }
                 const auto launchHorizontal = [&]<bool UseInterior>() {
-                    fir_horizontal_accumulate_kernel<UseInterior><<<grid, block, 0, stream>>>(
-                        temporary,
-                        accumulation,
-                        width,
-                        height,
-                        filter,
-                        componentWeight,
-                        mode);
+                    return JuicerCuda::launch_rows({grid, block, 0, stream}, kBlockHeight, fir_horizontal_accumulate_kernel<UseInterior>, temporary, accumulation, width, height, filter, componentWeight, mode);
                 };
                 if (filter.radius >= kLongHorizontalFirMinRadius) {
-                    launchHorizontal.operator()<true>();
-                } else {
-                    launchHorizontal.operator()<false>();
+                    return launchHorizontal.operator()<true>();
                 }
-                return cudaGetLastError();
+                return launchHorizontal.operator()<false>();
             }
             case ScatterHalationGaussianKind::YvvReplicate:
             case ScatterHalationGaussianKind::YvvReplicateFactored:
             case ScatterHalationGaussianKind::YvvReplicateWide: {
                 const auto launch = [&]<ScatterHalationGaussianKind Kind>(const std::array<float, 4>& coefficients) {
-                    yvv_horizontal_kernel<Kind><<<
-                        (height + kYvvTileSize - 1) / kYvvTileSize,
-                        kYvvTileSize,
-                        0,
-                        stream>>>(
-                        source,
-                        sourceStride,
-                        temporary,
-                        width,
-                        height,
-                        coefficients[0],
-                        coefficients[1],
-                        coefficients[2],
-                        coefficients[3]);
-                    if (const cudaError_t status = cudaGetLastError(); status != cudaSuccess) {
-                        return status;
+                    const auto horizontal = launch_sweep({width, height}, kYvvTileSize, sweep, stream, yvv_horizontal_kernel<Kind>, source, sourceStride, temporary, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3]);
+                    if (horizontal != cudaSuccess) {
+                        return horizontal;
                     }
-                    yvv_vertical_accumulate_kernel<Kind><<<
-                        (width + kLineThreads - 1) / kLineThreads,
-                        kLineThreads,
-                        0,
-                        stream>>>(
-                        temporary,
-                        accumulation,
-                        width,
-                        height,
-                        coefficients[0],
-                        coefficients[1],
-                        coefficients[2],
-                        coefficients[3],
-                        componentWeight,
-                        mode);
-                    return cudaGetLastError();
+                    return launch_sweep({height, width}, kLineThreads, sweep, stream, yvv_vertical_accumulate_kernel<Kind>, temporary, accumulation, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3], componentWeight, mode);
                 };
                 if (gaussian.kind == ScatterHalationGaussianKind::YvvReplicateWide) {
                     return launch.template operator()<ScatterHalationGaussianKind::YvvReplicateWide>(gaussian.yvv);
@@ -884,6 +993,7 @@ namespace {
     }
 
     cudaError_t launch_scatter_core(
+        void* sweep,
         float* sourceAndDestination,
         std::size_t sourceStride,
         float* temporary,
@@ -898,82 +1008,27 @@ namespace {
         const dim3 block(kBlockWidth, kBlockHeight);
         switch (gaussian.kind) {
             case ScatterHalationGaussianKind::Identity:
-                identity_scatter_core_kernel<<<grid, block, 0, stream>>>(
-                    sourceAndDestination,
-                    sourceStride,
-                    tail,
-                    width,
-                    height,
-                    tailWeight,
-                    scatterAmount);
-                return cudaGetLastError();
+                return JuicerCuda::launch_rows({grid, block, 0, stream}, kBlockHeight, identity_scatter_core_kernel, sourceAndDestination, sourceStride, tail, width, height, tailWeight, scatterAmount);
             case ScatterHalationGaussianKind::FirReflect: {
                 FirKernelArguments filter{};
                 filter.radius = gaussian.radius;
                 for (std::size_t index = 0; index < gaussian.firWeights.size(); ++index) {
                     filter.weights[index] = gaussian.firWeights[index];
                 }
-                fir_vertical_kernel<<<grid, block, 0, stream>>>(
-                    sourceAndDestination,
-                    sourceStride,
-                    temporary,
-                    width,
-                    height,
-                    filter);
-                if (const cudaError_t status = cudaGetLastError(); status != cudaSuccess) {
+                if (const cudaError_t status = JuicerCuda::launch_rows({grid, block, 0, stream}, kBlockHeight, fir_vertical_kernel, sourceAndDestination, sourceStride, temporary, width, height, filter); status != cudaSuccess) {
                     return status;
                 }
-                fir_horizontal_scatter_core_kernel<<<grid, block, 0, stream>>>(
-                    temporary,
-                    sourceAndDestination,
-                    sourceStride,
-                    tail,
-                    width,
-                    height,
-                    filter,
-                    tailWeight,
-                    scatterAmount);
-                return cudaGetLastError();
+                return JuicerCuda::launch_rows({grid, block, 0, stream}, kBlockHeight, fir_horizontal_scatter_core_kernel, temporary, sourceAndDestination, sourceStride, tail, width, height, filter, tailWeight, scatterAmount);
             }
             case ScatterHalationGaussianKind::YvvReplicate:
             case ScatterHalationGaussianKind::YvvReplicateFactored:
             case ScatterHalationGaussianKind::YvvReplicateWide: {
                 const auto launch = [&]<ScatterHalationGaussianKind Kind>(const std::array<float, 4>& coefficients) {
-                    yvv_horizontal_kernel<Kind><<<
-                        (height + kYvvTileSize - 1) / kYvvTileSize,
-                        kYvvTileSize,
-                        0,
-                        stream>>>(
-                        sourceAndDestination,
-                        sourceStride,
-                        temporary,
-                        width,
-                        height,
-                        coefficients[0],
-                        coefficients[1],
-                        coefficients[2],
-                        coefficients[3]);
-                    if (const cudaError_t status = cudaGetLastError(); status != cudaSuccess) {
-                        return status;
+                    const auto horizontal = launch_sweep({width, height}, kYvvTileSize, sweep, stream, yvv_horizontal_kernel<Kind>, sourceAndDestination, sourceStride, temporary, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3]);
+                    if (horizontal != cudaSuccess) {
+                        return horizontal;
                     }
-                    yvv_vertical_scatter_core_kernel<Kind><<<
-                        (width + kLineThreads - 1) / kLineThreads,
-                        kLineThreads,
-                        0,
-                        stream>>>(
-                        temporary,
-                        sourceAndDestination,
-                        sourceStride,
-                        tail,
-                        width,
-                        height,
-                        coefficients[0],
-                        coefficients[1],
-                        coefficients[2],
-                        coefficients[3],
-                        tailWeight,
-                        scatterAmount);
-                    return cudaGetLastError();
+                    return launch_sweep({height, width}, kLineThreads, sweep, stream, yvv_vertical_scatter_core_kernel<Kind>, temporary, sourceAndDestination, sourceStride, tail, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3], tailWeight, scatterAmount);
                 };
                 if (gaussian.kind == ScatterHalationGaussianKind::YvvReplicateWide) {
                     return launch.template operator()<ScatterHalationGaussianKind::YvvReplicateWide>(gaussian.yvv);
@@ -995,7 +1050,7 @@ namespace {
     }
 } // namespace
 
-#if defined(JUICER_TEST_SEAMS)
+#if defined(JUICER_TEST_SEAMS) || defined(JUICER_TALL_FRAME_TESTS)
 namespace JuicerTest {
     namespace {
         __global__ void wide_state_kernel(double* states, float h, float g, float loss) {
@@ -1019,7 +1074,7 @@ namespace JuicerTest {
     }
 
     cudaError_t probe_halation_blur(const JuicerCuda::ScatterHalationPreparedView& view, const ScatterHalationGaussianDescriptor& filter) {
-        return launch_weighted_gaussian(view.currentCarrier.redSensitive, view.currentCarrier.rowStrideFloats, view.filterTemp, view.weightedAccumulation, view.fullFrameWidth, view.fullFrameHeight, filter, 1.0f, AccumulationMode::Initialize, nullptr);
+        return launch_weighted_gaussian(view.sweep, view.currentCarrier.redSensitive, view.currentCarrier.rowStrideFloats, view.filterTemp, view.weightedAccumulation, view.fullFrameWidth, view.fullFrameHeight, filter, 1.0f, AccumulationMode::Initialize, nullptr);
     }
 } // namespace JuicerTest
 #endif
@@ -1113,19 +1168,19 @@ namespace JuicerCuda {
                     }
 
                     for (; gaussianIndex < schedule.tail.size(); ++gaussianIndex) {
-                        status = launch_weighted_gaussian(
-                            plane,
-                            carrier.rowStrideFloats,
-                            view.filterTemp,
-                            view.weightedAccumulation,
-                            view.fullFrameWidth,
-                            view.fullFrameHeight,
-                            schedule.tail[gaussianIndex],
-                            Spektrafilm::kScatterHalationExponentialAmplitudes
-                                [gaussianIndex],
-                            gaussianIndex == 0 ? AccumulationMode::Initialize
-                                               : AccumulationMode::Add,
-                            stream);
+                        status = launch_weighted_gaussian(view.sweep,
+                                                          plane,
+                                                          carrier.rowStrideFloats,
+                                                          view.filterTemp,
+                                                          view.weightedAccumulation,
+                                                          view.fullFrameWidth,
+                                                          view.fullFrameHeight,
+                                                          schedule.tail[gaussianIndex],
+                                                          Spektrafilm::kScatterHalationExponentialAmplitudes
+                                                              [gaussianIndex],
+                                                          gaussianIndex == 0 ? AccumulationMode::Initialize
+                                                                             : AccumulationMode::Add,
+                                                          stream);
                         if (status != cudaSuccess) {
                             return failure(
                                 status,
@@ -1136,17 +1191,17 @@ namespace JuicerCuda {
                     }
                 }
 
-                status = launch_scatter_core(
-                    plane,
-                    carrier.rowStrideFloats,
-                    view.filterTemp,
-                    schedule.tailWeight > 0.0f ? view.weightedAccumulation : nullptr,
-                    view.fullFrameWidth,
-                    view.fullFrameHeight,
-                    schedule.core,
-                    schedule.tailWeight,
-                    descriptor.scatterAmount,
-                    stream);
+                status = launch_scatter_core(view.sweep,
+                                             plane,
+                                             carrier.rowStrideFloats,
+                                             view.filterTemp,
+                                             schedule.tailWeight > 0.0f ? view.weightedAccumulation : nullptr,
+                                             view.fullFrameWidth,
+                                             view.fullFrameHeight,
+                                             schedule.core,
+                                             schedule.tailWeight,
+                                             descriptor.scatterAmount,
+                                             stream);
                 if (status != cudaSuccess) {
                     return failure(
                         status,
@@ -1186,16 +1241,23 @@ namespace JuicerCuda {
                     float* const first = sweep + area;
                     float* const second = paired ? first + area : nullptr;
                     const dim3 block(kBlockWidth, kBlockHeight);
-                    bounce_downsample_kernel<<<image_grid(width, height), block, 0, stream>>>(
-                        plane, carrier.rowStrideFloats, reduced, width, height);
-                    status = cudaGetLastError();
+                    status = JuicerCuda::launch_rows({image_grid(width, height), block, 0, stream}, kBlockHeight, bounce_downsample_kernel, plane, carrier.rowStrideFloats, reduced, width, height);
                     if (status != cudaSuccess) {
                         return failure(status, ScatterHalationLaunchStage::BackReflectionDownsample, channel, static_cast<int>(gaussianIndex));
                     }
                     const auto last = gaussianIndex + static_cast<std::size_t>(paired);
                     for (auto index = gaussianIndex; index <= last; ++index) {
-                        status = launch_weighted_gaussian(
-                            reduced, static_cast<std::size_t>(width), sweep, index == gaussianIndex ? first : second, width, height, schedule.bounce[index], 1.0f, AccumulationMode::Initialize, stream);
+                        status = launch_weighted_gaussian(view.sweep,
+                                                          reduced,
+                                                          static_cast<std::size_t>(width),
+                                                          sweep,
+                                                          index == gaussianIndex ? first : second,
+                                                          width,
+                                                          height,
+                                                          schedule.bounce[index],
+                                                          1.0f,
+                                                          AccumulationMode::Initialize,
+                                                          stream);
                         if (status != cudaSuccess) {
                             return failure(status, ScatterHalationLaunchStage::BackReflectionBounce, channel, static_cast<int>(index));
                         }
@@ -1206,31 +1268,28 @@ namespace JuicerCuda {
                     finalizedByReconstruction = last + 1 == descriptor.bounceCount;
                     if (finalizedByReconstruction) {
                         // The sweeps have consumed the carrier. Reconstruction reads distinct reduced planes.
-                        bounce_reconstruct_finalize_kernel<<<grid, block, 0, stream>>>(
-                            first, second, view.weightedAccumulation, plane, carrier.rowStrideFloats, view.fullFrameWidth, view.fullFrameHeight, firstWeight, secondWeight, schedule.totalStrength, descriptor.renormalize);
+                        status = JuicerCuda::launch_rows({grid, block, 0, stream}, kBlockHeight, bounce_reconstruct_finalize_kernel, first, second, view.weightedAccumulation, plane, carrier.rowStrideFloats, view.fullFrameWidth, view.fullFrameHeight, firstWeight, secondWeight, schedule.totalStrength, descriptor.renormalize);
                     } else {
-                        bounce_reconstruct_kernel<<<grid, block, 0, stream>>>(
-                            first, second, view.weightedAccumulation, view.fullFrameWidth, view.fullFrameHeight, firstWeight, secondWeight);
+                        status = JuicerCuda::launch_rows({grid, block, 0, stream}, kBlockHeight, bounce_reconstruct_kernel, first, second, view.weightedAccumulation, view.fullFrameWidth, view.fullFrameHeight, firstWeight, secondWeight);
                     }
-                    status = cudaGetLastError();
                     if (status != cudaSuccess) {
                         return failure(status, ScatterHalationLaunchStage::BackReflectionReconstruct, channel, static_cast<int>(gaussianIndex));
                     }
                     gaussianIndex = last;
                     continue;
                 }
-                status = launch_weighted_gaussian(
-                    plane,
-                    carrier.rowStrideFloats,
-                    view.filterTemp,
-                    view.weightedAccumulation,
-                    view.fullFrameWidth,
-                    view.fullFrameHeight,
-                    schedule.bounce[gaussianIndex],
-                    descriptor.bounceWeights[gaussianIndex],
-                    gaussianIndex == 0 ? AccumulationMode::Initialize
-                                       : AccumulationMode::Add,
-                    stream);
+                status = launch_weighted_gaussian(view.sweep,
+                                                  plane,
+                                                  carrier.rowStrideFloats,
+                                                  view.filterTemp,
+                                                  view.weightedAccumulation,
+                                                  view.fullFrameWidth,
+                                                  view.fullFrameHeight,
+                                                  schedule.bounce[gaussianIndex],
+                                                  descriptor.bounceWeights[gaussianIndex],
+                                                  gaussianIndex == 0 ? AccumulationMode::Initialize
+                                                                     : AccumulationMode::Add,
+                                                  stream);
                 if (status != cudaSuccess) {
                     return failure(
                         status,
@@ -1249,19 +1308,7 @@ namespace JuicerCuda {
                 continue;
             }
 
-            back_reflection_finalize_kernel<<<
-                image_grid(view.fullFrameWidth, view.fullFrameHeight),
-                dim3(kBlockWidth, kBlockHeight),
-                0,
-                stream>>>(
-                plane,
-                carrier.rowStrideFloats,
-                view.weightedAccumulation,
-                view.fullFrameWidth,
-                view.fullFrameHeight,
-                schedule.totalStrength,
-                descriptor.renormalize);
-            status = cudaGetLastError();
+            status = JuicerCuda::launch_rows({image_grid(view.fullFrameWidth, view.fullFrameHeight), dim3(kBlockWidth, kBlockHeight), 0, stream}, kBlockHeight, back_reflection_finalize_kernel, plane, carrier.rowStrideFloats, view.weightedAccumulation, view.fullFrameWidth, view.fullFrameHeight, schedule.totalStrength, descriptor.renormalize);
             if (status != cudaSuccess) {
                 return failure(
                     status,

@@ -73,6 +73,7 @@ namespace JuicerProcess {
         int height,
         JuicerCuda::ScatterHalationCarrierSource carrierSource,
         bool dedicatedFilter,
+        const ScatterHalationFrameDescriptor* descriptor,
         ScatterHalationAllocationShape& out,
         const char*& failedFact) noexcept {
         out = ScatterHalationAllocationShape{};
@@ -124,10 +125,44 @@ namespace JuicerProcess {
                 return false;
             }
         }
-        if (!checked_size_add(
-                out.filterBytes,
-                out.carrierBytes,
-                out.requestedBytes)) {
+        // Each component finishes on the producer stream before the next
+        // starts. Reduced grids and the two axes share one allocation.
+        if (descriptor) {
+            const int limit = JuicerCuda::ResourceOperations::halation_band_samples();
+            if (width > limit || height > limit) {
+                const auto include = [&](const ScatterHalationGaussianDescriptor& filter) {
+                    if (filter.kind == ScatterHalationGaussianKind::Identity ||
+                        filter.kind == ScatterHalationGaussianKind::FirReflect) {
+                        return;
+                    }
+                    const int divisor = filter.halfGrid ? 2 : 1;
+                    const int columns = width / divisor;
+                    const int rows = height / divisor;
+                    const auto lines = static_cast<std::size_t>(std::max(columns > limit ? rows : 0, rows > limit ? columns : 0));
+                    const auto scalar = filter.kind == ScatterHalationGaussianKind::YvvReplicateWide ? sizeof(double) : sizeof(float);
+                    // Both axes are positive ints, at most INT_MAX triples.
+                    out.sweepBytes = std::max(out.sweepBytes, lines * 3 * scalar);
+                };
+                for (const auto& channel : descriptor->channels) {
+                    if (descriptor->scatterAmount > 0) {
+                        include(channel.core);
+                        if (channel.tailWeight > 0) {
+                            for (const auto& filter : channel.tail) {
+                                include(filter);
+                            }
+                        }
+                    }
+                    if (channel.totalStrength > 0) {
+                        for (const auto& filter : channel.bounce) {
+                            include(filter);
+                        }
+                    }
+                }
+                out.physicalAllocationCount += static_cast<std::size_t>(out.sweepBytes != 0);
+            }
+        }
+        if (!checked_size_add(out.filterBytes, out.carrierBytes, out.requestedBytes) ||
+            !checked_size_add(out.requestedBytes, out.sweepBytes, out.requestedBytes)) {
             failedFact = "requested_bytes";
             return false;
         }
@@ -193,6 +228,9 @@ namespace JuicerProcess {
             outError += shape.carrierBytes != 0 ? "filter_2_planes+carrier_3_planes" : "filter_2_planes";
         } else {
             outError += shape.carrierBytes != 0 ? "carrier_3_planes" : "none";
+        }
+        if (shape.sweepBytes != 0) {
+            outError += "+sweep sweep_bytes=" + std::to_string(shape.sweepBytes);
         }
         outError += " physical_allocation_count=" +
                     std::to_string(
@@ -294,6 +332,7 @@ namespace JuicerProcess {
                     requestedHeight,
                     carrierSource,
                     true,
+                    scatterHalationDescriptor,
                     shape,
                     failedFact)) {
                 set_scatter_halation_exact_admission_failure(

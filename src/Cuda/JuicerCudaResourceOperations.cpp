@@ -2,6 +2,14 @@
 #include "Cuda/JuicerCudaResourceOperations.h"
 
 namespace JuicerCuda::ResourceOperations {
+    int halation_band_samples() noexcept {
+        return 65536;
+    }
+
+    unsigned image_block_rows() noexcept {
+        return 65535;
+    }
+
     cudaError_t meter_launch_status(MeterLaunch) {
         return cudaGetLastError();
     }

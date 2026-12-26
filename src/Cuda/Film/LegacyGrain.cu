@@ -1,3 +1,4 @@
+#include "Cuda/ImageLaunch.cuh"
 #include "Cuda/Film/FilmLaunchers.h"
 #include "Cuda/Film/LegacyGrainKernels.cuh"
 #include <cuda_runtime.h>
@@ -1086,12 +1087,13 @@ __global__ void grain_apply_simple_kernel(
     int height,
     const float* inDensity,
     float* outGrain,
-    int channelIndex) {
+    int channelIndex,
+    JuicerCuda::FirstRow firstRow) {
     if (width <= 0 || height <= 0) {
         return;
     }
     const std::size_t x = static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x) + static_cast<std::size_t>(threadIdx.x);
-    const std::size_t y = static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
+    const std::size_t y = firstRow.value + static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
     if (x >= static_cast<std::size_t>(width) || y >= static_cast<std::size_t>(height)) {
         return;
     }
@@ -1217,7 +1219,8 @@ static __device__ __forceinline__ void grain_layer_device(
     const float* inDensity,
     float* outGrain,
     int channelIndex,
-    int sublayerIndex) {
+    int sublayerIndex,
+    JuicerCuda::FirstRow firstRow) {
     if (width <= 0 || height <= 0) {
         return;
     }
@@ -1227,7 +1230,7 @@ static __device__ __forceinline__ void grain_layer_device(
     const GrainLayer layer{channelIndex, sublayerIndex};
     prepare_stbn_draw_offsets_device(offsets, grain, layer, useRetime);
     const std::size_t x = static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x) + static_cast<std::size_t>(threadIdx.x);
-    const std::size_t y = static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
+    const std::size_t y = firstRow.value + static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
     if (x >= static_cast<std::size_t>(width) || y >= static_cast<std::size_t>(height)) {
         return;
     }
@@ -1357,8 +1360,9 @@ __global__ void __maxnreg__(79) grain_layer_kernel(
     const float* inDensity,
     float* outGrain,
     int channelIndex,
-    int sublayerIndex) {
-    grain_layer_device<false>(grain, width, height, inDensity, outGrain, channelIndex, sublayerIndex);
+    int sublayerIndex,
+    JuicerCuda::FirstRow firstRow) {
+    grain_layer_device<false>(grain, width, height, inDensity, outGrain, channelIndex, sublayerIndex, firstRow);
 }
 
 __global__ void __maxnreg__(79) grain_layer_current_frame_kernel(
@@ -1368,8 +1372,9 @@ __global__ void __maxnreg__(79) grain_layer_current_frame_kernel(
     const float* inDensity,
     float* outGrain,
     int channelIndex,
-    int sublayerIndex) {
-    grain_layer_device<true>(grain, width, height, inDensity, outGrain, channelIndex, sublayerIndex);
+    int sublayerIndex,
+    JuicerCuda::FirstRow firstRow) {
+    grain_layer_device<true>(grain, width, height, inDensity, outGrain, channelIndex, sublayerIndex, firstRow);
 }
 
 template <int Layers>
@@ -1380,12 +1385,13 @@ static __global__ void __maxnreg__(79) grain_cyan_layers_kernel(
     const float* density,
     float* raw0,
     float* raw1,
-    float* raw2) {
+    float* raw2,
+    JuicerCuda::FirstRow firstRow) {
     constexpr int channel = 0;
     __shared__ StbnDrawOffsets offsets[Layers];
     prepare_stbn_draw_offsets_device(offsets, grain, {channel, 0}, false);
     const std::size_t x = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const std::size_t y = static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
+    const std::size_t y = firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
     if (x >= static_cast<std::size_t>(width) || y >= static_cast<std::size_t>(height)) {
         return;
     }
@@ -1465,7 +1471,8 @@ static __device__ __forceinline__ void grain_layer_triplet_device(
     int height,
     const float* inDensity,
     float* outGrain,
-    int channelIndex) {
+    int channelIndex,
+    JuicerCuda::FirstRow firstRow) {
     if (width <= 0 || height <= 0) {
         return;
     }
@@ -1474,7 +1481,7 @@ static __device__ __forceinline__ void grain_layer_triplet_device(
     __shared__ StbnDrawOffsets offsets[3];
     prepare_stbn_draw_offsets_device(offsets, grain, {channelIndex, 0}, useRetime);
     const std::size_t x = static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x) + static_cast<std::size_t>(threadIdx.x);
-    const std::size_t y = static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
+    const std::size_t y = firstRow.value + static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
     if (x >= static_cast<std::size_t>(width) || y >= static_cast<std::size_t>(height)) {
         return;
     }
@@ -1595,8 +1602,9 @@ __global__ void __maxnreg__(79) grain_layer_triplet_kernel(
     int height,
     const float* inDensity,
     float* outGrain,
-    int channelIndex) {
-    grain_layer_triplet_device<false>(grain, width, height, inDensity, outGrain, channelIndex);
+    int channelIndex,
+    JuicerCuda::FirstRow firstRow) {
+    grain_layer_triplet_device<false>(grain, width, height, inDensity, outGrain, channelIndex, firstRow);
 }
 
 __global__ void __maxnreg__(79) grain_layer_triplet_current_frame_kernel(
@@ -1605,8 +1613,9 @@ __global__ void __maxnreg__(79) grain_layer_triplet_current_frame_kernel(
     int height,
     const float* inDensity,
     float* outGrain,
-    int channelIndex) {
-    grain_layer_triplet_device<true>(grain, width, height, inDensity, outGrain, channelIndex);
+    int channelIndex,
+    JuicerCuda::FirstRow firstRow) {
+    grain_layer_triplet_device<true>(grain, width, height, inDensity, outGrain, channelIndex, firstRow);
 }
 
 namespace {
@@ -1623,7 +1632,7 @@ namespace {
 
 template <int Channel>
 static __global__ void __maxnreg__(79) grain_layer_triplet_scale_pair_kernel(
-    JuicerCuda::GrainPayload fine, int width, int height, const float* inDensity, const __grid_constant__ GrainTripletScalePair pair) {
+    JuicerCuda::GrainPayload fine, int width, int height, const float* inDensity, const __grid_constant__ GrainTripletScalePair pair, JuicerCuda::FirstRow firstRow) {
     // The pair is current-frame only. Both salts need separate draw offsets,
     // with all block threads participating before the image edge check.
     __shared__ StbnDrawOffsets offsets[2][3];
@@ -1642,7 +1651,7 @@ static __global__ void __maxnreg__(79) grain_layer_triplet_scale_pair_kernel(
         __syncthreads();
     }
     const std::size_t x = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const std::size_t y = static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
+    const std::size_t y = firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
     if (x >= static_cast<std::size_t>(width) || y >= static_cast<std::size_t>(height)) {
         return;
     }
@@ -1760,13 +1769,13 @@ static GrainBlurSharedBytes grain_blur_shared_bytes(dim3 block, int radius) noex
 }
 
 template <int Radius, bool Weighted>
-static __global__ void grain_blur_tiled_kernel(GrainBlurAccumulateInput input) {
+static __global__ void grain_blur_tiled_kernel(GrainBlurAccumulateInput input, JuicerCuda::FirstRow firstRow) {
     extern __shared__ float horizontal[];
     const unsigned width = input.width;
     const unsigned height = input.height;
     const unsigned x = blockIdx.x * blockDim.x + threadIdx.x;
-    const unsigned top = blockIdx.y * blockDim.y;
-    const unsigned y = top + threadIdx.y;
+    const auto top = firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y;
+    const auto y = top + threadIdx.y;
     if (x < width) {
         for (unsigned row = threadIdx.y; row < blockDim.y + 2 * Radius; row += blockDim.y) {
             const int sourceY = grain_tile_index_device<Radius>(static_cast<std::int64_t>(top) + row - Radius, input.height);
@@ -2080,11 +2089,11 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                               : nullptr;
     const int total = width * height;
     const int threads1D = 256;
-    const int blocks1D = (total + threads1D - 1) / threads1D;
+    const auto blocks1D = JuicerCuda::block_count(total, threads1D);
     dim3 threads2D(32, 8);
     dim3 blocks2D(
-        (width + threads2D.x - 1) / threads2D.x,
-        (height + threads2D.y - 1) / threads2D.y);
+        JuicerCuda::block_count(width, threads2D.x),
+        JuicerCuda::block_count(height, threads2D.y));
 
     const auto launchGrainBlurHorizontal = [&](float* plane,
                                                const float* kernel,
@@ -2111,8 +2120,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
         const auto shared = grain_blur_shared_bytes(threads2D, radius);
         if (radius == 1) {
             input.source = source;
-            grain_blur_tiled_kernel<1, false><<<blocks2D, threads2D, shared.tiled, stream>>>(input);
-            return cudaGetLastError();
+            return JuicerCuda::launch_rows({blocks2D, threads2D, shared.tiled, stream}, threads2D.y, grain_blur_tiled_kernel<1, false>, input);
         }
 
         const auto status = launchGrainBlurHorizontal(source, kernel, radius);
@@ -2120,8 +2128,10 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             return status;
         }
         input.source = filterTemp;
-        grain_blur_vertical_accumulate_kernel<<<blocks2D, threads2D, shared.vertical, stream>>>(input);
-        return cudaGetLastError();
+#if defined(JUICER_TALL_FRAME_TESTS)
+        JuicerTest::observe_output({output, static_cast<std::size_t>(width), width, height, initialize});
+#endif
+        return JuicerCuda::launch_strided({blocks2D, threads2D, shared.vertical, stream}, grain_blur_vertical_accumulate_kernel, input);
     };
 
     const auto scalePass = [](const JuicerCuda::GrainPayload& base, std::uint64_t salt, float particleFactor) { // NOLINT(bugprone-easily-swappable-parameters) Derive the pass seed with the salt before applying the particle factor.
@@ -2169,8 +2179,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             const auto shared = grain_blur_shared_bytes(threads2D, correlationRadius);
             if (correlationRadius == 2 && correlationKernel) {
                 finishInput.source = plane;
-                grain_blur_tiled_kernel<2, true><<<blocks2D, threads2D, shared.tiled, stream>>>(finishInput);
-                return cudaGetLastError();
+                return JuicerCuda::launch_rows({blocks2D, threads2D, shared.tiled, stream}, threads2D.y, grain_blur_tiled_kernel<2, true>, finishInput);
             }
 
             const auto error = launchGrainBlurHorizontal(plane, correlationKernel, correlationRadius);
@@ -2178,12 +2187,10 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                 return error;
             }
             finishInput.source = filterTemp;
-            grain_blur_vertical_accumulate_weighted_kernel<<<
-                blocks2D,
-                threads2D,
-                shared.vertical,
-                stream>>>(finishInput);
-            return cudaGetLastError();
+#if defined(JUICER_TALL_FRAME_TESTS)
+            JuicerTest::observe_output({destination, static_cast<std::size_t>(width), width, height, initializeDeltaAccum});
+#endif
+            return JuicerCuda::launch_strided({blocks2D, threads2D, shared.vertical, stream}, grain_blur_vertical_accumulate_weighted_kernel, finishInput);
         }
         grain_accumulate_weighted_kernel<<<
             blocks1D,
@@ -2261,23 +2268,10 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                 (dyeRadius0 > 0 || zeroDyeKernels);
             if (batchDyeTriplet) {
                 if (currentFrame) {
-                    grain_layer_triplet_current_frame_kernel<<<blocks2D, threads2D, 0, stream>>>(
-                        pass,
-                        width,
-                        height,
-                        density,
-                        layerWork,
-                        channel);
+                    error = JuicerCuda::launch_rows({blocks2D, threads2D, 0, stream}, threads2D.y, grain_layer_triplet_current_frame_kernel, pass, width, height, density, layerWork, channel);
                 } else {
-                    grain_layer_triplet_kernel<<<blocks2D, threads2D, 0, stream>>>(
-                        pass,
-                        width,
-                        height,
-                        density,
-                        layerWork,
-                        channel);
+                    error = JuicerCuda::launch_rows({blocks2D, threads2D, 0, stream}, threads2D.y, grain_layer_triplet_kernel, pass, width, height, density, layerWork, channel);
                 }
-                error = cudaGetLastError();
                 if (error != cudaSuccess) {
                     return error;
                 }
@@ -2308,11 +2302,10 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                         raw2 = borrowSharedDelta ? sharedDelta : uninitializedDelta;
                     }
                     if (raw2) {
-                        grain_cyan_layers_kernel<3><<<blocks2D, threads2D, 0, stream>>>(pass, width, height, density, layerWork, filterTemp, raw2);
+                        error = JuicerCuda::launch_rows({blocks2D, threads2D, 0, stream}, threads2D.y, grain_cyan_layers_kernel<3>, pass, width, height, density, layerWork, filterTemp, raw2);
                     } else {
-                        grain_cyan_layers_kernel<2><<<blocks2D, threads2D, 0, stream>>>(pass, width, height, density, layerWork, filterTemp, nullptr);
+                        error = JuicerCuda::launch_rows({blocks2D, threads2D, 0, stream}, threads2D.y, grain_cyan_layers_kernel<2>, pass, width, height, density, layerWork, filterTemp, nullptr);
                     }
-                    error = cudaGetLastError();
                     if (error != cudaSuccess) {
                         return error;
                     }
@@ -2336,25 +2329,10 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                 }
                 for (int layer = firstLayer; layer < 3; ++layer) {
                     if (currentFrame) {
-                        grain_layer_current_frame_kernel<<<blocks2D, threads2D, 0, stream>>>(
-                            pass,
-                            width,
-                            height,
-                            density,
-                            layerWork,
-                            channel,
-                            layer);
+                        error = JuicerCuda::launch_rows({blocks2D, threads2D, 0, stream}, threads2D.y, grain_layer_current_frame_kernel, pass, width, height, density, layerWork, channel, layer);
                     } else {
-                        grain_layer_kernel<<<blocks2D, threads2D, 0, stream>>>(
-                            pass,
-                            width,
-                            height,
-                            density,
-                            layerWork,
-                            channel,
-                            layer);
+                        error = JuicerCuda::launch_rows({blocks2D, threads2D, 0, stream}, threads2D.y, grain_layer_kernel, pass, width, height, density, layerWork, channel, layer);
                     }
-                    error = cudaGetLastError();
                     if (error != cudaSuccess) {
                         return error;
                     }
@@ -2380,14 +2358,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                 }
             }
         } else {
-            grain_apply_simple_kernel<<<blocks2D, threads2D, 0, stream>>>(
-                pass,
-                width,
-                height,
-                density,
-                scaleWork,
-                channel);
-            error = cudaGetLastError();
+            error = JuicerCuda::launch_rows({blocks2D, threads2D, 0, stream}, threads2D.y, grain_apply_simple_kernel, pass, width, height, density, scaleWork, channel);
             if (error != cudaSuccess) {
                 return error;
             }
@@ -2502,8 +2473,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             pair.coarseParticles[layer] = coarse.nParticlesLayers[layer][Channel];
             pair.coarseOpticalDensities[layer] = coarse.odParticleLayers[layer][Channel];
         }
-        grain_layer_triplet_scale_pair_kernel<Channel><<<blocks2D, threads2D, 0, stream>>>(fine, width, height, input, pair);
-        auto error = cudaGetLastError();
+        auto error = JuicerCuda::launch_rows({blocks2D, threads2D, 0, stream}, threads2D.y, grain_layer_triplet_scale_pair_kernel<Channel>, fine, width, height, input, pair);
         if (error != cudaSuccess) {
             return error;
         }

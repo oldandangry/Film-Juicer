@@ -10,6 +10,7 @@ namespace JuicerProcess {
         std::size_t planeBytes = 0;
         std::size_t filterBytes = 0;
         std::size_t carrierBytes = 0;
+        std::size_t sweepBytes = 0;
         std::size_t requestedBytes = 0;
         std::size_t filterSecondPlaneOffset = 0;
         std::size_t carrierGreenPlaneOffset = 0;
@@ -30,6 +31,7 @@ namespace JuicerProcess {
         int height,
         JuicerCuda::ScatterHalationCarrierSource carrierSource,
         bool dedicatedFilter,
+        const ScatterHalationFrameDescriptor* descriptor,
         ScatterHalationAllocationShape& out,
         const char*& failedFact) noexcept;
     void set_scatter_halation_exact_admission_failure(

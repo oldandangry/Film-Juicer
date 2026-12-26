@@ -1,3 +1,4 @@
+#include "Cuda/ImageLaunch.cuh"
 #include "Cuda/Scan/PrintDevelop.h"
 #include <cuda_runtime.h>
 
@@ -189,21 +190,15 @@ static cudaError_t launch_focused_print_continuation_from_capture_density(
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
     const dim3 threads(32, 8);
     const dim3 blocks(
-        (hParams->width + threads.x - 1) / threads.x,
-        (hParams->height + threads.y - 1) / threads.y);
+        JuicerCuda::block_count(hParams->width, threads.x),
+        JuicerCuda::block_count(hParams->height, threads.y));
 #if defined(JUICER_TEST_SEAMS)
     JuicerTest::observe_print_continuation(stream);
 #endif
-    develop_print_density_kernel<<<blocks, threads, 0, stream>>>(
-        hParams->width,
-        hParams->height,
-        hParams->printExpose,
-        hParams->printDevelop,
-        dDensityC,
-        dDensityM,
-        dDensityY,
-        filmDustTransmittance);
-    return cudaGetLastError();
+#if defined(JUICER_TALL_FRAME_TESTS)
+    JuicerTest::observe_output({dDensityC, static_cast<std::size_t>(hParams->width), hParams->width, hParams->height, false});
+#endif
+    return JuicerCuda::launch_strided({blocks, threads, 0, stream}, develop_print_density_kernel, hParams->width, hParams->height, hParams->printExpose, hParams->printDevelop, dDensityC, dDensityM, dDensityY, filmDustTransmittance);
 }
 
 static bool valid_enlarger_print_linear_planes(
@@ -255,22 +250,15 @@ static cudaError_t launch_focused_enlarger_print_linear_exposure(
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
     const dim3 threads(32, 8);
     const dim3 blocks(
-        (hParams->width + threads.x - 1) / threads.x,
-        (hParams->height + threads.y - 1) / threads.y);
+        JuicerCuda::block_count(hParams->width, threads.x),
+        JuicerCuda::block_count(hParams->height, threads.y));
 #if defined(JUICER_TEST_SEAMS)
     JuicerTest::observe_enlarger_exposure(planes, stream);
 #endif
-    build_enlarger_print_linear_exposure_kernel<<<blocks, threads, 0, stream>>>(
-        hParams->width,
-        hParams->height,
-        hParams->printExpose,
-        dDensityC,
-        dDensityM,
-        dDensityY,
-        planes,
-        filmDustTransmittance,
-        rangeCheck);
-    return cudaGetLastError();
+#if defined(JUICER_TALL_FRAME_TESTS)
+    JuicerTest::observe_output({planes.redSensitiveCForming, planes.rowStrideFloats, hParams->width, hParams->height, true});
+#endif
+    return JuicerCuda::launch_strided({blocks, threads, 0, stream}, build_enlarger_print_linear_exposure_kernel, hParams->width, hParams->height, hParams->printExpose, dDensityC, dDensityM, dDensityY, planes, filmDustTransmittance, rangeCheck);
 }
 
 static cudaError_t launch_focused_print_develop_from_enlarger_linear(
@@ -298,20 +286,15 @@ static cudaError_t launch_focused_print_develop_from_enlarger_linear(
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
     const dim3 threads(32, 8);
     const dim3 blocks(
-        (hParams->width + threads.x - 1) / threads.x,
-        (hParams->height + threads.y - 1) / threads.y);
+        JuicerCuda::block_count(hParams->width, threads.x),
+        JuicerCuda::block_count(hParams->height, threads.y));
 #if defined(JUICER_TEST_SEAMS)
     JuicerTest::observe_paper_development(planes, stream);
 #endif
-    develop_print_density_from_enlarger_linear_kernel<<<blocks, threads, 0, stream>>>(
-        hParams->width,
-        hParams->height,
-        hParams->printDevelop,
-        planes,
-        dDensityC,
-        dDensityM,
-        dDensityY);
-    return cudaGetLastError();
+#if defined(JUICER_TALL_FRAME_TESTS)
+    JuicerTest::observe_output({dDensityC, static_cast<std::size_t>(hParams->width), hParams->width, hParams->height, true});
+#endif
+    return JuicerCuda::launch_strided({blocks, threads, 0, stream}, develop_print_density_from_enlarger_linear_kernel, hParams->width, hParams->height, hParams->printDevelop, planes, dDensityC, dDensityM, dDensityY);
 }
 
 extern "C" cudaError_t juicer_cuda_print_focused_continue_from_capture_density(

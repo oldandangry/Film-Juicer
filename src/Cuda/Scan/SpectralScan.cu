@@ -9,6 +9,7 @@
 #include <type_traits>
 
 #include "Cuda/JuicerCudaDeviceHelpers.cuh"
+#include "Cuda/ImageLaunch.cuh"
 
 #include "Cuda/Scan/JuicerCudaSpectralScan.cuh"
 #include "GamutCompression.h"
@@ -38,10 +39,10 @@ namespace {
         return bytes;
     }
 
-    static_assert(scan_parameter_bytes<JuicerCuda::FilmScanRunParams, JuicerCuda::ScannerSpectra>() <= 4096);
-    static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::ScannerSpectra>() <= 4096);
-    static_assert(scan_parameter_bytes<JuicerCuda::FilmScanRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra>() <= 4096);
-    static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra>() <= 4096);
+    static_assert(scan_parameter_bytes<JuicerCuda::FilmScanRunParams, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
+    static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
+    static_assert(scan_parameter_bytes<JuicerCuda::FilmScanRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
+    static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() == 3624);
 
     using JuicerCuda::apply_output_encoding_device;
     using JuicerCuda::compute_capture_film_density_device;
@@ -165,13 +166,14 @@ namespace {
     __device__ __forceinline__ void run_scan_pixel(
         const Params& params,
         const JuicerCuda::ScannerSpectra& spectra,
-        JuicerCuda::CameraFilmLinearExposurePlanes carrier) {
+        JuicerCuda::CameraFilmLinearExposurePlanes carrier,
+        JuicerCuda::FirstRow firstRow) {
         const JuicerCuda::ScanStagePayload& scan = params.scanStage;
         if (params.width <= 0 || params.height <= 0) {
             return;
         }
         const std::size_t xIndex = static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x) + static_cast<std::size_t>(threadIdx.x);
-        const std::size_t yIndex = static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
+        const std::size_t yIndex = firstRow.value + static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
         if (xIndex >= static_cast<std::size_t>(params.width) || yIndex >= static_cast<std::size_t>(params.height)) {
             return;
         }
@@ -263,16 +265,18 @@ namespace {
     template <typename Params>
     __global__ void pipeline_direct_kernel(
         Params params,
-        const __grid_constant__ JuicerCuda::ScannerSpectra spectra) {
-        run_scan_pixel<false>(params, spectra, {});
+        const __grid_constant__ JuicerCuda::ScannerSpectra spectra,
+        JuicerCuda::FirstRow firstRow) {
+        run_scan_pixel<false>(params, spectra, {}, firstRow);
     }
 
     template <typename Params>
     __global__ void pipeline_carrier_kernel(
         Params params,
         JuicerCuda::CameraFilmLinearExposurePlanes carrier,
-        const __grid_constant__ JuicerCuda::ScannerSpectra spectra) {
-        run_scan_pixel<true>(params, spectra, carrier);
+        const __grid_constant__ JuicerCuda::ScannerSpectra spectra,
+        JuicerCuda::FirstRow firstRow) {
+        run_scan_pixel<true>(params, spectra, carrier, firstRow);
     }
 
     template <typename Params>
@@ -288,11 +292,9 @@ namespace {
                 carrier.rowStrideFloats < static_cast<std::size_t>(params.width)) {
                 return cudaErrorInvalidValue;
             }
-            pipeline_carrier_kernel<<<blocks, threads, 0, stream>>>(params, carrier, spectra);
-        } else {
-            pipeline_direct_kernel<<<blocks, threads, 0, stream>>>(params, spectra);
+            return JuicerCuda::launch_rows({blocks, threads, 0, stream}, threads.y, pipeline_carrier_kernel<Params>, params, carrier, spectra);
         }
-        return cudaGetLastError();
+        return JuicerCuda::launch_rows({blocks, threads, 0, stream}, threads.y, pipeline_direct_kernel<Params>, params, spectra);
     }
 
     struct ScanLinearDensityPlanes {
@@ -315,7 +317,7 @@ namespace {
     };
 
     static_assert(scan_parameter_bytes<JuicerCuda::ScanStagePayload, int, int, ScanLinearDensityPlanes, JuicerCuda::ScannerSpectra>() <= 4096);
-    static_assert(scan_parameter_bytes<JuicerCuda::ScanStagePayload, uint2, PrintScanPlanes, JuicerCuda::PrintExposePayload, JuicerCuda::PrintDevelopPayload, JuicerCuda::ScannerSpectra>() <= 4096);
+    static_assert(scan_parameter_bytes<JuicerCuda::ScanStagePayload, uint2, PrintScanPlanes, JuicerCuda::PrintExposePayload, JuicerCuda::PrintDevelopPayload, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
 
     __device__ __forceinline__ void store_linear_scan_rgb(
         const JuicerCuda::ScanStagePayload& scan,
@@ -348,9 +350,10 @@ namespace {
         PrintScanPlanes planes,
         const __grid_constant__ JuicerCuda::PrintExposePayload printExpose,
         const __grid_constant__ JuicerCuda::PrintDevelopPayload printDevelop,
-        const __grid_constant__ JuicerCuda::ScannerSpectra spectra) {
+        const __grid_constant__ JuicerCuda::ScannerSpectra spectra,
+        JuicerCuda::FirstRow firstRow) {
         const auto x = blockIdx.x * blockDim.x + threadIdx.x;
-        const auto y = blockIdx.y * blockDim.y + threadIdx.y;
+        const auto y = firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
         if (x >= extent.x || y >= extent.y) {
             return;
         }
@@ -439,8 +442,8 @@ cudaError_t JuicerCuda::launch_print_scan_from_capture_density(
     const cudaStream_t stream = reinterpret_cast<cudaStream_t>(cudaStreamOpaque);
     const dim3 threads(32, 8);
     const dim3 blocks(
-        (params.width + threads.x - 1) / threads.x,
-        (params.height + threads.y - 1) / threads.y);
+        JuicerCuda::block_count(params.width, threads.x),
+        JuicerCuda::block_count(params.height, threads.y));
     const float* glarePercent = nullptr;
     const auto glareStatus = launch_print_glare(
         options, temporary, glareBlur, params.width, params.height, blocks, threads, stream, glarePercent);
@@ -450,9 +453,7 @@ cudaError_t JuicerCuda::launch_print_scan_from_capture_density(
 
     const PrintScanPlanes planes{densityC, densityM, densityY, filmDustTransmittance, glarePercent};
     const uint2 extent{static_cast<unsigned int>(params.width), static_cast<unsigned int>(params.height)};
-    develop_print_and_scan_linear_rgb_kernel<<<blocks, threads, 0, stream>>>(
-        params.scanStage, extent, planes, params.printExpose, params.printDevelop, spectra);
-    const auto status = cudaGetLastError();
+    const auto status = JuicerCuda::launch_rows({blocks, threads, 0, stream}, threads.y, develop_print_and_scan_linear_rgb_kernel, params.scanStage, extent, planes, params.printExpose, params.printDevelop, spectra);
 #if defined(JUICER_TEST_SEAMS)
     if (status == cudaSuccess) {
         JuicerTest::observe_print_develop_and_scan(stream);
@@ -488,8 +489,8 @@ extern "C" cudaError_t juicer_cuda_negative_direct_pipeline(
 
     const dim3 threads(32, 8);
     const dim3 blocks(
-        (params.width + threads.x - 1) / threads.x,
-        (params.height + threads.y - 1) / threads.y);
+        JuicerCuda::block_count(params.width, threads.x),
+        JuicerCuda::block_count(params.height, threads.y));
     return launch_scan_pipeline(params, spectra, carrier, blocks, threads, stream);
 }
 
@@ -526,8 +527,8 @@ static cudaError_t launch_focused_scan_linear_rgb(
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
     const dim3 threads(32, 8);
     const dim3 blocks(
-        static_cast<unsigned int>((params.width + threads.x - 1) / threads.x),
-        static_cast<unsigned int>((params.height + threads.y - 1) / threads.y));
+        JuicerCuda::block_count(params.width, threads.x),
+        JuicerCuda::block_count(params.height, threads.y));
 
     const float* glarePercent = nullptr;
     const auto glareStatus = launch_print_glare(
@@ -576,8 +577,8 @@ static cudaError_t launch_focused_scan_linear_density_rgb(
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
     const dim3 threads(32, 8);
     const dim3 blocks(
-        (focusedParams.width + threads.x - 1) / threads.x,
-        (focusedParams.height + threads.y - 1) / threads.y);
+        JuicerCuda::block_count(focusedParams.width, threads.x),
+        JuicerCuda::block_count(focusedParams.height, threads.y));
 
     const float* glarePercent = nullptr;
     const auto glareStatus = launch_print_glare(
@@ -595,10 +596,10 @@ static cudaError_t launch_focused_scan_linear_density_rgb(
     scanPlanes.outputR = rgb.r;
     scanPlanes.outputG = rgb.g;
     scanPlanes.outputB = rgb.b;
-    scan_linear_density_rgb_kernel<<<blocks, threads, 0, stream>>>(
-        focusedParams.scanStage, focusedParams.width, focusedParams.height, scanPlanes, spectra);
-    const auto status = cudaGetLastError();
-    return status;
+#if defined(JUICER_TALL_FRAME_TESTS)
+    JuicerTest::observe_output({rgb.r, static_cast<std::size_t>(focusedParams.width), focusedParams.width, focusedParams.height, false});
+#endif
+    return JuicerCuda::launch_strided({blocks, threads, 0, stream}, scan_linear_density_rgb_kernel, focusedParams.scanStage, focusedParams.width, focusedParams.height, scanPlanes, spectra);
 }
 
 extern "C" cudaError_t juicer_cuda_direct_focused_scan_linear_density_rgb(
@@ -739,7 +740,7 @@ extern "C" cudaError_t juicer_cuda_print_focused_pipeline(
     cudaStream_t stream = cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
     const dim3 threads(32, 8);
     const dim3 blocks(
-        (params.width + threads.x - 1) / threads.x,
-        (params.height + threads.y - 1) / threads.y);
+        JuicerCuda::block_count(params.width, threads.x),
+        JuicerCuda::block_count(params.height, threads.y));
     return launch_scan_pipeline(params, spectra, carrier, blocks, threads, stream);
 }

@@ -1,3 +1,4 @@
+#include "Cuda/ImageLaunch.cuh"
 #include "Cuda/Film/FilmLaunchers.h"
 #include <cuda_runtime.h>
 
@@ -82,17 +83,11 @@ namespace {
                                         cudaStreamOpaque)
                                   : nullptr;
         const dim3 threads(32, 8);
-        const dim3 blocks(
-            static_cast<unsigned int>(
-                (params->width + static_cast<int>(threads.x) - 1) /
-                static_cast<int>(threads.x)),
-            static_cast<unsigned int>(
-                (params->height + static_cast<int>(threads.y) - 1) /
-                static_cast<int>(threads.y)));
-        camera_film_linear_exposure_kernel<<<blocks, threads, 0, stream>>>(
-            *params,
-            planes);
-        return cudaGetLastError();
+        const dim3 blocks(JuicerCuda::block_count(params->width, threads.x), JuicerCuda::block_count(params->height, threads.y));
+#if defined(JUICER_TALL_FRAME_TESTS)
+        JuicerTest::observe_output({planes.redSensitive, planes.rowStrideFloats, params->width, params->height, true});
+#endif
+        return JuicerCuda::launch_strided({blocks, threads, 0, stream}, camera_film_linear_exposure_kernel<Params>, *params, planes);
     }
 
     template <typename Params>
@@ -241,19 +236,11 @@ namespace {
                                         cudaStreamOpaque)
                                   : nullptr;
         const dim3 threads(32, 8);
-        const dim3 blocks(
-            static_cast<unsigned int>(
-                (params->width + static_cast<int>(threads.x) - 1) /
-                static_cast<int>(threads.x)),
-            static_cast<unsigned int>(
-                (params->height + static_cast<int>(threads.y) - 1) /
-                static_cast<int>(threads.y)));
-        develop_camera_film_linear_density_kernel<<<
-            blocks,
-            threads,
-            0,
-            stream>>>(*params, planes, outC, outM, outY);
-        return cudaGetLastError();
+        const dim3 blocks(JuicerCuda::block_count(params->width, threads.x), JuicerCuda::block_count(params->height, threads.y));
+#if defined(JUICER_TALL_FRAME_TESTS)
+        JuicerTest::observe_output({outC, static_cast<std::size_t>(params->width), params->width, params->height, true});
+#endif
+        return JuicerCuda::launch_strided({blocks, threads, 0, stream}, develop_camera_film_linear_density_kernel<Params>, *params, planes, outC, outM, outY);
     }
 
 
@@ -264,9 +251,10 @@ namespace {
         int* scanErrorFlag,
         float* outC,
         float* outM,
-        float* outY) {
+        float* outY,
+        JuicerCuda::FirstRow firstRow) {
         const std::size_t x = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-        const std::size_t y = static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
+        const std::size_t y = firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
         if (x >= static_cast<std::size_t>(width) || y >= static_cast<std::size_t>(height)) {
             return;
         }
@@ -286,7 +274,8 @@ namespace {
         Params params,
         float* outC,
         float* outM,
-        float* outY) {
+        float* outY,
+        JuicerCuda::FirstRow firstRow) {
         if (!outC || !outM || !outY || !params.src || params.srcRowBytes == 0) {
             return;
         }
@@ -300,7 +289,7 @@ namespace {
             return;
         }
         const std::size_t xIndex = static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x) + static_cast<std::size_t>(threadIdx.x);
-        const std::size_t yIndex = static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
+        const std::size_t yIndex = firstRow.value + static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
         if (xIndex >= static_cast<std::size_t>(params.width) || yIndex >= static_cast<std::size_t>(params.height)) {
             return;
         }
@@ -368,11 +357,9 @@ cudaError_t JuicerCuda::launch_capture_density_from_cached_log_bgr(
     auto* const stream = reinterpret_cast<cudaStream_t>(cudaStreamOpaque);
     const dim3 threads(32, 8);
     const dim3 blocks(
-        (static_cast<unsigned int>(params.width) + threads.x - 1) / threads.x,
-        (static_cast<unsigned int>(params.height) + threads.y - 1) / threads.y);
-    develop_cached_log_bgr_density_kernel<<<blocks, threads, 0, stream>>>(
-        params.filmDevelop, params.width, params.height, params.scanStage.scanErrorFlag, outC, outM, outY);
-    return cudaGetLastError();
+        JuicerCuda::block_count(params.width, threads.x),
+        JuicerCuda::block_count(params.height, threads.y));
+    return JuicerCuda::launch_rows({blocks, threads, 0, stream}, threads.y, develop_cached_log_bgr_density_kernel, params.filmDevelop, params.width, params.height, params.scanStage.scanErrorFlag, outC, outM, outY);
 }
 
 template <typename Params>
@@ -401,15 +388,10 @@ static cudaError_t launch_focused_capture_density(
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
     const dim3 threads(32, 8);
     const dim3 blocks(
-        (focusedParams.width + threads.x - 1) / threads.x,
-        (focusedParams.height + threads.y - 1) / threads.y);
+        JuicerCuda::block_count(focusedParams.width, threads.x),
+        JuicerCuda::block_count(focusedParams.height, threads.y));
 
-    focused_capture_film_density_kernel<<<blocks, threads, 0, stream>>>(
-        *hParams,
-        dDensityC,
-        dDensityM,
-        dDensityY);
-    return cudaGetLastError();
+    return JuicerCuda::launch_rows({blocks, threads, 0, stream}, threads.y, focused_capture_film_density_kernel<Params>, *hParams, dDensityC, dDensityM, dDensityY);
 }
 
 extern "C" cudaError_t juicer_cuda_capture_density(
