@@ -506,7 +506,12 @@ def prepare_cuda_overlay(root: Path, log_dir: Path) -> Path:
     return overlay
 
 
-def compilation_entries(build):
+def compilation_entries(build, *, require_producer=False):
+    # A failed reconfigure can update the cache without regenerating the database.
+    # Instrumented tests also compile product sources, so check the owning targets.
+    missing_targets = set()
+    if require_producer:
+        missing_targets = {build / "CMakeFiles/juicer_native.dir", build / "CMakeFiles/juicer_host.dir"}
     raw_entries = json.loads((build / "compile_commands.json").read_text(encoding="utf-8"))
     entries = []
     for raw in raw_entries:
@@ -514,8 +519,18 @@ def compilation_entries(build):
         path = (directory / raw["file"]).resolve()
         if not path.is_relative_to(ROOT) or not native_paths([path.relative_to(ROOT)]):
             continue
+        if missing_targets and directory.resolve() == build and isinstance(raw.get("output"), str):
+            output = (directory / raw["output"]).resolve()
+            if output.suffix in {".o", ".obj"}:
+                missing_targets.difference_update(output.parents)
         arguments = tuple(raw["arguments"]) if "arguments" in raw else split_command(raw["command"])
         entries.append(CompilationEntry(path.relative_to(ROOT).as_posix(), directory, arguments))
+    if missing_targets:
+        targets = ", ".join(sorted(target.stem for target in missing_targets))
+        raise ValueError(
+            f"Full analysis requires a producer compile database. Missing object outputs for {targets} in {build}. "
+            "Regenerate Release with testing and benchmarks OFF or Debug with testing ON."
+        )
     if not entries:
         raise ValueError(f"no Film-Juicer translation units in {build}")
     return entries
@@ -523,13 +538,23 @@ def compilation_entries(build):
 
 def check_tidy(args):
     build = args.build_dir.resolve()
-    tidy = pinned(args.clang_tidy, "--version", r"(?:LLVM|clang-tidy) version 22\.")
-    run([tidy, "--verify-config"])
-    entries = compilation_entries(build)
+    if not args.files:
+        cache = build / "CMakeCache.txt"
+        if (
+            not cache.is_file()
+            or "JUICER_RELEASE_CONSUMER:INTERNAL=OFF" not in cache.read_text(encoding="utf-8").splitlines()
+        ):
+            raise ValueError(
+                "Full analysis requires a producer compile database. Configure Release with testing and benchmarks OFF "
+                "or Debug with testing ON. In a Release consumer, select explicit files for test variants only."
+            )
+    entries = compilation_entries(build, require_producer=not args.files)
     selected = {Path(path).resolve().relative_to(ROOT).as_posix() for path in args.files}
     missing = selected - {entry.path for entry in entries}
     if missing:
         raise ValueError(f"files absent from the configured compile database: {sorted(missing)}")
+    tidy = pinned(args.clang_tidy, "--version", r"(?:LLVM|clang-tidy) version 22\.")
+    run([tidy, "--verify-config"])
     entries = [entry for entry in entries if not selected or entry.path in selected]
     # clang-tidy reads every native compile variant for a named C or C++ file.
     native = {entry.path for entry in entries if Path(entry.path).suffix != ".cu"}
@@ -570,7 +595,8 @@ def check_tidy(args):
                         entry.directory,
                     )
                 )
-        print(f"Analyzing {len(commands)} compile invocations", flush=True)
+        scope = " for selected files (configured variants only)" if selected else ""
+        print(f"Analyzing {len(commands)} compile invocations{scope}", flush=True)
         with ThreadPoolExecutor(max_workers=args.jobs) as workers:
 
             def analyze(command, directory):
@@ -857,11 +883,11 @@ def check_bundle_module(module, dumpbin):
 def check_stage(bundle, sources):
     directories = {parent.as_posix() for member in sources for parent in PurePosixPath(member).parents if parent.name}
     files = {}
-    if bundle.is_symlink() or not bundle.is_dir():
+    if bundle.is_symlink() or bundle.is_junction() or not bundle.is_dir():
         raise ValueError(f"missing or invalid staged bundle directory: {bundle}")
     for path in sorted(bundle.rglob("*")):
         member = path.relative_to(bundle).as_posix()
-        if path.is_symlink() or (not path.is_dir() and not path.is_file()):
+        if path.is_symlink() or path.is_junction() or (not path.is_dir() and not path.is_file()):
             raise ValueError(f"unexpected staged member type: {member}")
         if path.is_dir():
             if member not in directories:
@@ -910,15 +936,66 @@ def check_archive(archive, bundle_name, hashes, directories):
         raise ValueError(f"archive misses staged members: {sorted(remaining.keys() | remaining_dirs)}")
 
 
+def check_build_info(stage, build, platform, profile, module_hash, archive):
+    info = stage / "BUILD-INFO.txt"
+    stamp = build / "bundle-archive.stamp"
+    source = build / "bundle-source.txt"
+    for path in (info, stamp, source, archive):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"missing or invalid production file: {path}")
+    if info.read_bytes() != stamp.read_bytes():
+        raise ValueError(f"{info} differs from the original packaging record")
+    identity = source.read_text(encoding="utf-8")
+    text = info.read_text(encoding="utf-8")
+    if not text.startswith(identity) or not identity.startswith(f"Platform: {platform}\nProfile: {profile}\n"):
+        raise ValueError(f"production identity mismatch in {info}")
+    if not re.fullmatch(
+        r"Platform: \S+\nProfile: (?:Release|Debug)\nBranch: [^\n]+\nCommit: (?:[a-f0-9]{40}|unavailable)\n"
+        r"Inputs SHA256: [a-f0-9]{64}\nLibraries SHA256: [a-f0-9]{64}\n"
+        r"Tracked files: (?:clean|modified|unavailable)\nPackaged UTC: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n"
+        r"Purpose: [^\n]+\nBUILD_TESTING: (?:ON|OFF)\nJUICER_BUILD_BENCHMARKS: (?:ON|OFF)\n"
+        r"Module SHA256: [a-f0-9]{64}\nArchive SHA256: [a-f0-9]{64}\n",
+        text,
+    ):
+        raise ValueError(f"incomplete or malformed build record: {info}")
+    fields = text.splitlines()
+    if profile == "Release" and not {"BUILD_TESTING: OFF", "JUICER_BUILD_BENCHMARKS: OFF"} <= set(fields):
+        raise ValueError("Release requires a production package with testing and benchmarks off")
+    if f"Module SHA256: {module_hash}" not in fields or f"Archive SHA256: {digest(archive)}" not in fields:
+        raise ValueError(f"module or archive differs from {info}")
+
+
 def check_bundle(args):
+    if args.stage.is_symlink() or args.stage.is_junction():
+        raise ValueError(f"invalid stage: {args.stage}")
     stage = args.stage.resolve()
+    build = args.build_dir.resolve()
     platform = "Win64" if os.name == "nt" else "Linux-x86-64"
+    cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
+    profile_match = re.search(r"^CMAKE_BUILD_TYPE:[^=]+=(Release|Debug)$", cache, re.MULTILINE)
+    if not profile_match:
+        raise ValueError(f"missing build profile in {build}")
+    profile = profile_match[1]
+    run(
+        [
+            args.cmake,
+            "-Dmode=verify",
+            f"-Dbuild={build.as_posix()}",
+            f"-Dsource={ROOT.as_posix()}",
+            f"-Dprofile={profile}",
+            f"-Darch={platform}",
+            "-P",
+            ROOT / "cmake/JuicerBuildInfo.cmake",
+        ]
+    )
     bundle = stage / "juicer.ofx.bundle"
     resources = runtime_resources()
-    sources = bundle_build_inputs(args.build_dir.resolve(), platform) | bundle_notices(platform)
+    sources = bundle_build_inputs(build, platform) | bundle_notices(platform)
     sources.update({f"Contents/Resources/{name}": ROOT / "Resources" / name for name in resources})
     hashes, directories = check_stage(bundle, sources)
-    check_archive(stage / f"juicer-{platform}.tar.gz", bundle.name, hashes, directories)
+    archive = stage / f"juicer-{platform}.tar.gz"
+    check_build_info(stage, build, platform, profile, hashes[f"Contents/{platform}/juicer.ofx"], archive)
+    check_archive(archive, bundle.name, hashes, directories)
     module = bundle / "Contents" / platform / "juicer.ofx"
     exports, dependencies = check_bundle_module(module, args.dumpbin)
     notices = sum(name.startswith("Contents/Legal/") for name in hashes)
@@ -963,6 +1040,7 @@ def main():
     bundle = commands.add_parser("bundle", help="inspect a completed native stage and archive")
     bundle.add_argument("--stage", required=True, type=Path)
     bundle.add_argument("--build-dir", required=True, type=Path)
+    bundle.add_argument("--cmake", default="cmake")
     bundle.add_argument("--dumpbin", default="dumpbin")
     bundle.set_defaults(check=check_bundle)
 

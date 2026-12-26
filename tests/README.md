@@ -20,7 +20,7 @@ render probe.
 ```sh
 cmake --preset linux-debug -DBUILD_TESTING=ON &&
 cmake --build --preset linux-debug &&
-python3.13 scripts/check.py bundle --stage out/stage/linux-debug/testing --build-dir out/build/linux-debug &&
+python3.13 scripts/check.py bundle --stage out/stage/linux-debug/diagnostic --build-dir out/build/linux-debug &&
 ctest --preset linux-debug -L '^host$' --no-tests=error --output-on-failure
 ```
 
@@ -35,8 +35,8 @@ cargo test --workspace --doc --locked
 ctest --preset linux-debug -L '^gpu$' -LE '^multi-gpu$' --no-tests=error --output-on-failure
 ```
 
-Repeat the CMake and CTest steps with the Release preset. Run these Cargo
-commands for Release.
+For Release, follow the [package and test sequence](#release-package-checks)
+before running the matching host and GPU selections. Use these Cargo commands.
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/out/build/linux-release/cargo"
@@ -198,17 +198,17 @@ cargo nextest run -p film-juicer-core --locked --run-ignored ignored-only -E 'te
 
 ### Release package checks
 
-Configure the production closure separately, with testing and benchmarks off.
+Build the production package once per Release preset with testing and benchmarks off.
 Run the package build in a toolchain environment without Python. Run both
 strict C11 probes with CUDA hidden. Use Python 3.13 afterwards to inspect
 the archive, dependencies, exports, resources and notices.
 
 ```sh
-cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF
+cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
 cmake --build --preset linux-release --target bundle-archive JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
-CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionOfxProbe out/stage/linux-release/shipping/latest/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
+CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionOfxProbe out/stage/linux-release/candidate/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
 CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionCudaAbiProbe
-python3.13 scripts/check.py bundle --stage out/stage/linux-release/shipping/latest --build-dir out/build/linux-release
+python3.13 scripts/check.py bundle --stage out/stage/linux-release/candidate --build-dir out/build/linux-release
 ```
 
 On Windows use the VS x64 developer shell. The ABI target produces its own
@@ -220,7 +220,7 @@ cmake --preset windows-clang-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMAR
 cmake --build --preset windows-clang-release --target JuicerProductionCudaAbiProbe
 cmake --build --preset windows-clang-release --target bundle-archive JuicerProductionOfxProbe
 $bin = "out/build/windows-clang-release/tests/bin"
-$stage = "out/stage/windows-clang-release/shipping/latest"
+$stage = "out/stage/windows-clang-release/candidate"
 $module = (Resolve-Path "$stage/juicer.ofx.bundle/Contents/Win64/juicer.ofx").Path
 $cold = New-Item -ItemType Directory -Force "out/validation/windows-clang-release/cold-$PID"
 Copy-Item -LiteralPath "$bin/JuicerProductionOfxProbe.exe" -Destination $cold.FullName
@@ -229,8 +229,50 @@ cmake -E env CUDA_VISIBLE_DEVICES=-1 "PATH=$env:SystemRoot\System32" "$bin/Juice
 python scripts/check.py bundle --stage $stage --build-dir out/build/windows-clang-release
 ```
 
-Check each exit status before proceeding. Rebuild and audit with testing
-enabled before reusing the preset for staged CTest. The Windows-only
+Check each exit status before proceeding. For local two-platform qualification,
+finish both production checks before enabling tests in either Release tree.
+Keep the same checkout, build directory and toolchain. With Python available,
+build the test executables, then audit the **same** `candidate/` again.
+
+```sh
+cmake --preset linux-release -U CMAKE_DISABLE_FIND_PACKAGE_Python3 -DBUILD_TESTING=ON -DJUICER_BUILD_BENCHMARKS=OFF &&
+cmake --build --preset linux-release &&
+python3.13 scripts/check.py bundle --stage out/stage/linux-release/candidate --build-dir out/build/linux-release
+```
+
+```powershell
+cmake --preset windows-clang-release -U CMAKE_DISABLE_FIND_PACKAGE_Python3 -DBUILD_TESTING=ON -DJUICER_BUILD_BENCHMARKS=OFF
+cmake --build --preset windows-clang-release
+python scripts/check.py bundle --stage out/stage/windows-clang-release/candidate --build-dir out/build/windows-clang-release
+```
+
+The Release test build imports the production libraries. It has no rules
+to rebuild or install the product. The `bundle-archive` target in a Release
+consumer requests a full read-only audit. CTest also runs the
+`Ffi.Host.ReleaseCandidate` setup fixture once before a selection that
+loads the Release bundle, even when running only GPU cases. Leave fixture
+setup enabled and count this host check separately from GPU results.
+
+Run `python3.13 tests/packaging/check_release.py` (Windows `python` in the
+developer shell) to exercise the graph on small disposable files. It checks
+missing and altered inputs, the benchmark launch guard without a benchmark
+run, branch and option changes, project-root validation, the analysis target
+in both roles, the unchanged round trip, install rule invalidation, failure
+recovery and packaging time with a fixed source epoch.
+The fixture substitutes a small archive for Rust and omits binary export
+inspection. The actual product still needs both production probes and audits.
+
+Run the [host, GPU and Rust checks](#validation-cadence) for each Release
+preset after its audit passes. The second audit verifies the original
+packaging record, module and archive hashes, all staged inputs, archive
+members, exports and runtime dependencies. A missing or changed candidate
+blocks testing. Preserve the evidence, correct the cause and repeat the
+production and test checks. For a damaged output that Ninja sees as
+up to date, invalidate the producer's `bundle-archive.stamp` after preserving
+it and rebuild with both options off. Never substitute a build-cache module. Linked
+unit tests retain their own executables and test fixtures.
+
+The Windows-only
 `Ofx.Host.WindowsLoad.*` cases run one process each. Scratch layouts use a
 private OFX copy. Lifecycle, Rebind, Suite, Property and Catalog hard-link
 the staged cuFFT sibling and unlink the scratch name before recursive cleanup.

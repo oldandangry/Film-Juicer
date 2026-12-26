@@ -1,7 +1,3 @@
-if(NOT DEFINED JUICER_RUST_SOURCE_DIR)
-    set(JUICER_RUST_SOURCE_DIR "${PROJECT_SOURCE_DIR}")
-endif()
-
 set(JUICER_RUST_VERSION "1.98.1")
 set(JUICER_CARGO_EXECUTABLE "" CACHE FILEPATH "Cargo executable for the pinned Film-Juicer toolchain")
 if(NOT JUICER_CARGO_EXECUTABLE)
@@ -82,31 +78,33 @@ set(JUICER_RUST_BUILD_INPUTS
 
 set(directory "${JUICER_RUST_TARGET_DIR}/production")
 set(archive "${directory}/${JUICER_RUST_TARGET}/${JUICER_RUST_CARGO_PROFILE}/${JUICER_RUST_ARCHIVE_NAME}")
-set(stamp "${directory}/build.stamp")
-set(options "${directory}/build-options.txt")
-file(CONFIGURE OUTPUT "${options}"
-    CONTENT "@JUICER_CARGO_EXECUTABLE@\n@JUICER_RUST_VERSION@\n@JUICER_RUST_TARGET@\n@JUICER_RUST_CARGO_PROFILE@\n@JUICER_RUST_TARGET_OPTION@\n"
-    @ONLY)
-file(CONFIGURE OUTPUT "${directory}/CACHEDIR.TAG"
-    CONTENT "Signature: 8a477f597d28d172789f06886806bc55\n" @ONLY)
-add_custom_command(
-    OUTPUT "${stamp}"
-    BYPRODUCTS "${archive}"
-    COMMAND "${CMAKE_COMMAND}" -E env
-        "RUSTFLAGS=" "CARGO_BUILD_RUSTFLAGS=" "CARGO_ENCODED_RUSTFLAGS=${JUICER_RUST_TARGET_OPTION}"
-        "${JUICER_CARGO_EXECUTABLE}" build
-            --locked --package film-juicer-plugin
-            --target "${JUICER_RUST_TARGET}" --target-dir "${directory}"
-            ${JUICER_RUST_PROFILE_ARGUMENT}
-    COMMAND "${CMAKE_COMMAND}" -E touch "${stamp}"
-    WORKING_DIRECTORY "${JUICER_RUST_SOURCE_DIR}"
-    DEPENDS ${JUICER_RUST_BUILD_INPUTS} "${options}"
-    COMMENT "Building Film-Juicer Rust (${JUICER_RUST_TARGET}, ${JUICER_RUST_CARGO_PROFILE})"
-    VERBATIM USES_TERMINAL)
-add_custom_target(juicer_rust_production_build DEPENDS "${stamp}")
 add_library(film_juicer_rust STATIC IMPORTED GLOBAL)
 set_target_properties(film_juicer_rust PROPERTIES IMPORTED_LOCATION "${archive}")
-add_dependencies(film_juicer_rust juicer_rust_production_build)
+if(NOT JUICER_RELEASE_CONSUMER)
+    set(stamp "${directory}/build.stamp")
+    set(options "${directory}/build-options.txt")
+    file(CONFIGURE OUTPUT "${options}"
+        CONTENT "@JUICER_CARGO_EXECUTABLE@\n@JUICER_RUST_VERSION@\n@JUICER_RUST_TARGET@\n@JUICER_RUST_CARGO_PROFILE@\n@JUICER_RUST_TARGET_OPTION@\n"
+        @ONLY)
+    file(CONFIGURE OUTPUT "${directory}/CACHEDIR.TAG"
+        CONTENT "Signature: 8a477f597d28d172789f06886806bc55\n" @ONLY)
+    add_custom_command(
+        OUTPUT "${stamp}"
+        BYPRODUCTS "${archive}"
+        COMMAND "${CMAKE_COMMAND}" -E env
+            "RUSTFLAGS=" "CARGO_BUILD_RUSTFLAGS=" "CARGO_ENCODED_RUSTFLAGS=${JUICER_RUST_TARGET_OPTION}"
+            "${JUICER_CARGO_EXECUTABLE}" build
+                --locked --package film-juicer-plugin
+                --target "${JUICER_RUST_TARGET}" --target-dir "${directory}"
+                ${JUICER_RUST_PROFILE_ARGUMENT}
+        COMMAND "${CMAKE_COMMAND}" -E touch "${stamp}"
+        WORKING_DIRECTORY "${JUICER_RUST_SOURCE_DIR}"
+        DEPENDS ${JUICER_RUST_BUILD_INPUTS} "${options}"
+        COMMENT "Building Film-Juicer Rust (${JUICER_RUST_TARGET}, ${JUICER_RUST_CARGO_PROFILE})"
+        VERBATIM USES_TERMINAL)
+    add_custom_target(juicer_rust_production_build DEPENDS "${stamp}")
+    add_dependencies(film_juicer_rust juicer_rust_production_build)
+endif()
 
 set(JUICER_RUST_PROBE_SOURCE "${CMAKE_BINARY_DIR}/cargo-native-link-probe.rs")
 set(JUICER_RUST_PROBE_TEXT "pub extern \"C\" fn cargo_native_link_probe() {}\n")

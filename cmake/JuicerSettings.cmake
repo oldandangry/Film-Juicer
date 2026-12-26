@@ -1,8 +1,4 @@
 # Native compile policy shared by shipping and test targets.
-if(NOT DEFINED JUICER_SETTINGS_ROOT)
-    set(JUICER_SETTINGS_ROOT "${PROJECT_SOURCE_DIR}")
-endif()
-
 add_library(juicer_settings INTERFACE)
 target_include_directories(juicer_settings INTERFACE
     "${JUICER_SETTINGS_ROOT}/src" "${JUICER_SETTINGS_ROOT}/native")

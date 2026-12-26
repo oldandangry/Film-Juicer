@@ -14,25 +14,16 @@ further Linux owner-run evidence is outstanding for this consolidation.
 
 ## Candidate preparation
 
-From a Visual Studio 18 x64 developer PowerShell in `C:\Dev\Codex`:
-
-```powershell
-cmake --preset windows-clang-release -DBUILD_TESTING=ON
-cmake --build --preset windows-clang-release
-ctest --preset windows-clang-release
-cmake --preset windows-clang-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF
-cmake --build --preset windows-clang-release --target bundle-archive
-```
-
-The unfiltered CTest command is the complete automated run on a supported GPU
-machine. With testing off, the archive target cleanly restages the shipping
-candidate at:
+Complete the [Release package and test sequence](../README.md#release-package-checks)
+and the [full validation selections](../README.md#validation-cadence).
+Check `BUILD-INFO.txt` against the tested revision and package hashes. Use
+the exact Windows candidate that passed those checks without rebuilding it.
 
 ```text
-C:\Dev\Codex\out\stage\windows-clang-release\shipping\latest\juicer.ofx.bundle
+C:\Dev\Codex\out\stage\windows-clang-release\candidate\juicer.ofx.bundle
 ```
 
-Never copy the `testing` stage into Resolve.
+Keep diagnostics and historical stages out of Resolve.
 
 Close Resolve, preserve any existing Juicer bundle outside the OFX search
 directories, and copy the complete candidate to the normal plug-in directory:

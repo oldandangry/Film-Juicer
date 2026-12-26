@@ -24,11 +24,9 @@ jobs:
       matrix:
         include:
           - {platform: Linux, runner: ubuntu-24.04, preset: linux-debug, profile: Debug, suite: host, target: x86_64-unknown-linux-gnu}
-          - {platform: Linux, runner: ubuntu-24.04, preset: linux-release, profile: Release, suite: host, target: x86_64-unknown-linux-gnu}
-          - {platform: Linux, runner: ubuntu-24.04, preset: linux-release, profile: Release, suite: package, target: x86_64-unknown-linux-gnu}
+          - {platform: Linux, runner: ubuntu-24.04, preset: linux-release, profile: Release, suite: package + host, target: x86_64-unknown-linux-gnu}
           - {platform: Windows, runner: windows-2025-vs2026, preset: windows-clang-debug, profile: Debug, suite: host, target: x86_64-pc-windows-msvc}
-          - {platform: Windows, runner: windows-2025-vs2026, preset: windows-clang-release, profile: Release, suite: host, target: x86_64-pc-windows-msvc}
-          - {platform: Windows, runner: windows-2025-vs2026, preset: windows-clang-release, profile: Release, suite: package, target: x86_64-pc-windows-msvc}
+          - {platform: Windows, runner: windows-2025-vs2026, preset: windows-clang-release, profile: Release, suite: package + host, target: x86_64-pc-windows-msvc}
     env:
       BINDGEN_VERSION: '0.72.1'
       PRESET: ${{ matrix.preset }}
@@ -208,7 +206,7 @@ jobs:
             native-${{ matrix.runner }}-${{ env.COMPILER_SDK }}-${{ matrix.target }}-${{ matrix.profile }}-${{ matrix.suite }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'Cargo.toml', 'rust/**/Cargo.toml') }}-
 
       - name: Build production package and C11 probes
-        if: matrix.suite == 'package'
+        if: matrix.profile == 'Release'
         shell: pwsh
         run: |
           cmake --preset $env:PRESET -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
@@ -228,7 +226,9 @@ jobs:
           cmake --build --preset $env:PRESET --target bundle-archive JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $arch = if ($IsWindows) { 'Win64' } else { 'Linux-x86-64' }
-          $module = (Resolve-Path "out/stage/$env:PRESET/shipping/latest/juicer.ofx.bundle/Contents/$arch/juicer.ofx").Path
+          $module = (Resolve-Path "out/stage/$env:PRESET/candidate/juicer.ofx.bundle/Contents/$arch/juicer.ofx").Path
+          $record = (Get-FileHash "out/stage/$env:PRESET/candidate/BUILD-INFO.txt").Hash
+          "PRODUCTION_RECORD=$record" >> $env:GITHUB_ENV
           if ($IsWindows) {
             $cold = New-Item -ItemType Directory -Force "out/validation/$env:PRESET/cold-$PID"
             Copy-Item -LiteralPath "$bin/JuicerProductionOfxProbe.exe" -Destination $cold.FullName
@@ -242,64 +242,8 @@ jobs:
           }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.13"
-
-      - name: Check package exports, dependencies, resources and notices
-        if: matrix.suite == 'package'
-        shell: bash
-        run: python scripts/check.py bundle --stage "out/stage/$PRESET/shipping/latest" --build-dir "out/build/$PRESET"
-
-      - name: Build default test closure and run host CTest
-        if: matrix.suite == 'host'
-        shell: pwsh
-        run: |
-          $python = (Get-Command python).Source
-          cmake --preset $env:PRESET -DBUILD_TESTING=ON -DJUICER_BUILD_BENCHMARKS=OFF "-DPython3_EXECUTABLE=$python" -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build --preset $env:PRESET
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $python scripts/check.py bundle --stage "out/stage/$env:PRESET/testing" --build-dir "out/build/$env:PRESET"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ctest --preset $env:PRESET -L '^host$' --no-tests=error --output-on-failure
-
-      - name: Analyze Debug native compilation
-        if: matrix.suite == 'host' && matrix.profile == 'Debug'
-        shell: bash
-        run: python scripts/check.py tidy --build-dir "out/build/$PRESET" --jobs 4
-
-      - name: Cache pinned bindgen CLI
-        if: matrix.suite == 'host' && matrix.profile == 'Debug'
-        id: bindgen-cache
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        with:
-          path: out/build/${{ matrix.preset }}/bindgen/bin
-          key: bindgen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ env.BINDGEN_VERSION }}
-
-      - name: Install pinned bindgen CLI
-        if: matrix.suite == 'host' && matrix.profile == 'Debug' && steps.bindgen-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        env:
-          CARGO_TARGET_DIR: out/build/${{ matrix.preset }}/cargo/bindgen
-        run: cargo install bindgen-cli --locked --version "=$env:BINDGEN_VERSION" --root "out/build/$env:PRESET/bindgen"
-
-      - name: Verify committed CUDA and OFX bindings
-        if: matrix.suite == 'host' && matrix.profile == 'Debug'
-        shell: pwsh
-        run: |
-          $extension = if ($IsWindows) { '.exe' } else { '' }
-          $bindgen = Join-Path $PWD "out/build/$env:PRESET/bindgen/bin/bindgen$extension"
-          $clang = if ($IsWindows) { (Get-Command clang).Source } else { '/usr/bin/clang-22' }
-          $libclang = if ($IsWindows) { Join-Path (Split-Path $clang) 'libclang.dll' } else { '/usr/lib/llvm-22/lib/libclang-22.so.1' }
-          $formatter = (rustup which rustfmt).Trim()
-          foreach ($api in 'cuda', 'ofx') {
-            python scripts/regenerate-rust-bindings.py --check --api $api --bindgen $bindgen --clang $clang --libclang $libclang --rustfmt $formatter
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-
       - name: Verify warm rebuild after a source edit
-        if: matrix.suite == 'package'
+        if: matrix.profile == 'Release'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
@@ -310,7 +254,7 @@ jobs:
           $arch = if ($IsWindows) { 'Win64' } else { 'Linux-x86-64' }
           $extension = if ($IsWindows) { '.exe' } else { '' }
           $probe = "./out/build/$env:PRESET/tests/bin/JuicerProductionOfxProbe$extension"
-          $module = "out/stage/$env:PRESET/shipping/latest/juicer.ofx.bundle/Contents/$arch/juicer.ofx"
+          $module = "out/stage/$env:PRESET/candidate/juicer.ofx.bundle/Contents/$arch/juicer.ofx"
           try {
             [IO.File]::WriteAllText($source, $modified)
             cmake --build --preset $env:PRESET --target JuicerProductionOfxProbe
@@ -324,6 +268,70 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $probe $module
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+
+      - name: Check package exports, dependencies, resources and notices
+        if: matrix.profile == 'Release'
+        shell: bash
+        run: python scripts/check.py bundle --stage "out/stage/$PRESET/candidate" --build-dir "out/build/$PRESET"
+
+      - name: Exercise Release graph and failure recovery on disposable inputs
+        if: matrix.profile == 'Release'
+        run: python tests/packaging/check_release.py
+
+      - name: Build default test closure and run host CTest
+        shell: pwsh
+        run: |
+          $python = (Get-Command python).Source
+          cmake --preset $env:PRESET -U CMAKE_DISABLE_FIND_PACKAGE_Python3 -DBUILD_TESTING=ON -DJUICER_BUILD_BENCHMARKS=OFF "-DPython3_EXECUTABLE=$python" -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build --preset $env:PRESET
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $stage = if ('${{ matrix.profile }}' -eq 'Release') { 'candidate' } else { 'diagnostic' }
+          & $python scripts/check.py bundle --stage "out/stage/$env:PRESET/$stage" --build-dir "out/build/$env:PRESET"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($stage -eq 'candidate') {
+            $record = (Get-FileHash "out/stage/$env:PRESET/$stage/BUILD-INFO.txt").Hash
+            if ($record -ne $env:PRODUCTION_RECORD) { throw 'Release package changed during test build' }
+          }
+          ctest --preset $env:PRESET -L '^host$' --no-tests=error --output-on-failure
+
+      - name: Analyze Debug native compilation
+        if: matrix.profile == 'Debug'
+        shell: bash
+        run: python scripts/check.py tidy --build-dir "out/build/$PRESET" --jobs 4
+
+      - name: Cache pinned bindgen CLI
+        if: matrix.profile == 'Debug'
+        id: bindgen-cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: out/build/${{ matrix.preset }}/bindgen/bin
+          key: bindgen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ env.BINDGEN_VERSION }}
+
+      - name: Install pinned bindgen CLI
+        if: matrix.profile == 'Debug' && steps.bindgen-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: out/build/${{ matrix.preset }}/cargo/bindgen
+        run: cargo install bindgen-cli --locked --version "=$env:BINDGEN_VERSION" --root "out/build/$env:PRESET/bindgen"
+
+      - name: Verify committed CUDA and OFX bindings
+        if: matrix.profile == 'Debug'
+        shell: pwsh
+        run: |
+          $extension = if ($IsWindows) { '.exe' } else { '' }
+          $bindgen = Join-Path $PWD "out/build/$env:PRESET/bindgen/bin/bindgen$extension"
+          $clang = if ($IsWindows) { (Get-Command clang).Source } else { '/usr/bin/clang-22' }
+          $libclang = if ($IsWindows) { Join-Path (Split-Path $clang) 'libclang.dll' } else { '/usr/lib/llvm-22/lib/libclang-22.so.1' }
+          $formatter = (rustup which rustfmt).Trim()
+          foreach ($api in 'cuda', 'ofx') {
+            python scripts/regenerate-rust-bindings.py --check --api $api --bindgen $bindgen --clang $clang --libclang $libclang --rustfmt $formatter
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
 
       - name: Report compile cache statistics
         if: always() && steps.sccache.outcome == 'success'
