@@ -227,19 +227,21 @@ endforeach()
 
 add_executable(JuicerScratchRequestTests resource/scratch_request_test.cpp)
 target_include_directories(JuicerScratchRequestTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/ffi")
-target_link_libraries(JuicerScratchRequestTests PRIVATE juicer_core film_juicer_rust GTest::gtest juicer_host_gtest_main)
+set_property(TARGET JuicerScratchRequestTests PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
+target_link_libraries(JuicerScratchRequestTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies GTest::gtest juicer_host_gtest_main)
 set_target_properties(JuicerScratchRequestTests PROPERTIES
     LINKER_LANGUAGE CXX RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}")
 juicer_add_host_test(Resource.Host.ScratchRequest JuicerScratchRequestTests --gtest_fail_if_no_test_selected)
 
 add_executable(JuicerProfileCudaSafetyTests profile/native_cuda_safety_test.cu)
-target_link_libraries(JuicerProfileCudaSafetyTests PRIVATE juicer_core film_juicer_rust GTest::gtest juicer_host_gtest_main)
+target_link_libraries(JuicerProfileCudaSafetyTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies GTest::gtest juicer_host_gtest_main)
 if(WIN32)
     target_link_libraries(JuicerProfileCudaSafetyTests PRIVATE CUDA::cudart)
 else()
     target_link_libraries(JuicerProfileCudaSafetyTests PRIVATE CUDA::cudart_static)
 endif()
 set_target_properties(JuicerProfileCudaSafetyTests PROPERTIES
+    CUDA_RESOLVE_DEVICE_SYMBOLS ON
     LINKER_LANGUAGE CXX
     RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}")
 add_test(NAME Profile.Gpu.NativeSafety COMMAND JuicerProfileCudaSafetyTests --gtest_fail_if_no_test_selected)
@@ -375,13 +377,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 add_executable(JuicerGrainDeltaTests grain/delta_fusion_test.cu)
-target_link_libraries(JuicerGrainDeltaTests PRIVATE juicer_core film_juicer_rust)
+target_link_libraries(JuicerGrainDeltaTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies)
 if(WIN32)
     target_link_libraries(JuicerGrainDeltaTests PRIVATE CUDA::cudart)
 else()
     target_link_libraries(JuicerGrainDeltaTests PRIVATE CUDA::cudart_static)
 endif()
 set_target_properties(JuicerGrainDeltaTests PROPERTIES
+    CUDA_RESOLVE_DEVICE_SYMBOLS ON
     LINKER_LANGUAGE CXX
     RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}")
 add_test(NAME Grain.Gpu.DeltaFusion COMMAND JuicerGrainDeltaTests)
@@ -412,9 +415,19 @@ add_test(NAME Scanner.Gpu.PreGlareXyz COMMAND JuicerScannerSpectralTests --gtest
 set_tests_properties(Scanner.Gpu.PreGlareXyz PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
 add_executable(JuicerTallFrameTests
+    "${JUICER_TEST_ROOT}/src/Cuda/Film/FilmDevelop.cu"
+    "${JUICER_TEST_ROOT}/src/Cuda/Film/JuicerCudaScatterHalation.cu"
+    "${JUICER_TEST_ROOT}/src/Cuda/Film/LegacyGrain.cu"
+    "${JUICER_TEST_ROOT}/src/Cuda/Film/GrainV2.cu"
+    "${JUICER_TEST_ROOT}/src/Cuda/Scan/PrintGlare.cu"
+    "${JUICER_TEST_ROOT}/src/Cuda/Scan/PrintDevelop.cu"
+    "${JUICER_TEST_ROOT}/src/Cuda/Scan/PostEffects.cu"
+    "${JUICER_TEST_ROOT}/src/Cuda/Scan/FilmDefects.cu"
+    "${JUICER_TEST_ROOT}/src/Cuda/JuicerCudaBlur.cu"
     "${JUICER_TEST_ROOT}/src/Cuda/Scan/SpectralScan.cu"
     resource/observed_operations.cpp ofx/instance_host.cpp ofx/production_images.cpp
-    ofx/tall_frames_test.cpp)
+    ofx/tall_frames_test.cpp ofx/tall_frame_pixels.cu scanner/halation_test.cpp scanner/halation_bands_test.cpp)
+target_include_directories(JuicerTallFrameTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/scanner")
 target_compile_definitions(JuicerTallFrameTests PRIVATE JUICER_TALL_FRAME_TESTS=1)
 target_link_libraries(JuicerTallFrameTests PRIVATE
     juicer_core film_juicer_rust juicer_dependencies juicer_ofx_headers CUDA::cuda_driver
@@ -422,9 +435,27 @@ target_link_libraries(JuicerTallFrameTests PRIVATE
 set_target_properties(JuicerTallFrameTests PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}" CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 add_dependencies(JuicerTallFrameTests juicer_test_resources)
+foreach(scene IN ITEMS Quality Stock8 Stock35)
+    add_test(NAME Ofx.Gpu.TallFrames.Halation.${scene} COMMAND JuicerTallFrameTests
+        --gtest_filter=LongHalation.${scene} --gtest_fail_if_no_test_selected)
+    set_tests_properties(Ofx.Gpu.TallFrames.Halation.${scene} PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+endforeach()
+add_test(NAME Ofx.Gpu.TallFrames.Grain.Prepared COMMAND JuicerTallFrameTests
+    --gtest_filter=LegacyGrain.PreparedLayers --gtest_fail_if_no_test_selected)
+set_tests_properties(Ofx.Gpu.TallFrames.Grain.Prepared PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+add_test(NAME Ofx.Gpu.TallFrames.Halation.Bands COMMAND JuicerTallFrameTests
+    --gtest_filter=HalationBands.Small --gtest_fail_if_no_test_selected)
+set_tests_properties(Ofx.Gpu.TallFrames.Halation.Bands PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 foreach(route IN ITEMS Direct Print)
+    foreach(extent IN ITEMS 8x131070 7x131071 8x524280 7x524281 8x1048560 7x1048561 8x1048562
+            8x2097120 7x2097121 8x2097122 7x5592405 8x5592406 524281x8 2097121x8)
+        add_test(NAME Ofx.Gpu.TallFrames.${route}.${extent}
+            COMMAND JuicerTallFrameTests --gtest_filter=Real/TallPicture.${route}/${extent} --gtest_fail_if_no_test_selected)
+        set_tests_properties(Ofx.Gpu.TallFrames.${route}.${extent} PROPERTIES
+            LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+    endforeach()
     add_test(NAME Ofx.Gpu.TallFrames.${route}.Ordinary
-        COMMAND JuicerTallFrameTests --gtest_filter=TallFrames.${route} --gtest_fail_if_no_test_selected)
+        COMMAND JuicerTallFrameTests --gtest_filter=TallFrames.${route}* --gtest_fail_if_no_test_selected)
     set_tests_properties(Ofx.Gpu.TallFrames.${route}.Ordinary PROPERTIES
         LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 endforeach()

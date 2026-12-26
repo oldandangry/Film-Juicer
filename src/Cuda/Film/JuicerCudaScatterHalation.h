@@ -23,6 +23,7 @@ namespace JuicerCuda {
         CameraFilmLinearExposurePlanes currentCarrier{};
         float* filterTemp = nullptr;
         float* weightedAccumulation = nullptr;
+        void* sweep = nullptr;
     };
 
     enum class ScatterHalationLaunchStage : std::uint8_t {

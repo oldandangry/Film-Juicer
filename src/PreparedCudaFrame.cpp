@@ -779,6 +779,7 @@ namespace JuicerProcess {
                 requestedHeight,
                 carrierSource,
                 dedicatedFilter,
+                descriptor,
                 shape,
                 failedFact)) {
             return failAdmission(failedFact, 0, {});
@@ -809,6 +810,11 @@ namespace JuicerProcess {
                 descriptor ? "scatter halation dedicated carrier" : "highlight boost dedicated carrier",
                 allocationError)) {
             return failAdmission("carrier_allocation_block", shape.filterBytes, allocationError);
+        }
+
+        if (shape.sweepBytes != 0 && !allocate_device_bytes(
+                                         &scatterHalationSweep, shape.sweepBytes, "scatter halation line states", allocationError)) {
+            return failAdmission("sweep_allocation_block", shape.filterBytes + shape.carrierBytes, allocationError);
         }
 
         scatterHalationFilterTemp = rawPair.y;

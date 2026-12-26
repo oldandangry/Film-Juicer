@@ -11,6 +11,9 @@
 #include <gtest/gtest.h>
 
 #include "halation_probe.h"
+#if defined(JUICER_TALL_FRAME_TESTS)
+#include "../resource/observed_operations.h"
+#endif
 
 namespace {
     // Real pole and quadratic from the published cubic, solved at 90 decimal digits.
@@ -110,7 +113,7 @@ namespace {
 
     // Reference sweeps start at the stored terminal. The quality calculation keeps
     // double stores and full feedback, independently of the exact float-store check.
-    void check_raster(Raster raster, const std::vector<float>& input) {
+    void check_raster(Raster raster, const std::vector<float>& input, std::vector<float>* checked = nullptr, bool requireQuality = true) {
         const auto [width, height, sigma] = raster;
         const auto filter = wide_filter(sigma);
         const auto reference = reference_factors(sigma);
@@ -160,6 +163,10 @@ namespace {
         view.currentCarrier = {memory, memory + area, memory + 2 * area, static_cast<std::size_t>(width)};
         view.filterTemp = memory + 3 * area;
         view.weightedAccumulation = memory + 4 * area;
+        void* carry = nullptr;
+        ASSERT_EQ(cudaMalloc(&carry, 3 * sizeof(double) * static_cast<std::size_t>(std::min(width, height))), cudaSuccess);
+        const std::unique_ptr<void, decltype(&cudaFree)> state(carry, cudaFree);
+        view.sweep = carry;
         ASSERT_EQ(cudaMemset(memory, 0, 5 * bytes), cudaSuccess);
         ASSERT_EQ(cudaMemcpy(memory, input.data(), bytes, cudaMemcpyHostToDevice), cudaSuccess);
         ASSERT_EQ(JuicerTest::probe_halation_blur(view, filter), cudaSuccess);
@@ -178,10 +185,15 @@ namespace {
         const auto [low, high] = std::ranges::minmax(quality);
         const double peak = std::max(std::abs(low), std::abs(high));
         const double bound = peak * 1.0e-6;
-        EXPECT_LE(error, bound);
-        const auto [minimum, maximum] = std::ranges::minmax(actual);
-        EXPECT_GE(minimum, low - bound);
-        EXPECT_LE(maximum, high + bound);
+        if (checked) {
+            *checked = exact;
+        }
+        if (requireQuality) {
+            EXPECT_LE(error, bound);
+            const auto [minimum, maximum] = std::ranges::minmax(actual);
+            EXPECT_GE(minimum, low - bound);
+            EXPECT_LE(maximum, high + bound);
+        }
         std::printf("Wide %dx%d sigma %.17g worst %zu device %.9g reference %.17g peak %.17g ppm %.9g\n",
                     width,
                     height,
@@ -204,24 +216,115 @@ namespace {
         }
     }
 
-    TEST(WideHalation, BothAxesAndScatterMatchExactAndUnroundedReferences) {
-        for (const auto raster : {Raster{257, 33, 32.0}, Raster{16, 8, 1200.0}, Raster{16384, 1, 4200.0}, Raster{7, 24113, 678.680271129858}, Raster{8, 33696, 547.5599906331469}}) {
-            const auto [width, height, sigma] = raster;
-            const int length = std::max(width, height);
-            SCOPED_TRACE(sigma);
-            std::vector<float> pixels(static_cast<std::size_t>(width) * height);
-            for (int pattern = 0; pattern < 10; ++pattern) {
-                SCOPED_TRACE(pattern);
-                for (int i = 0; i < width * height; ++i) {
-                    const int j = width > height ? i % width : height - 1 - i / width;
-                    const float ramp = static_cast<float>(j) / static_cast<float>(length - 1);
-                    const float noise = static_cast<float>((static_cast<unsigned>(i) * 1664525U + 1013904223U) >> 8) / 16777216.F;
-                    const bool window = j > length / 4 && j < length / 2;
-                    const std::array signals{0.F, 1.F, j == 0 ? 0.F : 1.F, j == 0 ? 1.F : 1.0002F, j == length / 2 ? 1.F : 0.F, 1.F + 0.005F * ramp, noise, window ? 100000.F : 1.F, j == 1 ? 100000.F : 1.F, j < length / 2 ? 0.F : 1.F};
-                    pixels[i] = signals[pattern];
-                }
-                ASSERT_NO_FATAL_FAILURE(check_raster(raster, pixels));
+    void check_signals(Raster raster) {
+        const auto [width, height, sigma] = raster;
+        const int length = std::max(width, height);
+        SCOPED_TRACE(sigma);
+        std::vector<float> pixels(static_cast<std::size_t>(width) * height);
+        for (int pattern = 0; pattern < 10; ++pattern) {
+            SCOPED_TRACE(pattern);
+            for (int i = 0; i < width * height; ++i) {
+                const int j = width > height ? i % width : height - 1 - i / width;
+                const float ramp = static_cast<float>(j) / static_cast<float>(length - 1);
+                const float noise = static_cast<float>((static_cast<unsigned>(i) * 1664525U + 1013904223U) >> 8) / 16777216.F;
+                const bool window = j > length / 4 && j < length / 2;
+                const std::array signals{0.F, 1.F, j == 0 ? 0.F : 1.F, j == 0 ? 1.F : 1.0002F, j == length / 2 ? 1.F : 0.F, 1.F + 0.005F * ramp, noise, window ? 100000.F : 1.F, j == 1 ? 100000.F : 1.F, j < length / 2 ? 0.F : 1.F};
+                pixels[i] = signals[pattern];
             }
+            ASSERT_NO_FATAL_FAILURE(check_raster(raster, pixels));
         }
     }
+
+    TEST(WideHalation, BothAxesAndScatterMatchExactAndUnroundedReferences) {
+        for (const auto raster : {Raster{257, 33, 32.0}, Raster{16, 8, 1200.0}, Raster{16384, 1, 4200.0}, Raster{7, 24113, 678.680271129858}, Raster{8, 33696, 547.5599906331469}}) {
+            ASSERT_NO_FATAL_FAILURE(check_signals(raster));
+        }
+    }
+
+#if defined(JUICER_TALL_FRAME_TESTS)
+    TEST(LongHalation, Quality) {
+        ASSERT_NO_FATAL_FAILURE(check_signals({131073, 1, 4200.0}));
+        ASSERT_NO_FATAL_FAILURE(check_signals({1, 131073, 4200.0}));
+        std::vector<float> ramp(524279);
+        for (std::size_t i = 0; i < ramp.size(); ++i) {
+            ramp[i] = static_cast<float>(1.0 + 0.005 * static_cast<double>(i) / 524278.0);
+        }
+        ASSERT_NO_FATAL_FAILURE(check_raster({524279, 1, 14756.265541305005}, ramp));
+        std::vector<float> step(524280, 1.0014F);
+        step.front() = 1.F;
+        ASSERT_NO_FATAL_FAILURE(check_raster({524280, 1, 30000.00023632452}, step));
+        step.assign(5592406, 1.045F);
+        step.back() = 1.F;
+        ASSERT_NO_FATAL_FAILURE(check_raster({1, 5592406, 979999.9944192704}, step));
+        // Execution and finiteness only at the maximum custom tail.
+        const double pitch = static_cast<float>(8000.0 / 5592406);
+        ASSERT_NO_FATAL_FAILURE(check_raster({1, 5592406, 1000000.0 * 2.7684 * 2.0 / pitch}, step, nullptr, false));
+    }
+
+    void legacy_column(int height, double format) {
+        constexpr int width = 4;
+        const auto count = static_cast<std::size_t>(height) * width;
+        const auto bytes = count * sizeof(float);
+        std::vector<float> input(count, 1.F), blur, expected(count, 0.F), actual(count);
+        std::fill_n(input.end() - width, width, 0.F);
+        ScatterHalationFrameDescriptor schedule{};
+        schedule.recipeHash = 1;
+        schedule.bounceCount = 3;
+        schedule.bounceWeights = {4.F / 7, 2.F / 7, 1.F / 7};
+        schedule.renormalize = true;
+        schedule.channels[0].totalStrength = 0.015F;
+        schedule.channels[1].totalStrength = 0.005F;
+        // The four-pixel side excludes reduction. Use the actual rounded pitch
+        // and the unchanged stock bounce multipliers before computing factors.
+        const double pitch = static_cast<float>(format * 1000.0 / height);
+        for (unsigned i = 0; i < 3; ++i) {
+            const double sigma = 65.0 * std::sqrt(1.0 + i) / pitch;
+            std::printf("stock format=%.0f pitch=%.17g bounce=%u full %dx%d sigma=%.17g\n", format, pitch, i + 1, width, height, sigma);
+            for (auto& channel : schedule.channels) {
+                channel.bounce[i] = wide_filter(sigma);
+            }
+            ASSERT_NO_FATAL_FAILURE(check_raster({width, height, sigma}, input, &blur));
+            for (std::size_t j = 0; j < count; ++j) {
+                expected[j] = std::fma(schedule.bounceWeights[i], blur[j], expected[j]);
+            }
+        }
+        float* memory = nullptr;
+        ASSERT_EQ(cudaMalloc(&memory, 5 * bytes + 3 * sizeof(double) * width), cudaSuccess);
+        const std::unique_ptr<float, decltype(&cudaFree)> owner(memory, cudaFree);
+        JuicerCuda::ScatterHalationPreparedView view{};
+        view.fullFrameWidth = width;
+        view.fullFrameHeight = height;
+        view.currentCarrier = {memory, memory + count, memory + 2 * count, width};
+        view.filterTemp = memory + 3 * count;
+        view.weightedAccumulation = memory + 4 * count;
+        view.sweep = memory + 5 * count;
+        view.descriptor = &schedule;
+        for (const int band : {65536, 32749}) {
+            JuicerTest::calls.halationBandSamples = band;
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                ASSERT_EQ(cudaMemcpy(memory + channel * count, input.data(), bytes, cudaMemcpyHostToDevice), cudaSuccess);
+            }
+            ASSERT_EQ(JuicerCuda::launch_scatter_halation(view, nullptr).status, cudaSuccess);
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                ASSERT_EQ(cudaMemcpy(actual.data(), memory + channel * count, bytes, cudaMemcpyDeviceToHost), cudaSuccess);
+                const auto strength = schedule.channels[channel].totalStrength;
+                for (std::size_t j = 0; j < count; ++j) {
+                    const auto value = std::fma(strength, expected[j], input[j]) / (1.F + strength);
+                    if (std::bit_cast<unsigned>(actual[j]) != std::bit_cast<unsigned>(value)) {
+                        FAIL() << "channel " << channel << " sample " << j << " expected " << value << " observed " << actual[j];
+                    }
+                }
+                std::printf("band=%d channel=%zu first=%.9g last=%.9g exact=%zu\n", band, channel, actual.front(), actual.back(), count);
+            }
+        }
+        JuicerTest::calls.halationBandSamples = 65536;
+    }
+
+    TEST(LongHalation, Stock8) {
+        legacy_column(524280, 8.0);
+    }
+    TEST(LongHalation, Stock35) {
+        legacy_column(1048561, 35.0);
+    }
+#endif
 } // namespace

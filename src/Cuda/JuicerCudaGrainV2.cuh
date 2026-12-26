@@ -3,6 +3,8 @@
 // See tests/grain/fotufilm-notice.md for source identity and license.
 #pragma once
 
+#include "Cuda/ImageLaunch.cuh"
+
 #include "Cuda/JuicerCudaGrainV2.h"
 
 namespace JuicerCuda::GrainV2 {
@@ -361,9 +363,9 @@ namespace JuicerCuda::GrainV2 {
             }
         }
 
-        __global__ void apply_quad(const FilmQuad* sums, FilmTables tables, FilmFrame frame, FilmPlanes planes) {
+        __global__ void apply_quad(const FilmQuad* sums, FilmTables tables, FilmFrame frame, FilmPlanes planes, JuicerCuda::FirstRow firstRow) {
             const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-            const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+            const int y = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y);
             if (x >= frame.width || y >= frame.height) {
                 return;
             }
@@ -437,9 +439,9 @@ namespace JuicerCuda::GrainV2 {
             }
         }
 
-        __global__ void apply_proxy(const FilmQuad* sums, FilmTables tables, FilmFrame frame, FilmPlanes planes) {
+        __global__ void apply_proxy(const FilmQuad* sums, FilmTables tables, FilmFrame frame, FilmPlanes planes, JuicerCuda::FirstRow firstRow) {
             const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-            const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+            const int y = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y);
             if (x >= frame.width || y >= frame.height) {
                 return;
             }

@@ -39,10 +39,10 @@ namespace {
         return bytes;
     }
 
-    static_assert(scan_parameter_bytes<JuicerCuda::FilmScanRunParams, JuicerCuda::ScannerSpectra, std::size_t>() <= 4096);
-    static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::ScannerSpectra, std::size_t>() <= 4096);
-    static_assert(scan_parameter_bytes<JuicerCuda::FilmScanRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, std::size_t>() <= 4096);
-    static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, std::size_t>() <= 4096);
+    static_assert(scan_parameter_bytes<JuicerCuda::FilmScanRunParams, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
+    static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
+    static_assert(scan_parameter_bytes<JuicerCuda::FilmScanRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
+    static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() == 3624);
 
     using JuicerCuda::apply_output_encoding_device;
     using JuicerCuda::compute_capture_film_density_device;
@@ -167,13 +167,13 @@ namespace {
         const Params& params,
         const JuicerCuda::ScannerSpectra& spectra,
         JuicerCuda::CameraFilmLinearExposurePlanes carrier,
-        std::size_t firstRow) {
+        JuicerCuda::FirstRow firstRow) {
         const JuicerCuda::ScanStagePayload& scan = params.scanStage;
         if (params.width <= 0 || params.height <= 0) {
             return;
         }
         const std::size_t xIndex = static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x) + static_cast<std::size_t>(threadIdx.x);
-        const std::size_t yIndex = firstRow + static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
+        const std::size_t yIndex = firstRow.value + static_cast<std::size_t>(blockIdx.y) * static_cast<std::size_t>(blockDim.y) + static_cast<std::size_t>(threadIdx.y);
         if (xIndex >= static_cast<std::size_t>(params.width) || yIndex >= static_cast<std::size_t>(params.height)) {
             return;
         }
@@ -266,7 +266,7 @@ namespace {
     __global__ void pipeline_direct_kernel(
         Params params,
         const __grid_constant__ JuicerCuda::ScannerSpectra spectra,
-        std::size_t firstRow) {
+        JuicerCuda::FirstRow firstRow) {
         run_scan_pixel<false>(params, spectra, {}, firstRow);
     }
 
@@ -275,7 +275,7 @@ namespace {
         Params params,
         JuicerCuda::CameraFilmLinearExposurePlanes carrier,
         const __grid_constant__ JuicerCuda::ScannerSpectra spectra,
-        std::size_t firstRow) {
+        JuicerCuda::FirstRow firstRow) {
         run_scan_pixel<true>(params, spectra, carrier, firstRow);
     }
 
@@ -317,7 +317,7 @@ namespace {
     };
 
     static_assert(scan_parameter_bytes<JuicerCuda::ScanStagePayload, int, int, ScanLinearDensityPlanes, JuicerCuda::ScannerSpectra>() <= 4096);
-    static_assert(scan_parameter_bytes<JuicerCuda::ScanStagePayload, uint2, PrintScanPlanes, JuicerCuda::PrintExposePayload, JuicerCuda::PrintDevelopPayload, JuicerCuda::ScannerSpectra, std::size_t>() <= 4096);
+    static_assert(scan_parameter_bytes<JuicerCuda::ScanStagePayload, uint2, PrintScanPlanes, JuicerCuda::PrintExposePayload, JuicerCuda::PrintDevelopPayload, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
 
     __device__ __forceinline__ void store_linear_scan_rgb(
         const JuicerCuda::ScanStagePayload& scan,
@@ -351,9 +351,9 @@ namespace {
         const __grid_constant__ JuicerCuda::PrintExposePayload printExpose,
         const __grid_constant__ JuicerCuda::PrintDevelopPayload printDevelop,
         const __grid_constant__ JuicerCuda::ScannerSpectra spectra,
-        std::size_t firstRow) {
+        JuicerCuda::FirstRow firstRow) {
         const auto x = blockIdx.x * blockDim.x + threadIdx.x;
-        const auto y = firstRow + blockIdx.y * blockDim.y + threadIdx.y;
+        const auto y = firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
         if (x >= extent.x || y >= extent.y) {
             return;
         }

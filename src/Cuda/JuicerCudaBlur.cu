@@ -1,3 +1,4 @@
+#include "Cuda/ImageLaunch.cuh"
 #include "Cuda/JuicerCudaBlur.h"
 
 #include "Cuda/JuicerCudaBlur.cuh"
@@ -151,13 +152,10 @@ namespace JuicerCuda {
                                   static_cast<std::size_t>(launch.threads.y) * (launch.threads.x + 2 * pass.radius)) *
                                  sizeof(float);
         if (precision == BlurPrecision::Float) {
-            optics_blur_horizontal_kernel<float><<<launch.blocks, launch.threads, sharedBytes, launch.stream>>>(
-                pass.input, pass.output, pass.width, pass.height, pass.weights, pass.radius);
+            return JuicerCuda::launch_strided({launch.blocks, launch.threads, sharedBytes, launch.stream}, optics_blur_horizontal_kernel<float>, pass.input, pass.output, pass.width, pass.height, pass.weights, pass.radius);
         } else {
-            optics_blur_horizontal_kernel<double><<<launch.blocks, launch.threads, sharedBytes, launch.stream>>>(
-                pass.input, pass.output, pass.width, pass.height, pass.weights, pass.radius);
+            return JuicerCuda::launch_strided({launch.blocks, launch.threads, sharedBytes, launch.stream}, optics_blur_horizontal_kernel<double>, pass.input, pass.output, pass.width, pass.height, pass.weights, pass.radius);
         }
-        return cudaGetLastError();
     }
 
     cudaError_t blur_plane_in_place(BlurPass pass, BlurLaunch launch) {
@@ -172,9 +170,7 @@ namespace JuicerCuda {
         const auto sharedBytes = (kernelLength +
                                   static_cast<std::size_t>(launch.threads.x) * (launch.threads.y + 2 * pass.radius)) *
                                  sizeof(float);
-        optics_blur_vertical_kernel<<<launch.blocks, launch.threads, sharedBytes, launch.stream>>>(
-            pass.output, pass.input, pass.width, pass.height, pass.weights, pass.radius);
-        return cudaGetLastError();
+        return JuicerCuda::launch_strided({launch.blocks, launch.threads, sharedBytes, launch.stream}, optics_blur_vertical_kernel, pass.output, pass.input, pass.width, pass.height, pass.weights, pass.radius);
     }
 
 } // namespace JuicerCuda

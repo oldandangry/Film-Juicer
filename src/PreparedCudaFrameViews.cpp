@@ -542,6 +542,7 @@ namespace JuicerProcess {
         view.fullFrameHeight = _state->scatterHalationFrameHeight;
         view.carrierSource = _state->scatterHalationCarrierSource;
         view.currentCarrier = _state->scatterHalationCarrier;
+        view.sweep = _state->scatterHalationSweep;
         view.filterTemp = _state->scatterHalationFilterTemp;
         view.weightedAccumulation =
             _state->scatterHalationWeightedAccumulation;

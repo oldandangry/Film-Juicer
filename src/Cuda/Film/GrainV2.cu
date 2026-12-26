@@ -1,3 +1,4 @@
+#include "Cuda/ImageLaunch.cuh"
 #include "Cuda/JuicerCudaGrainV2.cuh"
 
 #include <algorithm>
@@ -45,10 +46,9 @@ namespace JuicerCuda::GrainV2 {
             constexpr int maxGridRows = 65535;
             // Keep the taller block when the image needs more grid rows.
             const dim3 threads{32, frame.height <= rowsPerBlock * maxGridRows ? rowsPerBlock : 8U};
-            const dim3 blocks{(static_cast<unsigned>(frame.width) + threads.x - 1) / threads.x,
-                              (static_cast<unsigned>(frame.height) + threads.y - 1) / threads.y};
-            apply_quad<<<blocks, threads, 0, cudaStream>>>(sums, tables, frame, planes);
-            return cudaGetLastError();
+            const dim3 blocks{block_count(frame.width, threads.x),
+                              block_count(frame.height, threads.y)};
+            return JuicerCuda::launch_rows({blocks, threads, 0, cudaStream}, threads.y, apply_quad, sums, tables, frame, planes);
         }
         const auto samples = proxy_sample_bound(frame.proxy.extent, frame.proxy.step);
         if (samples == 0) {
@@ -56,9 +56,8 @@ namespace JuicerCuda::GrainV2 {
         }
         if (samples <= kProxySerialSamples) {
             const dim3 threads{32, 8};
-            const dim3 blocks{(static_cast<unsigned>(frame.width) + 31U) / 32U, (static_cast<unsigned>(frame.height) + 7U) / 8U};
-            apply_proxy<<<blocks, threads, 0, cudaStream>>>(sums, tables, frame, planes);
-            return cudaGetLastError();
+            const dim3 blocks{block_count(frame.width, threads.x), block_count(frame.height, threads.y)};
+            return JuicerCuda::launch_rows({blocks, threads, 0, cudaStream}, threads.y, apply_proxy, sums, tables, frame, planes);
         }
         if (!frame.proxyWorkspace) {
             return cudaErrorInvalidValue;
@@ -75,7 +74,13 @@ namespace JuicerCuda::GrainV2 {
                 const auto blockCount = static_cast<unsigned int>(
                     (std::min(remaining, samplesPerPass) + kProxySamplesPerBlock - 1) / kProxySamplesPerBlock);
                 const ProxyBatch batch{pixel, first, blockCount, remaining <= samplesPerPass};
-                integrate_proxy_batch<<<dim3{blockCount, count}, kProxyThreads, 0, cudaStream>>>(sums, tables, frame, planes, batch);
+#if defined(JUICER_TALL_FRAME_TESTS)
+                dim3 grid{blockCount, count};
+                JuicerTest::observe_launch(reinterpret_cast<const void*>(integrate_proxy_batch), grid, dim3{kProxyThreads}, 0, cudaStream);
+#else
+                const dim3 grid{blockCount, count};
+#endif
+                integrate_proxy_batch<<<grid, kProxyThreads, 0, cudaStream>>>(sums, tables, frame, planes, batch);
                 if (const auto status = cudaGetLastError(); status != cudaSuccess) {
                     return status;
                 }

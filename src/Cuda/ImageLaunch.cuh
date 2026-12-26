@@ -9,8 +9,9 @@
 
 #if defined(JUICER_TALL_FRAME_TESTS)
 namespace JuicerTest {
+    void after_launch(cudaError_t status, cudaStream_t stream);
     void observe_launch(const void* kernel, dim3& grid, dim3 block, std::size_t firstRow, cudaStream_t stream);
-}
+} // namespace JuicerTest
 #endif
 
 namespace JuicerCuda {
@@ -20,11 +21,15 @@ namespace JuicerCuda {
         return static_cast<unsigned>((static_cast<std::size_t>(extent) + tile - 1) / tile);
     }
 
+    struct FirstRow {
+        std::size_t value;
+    };
+
     struct ImageLaunch {
         dim3 grid;
         dim3 block;
-        std::size_t sharedBytes;
-        cudaStream_t stream;
+        std::size_t sharedBytes = 0;
+        cudaStream_t stream = nullptr;
     };
 
     template <typename Kernel, typename... Args>
@@ -34,7 +39,11 @@ namespace JuicerCuda {
         JuicerTest::observe_launch(reinterpret_cast<const void*>(kernel), launch.grid, launch.block, 0, launch.stream);
 #endif
         kernel<<<launch.grid, launch.block, launch.sharedBytes, launch.stream>>>(args...);
-        return cudaGetLastError();
+        const auto status = cudaGetLastError();
+#if defined(JUICER_TALL_FRAME_TESTS)
+        JuicerTest::after_launch(status, launch.stream);
+#endif
+        return status;
     }
 
     template <typename Kernel, typename... Args>
@@ -47,8 +56,12 @@ namespace JuicerCuda {
 #if defined(JUICER_TALL_FRAME_TESTS)
             JuicerTest::observe_launch(reinterpret_cast<const void*>(kernel), launch.grid, launch.block, firstRow, launch.stream);
 #endif
-            kernel<<<launch.grid, launch.block, launch.sharedBytes, launch.stream>>>(args..., firstRow);
-            if (const auto status = cudaGetLastError(); status != cudaSuccess) {
+            kernel<<<launch.grid, launch.block, launch.sharedBytes, launch.stream>>>(args..., FirstRow{firstRow});
+            const auto status = cudaGetLastError();
+#if defined(JUICER_TALL_FRAME_TESTS)
+            JuicerTest::after_launch(status, launch.stream);
+#endif
+            if (status != cudaSuccess) {
                 return status;
             }
         }

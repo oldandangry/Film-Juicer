@@ -141,6 +141,37 @@ order without a GPU. `Ofx.Gpu.FrameAndPrintEdits` runs the staged probe with
 `--frame-and-print-edits` and checks the first wide-halation picture after
 reopening. `Ffi.Gpu.ProductionPreparedRender` runs the probe with `--summary`.
 
+### Tall frames and long halation sweeps
+
+`Ofx.Gpu.TallFrames.*` uses [the in-process OFX host](ofx/tall_frames_test.cpp)
+with observed CUDA objects and test replacements for the block-row and band limits.
+The ordinary entries compare whole pictures at 65,535, 3 and 5 block rows.
+The prepared grain entry binds the dye and correlation kernels independently.
+It covers pointer sharing, cyan layers and both tiled blur paths.
+
+The extent entries run Direct and Print with fixed exposure, first with DIR off
+and then with DIR on without spatial spread. [GPU checks](ofx/tall_frame_pixels.cu)
+compare every word, including alpha and padding, with an independently indexed
+control and a second practical grid cap. A compact render checks distinct
+samples at the ends and across seams. Separate renders exercise halation,
+grain, defects, optics and diffusion. Grain v2 requires a rendered footprint
+of at least 0.25 texels, so longer extents use legacy grain. These tests need
+substantial free device memory. They check headroom before allocation and
+share the GPU lock with other single-device tests.
+
+[Band tests](scanner/halation_bands_test.cpp) check the carried recurrence,
+the turn and recovery after a failed launch. [Long lines](scanner/halation_test.cpp)
+repeat the exact and double-reference comparisons, including both stock
+four-column cases. The maximum custom tail has an execution and finiteness
+check. Run the group with the matching preset after building and auditing.
+
+```sh
+ctest --preset linux-debug -R '^Ofx[.]Gpu[.]TallFrames[.].+$' --no-tests=error --output-on-failure
+```
+
+The existing DIR spread still has an eight-row first launch limited to
+524,280 rows. Its long sequential sweeps also remain outside this coverage.
+
 ### Comparing external optics captures
 
 Ordinary Gaussian and halation capture tests use the checked-in payload for

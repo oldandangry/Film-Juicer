@@ -35,6 +35,10 @@ namespace {
 
 namespace JuicerCuda::ResourceOperations {
     using JuicerTest::calls;
+    int halation_band_samples() noexcept {
+        return calls.halationBandSamples;
+    }
+
     unsigned image_block_rows() noexcept {
         return calls.imageBlockRows;
     }

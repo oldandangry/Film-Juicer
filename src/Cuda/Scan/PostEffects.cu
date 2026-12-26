@@ -1,3 +1,4 @@
+#include "Cuda/ImageLaunch.cuh"
 #include "Cuda/Scan/PostEffects.h"
 #include <cuda_runtime.h>
 
@@ -43,8 +44,8 @@ namespace {
         const int y1 = (y0 + 1 < height) ? (y0 + 1) : y0;
         const float tx = fx - static_cast<float>(x0);
         const float ty = fy - static_cast<float>(y0);
-        const int row0 = y0 * width;
-        const int row1 = y1 * width;
+        const auto row0 = static_cast<std::size_t>(y0) * width;
+        const auto row1 = static_cast<std::size_t>(y1) * width;
         const float m00 = ldg_f(mask + row0 + x0);
         const float m10 = ldg_f(mask + row0 + x1);
         const float m01 = ldg_f(mask + row1 + x0);
@@ -89,7 +90,7 @@ namespace {
         float amount = 0.0f;
     };
 
-    __global__ void optics_unsharp_five_tap_kernel(FiveTapUnsharpInput input) {
+    __global__ void optics_unsharp_five_tap_kernel(FiveTapUnsharpInput input, JuicerCuda::FirstRow firstRow) {
         constexpr int radius = kUnsharpFiveTapRadius;
         constexpr int tapCount = 2 * radius + 1;
         constexpr int tileHeight = kUnsharpOutputRows + 2 * radius;
@@ -101,7 +102,7 @@ namespace {
         const int localX = static_cast<int>(threadIdx.x);
         const int localY = static_cast<int>(threadIdx.y);
         const auto left = static_cast<std::int64_t>(blockIdx.x) * kUnsharpBlockWidth;
-        const auto top = static_cast<std::int64_t>(blockIdx.y) * kUnsharpOutputRows;
+        const auto top = static_cast<std::int64_t>(firstRow.value) + static_cast<std::int64_t>(blockIdx.y) * kUnsharpOutputRows;
         const auto x = left + localX;
         if (localY == 0 && localX < tapCount) {
             weights[localX] = input.kernel[localX];
@@ -236,14 +237,14 @@ namespace {
         }
     }
 
-    __device__ __forceinline__ int clamp_index_device(int idx, int maxIndex) {
+    __device__ __forceinline__ int clamp_index_device(std::int64_t idx, int maxIndex) {
         if (idx < 0) {
             return 0;
         }
         if (idx > maxIndex) {
             return maxIndex;
         }
-        return idx;
+        return static_cast<int>(idx);
     }
 
     struct MitchellPlaneSample {
@@ -269,8 +270,8 @@ namespace {
         x = fminf(fmaxf(x, 0.0f), maxX);
         y = fminf(fmaxf(y, 0.0f), maxY);
 
-        const int ix = static_cast<int>(floorf(x));
-        const int iy = static_cast<int>(floorf(y));
+        const auto ix = static_cast<std::int64_t>(floorf(x));
+        const auto iy = static_cast<std::int64_t>(floorf(y));
         const float tx = x - static_cast<float>(ix);
         const float ty = y - static_cast<float>(iy);
 
@@ -317,7 +318,8 @@ namespace {
         JuicerCuda::GateWeavePayload weave,
         const float* gateTransmittance,
         int gateTransmittanceWidth,
-        int gateTransmittanceHeight) {
+        int gateTransmittanceHeight,
+        JuicerCuda::FirstRow firstRow) {
         if (!source || !destination || !rgbR || !rgbG || !rgbB ||
             sourceRowBytes == 0 || destinationRowBytes == 0) {
             return;
@@ -327,7 +329,7 @@ namespace {
             return;
         }
         const unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;
-        const unsigned int y = blockIdx.y * blockDim.y + threadIdx.y;
+        const auto y = firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
         if (x >= static_cast<unsigned int>(width) ||
             y >= static_cast<unsigned int>(height)) {
             return;
@@ -368,8 +370,8 @@ namespace {
             maskSample.mask = gateTransmittance;
             maskSample.width = gateTransmittanceWidth;
             maskSample.height = gateTransmittanceHeight;
-            maskSample.x = (static_cast<float>(gateOffsetX + static_cast<int>(x))) * 0.5f - 0.25f;
-            maskSample.y = (static_cast<float>(gateOffsetY + static_cast<int>(y))) * 0.5f - 0.25f;
+            maskSample.x = (static_cast<float>(gateOffsetX + static_cast<std::int64_t>(x))) * 0.5f - 0.25f;
+            maskSample.y = (static_cast<float>(gateOffsetY + static_cast<std::int64_t>(y))) * 0.5f - 0.25f;
             const double transmittance = static_cast<double>(sample_gate_transmittance_device(maskSample));
             rgbOut[0] *= transmittance;
             rgbOut[1] *= transmittance;
@@ -433,8 +435,8 @@ extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
         cudaStreamOpaque ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque) : nullptr;
     dim3 threads(kUnsharpBlockWidth, kUnsharpBlockHeight);
     dim3 blocks(
-        (static_cast<unsigned int>(params.width) + threads.x - 1) / threads.x,
-        (static_cast<unsigned int>(params.height) + threads.y - 1) / threads.y);
+        JuicerCuda::block_count(params.width, threads.x),
+        JuicerCuda::block_count(params.height, threads.y));
 
     auto blurPlane = [&](float* plane, const float* kernel, int radius) {
         return JuicerCuda::blur_plane_in_place(
@@ -473,16 +475,14 @@ extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
         std::isfinite(static_cast<double>(unsharpAmount)) &&
         unsharpAmount > 0.0f;
     if (doUnsharp && unsharpRadius == kUnsharpFiveTapRadius) {
-        const dim3 unsharpBlocks(blocks.x, (static_cast<unsigned int>(params.height) + kUnsharpOutputRows - 1) / kUnsharpOutputRows);
+        const dim3 unsharpBlocks(blocks.x, JuicerCuda::block_count(params.height, kUnsharpOutputRows));
         // Scratch and RGB occupy four disjoint planes. The stream orders each
         // source plane's last read before the next channel overwrites it.
         const float* sources[] = {rgb.r, rgb.g, rgb.b};
         const JuicerCuda::FocusedRgbPlanes sharpened{dTmp, rgb.r, rgb.g};
         float* destinations[] = {sharpened.r, sharpened.g, sharpened.b};
         for (int channel = 0; channel < 3; ++channel) {
-            optics_unsharp_five_tap_kernel<<<unsharpBlocks, threads, 0, stream>>>(
-                FiveTapUnsharpInput{sources[channel], destinations[channel], dUnsharpKernel, params.width, params.height, unsharpAmount});
-            error = cudaGetLastError();
+            error = JuicerCuda::launch_rows({unsharpBlocks, threads, 0, stream}, kUnsharpOutputRows, optics_unsharp_five_tap_kernel, FiveTapUnsharpInput{sources[channel], destinations[channel], dUnsharpKernel, params.width, params.height, unsharpAmount});
             if (error != cudaSuccess) {
                 return error;
             }
@@ -511,8 +511,7 @@ extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
             unsharpInput.kernel = dUnsharpKernel;
             unsharpInput.radius = unsharpRadius;
             unsharpInput.amount = unsharpAmount;
-            optics_unsharp_vertical_combine_kernel<<<blocks, threads, verticalShared, stream>>>(unsharpInput);
-            return cudaGetLastError();
+            return JuicerCuda::launch_strided({blocks, threads, verticalShared, stream}, optics_unsharp_vertical_combine_kernel, unsharpInput);
         };
         error = unsharpPlaneInPlace(rgb.r);
         if (error != cudaSuccess) {
@@ -527,23 +526,5 @@ extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
             return error;
         }
     }
-    focused_scan_output_encode_kernel<<<blocks, threads, 0, stream>>>(
-        params.src,
-        params.srcRowBytes,
-        params.dst,
-        params.dstRowBytes,
-        params.width,
-        params.height,
-        params.nComponents,
-        params.scanStage.scanColor.encoding,
-        rgb.r,
-        rgb.g,
-        rgb.b,
-        gateDefects ? gateDefects->roiOffsetX : 0,
-        gateDefects ? gateDefects->roiOffsetY : 0,
-        weave ? *weave : JuicerCuda::GateWeavePayload{},
-        gateTransmittance,
-        gateTransmittanceWidth,
-        gateTransmittanceHeight);
-    return cudaGetLastError();
+    return JuicerCuda::launch_rows({blocks, threads, 0, stream}, threads.y, focused_scan_output_encode_kernel, params.src, params.srcRowBytes, params.dst, params.dstRowBytes, params.width, params.height, params.nComponents, params.scanStage.scanColor.encoding, rgb.r, rgb.g, rgb.b, gateDefects ? gateDefects->roiOffsetX : 0, gateDefects ? gateDefects->roiOffsetY : 0, weave ? *weave : JuicerCuda::GateWeavePayload{}, gateTransmittance, gateTransmittanceWidth, gateTransmittanceHeight);
 }

@@ -274,12 +274,12 @@ namespace {
                 grain.timeAlpha = alpha;
                 require_cuda(cudaMemset(output.data, 0xff, 5 * pixels * sizeof(float)));
                 for (int layer = 0; layer < 3; ++layer) {
-                    grain_layer_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + layer * pixels, channel, layer);
+                    grain_layer_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + layer * pixels, channel, layer, {});
                     require_cuda(cudaGetLastError());
                 }
-                grain_layer_triplet_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + 3 * pixels, channel);
+                grain_layer_triplet_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + 3 * pixels, channel, {});
                 require_cuda(cudaGetLastError());
-                grain_apply_simple_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + 4 * pixels, channel);
+                grain_apply_simple_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + 4 * pixels, channel, {});
                 require_cuda(cudaGetLastError());
                 expected_stbn_samples<<<1, 1>>>(expected.data, alpha, retime);
                 require_cuda(cudaGetLastError());
@@ -304,7 +304,7 @@ namespace {
         grain.sizeMixWeight = 0.0f;
         grain.timeAlpha = 0.0f;
         require_cuda(cudaMemset(tile.data, 255, 2 * tileWidth * grain.stbnHeight));
-        grain_layer_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data, channel, 1);
+        grain_layer_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data, channel, 1, {});
         require_cuda(cudaGetLastError());
         float capped = 0.0f;
         require_cuda(cudaMemcpy(&capped, output.data + pixels - 1, sizeof(capped), cudaMemcpyDeviceToHost));
@@ -381,13 +381,13 @@ namespace {
             Samples result{};
             require_cuda(cudaMemset(output.data, 0xff, sizeof(result)));
             if (specialised) {
-                grain_layer_current_frame_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data, channel, 1);
+                grain_layer_current_frame_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data, channel, 1, {});
                 require_cuda(cudaGetLastError());
-                grain_layer_triplet_current_frame_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + pixels, channel);
+                grain_layer_triplet_current_frame_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + pixels, channel, {});
             } else {
-                grain_layer_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data, channel, 1);
+                grain_layer_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data, channel, 1, {});
                 require_cuda(cudaGetLastError());
-                grain_layer_triplet_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + pixels, channel);
+                grain_layer_triplet_kernel<<<blocks, threads>>>(grain, width, height, input.data, output.data + pixels, channel, {});
             }
             require_cuda(cudaGetLastError());
             require_cuda(cudaMemcpy(result.data(), output.data, sizeof(result), cudaMemcpyDeviceToHost));
@@ -510,10 +510,10 @@ namespace {
                 std::array<float, 4> actual{};
                 require_cuda(cudaMemset(output.data, 0xff, sizeof(actual)));
                 for (int layer = 0; layer < 3; ++layer) {
-                    grain_layer_kernel<<<1, threads>>>(grain, 1, 1, input.data, output.data + layer, channel, layer);
+                    grain_layer_kernel<<<1, threads>>>(grain, 1, 1, input.data, output.data + layer, channel, layer, {});
                     require_cuda(cudaGetLastError());
                 }
-                grain_layer_triplet_kernel<<<1, threads>>>(grain, 1, 1, input.data, output.data + 3, channel);
+                grain_layer_triplet_kernel<<<1, threads>>>(grain, 1, 1, input.data, output.data + 3, channel, {});
                 require_cuda(cudaGetLastError());
                 require_cuda(cudaMemcpy(actual.data(), output.data, sizeof(actual), cudaMemcpyDeviceToHost));
                 for (std::size_t i = 0; i < actual.size(); ++i) {
@@ -720,11 +720,11 @@ namespace {
                 const int layers = batched || shape == Shape::Simple ? 1 : 3;
                 for (int layer = 0; layer < layers; ++layer) {
                     if (shape == Shape::Simple) {
-                        grain_apply_simple_kernel<<<blocks, threads>>>(pass, width, height, input, output, channel);
+                        grain_apply_simple_kernel<<<blocks, threads>>>(pass, width, height, input, output, channel, {});
                     } else if (batched) {
-                        grain_layer_triplet_kernel<<<blocks, threads>>>(pass, width, height, input, output, channel);
+                        grain_layer_triplet_kernel<<<blocks, threads>>>(pass, width, height, input, output, channel, {});
                     } else {
-                        grain_layer_kernel<<<blocks, threads>>>(pass, width, height, input, output, channel, layer);
+                        grain_layer_kernel<<<blocks, threads>>>(pass, width, height, input, output, channel, layer, {});
                     }
                     require_cuda(cudaGetLastError());
                     require_cuda(cudaMemcpy(sampled.data(), output, bytes, cudaMemcpyDeviceToHost));

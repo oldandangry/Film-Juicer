@@ -1593,6 +1593,10 @@ namespace {
 } // namespace
 
 namespace JuicerCuda::ResourceOperations {
+    int halation_band_samples() noexcept {
+        return 65536;
+    }
+
     unsigned image_block_rows() noexcept {
         return 65535;
     }
