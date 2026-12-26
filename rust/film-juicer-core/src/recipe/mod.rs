@@ -1398,7 +1398,7 @@ mod tests {
         }
         // Frozen bounds in route, stock and signed-stop order.
         assert_eq!(count, 680);
-        assert_eq!(digest, 0x9ef9e4e683997ebd);
+        assert_eq!(digest, 0x27a7c9b2feb65391);
     }
 
     #[test]

@@ -30,6 +30,44 @@ pub(super) fn supported(stock: &str) -> bool {
     response(stock).is_some()
 }
 
+#[cfg(test)]
+pub(super) fn calibration_hash(stock: &str) -> u64 {
+    use crate::hash;
+
+    let mut digest = hash::FNV_OFFSET;
+    let mut add = |samples: &[f64]| {
+        for sample in samples {
+            hash::update_bytes(&mut digest, &sample.to_le_bytes());
+        }
+    };
+    match response(stock).unwrap() {
+        Response::Still { shorter, longer } => {
+            add(shorter.as_flattened());
+            add(longer.as_flattened());
+        }
+        Response::Motion {
+            shorter,
+            longer,
+            upper,
+        } => {
+            for endpoint in [shorter, longer, upper] {
+                add(endpoint.cmy.as_flattened());
+                add(endpoint.minimum);
+            }
+        }
+        Response::Slide {
+            anchors,
+            d55_offset,
+            extra_push_ev,
+        } => {
+            add(anchors.as_flattened().as_flattened());
+            add(&d55_offset);
+            add(&[extra_push_ev]);
+        }
+    }
+    digest
+}
+
 pub(super) struct Changes {
     pub(super) base: Option<[f32; 81]>,
     pub(super) axis: Option<Vec<f32>>,
@@ -113,15 +151,15 @@ fn motion_interval(
 
 type SlideTable = [[f32; 3]; 256];
 
-fn sample(axis: &[f32; 256], rows: &SlideTable, x: f64, ch: usize) -> f64 {
+fn sample<T: Copy + Into<f64>>(axis: &[f32; 256], rows: &[[T; 3]; 256], x: f64, ch: usize) -> f64 {
     let hi = axis.partition_point(|&v| f64::from(v) < x);
     if hi == 0 || hi == rows.len() {
-        return f64::from(rows[hi.min(rows.len() - 1)][ch]);
+        return rows[hi.min(rows.len() - 1)][ch].into();
     }
     let lo = hi - 1;
     let origin = f64::from(axis[lo]);
-    let left = f64::from(rows[lo][ch]);
-    let right = f64::from(rows[hi][ch]);
+    let left = rows[lo][ch].into();
+    let right = rows[hi][ch].into();
     let slope = (right - left) / (f64::from(axis[hi]) - origin);
     left + slope * (x - origin)
 }
@@ -129,7 +167,7 @@ fn sample(axis: &[f32; 256], rows: &SlideTable, x: f64, ch: usize) -> f64 {
 fn slide(
     curves: &mut SlideTable,
     axis: &[f32; 256],
-    anchors: &[SlideTable; 4],
+    anchors: &[[[f64; 3]; 256]; 4],
     d55_offset: [f64; 3],
     stops: f64,
 ) {
@@ -155,12 +193,13 @@ fn slide(
         (1.0, 2.0, Some(&anchors[2]), &anchors[3])
     };
     if stops == b {
-        *curves = *end;
+        for (row, anchor) in curves.iter_mut().zip(end) {
+            *row = anchor.map(|density| density as f32);
+        }
         return;
     }
-    // A translated read can span either side of the current output row.
+    // Translated reads from the prepared normal can reach rows already written.
     let normal = *curves;
-    let start = start.unwrap_or(&normal);
     let weight = (stops - a) / (b - a);
     let interval = if stops < 0.0 {
         Interval::Pull(weight)
@@ -171,10 +210,11 @@ fn slide(
     for (row, &position) in curves.iter_mut().zip(axis) {
         let x = f64::from(position) + (stops - a) * LOG10_2;
         for (ch, value) in row.iter_mut().enumerate() {
-            *value = interval.blend(
-                sample(axis, start, x, ch),
-                sample(axis, end, x - extent, ch),
-            );
+            let first = match start {
+                Some(anchor) => sample(axis, anchor, x, ch),
+                None => sample(axis, &normal, x, ch),
+            };
+            *value = interval.blend(first, sample(axis, end, x - extent, ch));
         }
     }
 }

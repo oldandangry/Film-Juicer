@@ -26,7 +26,7 @@ pub(super) enum Response {
     Slide {
         d55_offset: [f64; 3],
         extra_push_ev: f64,
-        anchors: &'static [[[f32; 3]; 256]; 4],
+        anchors: &'static [[[f64; 3]; 256]; 4],
     },
 }
 
