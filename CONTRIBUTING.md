@@ -152,8 +152,13 @@ independent review and land the reviewed commit on `testing`.
 
 Use CMake presets for the native build, shipping Rust archive and staged
 bundle. Run native cases with CTest and Rust cases directly with locked
-workspace nextest and Cargo doctests in Debug and Release. The default
-testing-enabled build supplies the registered binaries, modules and resources.
+workspace nextest and Cargo doctests in Debug and Release. Package Release
+once per platform with testing and benchmarks off. Run the isolated probes
+and audit before enabling tests in that preset. Build the test executables
+and audit the same candidate again before CTest. Keep the Release package
+setup fixture enabled. Benchmarks also require the original production
+package and a successful full audit. Only Debug stages its own
+diagnostic bundle during a test build.
 CTest enforces a 300-second per-test timeout. See the executable commands in
 the [build](docs/building.md) and [test](tests/README.md) guides.
 

@@ -65,46 +65,9 @@ include(CTest)
 
 include(cmake/JuicerDependencies.cmake)
 include(cmake/JuicerSources.cmake)
-include(cmake/JuicerRust.cmake)
-
 include(cmake/JuicerSettings.cmake)
 
-add_library(juicer_native OBJECT ${JUICER_NATIVE_SOURCES})
-target_link_libraries(juicer_native PRIVATE juicer_settings)
-add_library(juicer_host OBJECT ${JUICER_HOST_SOURCES})
-target_link_libraries(juicer_host PRIVATE juicer_settings)
-
-# Compiler analysis consumes the same native objects and Rust archive as the product.
-add_custom_target(juicer_analysis_inputs)
-add_dependencies(juicer_analysis_inputs
-    juicer_native juicer_host juicer_rust_production_build)
-
-# Share the native owners between the OFX module and native tests.
-add_library(juicer_core STATIC
-    $<TARGET_OBJECTS:juicer_native>
-    $<TARGET_OBJECTS:juicer_host>)
-target_link_libraries(juicer_core PUBLIC juicer_settings juicer_ofx_headers)
-set_target_properties(juicer_core PROPERTIES LINKER_LANGUAGE CXX)
-
-
-add_library(juicer_cuda_resource_operations STATIC src/Cuda/JuicerCudaResourceOperations.cpp)
-target_link_libraries(juicer_cuda_resource_operations PRIVATE juicer_settings)
-
-add_library(juicer MODULE native/ofx_exports.cpp)
-target_link_libraries(juicer PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_dependencies)
-set_target_properties(juicer PROPERTIES PREFIX "" SUFFIX ".ofx" LINKER_LANGUAGE CXX)
-if(WIN32)
-    target_compile_definitions(juicer PRIVATE _WINDLL)
-elseif(UNIX)
-    # Native stage launchers call kernels in their own translation unit.
-    # Resolve static cuFFT device symbols at the final module link.
-    set_property(TARGET juicer PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
-    target_link_options(juicer PRIVATE
-        -static-libstdc++ -static-libgcc
-        "LINKER:--version-script=${PROJECT_SOURCE_DIR}/cmake/juicer.exports"
-        "LINKER:--exclude-libs,ALL" "LINKER:--no-undefined")
-    set_property(TARGET juicer APPEND PROPERTY LINK_DEPENDS "${PROJECT_SOURCE_DIR}/cmake/juicer.exports")
-endif()
+include(cmake/JuicerProduct.cmake)
 
 add_executable(JuicerProductionPreparedRenderProbe EXCLUDE_FROM_ALL
     tests/ffi/production-ofx-render.cpp tests/ofx/instance_host.cpp tests/ofx/production_images.cpp)

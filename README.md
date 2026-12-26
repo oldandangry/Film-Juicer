@@ -395,20 +395,19 @@ are unnecessary. [OpenFX vendor inventory](third_party/ofxs/README.md)
 From a configured developer environment, run:
 
 ```powershell
-cmake --preset windows-clang-release
+cmake --preset windows-clang-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF
 cmake --build --preset windows-clang-release --target bundle-archive
 ```
 
-This stages the complete OFX bundle and its compressed package in
-`out/stage/<preset>/shipping/latest/`; the binary alone is not the installed
-plug-in. Replace `release` with `debug` for the Debug configuration. Debug
-builds, and any build with tests enabled, stage in `out/stage/<preset>/testing/`
-instead, so they are never mistaken for a shipping build.
+Find the Release bundle, compressed archive and `BUILD-INFO.txt` together
+in `out/stage/<preset>/candidate/`. The file identifies the build and its
+hashes. Release tests use that same bundle. For Debug, replace `release`
+with `debug` and look in `out/stage/<preset>/diagnostic/`.
 
 On Linux or WSL, use the corresponding Linux preset:
 
 ```sh
-cmake --preset linux-release
+cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF
 cmake --build --preset linux-release --target bundle-archive
 ```
 

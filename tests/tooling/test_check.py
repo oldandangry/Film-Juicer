@@ -456,6 +456,59 @@ class BundleInputTests(unittest.TestCase):
 
 
 class BundleArchiveTests(unittest.TestCase):
+    def test_release_uses_original_production_record_and_bytes(self):
+        with TemporaryDirectory() as directory:
+            build = Path(directory)
+            stage = build / "candidate"
+            stage.mkdir()
+            archive = stage / "juicer-Win64.tar.gz"
+            archive.write_bytes(b"production archive")
+            module_hash = hashlib.sha256(b"production module").hexdigest()
+            archive_hash = hashlib.sha256(archive.read_bytes()).hexdigest()
+            identity = f"Platform: Win64\nProfile: Release\nBranch: testing\nCommit: {'abc1' * 10}\nInputs SHA256: {'2' * 64}\n"
+            source = build / "bundle-source.txt"
+            source.write_text(identity, encoding="utf-8")
+            info = stage / "BUILD-INFO.txt"
+            stamp = build / "bundle-archive.stamp"
+            original = (
+                f"{identity}Libraries SHA256: {'3' * 64}\nTracked files: clean\n"
+                "Packaged UTC: 2026-12-26T18:53:30Z\nPurpose: Release candidate\nBUILD_TESTING: OFF\nJUICER_BUILD_BENCHMARKS: OFF\n"
+                f"Module SHA256: {module_hash}\nArchive SHA256: {archive_hash}\n"
+            )
+            info.write_text(original, encoding="utf-8")
+            stamp.write_bytes(info.read_bytes())
+
+            def audit():
+                CHECK["check_build_info"](stage, build, "Win64", "Release", module_hash, archive)
+
+            audit()
+            for label, file, before, after in (
+                ("record", info, b"abc", b"xyz"),
+                ("producer", stamp, b"abc", b"xyz"),
+                ("source", source, b"abc", b"xyz"),
+                ("repack", archive, b"production", b"other"),
+            ):
+                with self.subTest(label):
+                    saved = file.read_bytes()
+                    file.write_bytes(saved.replace(before, after))
+                    with self.assertRaises(ValueError):
+                        audit()
+                    file.write_bytes(saved)
+            for altered in (
+                original.replace("BUILD_TESTING: OFF", "BUILD_TESTING: ON"),
+                original.replace("BENCHMARKS: OFF", "BENCHMARKS: ON"),
+                original.replace(module_hash, "0" * 64),
+                original.replace("Profile: Release", "Profile: Debug"),
+                original.replace("Purpose: Release candidate\n", ""),
+                original.replace("Tracked files: clean\n", ""),
+                original.replace("Packaged UTC: 2026-12-26T18:53:30Z\n", ""),
+            ):
+                with self.subTest(altered):
+                    info.write_text(altered, encoding="utf-8")
+                    stamp.write_bytes(info.read_bytes())
+                    with self.assertRaises(ValueError):
+                        audit()
+
     def test_requires_complete_gzip_stream(self):
         bundle = "juicer.ofx.bundle"
         content = b"archive member"

@@ -31,7 +31,22 @@ if(NOT BUILD_TESTING)
     return()
 endif()
 
-find_package(Python3 3.13 EXACT REQUIRED COMPONENTS Interpreter)
+if(JUICER_RELEASE_CONSUMER)
+    # CTest can run without an intervening build. Recheck once per selection
+    # before any case can load the package or make a private fault layout.
+    add_test(NAME Ffi.Host.ReleaseCandidate COMMAND ${JUICER_CANDIDATE_AUDIT})
+    set_tests_properties(Ffi.Host.ReleaseCandidate PROPERTIES
+        LABELS "host" TIMEOUT 300 FIXTURES_SETUP audited_release)
+else()
+    find_package(Python3 3.13 EXACT REQUIRED COMPONENTS Interpreter)
+endif()
+
+function(juicer_add_staged_test name)
+    add_test(NAME "${name}" ${ARGN})
+    if(JUICER_RELEASE_CONSUMER)
+        set_tests_properties("${name}" PROPERTIES FIXTURES_REQUIRED audited_release)
+    endif()
+endfunction()
 
 function(juicer_add_host_test name target)
     add_test(NAME "${name}" COMMAND ${target} ${ARGN})
@@ -51,10 +66,10 @@ if(WIN32)
     juicer_add_host_test(Ofx.Host.WindowsLoad.Vendor JuicerWindowsOfxLoadTests Vendor "${JUICER_cufft64_12.dll}")
     set_tests_properties(Ofx.Host.WindowsLoad.Vendor PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:JuicerWindowsOfxLoadTests>")
     foreach(case IN ITEMS CountFirst IndexFirst Concurrent Lifecycle Unicode Preload Missing Export Rebind Suite Property Catalog)
-        juicer_add_host_test("Ofx.Host.WindowsLoad.${case}" JuicerWindowsOfxLoadTests "${case}"
-            "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>"
+        juicer_add_staged_test("Ofx.Host.WindowsLoad.${case}" COMMAND JuicerWindowsOfxLoadTests "${case}"
+            "${JUICER_STAGED_MODULE}"
             "${JUICER_TEST_ARTIFACT_ROOT}")
-        set_tests_properties("Ofx.Host.WindowsLoad.${case}" PROPERTIES
+        set_tests_properties("Ofx.Host.WindowsLoad.${case}" PROPERTIES LABELS "host" TIMEOUT 300
             WORKING_DIRECTORY "$<TARGET_FILE_DIR:JuicerWindowsOfxLoadTests>"
             ENVIRONMENT "JUICER_DIAGNOSTICS=2")
     endforeach()
@@ -248,99 +263,99 @@ add_test(NAME Profile.Gpu.NativeSafety COMMAND JuicerProfileCudaSafetyTests --gt
 set_tests_properties(Profile.Gpu.NativeSafety PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
-add_test(NAME Ffi.Gpu.ProductionPreparedRender
+juicer_add_staged_test(Ffi.Gpu.ProductionPreparedRender
     COMMAND JuicerProductionPreparedRenderProbe
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>"
+        "${JUICER_STAGED_MODULE}"
         "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/Resources"
         "${JUICER_ORDINARY_FIXTURE}"
         "${JUICER_TEST_PRESET_NAME}" --summary)
 set_tests_properties(Ffi.Gpu.ProductionPreparedRender PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ofx.Gpu.FrameAndPrintEdits
+juicer_add_staged_test(Ofx.Gpu.FrameAndPrintEdits
     COMMAND JuicerProductionPreparedRenderProbe --frame-and-print-edits
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>"
+        "${JUICER_STAGED_MODULE}"
         "${JUICER_ORDINARY_FIXTURE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/print/preflash-fixtures"
         "${JUICER_TEST_ARTIFACT_ROOT}"
         "${JUICER_TEST_PRESET_NAME}")
 set_tests_properties(Ofx.Gpu.FrameAndPrintEdits PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ffi.Gpu.GrainV2Staged
+juicer_add_staged_test(Ffi.Gpu.GrainV2Staged
     COMMAND JuicerProductionPreparedRenderProbe --grain-v2-witness
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+        "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.GrainV2Staged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ofx.Gpu.ThumbnailRecipes
+juicer_add_staged_test(Ofx.Gpu.ThumbnailRecipes
     COMMAND JuicerProductionPreparedRenderProbe --thumbnail-witness
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>"
+        "${JUICER_STAGED_MODULE}"
         "${JUICER_TEST_ARTIFACT_ROOT}")
 set_tests_properties(Ofx.Gpu.ThumbnailRecipes PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ffi.Gpu.GrainV2XtraAndUltraMaxStaged
+juicer_add_staged_test(Ffi.Gpu.GrainV2XtraAndUltraMaxStaged
     COMMAND JuicerProductionPreparedRenderProbe --grain-v2-xtra-ultramax-witness
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+        "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.GrainV2XtraAndUltraMaxStaged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ffi.Gpu.GrainV2VeritaAndVision3Staged
+juicer_add_staged_test(Ffi.Gpu.GrainV2VeritaAndVision3Staged
     COMMAND JuicerProductionPreparedRenderProbe --grain-v2-verita-vision3-witness
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+        "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.GrainV2VeritaAndVision3Staged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ffi.Gpu.GrainV2ProviaStaged
+juicer_add_staged_test(Ffi.Gpu.GrainV2ProviaStaged
     COMMAND JuicerProductionPreparedRenderProbe --grain-v2-provia-witness
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+        "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.GrainV2ProviaStaged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ffi.Gpu.GrainV2EktachromeStaged
+juicer_add_staged_test(Ffi.Gpu.GrainV2EktachromeStaged
     COMMAND JuicerProductionPreparedRenderProbe --grain-v2-ektachrome-witness
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+        "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.GrainV2EktachromeStaged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ffi.Gpu.GrainV2KodachromeStaged
+juicer_add_staged_test(Ffi.Gpu.GrainV2KodachromeStaged
     COMMAND JuicerProductionPreparedRenderProbe --grain-v2-kodachrome-witness
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+        "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.GrainV2KodachromeStaged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ffi.Gpu.GrainV2VelviaStaged
+juicer_add_staged_test(Ffi.Gpu.GrainV2VelviaStaged
     COMMAND JuicerProductionPreparedRenderProbe --grain-v2-velvia-witness
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+        "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.GrainV2VelviaStaged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ffi.Gpu.GrainV2Vision350DAnd200TStaged
+juicer_add_staged_test(Ffi.Gpu.GrainV2Vision350DAnd200TStaged
     COMMAND JuicerProductionPreparedRenderProbe --grain-v2-vision3-50d-200t-witness
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+        "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.GrainV2Vision350DAnd200TStaged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ffi.Gpu.GrainV2Portra160Staged
+juicer_add_staged_test(Ffi.Gpu.GrainV2Portra160Staged
     COMMAND JuicerProductionPreparedRenderProbe --grain-v2-portra-160-witness
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+        "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.GrainV2Portra160Staged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ffi.Gpu.GrainV2Portra800Staged
+juicer_add_staged_test(Ffi.Gpu.GrainV2Portra800Staged
     COMMAND JuicerProductionPreparedRenderProbe --grain-v2-portra-800-witness
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+        "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.GrainV2Portra800Staged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ffi.Gpu.GrainV2Portra800PushStaged
+juicer_add_staged_test(Ffi.Gpu.GrainV2Portra800PushStaged
     COMMAND JuicerProductionPreparedRenderProbe --grain-v2-portra-800-push-witness
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+        "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.GrainV2Portra800PushStaged PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ffi.Gpu.PortraPrintDiffusion
+juicer_add_staged_test(Ffi.Gpu.PortraPrintDiffusion
     COMMAND JuicerProductionPreparedRenderProbe --portra-print-diffusion
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>")
+        "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.PortraPrintDiffusion PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-add_test(NAME Ofx.Gpu.FilmProcessing
+juicer_add_staged_test(Ofx.Gpu.FilmProcessing
     COMMAND JuicerProductionPreparedRenderProbe --film-processing
-        "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>"
+        "${JUICER_STAGED_MODULE}"
         "${JUICER_TEST_ARTIFACT_ROOT}")
 set_tests_properties(Ofx.Gpu.FilmProcessing PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
 function(juicer_add_grain_bank_failure_test stock directory profile polarity)
-    add_test(NAME Ffi.Gpu.${stock}BankFailure
+    juicer_add_staged_test(Ffi.Gpu.${stock}BankFailure
         COMMAND JuicerProductionPreparedRenderProbe --grain-bank-failure
-            "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}/Contents/${JUICER_ARCH_DIR}/$<TARGET_FILE_NAME:juicer>"
+            "${JUICER_STAGED_MODULE}"
             "${JUICER_TEST_ARTIFACT_ROOT}" "${directory}" "${profile}" "${polarity}")
     set_tests_properties(Ffi.Gpu.${stock}BankFailure PROPERTIES
         LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
@@ -364,10 +379,10 @@ juicer_add_grain_bank_failure_test(Portra800 portra-800 kodak_portra_800 negativ
 juicer_add_grain_bank_failure_test(Portra800Push1 portra-800-push1 kodak_portra_800_push1 negative)
 juicer_add_grain_bank_failure_test(Portra800Push2 portra-800-push2 kodak_portra_800_push2 negative)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_test(NAME Ofx.SyntheticHostLifecycle
+    juicer_add_staged_test(Ofx.SyntheticHostLifecycle
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/ofx/probe.py"
-            "$<TARGET_FILE:juicer>"
+            "${JUICER_STAGED_MODULE}"
             --expected-descriptor
             "${CMAKE_CURRENT_SOURCE_DIR}/ofx/descriptor_manifest.json")
     set_tests_properties(Ofx.SyntheticHostLifecycle PROPERTIES
@@ -392,9 +407,9 @@ set_tests_properties(Grain.Gpu.DeltaFusion PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
 # The C11 probe exercises discovery only. Loader scenarios cover sibling lookup.
-add_dependencies(JuicerProductionOfxProbe juicer)
-add_test(NAME Ffi.Host.ProductionOfx COMMAND JuicerProductionOfxProbe
-    "$<TARGET_FILE:juicer>")
+add_dependencies(JuicerProductionOfxProbe bundle-archive)
+juicer_add_staged_test(Ffi.Host.ProductionOfx COMMAND JuicerProductionOfxProbe
+    "${JUICER_STAGED_MODULE}")
 add_test(NAME Ffi.Host.ProductionCudaAbi COMMAND JuicerProductionCudaAbiProbe)
 set_tests_properties(Ffi.Host.ProductionOfx Ffi.Host.ProductionCudaAbi PROPERTIES
     LABELS "host" TIMEOUT 300 ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1")

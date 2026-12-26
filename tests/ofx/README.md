@@ -23,14 +23,14 @@ installed-Resolve-library form below is a host-qualification compatibility
 check rather than an ordinary automated test. It passed for this migration on
 2026-09-19; repeat it when qualifying a different Linux Resolve environment.
 
-For DaVinci Resolve on Linux, run both forms against the trusted build output:
+For DaVinci Resolve on Linux, run both forms against the audited staged module:
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3.13 tests/ofx/probe.py \
-  out/build/linux-release/juicer.ofx
+  out/stage/linux-release/candidate/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
 
 PYTHONDONTWRITEBYTECODE=1 python3.13 tests/ofx/probe.py \
-  out/build/linux-release/juicer.ofx \
+  out/stage/linux-release/candidate/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx \
   --preload /opt/resolve/libs/libProResRAW.so
 ```
 
@@ -49,7 +49,7 @@ gdb -q -batch \
   -ex 'set breakpoint pending on' \
   -ex 'break JuicerProcess::Root::Root()' \
   -ex run --args python3.13 tests/ofx/probe.py \
-  out/build/linux-debug/juicer.ofx
+  out/stage/linux-debug/diagnostic/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
 ```
 
 The expected result is normal inferior exit without the breakpoint being hit.

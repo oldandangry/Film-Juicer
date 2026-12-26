@@ -63,26 +63,39 @@ compile out the sink and trace calls.
 For example:
 
 ```sh
-cmake --preset linux-release
-cmake --build --preset linux-release
+cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF
 cmake --build --preset linux-release --target bundle-archive
 ```
 
-Replace the preset name for Windows. Configure caches live in `out/build`.
-`bundle-archive` installs the bundle and writes its archive into one fixed folder
-under `out/stage/<preset>` (the configured install prefix):
+Use `windows-clang-release` on Windows. The preset's build cache lives in
+`out/build/<preset>`. Look under `out/stage/<preset>` for the packaged output.
 
-| Folder | Build |
+| Folder | Contents and use |
 | --- | --- |
-| `shipping/latest/` | Release with testing off: the shipping candidate |
-| `testing/` | Every other build, including any testing-on or Debug build |
+| `candidate/` | Release built with tests and benchmarks off. All Release module tests and benchmarks read this copy. |
+| `diagnostic/` | Debug bundle for diagnostics and tests. |
 
-Each build replaces the bundle in its folder, so a test build never stands in
-for a shipping build. To copy the bundle elsewhere, run
-`cmake --install out/build/<preset> --prefix <folder>`. The archive target restages
-into a clean bundle tree when an install input or membership changes, or a staged
-file or the archive is missing. An unchanged build skips install and tar. The
-build directory records success after both steps complete. Windows links the
+Each contains `juicer.ofx.bundle`, `juicer-<arch>.tar.gz` and `BUILD-INFO.txt`.
+The text file records the platform, profile, branch, commit, tracked file state
+at packaging, wall-clock UTC time, purpose, build options and SHA-256 hashes
+of the inputs, static libraries, module and archive. Setting `SOURCE_DATE_EPOCH`
+does not change the recorded packaging time.
+Git fields can be unavailable for source distributions. Detached checkouts
+show the commit. The record stays outside the bundle and its archive. The
+record identifies a build and confers no release approval.
+
+With both options off, `bundle-archive` restages a clean tree when inputs,
+membership or revision change or an output is missing. Success is recorded
+only after installation and compression finish. Unchanged inputs skip both.
+With either option enabled, Release imports the existing static libraries.
+It cannot compile, relink, install or repackage the product. Its read-only
+audit uses Python 3.13 and the same binary inspection tools as the production
+audit. It checks the current source, build settings and revision against
+the original production record as well as the complete stage and archive. If production inputs change or a check fails, correct the
+cause and repeat the [production checks](#testing-off-production-package)
+before using the new package. Preserve any package still under review first.
+
+Windows links the
 Microsoft runtime statically. Its package places `cufft64_12.dll` and
 `cudart64_13.dll` beside `juicer.ofx`. OFX Load opens the configured cuFFT
 sibling and retains it through native shutdown. Replace the whole bundle
@@ -162,8 +175,8 @@ a saved selection default to **Legacy**.
 
 ## Public test suite
 
-The default testing-enabled build supplies CTest's executables, modules and
-resources. Use the matching native preset. Run Windows and WSL GPU checks
+The testing-enabled build supplies CTest's executables and fixtures.
+Release module tests use the production candidate from the same preset. Run Windows and WSL GPU checks
 one OS at a time. CTest uses a 300-second per-test timeout.
 
 The following example uses WSL Debug. The testing-enabled build supplies the
@@ -173,7 +186,7 @@ render probe.
 ```sh
 cmake --preset linux-debug -DBUILD_TESTING=ON &&
 cmake --build --preset linux-debug &&
-python3.13 scripts/check.py bundle --stage out/stage/linux-debug/testing --build-dir out/build/linux-debug &&
+python3.13 scripts/check.py bundle --stage out/stage/linux-debug/diagnostic --build-dir out/build/linux-debug &&
 ctest --preset linux-debug -L '^host$' --no-tests=error --output-on-failure
 ```
 
@@ -189,8 +202,8 @@ cargo test --workspace --doc --locked
 ctest --preset linux-debug -L '^gpu$' -LE '^multi-gpu$' --no-tests=error --output-on-failure
 ```
 
-Repeat the CMake and CTest steps with the Release preset. Run these Cargo
-commands for Release.
+For Release, follow the [package and test sequence](../tests/README.md#release-package-checks)
+before running the matching host and GPU selections. Use these Cargo commands.
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/out/build/linux-release/cargo"
@@ -200,17 +213,17 @@ cargo test --workspace --doc --locked --release
 
 ## Testing-OFF production package
 
-Configure the production closure separately, with testing and benchmarks off.
+Build the production package once per Release preset with testing and benchmarks off.
 Run the package build in a toolchain environment without Python. Run both
 strict C11 probes with CUDA hidden. Use Python 3.13 afterwards to inspect
 the archive, dependencies, exports, resources and notices.
 
 ```sh
-cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF
+cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
 cmake --build --preset linux-release --target bundle-archive JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
-CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionOfxProbe out/stage/linux-release/shipping/latest/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
+CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionOfxProbe out/stage/linux-release/candidate/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
 CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionCudaAbiProbe
-python3.13 scripts/check.py bundle --stage out/stage/linux-release/shipping/latest --build-dir out/build/linux-release
+python3.13 scripts/check.py bundle --stage out/stage/linux-release/candidate --build-dir out/build/linux-release
 ```
 
 On Windows follow the [isolated probe commands](../tests/README.md#release-package-checks).

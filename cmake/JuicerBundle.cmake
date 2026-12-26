@@ -1,13 +1,11 @@
 set(JUICER_BUNDLE "juicer.ofx.bundle")
-# Each configuration stages to one fixed folder under the install prefix, so a
-# test build can never be taken for a shipping build. Only a Release build with
-# testing off is a shipping candidate; every other build is a test build.
-if(NOT BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Release")
-    set(JUICER_STAGE_PREFIX "${CMAKE_INSTALL_PREFIX}/shipping/latest")
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    set(JUICER_STAGE_PREFIX "${CMAKE_INSTALL_PREFIX}/candidate")
+    set(bundle_purpose "Release candidate for testing and review. Qualification is recorded separately.")
 else()
-    set(JUICER_STAGE_PREFIX "${CMAKE_INSTALL_PREFIX}/testing")
+    set(JUICER_STAGE_PREFIX "${CMAKE_INSTALL_PREFIX}/diagnostic")
+    set(bundle_purpose "Debug diagnostics and tests only")
 endif()
-message(STATUS "bundle-archive stages into ${JUICER_STAGE_PREFIX}")
 if(WIN32)
     set(JUICER_ARCH_DIR "Win64")
 else()
@@ -15,20 +13,28 @@ else()
 endif()
 set(JUICER_CONTENTS "${JUICER_BUNDLE}/Contents")
 set(bundle_module_dir "${JUICER_CONTENTS}/${JUICER_ARCH_DIR}")
-install(TARGETS juicer LIBRARY DESTINATION "${bundle_module_dir}" RUNTIME DESTINATION "${bundle_module_dir}")
-
-set(bundle_inputs "$<TARGET_FILE:juicer>")
-set(bundle_outputs "${JUICER_STAGE_PREFIX}/${bundle_module_dir}/juicer.ofx")
-set(bundle_input_map "${PROJECT_SOURCE_DIR}\n${bundle_module_dir}/juicer.ofx\t$<TARGET_FILE:juicer>\n")
+set(JUICER_STAGED_MODULE "${JUICER_STAGE_PREFIX}/${bundle_module_dir}/juicer.ofx")
+if(JUICER_RELEASE_CONSUMER)
+    set(bundle_module "${CMAKE_BINARY_DIR}/juicer.ofx")
+    install(CODE [[message(FATAL_ERROR "Release consumers cannot install a candidate")]])
+else()
+    install(TARGETS juicer LIBRARY DESTINATION "${bundle_module_dir}" RUNTIME DESTINATION "${bundle_module_dir}")
+    set(bundle_module "$<TARGET_FILE:juicer>")
+endif()
+set(bundle_inputs "${bundle_module}")
+set(bundle_outputs "${JUICER_STAGED_MODULE}")
+set(bundle_input_map "${PROJECT_SOURCE_DIR}\n${bundle_module_dir}/juicer.ofx\t${bundle_module}\n")
 
 # Record the exact file inputs and outputs alongside each install rule.
 function(juicer_install_bundle_files directory)
     cmake_parse_arguments(PARSE_ARGV 1 member "" "RENAME" "")
     set(destination "${JUICER_CONTENTS}/${directory}")
-    if(DEFINED member_RENAME)
-        install(FILES "${member_UNPARSED_ARGUMENTS}" DESTINATION "${destination}" RENAME "${member_RENAME}")
-    else()
-        install(FILES ${member_UNPARSED_ARGUMENTS} DESTINATION "${destination}")
+    if(NOT JUICER_RELEASE_CONSUMER)
+        if(DEFINED member_RENAME)
+            install(FILES "${member_UNPARSED_ARGUMENTS}" DESTINATION "${destination}" RENAME "${member_RENAME}")
+        else()
+            install(FILES ${member_UNPARSED_ARGUMENTS} DESTINATION "${destination}")
+        endif()
     endif()
     foreach(source IN LISTS member_UNPARSED_ARGUMENTS)
         cmake_path(ABSOLUTE_PATH source BASE_DIRECTORY "${PROJECT_SOURCE_DIR}")
@@ -66,12 +72,55 @@ if(WIN32)
     endforeach()
 endif()
 
-# The verifier needs configured paths only. It derives repository membership
-# independently from the resource list and its platform notice inventory.
-set(bundle_mapping "${CMAKE_CURRENT_BINARY_DIR}/bundle-inputs.tsv")
-file(GENERATE OUTPUT "${bundle_mapping}" CONTENT "${bundle_input_map}")
-
+set(bundle_stamp "${CMAKE_CURRENT_BINARY_DIR}/bundle-archive.stamp")
+set(bundle_identity "${CMAKE_CURRENT_BINARY_DIR}/bundle-source.txt")
+set(bundle_info "${JUICER_STAGE_PREFIX}/BUILD-INFO.txt")
+set(bundle_archive "${JUICER_STAGE_PREFIX}/juicer-${JUICER_ARCH_DIR}.tar.gz")
+set(info_script "${CMAKE_CURRENT_LIST_DIR}/JuicerBuildInfo.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/JuicerResources.cmake")
+set(bundle_mapping "${CMAKE_CURRENT_BINARY_DIR}/bundle-inputs.tsv")
+# Generate comparable build settings in both configurations. The toolkit
+# mapping is also retained separately by the producer for independent audit.
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundle-settings.txt" CONTENT
+"${bundle_input_map}
+${CMAKE_VERSION} ${CMAKE_GENERATOR} ${CMAKE_SYSTEM_PROCESSOR} ${CMAKE_BUILD_TYPE}
+${CMAKE_CXX_COMPILER} ${CMAKE_CXX_COMPILER_VERSION} ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELEASE}
+${CMAKE_CUDA_COMPILER} ${CMAKE_CUDA_COMPILER_VERSION} ${CMAKE_CUDA_HOST_COMPILER}
+${CMAKE_CUDA_ARCHITECTURES} ${CMAKE_CUDA_FLAGS} ${CMAKE_CUDA_FLAGS_RELEASE} ${CMAKE_CUDA_RUNTIME_LIBRARY}
+${CMAKE_LINKER} ${CMAKE_LINKER_TYPE} ${CMAKE_MODULE_LINKER_FLAGS} ${CMAKE_MODULE_LINKER_FLAGS_RELEASE}
+${CMAKE_STATIC_LINKER_FLAGS} ${CMAKE_STATIC_LINKER_FLAGS_RELEASE} ${CMAKE_MSVC_RUNTIME_LIBRARY}
+${CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS} ${CMAKE_INSTALL_PREFIX}
+${CUDAToolkit_LIBRARY_ROOT} ${CUDAToolkit_VERSION} ${CUDAToolkit_INCLUDE_DIRS}
+${JUICER_RUST_SOURCE_DIR} ${JUICER_CARGO_EXECUTABLE} ${JUICER_RUST_VERSION} ${JUICER_RUST_TARGET} ${JUICER_RUST_TARGET_OPTION}
+")
+if(JUICER_RELEASE_CONSUMER)
+    foreach(path IN ITEMS "${bundle_info}" "${bundle_stamp}" "${bundle_archive}" "${JUICER_STAGED_MODULE}"
+            "${bundle_module}" "${bundle_mapping}" "${bundle_identity}")
+        if(NOT EXISTS "${path}")
+            message(FATAL_ERROR "Missing Release candidate input ${path}. "
+                "Build bundle-archive with testing and benchmarks OFF in this preset first.")
+        endif()
+    endforeach()
+    find_package(Python3 3.13 EXACT REQUIRED COMPONENTS Interpreter)
+    set(JUICER_CANDIDATE_AUDIT "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/check.py"
+        bundle --stage "${JUICER_STAGE_PREFIX}" --build-dir "${CMAKE_BINARY_DIR}" --cmake "${CMAKE_COMMAND}")
+    if(WIN32)
+        find_program(JUICER_DUMPBIN dumpbin REQUIRED)
+        list(APPEND JUICER_CANDIDATE_AUDIT --dumpbin "${JUICER_DUMPBIN}")
+    endif()
+    add_custom_target(juicer_check_candidate ALL
+        COMMAND ${JUICER_CANDIDATE_AUDIT}
+        COMMENT "Auditing existing Release candidate" VERBATIM)
+    add_custom_target(bundle-archive DEPENDS juicer_check_candidate)
+    foreach(target IN ITEMS juicer_analysis_inputs juicer_core juicer_cuda_resource_operations film_juicer_rust)
+        add_dependencies(${target} juicer_check_candidate)
+    endforeach()
+    return()
+endif()
+
+file(GENERATE OUTPUT "${bundle_mapping}" CONTENT "${bundle_input_map}")
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundle-libraries.txt" CONTENT
+"$<TARGET_FILE:juicer_core>\n$<TARGET_FILE:juicer_cuda_resource_operations>\n$<TARGET_FILE:film_juicer_rust>\n")
 foreach(resource IN LISTS JUICER_RUNTIME_RESOURCES)
     cmake_path(GET resource PARENT_PATH resource_directory)
     set(destination "Resources")
@@ -168,20 +217,32 @@ else()
         third_party/gcc-runtime/PROVENANCE.md)
 endif()
 
+set(info_command "${CMAKE_COMMAND}" "-Dsource=${PROJECT_SOURCE_DIR}" "-Darch=${JUICER_ARCH_DIR}"
+    "-Dprofile=${CMAKE_BUILD_TYPE}" "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}" "-Dstage=${JUICER_STAGE_PREFIX}")
+# Track the actual install program. Switching back from a test configuration
+# regenerates cmake_install.cmake even when its production rules are identical.
+set(bundle_install "${CMAKE_CURRENT_BINARY_DIR}/bundle-install.cmake")
+add_custom_target(juicer_bundle_identity
+    COMMAND ${info_command} -Dmode=identify -P "${info_script}"
+    BYPRODUCTS "${bundle_identity}" "${bundle_install}"
+    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/cmake_install.cmake" VERBATIM)
+
 # A failed attempt leaves no success stamp. Start clean on retry and only
 # replace the distributable archive after tar has finished successfully.
-set(bundle_stamp "${CMAKE_CURRENT_BINARY_DIR}/bundle-archive.stamp")
-set(bundle_archive "${JUICER_STAGE_PREFIX}/juicer-${JUICER_ARCH_DIR}.tar.gz")
+message(STATUS "bundle-archive stages into ${JUICER_STAGE_PREFIX}")
 add_custom_command(
-    OUTPUT "${bundle_stamp}" "${bundle_archive}" ${bundle_outputs}
-    COMMAND "${CMAKE_COMMAND}" -E rm -f "${bundle_stamp}" "${bundle_archive}" "${bundle_archive}.tmp"
+    OUTPUT "${bundle_stamp}" "${bundle_archive}" "${bundle_info}" ${bundle_outputs}
+    COMMAND "${CMAKE_COMMAND}" -E rm -f "${bundle_stamp}" "${bundle_info}" "${bundle_archive}" "${bundle_archive}.tmp"
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}"
     COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --config "$<CONFIG>" --prefix "${JUICER_STAGE_PREFIX}"
     COMMAND "${CMAKE_COMMAND}" -E chdir "${JUICER_STAGE_PREFIX}"
         "${CMAKE_COMMAND}" -E tar czf "${bundle_archive}.tmp" "${JUICER_BUNDLE}"
     COMMAND "${CMAKE_COMMAND}" -E rename "${bundle_archive}.tmp" "${bundle_archive}"
-    COMMAND "${CMAKE_COMMAND}" -E touch "${bundle_stamp}"
-    DEPENDS ${bundle_inputs} "${bundle_mapping}" "${CMAKE_CURRENT_BINARY_DIR}/cmake_install.cmake"
+    COMMAND ${info_command} -Dmode=write "-Dpurpose=${bundle_purpose}"
+        "-Dtesting=$<IF:$<BOOL:${BUILD_TESTING}>,ON,OFF>"
+        "-Dbenchmarks=$<IF:$<BOOL:${JUICER_BUILD_BENCHMARKS}>,ON,OFF>" -P "${info_script}"
+    DEPENDS ${bundle_inputs} "${bundle_mapping}" "${bundle_install}" "${bundle_identity}" "${info_script}"
         "${CMAKE_CURRENT_LIST_FILE}" "${CMAKE_CURRENT_LIST_DIR}/JuicerResources.cmake"
+    COMMENT "Packaging ${CMAKE_BUILD_TYPE} in ${JUICER_STAGE_PREFIX}"
     VERBATIM USES_TERMINAL)
 add_custom_target(bundle-archive DEPENDS "${bundle_stamp}")
