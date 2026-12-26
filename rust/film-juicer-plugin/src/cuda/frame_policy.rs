@@ -116,6 +116,7 @@ fn halation_gaussian(value: &optics::HalationGaussian) -> sys::FjHalationGaussia
             optics::HalationGaussianKind::YvvReplicateFactored => {
                 sys::FJ_HALATION_YVV_REPLICATE_FACTORED
             }
+            optics::HalationGaussianKind::YvvReplicateWide => sys::FJ_HALATION_YVV_REPLICATE_WIDE,
         } | if value.half_grid() {
             sys::FJ_HALATION_HALF_GRID
         } else {
@@ -171,19 +172,6 @@ fn halation_error(error: optics::HalationFrameError) -> Error {
         }
         optics::HalationFrameError::BounceCount => {
             "ResourceDescriptorMismatch component=scatter_halation field=bounce_count"
-        }
-        optics::HalationFrameError::AdvancedRadius {
-            field,
-            channel,
-            index,
-            sigma_px,
-        } => {
-            return Error {
-                diagnostic: format!(
-                    "ResourceDescriptorMismatch component=scatter_halation field={} channel={channel} index={index:?} sigma_px={sigma_px} reason=advanced_radius",
-                    field.name(),
-                ),
-            };
         }
         optics::HalationFrameError::Gaussian {
             field: optics::HalationFrameField::ScatterCore,
@@ -318,27 +306,94 @@ pub(super) fn prepare(
 mod tests {
     use super::*;
 
+    fn halation_input(legacy: bool) -> optics::HalationFrameInput {
+        optics::HalationFrameInput {
+            recipe_hash: 1,
+            scatter_active: true,
+            back_reflection_active: true,
+            scatter_amount: 1.0,
+            scatter_spatial_scale: 1.0,
+            halation_spatial_scale: 1.0,
+            first_sigma_um: [65.0; 3],
+            total_strength: [0.05, 0.015, 0.0],
+            scatter_core_um: [2.0; 3],
+            scatter_tail_um: [9.0; 3],
+            scatter_tail_weight: [0.5; 3],
+            bounce_count: 3,
+            bounce_weights: [4.0 / 7.0, 2.0 / 7.0, 1.0 / 7.0, 0.0, 0.0],
+            renormalize: true,
+            legacy_scatter: true,
+            legacy_reflection: legacy,
+        }
+    }
+
+    #[test]
+    fn executing_grid_selects_wide_at_equality_for_stock_and_custom_bounces() {
+        let wide = [0x3d16556e, 0x3b501afb, 0x3d903d99, 0];
+        let custom = [0x3d16eea8, 0x3b50830b, 0x3f6e018b, 0];
+        let stock = [0x38f5de56, 0x4038f087, 0xc032418b, 0x3f653c5e];
+        for (width, mm, first, size, slot, kind, words) in [
+            (1000, 8.0, 256.0, 1_f32.next_down(), 0, 3, custom),
+            (1000, 8.0, 256.0, 1.0, 0, 8, wide),
+            (594, 8.0, 273.20468, 1.8215234_f32.next_down(), 2, 7, custom),
+            (594, 8.0, 273.20468, 1.8215234, 2, 12, wide),
+            (4000, 8.125, 65.0, 1_f32.next_down(), 0, 2, stock),
+            (4000, 8.125, 65.0, 1.0, 0, 8, wide),
+            (
+                3938,
+                8.0,
+                65.0,
+                1.0,
+                0,
+                2,
+                [0x38f5f43c, 0x4038f050, 0xc0324121, 0x3f653b96],
+            ),
+            (
+                3940,
+                8.0,
+                65.0,
+                1.0,
+                0,
+                8,
+                [0x3d16467f, 0x3b4ff1a6, 0x3d902f26, 0],
+            ),
+        ] {
+            let legacy = first == 65.0;
+            let input = halation_input(legacy);
+            let plan = optics::HalationFrame::new(
+                optics::HalationFrameInput {
+                    scatter_active: false,
+                    first_sigma_um: [first; 3],
+                    total_strength: if legacy {
+                        [0.015, 0.005, 0.0]
+                    } else {
+                        [0.05, 0.0, 0.0]
+                    },
+                    halation_spatial_scale: size,
+                    ..input
+                },
+                (mm * 1000.0 / f64::from(width)) as f32,
+                [width, 8],
+            )
+            .unwrap()
+            .unwrap();
+            let projected = halation_projection(&plan);
+            assert_eq!(projected.channels[2].total_strength, 0.0);
+            for channel in &projected.channels[..if legacy { 2 } else { 1 }] {
+                assert_eq!(channel.bounce[slot].kind, kind, "width={width}");
+                assert_eq!(channel.bounce[slot].yvv.map(f32::to_bits), words);
+                if legacy {
+                    assert_eq!(channel.bounce[1].kind, 6);
+                    assert_eq!(channel.bounce[2].kind, 6);
+                }
+            }
+        }
+    }
+
     #[test]
     fn half_grid_tag_only_modifies_eligible_bounce_kinds() {
         for legacy in [true, false] {
-            let input = optics::HalationFrameInput {
-                recipe_hash: 1,
-                scatter_active: true,
-                back_reflection_active: true,
-                scatter_amount: 1.0,
-                scatter_spatial_scale: 1.0,
-                halation_spatial_scale: 1.0,
-                first_sigma_um: [65.0; 3],
-                total_strength: [0.05, 0.015, 0.0],
-                scatter_core_um: [2.0; 3],
-                scatter_tail_um: [9.0; 3],
-                scatter_tail_weight: [0.5; 3],
-                bounce_count: 3,
-                bounce_weights: [4.0 / 7.0, 2.0 / 7.0, 1.0 / 7.0, 0.0, 0.0],
-                renormalize: true,
-                legacy_scatter: true,
-                legacy_reflection: legacy,
-            };
+            let input = halation_input(legacy);
             let plan = optics::HalationFrame::new(input, 5.787037, [6048, 4032])
                 .unwrap()
                 .unwrap();

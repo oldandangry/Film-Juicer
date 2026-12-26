@@ -92,7 +92,9 @@ pub(super) fn describe_advanced(parameters: &Parameters<'_>) -> Result<(), Statu
         ParamId::HalationBounceCount.name(),
     )?;
     p.set_string(ofx_str(sys::kOfxPropLabel), 0, c"Bounces")?;
-    p.set_optional(OptionalProperty::Hint(c"Number of Gaussian bounces used for back-reflection. Advanced Gaussian widths can be at most 1024 pixels at the rendered frame size."));
+    p.set_optional(OptionalProperty::Hint(
+        c"Number of Gaussian bounces used for back-reflection.",
+    ));
     p.set_int(ofx_str(sys::kOfxParamPropDefault), 0, defaults.bounce_count)?;
     p.set_int(ofx_str(sys::kOfxParamPropMin), 0, 1)?;
     p.set_int(

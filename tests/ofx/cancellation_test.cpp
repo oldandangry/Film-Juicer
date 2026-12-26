@@ -2,6 +2,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -26,8 +27,19 @@
 #include "juicer_cuda_owner.h"
 #include "juicer_ofx_api.h"
 #include "production_images.h"
+#include "halation_probe.h"
 #include "../ffi/failure_points.h"
 #include "Cuda/JuicerCudaExecutor.h"
+
+namespace {
+    thread_local std::function<void(const JuicerCuda::ScatterHalationPreparedView&, cudaStream_t)> firstRedBounce;
+}
+
+void JuicerTest::observe_first_red_bounce(const JuicerCuda::ScatterHalationPreparedView& view, cudaStream_t stream) {
+    if (firstRedBounce) {
+        firstRedBounce(view, stream);
+    }
+}
 
 namespace {
     thread_local std::function<void(FjCuda*, const FjCudaContext&, const FjSubmission&)> beforeRenderAdmission;
@@ -423,6 +435,12 @@ namespace {
         host.set_value(effect, "HalationReflectionSource", {1});
         host.set_value(effect, "HalationStrengthRgb", {0.05, 0.0, 0.0});
         host.set_value(effect, "HalationFirstBounceSigmaUm", {600000.0, 65.0, 65.0});
+        host.set_value(effect, "CameraDiffusionEnabled", {1});
+        host.set_value(effect, "CameraDiffusionFamily", {0});
+        host.set_value(effect, "CameraDiffusionStrength", {1.0});
+        host.set_value(effect, "CameraDiffusionBloomSize", {1.0e305});
+        // Camera diffusion requires an explicit stream even for the default queue.
+        host.set_property(host.action_args(), kOfxImageEffectPropCudaStream, {static_cast<void*>(cudaStreamLegacy)});
         unsigned submissions = 0;
         beforeRenderAdmission = [&](FjCuda*, const FjCudaContext&, const FjSubmission&) {
             ++submissions;
@@ -433,16 +451,40 @@ namespace {
         EXPECT_EQ(rejected, kOfxStatErrFatal);
         EXPECT_EQ(submissions, 0U);
 
-        host.set_value(effect, "HalationFirstBounceSigmaUm", {65.0, 65.0, 65.0});
-        auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "HalationFirstBounceSigmaUm"});
+        host.set_value(effect, "CameraDiffusionBloomSize", {1.0});
+        auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "CameraDiffusionBloomSize"});
         ASSERT_EQ(plugin->mainEntry(kOfxActionInstanceChanged, effect, change, nullptr), kOfxStatReplyDefault);
         std::vector<float> output(source.size());
         beforeRenderAdmission = [&](FjCuda*, const FjCudaContext&, const FjSubmission&) {
             ++submissions;
         };
+        unsigned observations = 0;
+        firstRedBounce = [&](const JuicerCuda::ScatterHalationPreparedView& view, cudaStream_t stream) {
+            ++observations;
+            ASSERT_EQ(view.fullFrameWidth, 16);
+            ASSERT_EQ(view.fullFrameHeight, 8);
+            const auto& filter = view.descriptor->channels[0].bounce[0];
+            EXPECT_FALSE(filter.halfGrid);
+            EXPECT_EQ(filter.kind, ScatterHalationGaussianKind::YvvReplicateWide);
+            EXPECT_EQ(filter.yvv, JuicerTest::wide_filter(1200.0).yvv);
+            std::array<float, std::size_t{16} * 8> blurred{};
+            ASSERT_EQ(cudaMemcpyAsync(blurred.data(), view.weightedAccumulation, sizeof(blurred), cudaMemcpyDeviceToHost, stream), cudaSuccess);
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            EXPECT_TRUE(std::ranges::all_of(blurred, [](float value) {
+                return std::isfinite(value);
+            }));
+            EXPECT_TRUE(std::ranges::any_of(blurred, [](float value) {
+                return value != 0.F;
+            }));
+        };
         render_and_read(kOfxStatOK, output);
+        firstRedBounce = {};
         beforeRenderAdmission = {};
         EXPECT_EQ(submissions, 1U);
+        EXPECT_EQ(observations, 1U);
+        EXPECT_TRUE(std::ranges::all_of(output, [](float value) {
+            return std::isfinite(value);
+        }));
     }
 
     struct ImageUseGate {

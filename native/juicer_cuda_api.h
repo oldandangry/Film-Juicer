@@ -447,13 +447,14 @@ typedef struct FjDiffusion {
 /* OR into kind only for active YVV bounces 1 and 2 (zero-based).
  * Both dimensions and the sigma used for the supplied coefficients are halved. */
 #define FJ_HALATION_HALF_GRID 4U
+#define FJ_HALATION_YVV_REPLICATE_WIDE 8U
 #define FJ_HALATION_TAIL_COMPONENTS 3U
 #define FJ_HALATION_MAX_BOUNCES 5U
 typedef struct FjHalationGaussian {
     uint32_t kind; /* FJ_HALATION_* */
     int32_t radius;
     float fir_weights[19];
-    /* Legacy: B, B1, B2, B3. Factored: h, g, t, zero. */
+    /* Legacy: B, B1, B2, B3. Factored: h, g, t, zero. Wide: h, g, loss, +0. */
     float yvv[4];
 } FjHalationGaussian;
 

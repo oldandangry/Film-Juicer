@@ -13,7 +13,8 @@ enum class ScatterHalationGaussianKind : std::uint8_t {
     Identity,
     FirReflect,
     YvvReplicate,
-    YvvReplicateFactored
+    YvvReplicateFactored,
+    YvvReplicateWide = 8
 };
 
 struct ScatterHalationGaussianDescriptor {
@@ -21,7 +22,7 @@ struct ScatterHalationGaussianDescriptor {
     bool halfGrid = false;
     int radius = 0;
     std::array<float, 19> firWeights{};
-    // Legacy: [B, B1, B2, B3]. Factored: [h, g, t, 0].
+    // Legacy: [B, B1, B2, B3]. Factored: [h, g, t, 0]. Wide: [h, g, loss, +0].
     std::array<float, 4> yvv{};
 };
 
