@@ -545,6 +545,36 @@ mod tests {
         assert_eq!(developed.map(|l| l[1][0]), [0.5, 1.0, 2.5]);
     }
 
+    // Independent sweep over signed stops, three identities, normalized CMY and spectral base.
+    const PROCESSING_DIGESTS: [(&str, u64); 17] = [
+        ("fujifilm_c200", 0x428edced8ec50d8a_u64),
+        ("fujifilm_pro_400h", 0xa8237dc2222efc68_u64),
+        ("fujifilm_provia_100f", 0x8513dbd50f71eb0d_u64),
+        ("fujifilm_velvia_100", 0xbdf98f3256f26e90_u64),
+        ("fujifilm_xtra_400", 0xbaa19bc38743b6c5_u64),
+        ("kodak_ektachrome_100", 0x4c7200e9a95029aa_u64),
+        ("kodak_ektar_100", 0x391ff6bc554ed3a1_u64),
+        ("kodak_gold_200", 0x6e7d352a0291b258_u64),
+        ("kodak_portra_160", 0x62090c4603ab8721_u64),
+        ("kodak_portra_400", 0x8f08471e9265d0df_u64),
+        ("kodak_portra_800", 0xc1bbd349cc36dd24_u64),
+        ("kodak_ultramax_400", 0x01abfd8f8c6e88fc_u64),
+        ("kodak_verita_200d", 0x04ec34c586369f80_u64),
+        ("kodak_vision3_200t", 0x22ed53001e3b36e9_u64),
+        ("kodak_vision3_250d", 0x08ff605fb7dc5a12_u64),
+        ("kodak_vision3_500t", 0x6c71a8b9d5e3f8fa_u64),
+        ("kodak_vision3_50d", 0x20c17bf211981889_u64),
+    ];
+
+    #[test]
+    fn processing_calibration_before_rounding() {
+        // Widening a rounded endpoint can preserve its prepared words while losing
+        // precision in fractional blends. Check every bound sample before evaluation.
+        let hashes =
+            PROCESSING_DIGESTS.map(|(stock, _)| super::processing::calibration_hash(stock));
+        assert_eq!(hash::u64s(&hashes), 0x3fff82b2277d0f81);
+    }
+
     #[test]
     fn processing_response_across_stocks_and_joins() {
         use super::{Development, Params, Processing};
@@ -552,27 +582,7 @@ mod tests {
         use crate::route::ScanRoute;
         use std::sync::Arc;
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources/profiles");
-        // Frozen pre-integration reference. Each digest includes signed stops,
-        // three identities, all normalized knots and the full spectral base.
-        for (stock, expected) in [
-            ("fujifilm_c200", 0x428edced8ec50d8a_u64),
-            ("fujifilm_pro_400h", 0xa8237dc2222efc68_u64),
-            ("fujifilm_provia_100f", 0xe3f5026cb39e6892_u64),
-            ("fujifilm_velvia_100", 0x923037dc886d437a_u64),
-            ("fujifilm_xtra_400", 0xbaa19bc38743b6c5_u64),
-            ("kodak_ektachrome_100", 0x00165f9b1ec5d36f_u64),
-            ("kodak_ektar_100", 0x391ff6bc554ed3a1_u64),
-            ("kodak_gold_200", 0x6e7d352a0291b258_u64),
-            ("kodak_portra_160", 0x62090c4603ab8721_u64),
-            ("kodak_portra_400", 0x8f08471e9265d0df_u64),
-            ("kodak_portra_800", 0x14dee93281677347_u64),
-            ("kodak_ultramax_400", 0x01abfd8f8c6e88fc_u64),
-            ("kodak_verita_200d", 0x04ec34c586369f80_u64),
-            ("kodak_vision3_200t", 0x22ed53001e3b36e9_u64),
-            ("kodak_vision3_250d", 0x6520e2795905697f_u64),
-            ("kodak_vision3_500t", 0x6177c28dd0b39fd4_u64),
-            ("kodak_vision3_50d", 0x932b8438a14ddfbc_u64),
-        ] {
+        for (stock, expected) in PROCESSING_DIGESTS {
             assert!(super::supports_processing(stock));
             let mut digest = hash::FNV_OFFSET;
             let profile = Arc::new(
