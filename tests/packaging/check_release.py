@@ -35,6 +35,7 @@ class ReleaseBundleTests(unittest.TestCase):
             self.write("cmake/" + name, (ROOT / "cmake" / name).read_text(encoding="utf-8"))
         self.write("CMakeLists.txt", Path(__file__).with_name("CMakeLists.txt").read_text(encoding="utf-8"))
         self.write("Benchmarks.cmake", (ROOT / "tests/Benchmarks.cmake").read_text(encoding="utf-8"))
+        self.write("cmake/JuicerSettings.cmake", "add_library(juicer_settings INTERFACE)\n")
         self.write("cmake/JuicerResources.cmake", "set(JUICER_RUNTIME_RESOURCES example.txt)\n")
         self.write("Resources/example.txt", "original data\n")
         for name in CHECK["bundle_notices"](ARCH).values():
@@ -106,7 +107,7 @@ raise SystemExit(audit.main())
         self.assertEqual(result.returncode != 0, fail, result.stdout)
         return result.stdout
 
-    def configure(self, tests="OFF", benchmarks="OFF", rule="initial", fail=False, flags=""):
+    def configure(self, tests="OFF", benchmarks="OFF", rule="initial", fail=False, flags="", options=()):
         return self.command(
             "cmake",
             "-S",
@@ -122,6 +123,7 @@ raise SystemExit(audit.main())
             f"-DRULE_TOKEN={rule}",
             f"-DCMAKE_CXX_FLAGS={flags}",
             f"-DPython3_EXECUTABLE={sys.executable}",
+            *options,
             fail=fail,
         )
 
@@ -143,6 +145,29 @@ raise SystemExit(audit.main())
         self.assertNotIn("Linking CXX shared module", output)
         self.assertFalse((self.build / "launched").exists())
         self.assertEqual(before, self.inventory())
+
+    def test_product_roots_and_analysis_scope(self):
+        self.configure()
+        self.build_target("juicer_analysis_inputs")
+        self.build_target()
+        before = self.inventory()
+        for tests, benchmarks in (("OFF", "OFF"), ("ON", "OFF"), ("OFF", "ON")):
+            consumer = tests == "ON" or benchmarks == "ON"
+            for name in ("JUICER_RUST_SOURCE_DIR", "JUICER_SETTINGS_ROOT"):
+                with self.subTest(tests=tests, benchmarks=benchmarks, name=name):
+                    refusal = self.configure(tests, benchmarks, options=[f"-D{name}={self.root}/src"], fail=True)
+                    self.assertIn(f"{name} must resolve to the project root", refusal)
+                    self.assertFalse((self.build / "launched").exists())
+                    self.assertEqual(self.inventory(), before)
+                    self.configure(tests, benchmarks, options=[f"-D{name}={self.root}/src/.."])
+                    self.build_target()
+                    self.assertEqual(self.inventory(), before)
+            output = self.build_target("juicer_analysis_inputs", fail=consumer)
+            if consumer:
+                self.assertIn("Release consumers lack production compile commands", output)
+                tidy = self.command(sys.executable, "scripts/check.py", "tidy", "--build-dir", self.build, fail=True)
+                self.assertIn("Full analysis requires a producer compile database", tidy)
+            self.assertEqual(self.inventory(), before)
 
     def test_consumers_reject_damage_without_repair(self):
         self.configure()

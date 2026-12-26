@@ -523,6 +523,16 @@ def compilation_entries(build):
 
 def check_tidy(args):
     build = args.build_dir.resolve()
+    if not args.files:
+        cache = build / "CMakeCache.txt"
+        if (
+            not cache.is_file()
+            or "JUICER_RELEASE_CONSUMER:INTERNAL=OFF" not in cache.read_text(encoding="utf-8").splitlines()
+        ):
+            raise ValueError(
+                "Full analysis requires a producer compile database. Configure Release with testing and benchmarks OFF "
+                "or Debug with testing ON. In a Release consumer, select explicit files for test variants only."
+            )
     tidy = pinned(args.clang_tidy, "--version", r"(?:LLVM|clang-tidy) version 22\.")
     run([tidy, "--verify-config"])
     entries = compilation_entries(build)
@@ -570,7 +580,8 @@ def check_tidy(args):
                         entry.directory,
                     )
                 )
-        print(f"Analyzing {len(commands)} compile invocations", flush=True)
+        scope = " for selected files (configured variants only)" if selected else ""
+        print(f"Analyzing {len(commands)} compile invocations{scope}", flush=True)
         with ThreadPoolExecutor(max_workers=args.jobs) as workers:
 
             def analyze(command, directory):

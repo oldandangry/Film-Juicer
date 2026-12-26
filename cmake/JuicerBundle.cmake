@@ -112,7 +112,7 @@ if(JUICER_RELEASE_CONSUMER)
         COMMAND ${JUICER_CANDIDATE_AUDIT}
         COMMENT "Auditing existing Release candidate" VERBATIM)
     add_custom_target(bundle-archive DEPENDS juicer_check_candidate)
-    foreach(target IN ITEMS juicer_analysis_inputs juicer_core juicer_cuda_resource_operations film_juicer_rust)
+    foreach(target IN ITEMS juicer_core juicer_cuda_resource_operations film_juicer_rust)
         add_dependencies(${target} juicer_check_candidate)
     endforeach()
     return()

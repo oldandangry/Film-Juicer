@@ -65,8 +65,6 @@ include(CTest)
 
 include(cmake/JuicerDependencies.cmake)
 include(cmake/JuicerSources.cmake)
-include(cmake/JuicerSettings.cmake)
-
 include(cmake/JuicerProduct.cmake)
 
 add_executable(JuicerProductionPreparedRenderProbe EXCLUDE_FROM_ALL

@@ -256,8 +256,9 @@ setup enabled and count this host check separately from GPU results.
 Run `python3.13 tests/packaging/check_release.py` (Windows `python` in the
 developer shell) to exercise the graph on small disposable files. It checks
 missing and altered inputs, the benchmark launch guard without a benchmark
-run, branch and option changes, the unchanged round trip, install rule
-invalidation, failure recovery and packaging time with a fixed source epoch.
+run, branch and option changes, project-root validation, the analysis target
+in both roles, the unchanged round trip, install rule invalidation, failure
+recovery and packaging time with a fixed source epoch.
 The fixture substitutes a small archive for Rust and omits binary export
 inspection. The actual product still needs both production probes and audits.
 

@@ -1,11 +1,31 @@
+# The package identity covers this project's headers and Cargo workspace.
+# Resolve aliases before either module constructs its commands or include paths.
+file(REAL_PATH "${PROJECT_SOURCE_DIR}" project_root)
+foreach(root IN ITEMS JUICER_SETTINGS_ROOT JUICER_RUST_SOURCE_DIR)
+    if(DEFINED ${root})
+        file(REAL_PATH "${${root}}" requested_root BASE_DIRECTORY "${PROJECT_SOURCE_DIR}")
+        if(NOT requested_root STREQUAL project_root)
+            message(FATAL_ERROR "${root} must resolve to the project root ${PROJECT_SOURCE_DIR}")
+        endif()
+    endif()
+    set(${root} "${PROJECT_SOURCE_DIR}")
+endforeach()
+
 set(JUICER_RELEASE_CONSUMER OFF)
 if(CMAKE_BUILD_TYPE STREQUAL "Release" AND (BUILD_TESTING OR JUICER_BUILD_BENCHMARKS))
     set(JUICER_RELEASE_CONSUMER ON)
 endif()
+# Let scripts/check.py identify the scope of this configuration's compile database.
+set(JUICER_RELEASE_CONSUMER "${JUICER_RELEASE_CONSUMER}" CACHE INTERNAL "Imports production archives")
+include("${CMAKE_CURRENT_LIST_DIR}/JuicerSettings.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/JuicerRust.cmake")
 
-add_custom_target(juicer_analysis_inputs)
 if(JUICER_RELEASE_CONSUMER)
+    add_custom_target(juicer_analysis_inputs
+        COMMAND "${CMAKE_COMMAND}" -E echo
+            "Release consumers lack production compile commands. Use Release with testing and benchmarks OFF or Debug with testing ON."
+        COMMAND "${CMAKE_COMMAND}" -E false VERBATIM)
+
     # Linked fixtures use the OFF archives. Do not define any production
     # compiler, module linker or install target in the consuming graph.
     foreach(library IN ITEMS juicer_core juicer_cuda_resource_operations)
@@ -21,8 +41,8 @@ else()
     target_link_libraries(juicer_host PRIVATE juicer_settings)
 
     # Compiler analysis consumes the same native objects and Rust archive as the product.
-    add_dependencies(juicer_analysis_inputs
-        juicer_native juicer_host juicer_rust_production_build)
+    add_custom_target(juicer_analysis_inputs)
+    add_dependencies(juicer_analysis_inputs juicer_native juicer_host juicer_rust_production_build)
 
     # Share the native owners between the OFX module and native tests.
     add_library(juicer_core STATIC

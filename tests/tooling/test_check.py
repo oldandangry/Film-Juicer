@@ -103,8 +103,22 @@ class CompileDatabaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r"files absent .*native/ofx_exports\.cpp"):
                 check_tidy(args)
 
+    def test_full_analysis_requires_a_producer_database(self):
+        self.write_database()
+        check_tidy = CHECK["check_tidy"]
+        args = SimpleNamespace(build_dir=self.build, files=[])
+        for consumer in (False, True):
+            with self.subTest(consumer=consumer):
+                if consumer:
+                    (self.build / "CMakeCache.txt").write_text(
+                        "JUICER_RELEASE_CONSUMER:INTERNAL=ON\n", encoding="utf-8"
+                    )
+                with self.assertRaisesRegex(ValueError, "Full analysis requires a producer compile database"):
+                    check_tidy(args)
+
     def test_finding_on_either_cuda_side_fails(self):
         self.write_database()
+        (self.build / "CMakeCache.txt").write_text("JUICER_RELEASE_CONSUMER:INTERNAL=OFF\n", encoding="utf-8")
         check_tidy = CHECK["check_tidy"]
         args = SimpleNamespace(build_dir=self.build, clang_tidy="clang-tidy", files=[], jobs=1)
         for host_fails in (False, True):

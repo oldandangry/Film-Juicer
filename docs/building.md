@@ -127,15 +127,32 @@ Limit total concurrency with `cmake --build --parallel <count>` or
 `CMAKE_BUILD_PARALLEL_LEVEL`. Use a fresh `-B` directory and separate
 `CMAKE_INSTALL_PREFIX` to check an independent closure beside an existing stage.
 
-For analysis, configure the native preset and build `juicer_analysis_inputs`.
-It compiles the native CUDA and host object targets and builds the production
-Rust static archive. Run clang-tidy against the preset's compile database.
+The product uses the project's own Rust workspace and headers. If set,
+`JUICER_RUST_SOURCE_DIR` and `JUICER_SETTINGS_ROOT` must resolve to the
+project root. CMake normalizes equivalent paths before using them.
+
+For production analysis in Release, use the producer's compile database
+**before enabling either testing or benchmarks**. With both options OFF,
+`juicer_analysis_inputs` builds the native CUDA and host object targets
+and the production Rust archive. After the Python-free build, run
+`python3.13 scripts/check.py tidy --build-dir out/build/linux-release`
+with the analysis tools available.
+
+For coverage of the native product and tests together, use Debug with
+testing ON. Use the corresponding Windows preset and Python in the
+developer shell on Windows.
 
 ```sh
 cmake --preset linux-debug -DBUILD_TESTING=ON
 cmake --build --preset linux-debug --target juicer_analysis_inputs
 python3.13 scripts/check.py tidy --build-dir out/build/linux-debug --clang-tidy clang-tidy-22
 ```
+
+Release consumers import the production archives. Their compile database
+omits product commands and can include instrumented copies of the same
+source. Both `juicer_analysis_inputs` and unfiltered `tidy` refuse that
+configuration. Pass explicit files to `tidy` for focused checks of the
+available variants. Full analysis requires the matching CMake cache.
 
 Use `scripts/format_touched_files.sh` for native formatting. See
 [native ABI and binding maintenance](ffi.md) for pinned bindgen commands.
