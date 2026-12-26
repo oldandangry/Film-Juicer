@@ -123,7 +123,7 @@ namespace {
         float* temporary,
         int width,
         int height,
-        FirKernelArguments filter,
+        const __grid_constant__ FirKernelArguments filter,
         JuicerCuda::FirstRow firstRow) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
         const int y = static_cast<int>(firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y);
@@ -163,7 +163,7 @@ namespace {
         float* accumulation,
         int width,
         int height,
-        FirKernelArguments filter,
+        const __grid_constant__ FirKernelArguments filter,
         float componentWeight,
         AccumulationMode mode,
         JuicerCuda::FirstRow firstRow) {
@@ -351,7 +351,7 @@ namespace {
         const float* tail,
         int width,
         int height,
-        FirKernelArguments filter,
+        const __grid_constant__ FirKernelArguments filter,
         float tailWeight,
         float scatterAmount,
         JuicerCuda::FirstRow firstRow) {
@@ -490,6 +490,8 @@ namespace {
         const int y = firstRow + lane;
         using State = SweepState<SweepScalar<Kind>>;
         auto* const states = static_cast<State*>(band.carry);
+        // The loop spans at most one band. Widen only the final address.
+        const int length = band.end - band.begin;
         if (!band.reverse) {
             const float first = y < height
                                     ? source[static_cast<std::size_t>(y) * sourceStride]
@@ -505,23 +507,23 @@ namespace {
             }
             // One full warp cooperatively stages columns, then each lane recurs
             // through one row. Out-of-frame lanes still reach every warp barrier.
-            for (std::int64_t firstColumn = band.begin; firstColumn < band.end; firstColumn += kYvvTileSize) {
+            for (int firstColumn = 0; firstColumn < length; firstColumn += kYvvTileSize) {
                 const auto x = firstColumn + lane;
-                const bool prefetchNext = band.end - x > kYvvTileSize;
+                const bool prefetchNext = length - x > kYvvTileSize;
 #pragma unroll
                 for (int row = 0; row < kYvvTileSize; ++row) {
                     const int sourceY = firstRow + row;
-                    const std::size_t index = static_cast<std::size_t>(sourceY) * sourceStride + x;
+                    const std::size_t index = static_cast<std::size_t>(sourceY) * sourceStride + band.begin + x;
                     // Use the current tile's recurrence to give the next tile's reads time to arrive.
                     if (sourceY < height && prefetchNext) {
                         asm volatile("prefetch.global.L1 [%0];" : : "l"(source + (index + kYvvTileSize)));
                     }
-                    tile[row][lane] = sourceY < height && x < band.end
+                    tile[row][lane] = sourceY < height && x < length
                                           ? source[index]
                                           : 0.0f;
                 }
                 __syncwarp();
-                const int columns = min(kYvvTileSize, static_cast<int>(band.end - firstColumn));
+                const int columns = min(kYvvTileSize, length - firstColumn);
                 for (int column = 0; column < columns; ++column) {
                     const float w = yvv_step<Kind>(tile[lane][column], B, B1, B2, B3, w1, w2, w3);
                     tile[lane][column] = w;
@@ -529,8 +531,8 @@ namespace {
                 __syncwarp();
                 for (int row = 0; row < kYvvTileSize; ++row) {
                     const int destinationY = firstRow + row;
-                    if (destinationY < height && x < band.end) {
-                        temporary[static_cast<std::size_t>(destinationY) * width + x] = tile[row][lane];
+                    if (destinationY < height && x < length) {
+                        temporary[static_cast<std::size_t>(destinationY) * width + band.begin + x] = tile[row][lane];
                     }
                 }
                 __syncwarp();
@@ -556,24 +558,24 @@ namespace {
             y2 = prior.second;
             y3 = prior.third;
         }
-        for (std::int64_t firstColumn = band.begin + ((band.end - band.begin - 1) / kYvvTileSize) * kYvvTileSize;
-             firstColumn >= band.begin;
+        for (int firstColumn = ((length - 1) / kYvvTileSize) * kYvvTileSize;
+             firstColumn >= 0;
              firstColumn -= kYvvTileSize) {
             const auto x = firstColumn + lane;
-            const bool prefetchNext = firstColumn - band.begin >= kYvvTileSize;
+            const bool prefetchNext = firstColumn >= kYvvTileSize;
 #pragma unroll
             for (int row = 0; row < kYvvTileSize; ++row) {
                 const int sourceY = firstRow + row;
-                const std::size_t index = static_cast<std::size_t>(sourceY) * width + x;
+                const std::size_t index = static_cast<std::size_t>(sourceY) * width + band.begin + x;
                 if (sourceY < height && prefetchNext) {
                     asm volatile("prefetch.global.L1 [%0];" : : "l"(temporary + (index - kYvvTileSize)));
                 }
-                tile[row][lane] = sourceY < height && x < band.end
+                tile[row][lane] = sourceY < height && x < length
                                       ? temporary[index]
                                       : 0.0f;
             }
             __syncwarp();
-            const int columns = min(kYvvTileSize, static_cast<int>(band.end - firstColumn));
+            const int columns = min(kYvvTileSize, length - firstColumn);
             for (int column = columns - 1; column >= 0; --column) {
                 const float value = yvv_step<Kind>(tile[lane][column], B, B1, B2, B3, y1, y2, y3);
                 tile[lane][column] = value;
@@ -581,8 +583,8 @@ namespace {
             __syncwarp();
             for (int row = 0; row < kYvvTileSize; ++row) {
                 const int destinationY = firstRow + row;
-                if (destinationY < height && x < band.end) {
-                    temporary[static_cast<std::size_t>(destinationY) * width + x] = tile[row][lane];
+                if (destinationY < height && x < length) {
+                    temporary[static_cast<std::size_t>(destinationY) * width + band.begin + x] = tile[row][lane];
                 }
             }
             __syncwarp();
