@@ -580,17 +580,19 @@ mod tests {
                     .unwrap(),
             );
             let positive = profile.info().polarity() == super::Polarity::Positive;
+            let route = if positive {
+                ScanRoute::PositiveDirect
+            } else {
+                ScanRoute::NegativeDirect
+            };
+            processing_rejects_changed_knot(&root, stock, route);
             let prepare = |stops| {
                 Development::with_processing(
                     Arc::clone(&profile),
                     Params {
                         gamma_factor: 1.0,
                         layers_required: true,
-                        requested_route: if positive {
-                            ScanRoute::PositiveDirect
-                        } else {
-                            ScanRoute::NegativeDirect
-                        },
+                        requested_route: route,
                     },
                     Processing::new(stops).unwrap(),
                 )
@@ -726,6 +728,50 @@ mod tests {
             assert_eq!(digest, expected, "{stock}");
         }
     }
+
+    fn processing_rejects_changed_knot(
+        root: &std::path::Path,
+        stock: &str,
+        route: crate::route::ScanRoute,
+    ) {
+        use super::{Development, Error, Params, Processing};
+        use crate::profile::{FilmProfile, test_film_source};
+        use std::sync::Arc;
+
+        let bytes = std::fs::read(root.join(format!("{stock}.json"))).unwrap();
+        let mut document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let axis = document["data"]["log_exposure"].as_array_mut().unwrap();
+        let original = axis[128].as_f64().unwrap() as f32;
+        axis[128] = serde_json::json!(original.next_up());
+        let profile = Arc::new(FilmProfile::new(test_film_source(&document).unwrap()).unwrap());
+        let axis = profile.tables().interpolation_log_exposure();
+        assert_eq!(axis[128], original.next_up(), "{stock}");
+        assert!(axis.windows(2).all(|pair| pair[0] < pair[1]), "{stock}");
+
+        let prepare = |stops| {
+            Development::with_processing(
+                Arc::clone(&profile),
+                Params {
+                    gamma_factor: 1.0,
+                    layers_required: false,
+                    requested_route: route,
+                },
+                Processing::new(stops).unwrap(),
+            )
+        };
+        for zero in [0.0, -0.0] {
+            let normal = prepare(zero).unwrap();
+            assert_eq!(normal.log_exposure(), axis, "{stock} at {zero}");
+        }
+        for stops in [-0.5, 0.5] {
+            assert_eq!(
+                prepare(stops).err(),
+                Some(Error::IncompatibleGrid),
+                "{stock} at {stops}"
+            );
+        }
+    }
+
     #[test]
     fn processing_checks_stock_and_grid_only_for_developed_tables() {
         use super::{Development, Params, Processing, Error};

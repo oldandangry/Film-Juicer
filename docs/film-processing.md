@@ -8,14 +8,17 @@ The core film module owns the calibration. The input is nominal lab compensation
 
 The arrays adapt Andrea Volpato's [spektrafilm](https://github.com/andreavolpato/spektrafilm/tree/28bf883e1672e884307edc75852549376e13644e) profiles. The [distributed notice](../third_party/spektrafilm/README.md) and [original terms](../third_party/spektrafilm/SPEKTRAFILM_LICENSE.txt) apply to the derived data under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The [bundled profiles](../Resources/profiles) retain individual sources, dates and versions. No network lookup or table generation occurs at build or render time.
 
-The following are calibration inputs, with one row per exposure knot in ascending order. CMY denotes cyan, magenta and yellow optical density after subtracting the normal sampled minimum of each channel. Base arrays are **absolute** spectral optical density in 5 nm steps starting at 405 nm. Preserve other wavelengths, including absent samples. The axis and slide anchors use binary32. Preserve each declared type, including the binary64 motion endpoints.
+The [calibration directory](../rust/film-juicer-core/src/film/processing) has one file per film, named for its exact stock key. Each dye table has one row per knot on the [shared 256-point log10 exposure grid](../rust/film-juicer-core/src/film/processing/exposure_grid.rs), in ascending order. CMY denotes cyan, magenta and yellow optical density after subtracting the normal sampled minimum of each channel. Base arrays are **absolute** spectral optical density in 5 nm steps starting at 405 nm. Preserve other wavelengths, including absent samples. The grid and slide anchors use binary32. Still and motion endpoints use binary64. Both Portra 800 endpoints contain the exact binary64 widenings of their original binary32 samples.
 
-| Data under `rust/film-juicer-core/src/film/processing/` | Origin and engineering choices |
+| Film files (without `.rs`) | Origin and engineering choices |
 | --- | --- |
-| `portra_800.rs` | Kodak Portra 800 +2 D55 fitted response, revised dual-trace fit. The endpoint source table had SHA-256 `2b9f60546b3616e19710bbab91291e48087a59020f26bc11ff060e8458846bd0`. Preserve the binary32 samples. |
-| `development_data.rs` | Three-donor estimate for Portra 800 pull. VISION3 200T uses two readings of the [5213 time curves](https://www.kodak.com/content/pdfs/motion/KODAK-VISION3-200T-5213-7213-technical-information.pdf#page=3), a bounded shorter-time response, and a joint dye and minimum fit at 220 s. The clipped high red boundary assumes +0.25 D. The other VISION3 films use transfers based on their normal slopes and the donor minimum change. |
-| `catalogue_data.rs` | Portra 160/400, Gold 200, UltraMax 400, Ektar 100, C200, Pro 400H and Superia X-Tra 400 use pooled dye changes and a fixed spectral base. VERITA 200D uses a per-dye transfer from 200T and the change in unexposed density. These are estimates, including both consumer Fujifilm stocks. |
-| `upper_and_reversal.rs` | Upper motion estimates and four slide anchors per stock at −1, −½, +1 and +2. The upper endpoint selection had SHA-256 `610d6168b31937e6b3b3b0671340ab216334482ff05b4c77d6d1f89d01b90d01`. Pushed Provia loses 14% of normal density span and width per stop. E100 and Velvia lose 7% each. Provia placement is better supported at +2 than at +1. |
+| `kodak_portra_800` | Three-donor pull estimate and revised dual-trace +2 D55 fit. The historical +2 endpoint input had SHA-256 `2b9f60546b3616e19710bbab91291e48087a59020f26bc11ff060e8458846bd0`. |
+| `kodak_portra_160`, `kodak_portra_400`, `kodak_gold_200`, `kodak_ultramax_400`, `kodak_ektar_100`, `fujifilm_c200`, `fujifilm_pro_400h`, `fujifilm_xtra_400` | Pooled dye-change estimates with a fixed spectral base. |
+| `kodak_vision3_200t`, `kodak_vision3_250d`, `kodak_vision3_500t`, `kodak_vision3_50d` | VISION3 200T uses two readings of the [5213 time curves](https://www.kodak.com/content/pdfs/motion/KODAK-VISION3-200T-5213-7213-technical-information.pdf#page=3), a bounded shorter-time response, and a joint dye and minimum fit at 220 s. The clipped high red boundary assumes +0.25 D. The other VISION3 films use transfers based on their normal slopes and the donor minimum change. |
+| `kodak_verita_200d` | Estimates use a per-dye transfer from 200T and the change in unexposed density. |
+| `kodak_ektachrome_100`, `fujifilm_provia_100f`, `fujifilm_velvia_100` | Four anchors per stock at −1, −½, +1 and +2, with D55 offsets and push placement. Pushed Provia loses 14% of normal density span and width per stop. E100 and Velvia lose 7% each. Provia placement is better supported at +2 than at +1. |
+
+The historical upper motion endpoint selection had SHA-256 `610d6168b31937e6b3b3b0671340ab216334482ff05b4c77d6d1f89d01b90d01`. VISION3 50D stores 71 minimum samples per endpoint, the other VISION3 films 76 and VERITA 200D 59.
 
 ## Evaluation
 
@@ -32,11 +35,8 @@ Write `R(a,t,b) = (1/a − 1/t)/(1/a − 1/b)`. Times are model coordinates in s
 
 Treat the decimal arrays as the canonical numerical inputs. Published curves alone cannot reconstruct a fitted dye separation. Keep the [normal sampling contract](../rust/film-juicer-core/tests/fixtures/profile/README.md), stock keys and knot order fixed. To reproduce an existing build use these files directly, retaining all digits. For a reviewed calibration revision, supply the replacement arrays at the declared precision, reproduce changed endpoint arithmetic in binary64, and round once at each specified binary32 boundary. Update the source attribution, supporting observations, uncertainty and independent reference checks together. Do not refresh an expectation from the implementation under test.
 
-Verify SHA-256 on LF source bytes. From the repository root, run `cargo nextest run --locked -p film-juicer-core -E 'test(processing_)|binary(portra_allocation)'` with the [matching Cargo directory](../tests/README.md#validation-cadence). The stock digests use FNV-1a over the little-endian stop, development, curve and layer identities, 768 CMY words and 81 base words for each of 413 positions. Both routes also check Grain v2 bounds. Run the staged `Ofx.Gpu.FilmProcessing` test after building and auditing the same preset. A matching digest verifies numerical compatibility. Only external observations can test photographic accuracy.
+For a data move, compare every bound table and scalar by stock and endpoint at its declared precision, before blending. In particular, compare all 768 words per Portra 800 endpoint to their original binary32 values widened to binary64.
 
-| Source | SHA-256 |
-| --- | --- |
-| `catalogue_data.rs` | `344114433b9a4b13beccb255b8d8111290ec5d29ed7d9b1f8afdaa4b32815950` |
-| `development_data.rs` | `9e41df5f9302bc5b91eb2e2ef8a472d8c1c1b86a9f26b703240b684756f01d8e` |
-| `portra_800.rs` | `95b0ecb97a193bc9008a3e3eb74137e396074ac626d558341e1ec3ef4317ef30` |
-| `upper_and_reversal.rs` | `e3b3c892a6ad883e2fb9c2034b5b847c6de6f298de548b7b6d78b26b6bc792c3` |
+From the repository root, run `cargo nextest run --locked -p film-juicer-core -E 'test(processing_)|binary(portra_allocation)'` with the [matching Cargo directory](../tests/README.md#validation-cadence). The tests enforce all 17 stock digests and reject a changed interior knot for each stock at nonzero stops. The digests use FNV-1a over the little-endian stop, development, curve and layer identities, 768 CMY words and 81 base words for each of 413 positions. The 680 Grain v2 bounds across Direct and Print retain their ordered digest `0x9ef9e4e683997ebd`. Run the staged `Ofx.Gpu.FilmProcessing` test after building and auditing the same preset. These checks cover numerical compatibility. External observations are needed to assess photographic accuracy.
+
+Strong DIR settings can create false edges in smooth gradients. Check the image at full resolution, especially after pushing.
