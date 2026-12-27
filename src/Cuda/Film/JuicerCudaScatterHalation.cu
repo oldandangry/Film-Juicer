@@ -1037,7 +1037,8 @@ namespace {
                     if (horizontal != cudaSuccess) {
                         return horizontal;
                     }
-                    return launch_sweep({height, width}, kLineThreads, sweep, stream, yvv_vertical_accumulate_kernel<Kind>, temporary, accumulation, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3], componentWeight, mode);
+                    constexpr unsigned verticalThreads = Kind == ScatterHalationGaussianKind::YvvReplicateWide ? 64 : kLineThreads;
+                    return launch_sweep({height, width}, verticalThreads, sweep, stream, yvv_vertical_accumulate_kernel<Kind>, temporary, accumulation, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3], componentWeight, mode);
                 };
                 if (gaussian.kind == ScatterHalationGaussianKind::YvvReplicateWide) {
                     return launch.template operator()<ScatterHalationGaussianKind::YvvReplicateWide>(gaussian.yvv);
