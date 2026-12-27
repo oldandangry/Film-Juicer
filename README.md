@@ -116,50 +116,35 @@ The figures use the same axes so you can compare a capture film with a print pap
 
 ### Film Push/Pull
 
-**Film Push/Pull** changes development from −2 to +2 stops. Zero gives normal development. Enable **Change camera EV with Push/Pull** to give the film one stop less light for a +1 push or one stop more for a −1 pull. With the link off, the camera offset stays fixed.
+Pushing film means giving it more time in the developer. Pulling it means giving it less. Both can change the contrast, colour and tonal response of the film.
 
-On a print route, **Balance print for camera EV** includes the camera offset and any linked exposure change when balancing the print. Adjust the enlarger Y/M/C offsets to correct a remaining cast.
+Film-Juicer models these changes individually for 17 of the 20 capture stocks, from −2 to +2 stops. By default, **Film Push/Pull** changes development alone. With **Change camera EV with Push/Pull** enabled, a one-stop push gives the film one stop less light and develops it for longer. A one-stop pull gives it one stop more light and shortens development.
 
-You can animate Push/Pull. The exposure link stays fixed. The two pre-pushed Portra 800 profiles and Kodachrome 64 disable both controls. Returning to a supported stock restores your settings.
+The Portra 800 example above was pulled one stop. Try the same pull on a few different stocks and compare how they handle highlights, shadows and colour.
 
-Most responses are estimates, including all −2 settings. Strong DIR settings can create false edges in smooth gradients. Check the image at full resolution, especially after pushing. [Stock data, model and limits](docs/film-processing.md)
+The two pre-pushed Portra 800 profiles and Kodachrome 64 have fixed development. Many of the modelled responses are estimates, including all two-stop pulls.
+
+[Stock data, model and limitations](docs/film-processing.md)
 
 ### Grain v2 (beta)
 
-In **Grain**, enable **Add grain** and change **Model** from **Legacy** to **Grain v2 (beta)**. Start with **Amount 0 EV**, **Size 1 µm** and **Colour 1**. All 20 capture stocks are supported. Choose the camera film format before adjusting grain and judge the result at the intended output resolution.
+Grain is as much a part of a film stock's character as its colour or contrast.
 
-At small formats and high gain, some stocks can reach a density or spectral limit. Reduce **Amount** or increase the camera film format if Juicer reports a range error.
+Grain v2 uses a simulated emulsion created for each of the 20 capture stocks. Each of the film's three colour layers contributes its own grain, and the texture varies with exposure and development. A clear blue sky, a face and a deep shadow can all show different grain in the same frame.
 
-<details>
-<summary>Grain calibration, tested limits and thumbnail behaviour</summary>
+The grain forms part of the developed film, so printing and scanning shape its appearance along with the rest of the picture.
 
-Grain v2 uses the selected 8–120 mm camera format and supports finite frame times from −1,000,000 through +1,000,000 frames, inclusive.
+Film format matters, too. A Super 16 frame needs considerably more enlargement than a Super 35 frame to fill the same screen, making the grain more apparent.
 
-**Calibration**
+Try switching between Kodak Ektar 100 and Portra 800 without touching the grain controls. Then change the film format and look again.
 
-At a 48 µm aperture, the trial RMS targets are 0.0075 D for [Portra 160](Resources/grain/portra-160/NOTICE.md) and 0.011 D for [Portra 800](Resources/grain/portra-800/NOTICE.md), [Push 1](Resources/grain/portra-800-push1/NOTICE.md) and [Push 2](Resources/grain/portra-800-push2/NOTICE.md). These are family estimates. Each bank fits its own development curve. [Velvia 100](Resources/grain/velvia-100/NOTICE.md) uses Fujifilm's gross diffuse visual granularity at the same aperture.
+| Control | Effect |
+| --- | --- |
+| **Amount (EV)** | How pronounced the grain is. Zero EV gives the stock's calibrated starting strength. |
+| **Size (µm)** | The physical scale of the grain. |
+| **Colour** | How much colour variation the grain contributes. |
 
-**Tested limits**
-
-These Full-resolution cases used an 8 mm format and 0.5 µm size. Each reached a limit at +3 EV. The last column gives settings that rendered the test frame. Results depend on the frame and the other controls.
-
-| Stock | Frame width (px) | Colour | Tested recovery (EV) |
-| --- | --- | --- | --- |
-| Ultramax 400 | 4,832 | 0.35 | +2.5 |
-| Vision3 500T | 4,832 | 0.35 | +2.5 |
-| Vision3 250D | 16,000 | 0.35 | +2.5 |
-| Vision3 500T | 16,000 | 0.35 | +2 |
-| Vision3 200T | 16,000 | 0.35 | +2.75 |
-| Portra 800 Push 1 | 16,000 | 0 | +2.75 |
-| Ektachrome 100 | 4,832 and 16,000 | 0, 0.35 and 1 | +2.25 |
-| Kodachrome 64 | 4,832 and 16,000 | 0, 0.35 and 1 | +2.50 to +2.75 |
-| Velvia 100 | 4,832 and 16,000 | 0, 0.35 and 1 | +2.20 to +2.45 |
-
-**Thumbnails**
-
-Resolve thumbnails explicitly flagged by the host retain the film look, dust and scratches with Grain v2 suppressed. Timeline and proxy frames retain the selected grain at the same dimensions. The [Windows thumbnail build](https://github.com/oldandangry/Film-Juicer/commit/4e7f533d2bf649d629e8dd1ca1a2a70391f213d6) was checked in Resolve. Later wide-proxy changes have OFX and CUDA test coverage and await separate Resolve assessment. [Build and migration instructions](docs/building.md#grain-v2-banks)
-
-</details>
+Judge the grain at the intended output resolution. A reduced preview can hide much of the texture.
 
 ## Build from source
 
