@@ -71,7 +71,7 @@ class CompileDatabaseTests(unittest.TestCase):
         self.assertIn(f"--cuda-path={self.toolkit}", flags)
         self.assertIn("--cuda-gpu-arch=sm_75", flags)
 
-    def test_bare_nvcc_fabricates_toolkit_path(self):
+    def test_bare_nvcc_toolkit_path(self):
         self.arguments[0] = self.nvcc.name
         compiler, _, flags = self.translate()
         self.assertEqual(compiler, self.build / self.nvcc.name)
@@ -96,7 +96,7 @@ class CompileDatabaseTests(unittest.TestCase):
                 self.assertIn(f"-fms-runtime-lib={expected}", self.translate()[2])
 
     @unittest.skipUnless(os.name == "nt", "Windows NVCC runtime options")
-    def test_missing_or_conflicting_windows_host_runtime(self):
+    def test_invalid_windows_runtime(self):
         self.arguments[-1] = "-Xcompiler=/EHsc"
         with self.assertRaisesRegex(ValueError, "requires MSVC, /EHsc and"):
             self.translate()
@@ -115,7 +115,7 @@ class CompileDatabaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r"files absent .*native/ofx_exports\.cpp"):
                 check_tidy(args)
 
-    def test_full_analysis_requires_a_producer_cache(self):
+    def test_full_analysis_needs_producer(self):
         self.write_database(
             self.compile_entry("src/PreparedCudaFrame.cpp", "juicer_native"),
             self.compile_entry("src/Logging.cpp", "juicer_host"),
@@ -129,7 +129,7 @@ class CompileDatabaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Full analysis requires a producer compile database"):
                     check_tidy(args)
 
-    def test_full_analysis_rejects_stale_consumer_database_before_launch(self):
+    def test_stale_consumer_database(self):
         (self.build / "CMakeCache.txt").write_text("JUICER_RELEASE_CONSUMER:INTERNAL=OFF\n", encoding="utf-8")
         native = self.compile_entry("src/PreparedCudaFrame.cpp", "juicer_native")
         host = self.compile_entry("src/Logging.cpp", "juicer_host")
@@ -151,7 +151,7 @@ class CompileDatabaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Full analysis requires a producer compile database"):
                     CHECK["check_tidy"](args)
 
-    def test_producer_and_focused_consumer_analysis(self):
+    def test_valid_analysis_scopes(self):
         native = self.compile_entry("src/PreparedCudaFrame.cpp", "juicer_native")
         host = self.compile_entry("src/Logging.cpp", "juicer_host")
         variant = self.compile_entry("src/PreparedCudaFrame.cpp", "JuicerTallFrameTests")
@@ -176,7 +176,7 @@ class CompileDatabaseTests(unittest.TestCase):
                     check_tidy(args)
                 self.assertEqual(analyze.call_count, len({command["file"] for command in commands}))
 
-    def test_finding_on_either_cuda_side_fails(self):
+    def test_cuda_finding_fails(self):
         self.write_database()
         (self.build / "CMakeCache.txt").write_text("JUICER_RELEASE_CONSUMER:INTERNAL=ON\n", encoding="utf-8")
         check_tidy = CHECK["check_tidy"]
@@ -276,7 +276,7 @@ class WindowsImportTests(unittest.TestCase):
                 )
         return "\n".join((*lines, "  Summary", "    11168000 .data", "        1000 .text", "        1000 _RDATA"))
 
-    def test_system_imports_and_vendor_dependencies(self):
+    def test_system_and_vendor_imports(self):
         self.assertEqual(
             CHECK["check_windows_imports"](
                 self.imports("KERNEL32.dll", delayed=("api-ms-win-core-synch-l1-2-0.dll",)), "juicer.ofx"
@@ -287,7 +287,7 @@ class WindowsImportTests(unittest.TestCase):
             CHECK["check_windows_imports"](self.imports("KERNEL32.dll"), "cufft64_12.dll"), {"kernel32.dll"}
         )
 
-    def test_staged_cuda_library_and_delayed_vc_import_are_forbidden(self):
+    def test_forbidden_runtime_imports(self):
         for name in ("cufft64_12.dll", "cudart64_13.dll", "nvcuda.dll", "vcruntime140.dll"):
             with self.subTest(name=name), TemporaryDirectory() as temporary:
                 module = Path(temporary) / "juicer.ofx"
@@ -313,7 +313,7 @@ class WindowsImportTests(unittest.TestCase):
 
 
 class BundleInputTests(unittest.TestCase):
-    def test_windows_mapping_and_stage_have_exact_cuda_siblings(self):
+    def test_cuda_sibling_inventory(self):
         with TemporaryDirectory() as directory:
             build = Path(directory).resolve()
             bundle = build / "juicer.ofx.bundle"
@@ -409,7 +409,7 @@ class BundleInputTests(unittest.TestCase):
                     with self.subTest(content=content), self.assertRaisesRegex(ValueError, "resource"):
                         resources()
 
-    def test_reject_bracket_commented_resource_list(self):
+    def test_bracket_commented_list(self):
         resources = CHECK["runtime_resources"]
         relative = Path("cmake/JuicerResources.cmake")
         baseline = (ROOT / relative).read_text(encoding="utf-8")
@@ -498,7 +498,7 @@ class BundleInputTests(unittest.TestCase):
         )
         self.assertEqual(windows["Contents/Legal/fotufilm/NOTICE.md"], ROOT / "Resources/grain/portra-400/NOTICE.md")
 
-    def test_configured_license_bytes_follow_each_mapping(self):
+    def test_license_bytes_by_mapping(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             build = root / "build"
@@ -530,7 +530,7 @@ class BundleInputTests(unittest.TestCase):
 
 
 class BundleArchiveTests(unittest.TestCase):
-    def test_release_uses_original_production_record_and_bytes(self):
+    def test_release_package_identity(self):
         with TemporaryDirectory() as directory:
             build = Path(directory)
             stage = build / "candidate"
@@ -646,7 +646,7 @@ class SourceHygieneTests(unittest.TestCase):
                     self.assertEqual(self.problems("src/a.cpp", line.rstrip(":") + reason), "")
         self.assertEqual(self.problems("src/a.cpp", "// NOLINTEND(bugprone-branch-clone)"), "")
 
-    def test_only_the_log_has_general_file_and_environment_access(self):
+    def test_log_access_exception(self):
         for line in (
             "#include <filesystem>",
             "#include <fstream>",
@@ -697,7 +697,7 @@ class SourceHygieneTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.problems("src/a.cpp", text), "")
 
-    def test_cufft_binding_can_open_only_existing_file_metadata(self):
+    def test_cufft_metadata_only(self):
         binding = "src/Cuda/Diffusion/CufftBinding.cpp"
         call = (
             "CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, "
@@ -845,7 +845,7 @@ class SourceHygieneTests(unittest.TestCase):
 
 
 class MaintenanceEntryTests(unittest.TestCase):
-    def test_import_probe_with_unrelated_argv(self):
+    def test_import_ignores_argv(self):
         source = """
 import runpy
 from unittest.mock import patch

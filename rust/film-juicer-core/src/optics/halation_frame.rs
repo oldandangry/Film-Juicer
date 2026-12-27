@@ -549,7 +549,7 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
-    fn resolved_recipe_copy_does_not_reapply_amount_or_retain_a_borrow() {
+    fn recipe_copy_preserves_strength() {
         let input = {
             let recipe = super::super::Halation::new(super::super::HalationParams {
                 active: true,
@@ -584,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn bounce_grids_preserve_physical_width_before_filter_selection() {
+    fn bounce_grid_preserves_width() {
         let mut input = HalationFrameInput {
             recipe_hash: 1,
             back_reflection_active: true,
@@ -650,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn bounce_threshold_and_custom_counts_are_per_slot() {
+    fn bounce_slots_choose_independently() {
         let threshold = (15.0 / std::f64::consts::SQRT_2) as f32;
         let mut input = HalationFrameInput {
             recipe_hash: 1,
@@ -685,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn gaussian_identity_has_only_positive_zero_fields() {
+    fn identity_uses_positive_zero() {
         let sigmas = [
             ("negative", -1.0),
             ("negative-zero", -0.0),
@@ -730,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn advanced_factors_reconstruct_the_original_recurrence() {
+    fn factored_yvv_recurrence() {
         for sigma in [3.0, 8.0, 32.0_f64.next_down()] {
             let gaussian =
                 HalationGaussian::new(sigma, HalationFrameField::ScatterCore, 0, None, false)
@@ -769,7 +769,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_yvv_bits_and_advanced_boundaries_are_preserved() {
+    fn yvv_bits_and_thresholds() {
         let legacy =
             HalationGaussian::new(3.0, HalationFrameField::Bounce, 1, Some(2), true).unwrap();
         assert_eq!(legacy.kind(), HalationGaussianKind::YvvReplicate);
@@ -831,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn maximum_tail_preserves_loss_when_feedback_would_round_to_one() {
+    fn maximum_tail_retains_loss() {
         let input = HalationFrameInput {
             recipe_hash: 1,
             scatter_active: true,
@@ -1081,7 +1081,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "Halation primitive identities")]
-    fn omitted_primitive_is_rejected() {
+    fn omitted_primitive() {
         let root = native_capture::root("halation-frame");
         let (manifest, mut captured) = native_capture::load(&root);
         captured["primitives"]
@@ -1094,7 +1094,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "Halation primitive identities")]
-    fn wrong_primitive_identity_is_rejected() {
+    fn wrong_primitive_identity() {
         let root = native_capture::root("halation-frame");
         let (manifest, mut captured) = native_capture::load(&root);
         let primitives = captured["primitives"].as_array_mut().unwrap();
@@ -1104,7 +1104,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "Halation primitive identities")]
-    fn empty_primitive_sweep_is_rejected() {
+    fn empty_primitive_sweep() {
         let root = native_capture::root("halation-frame");
         let (manifest, mut captured) = native_capture::load(&root);
         captured["primitives"].as_array_mut().unwrap().clear();

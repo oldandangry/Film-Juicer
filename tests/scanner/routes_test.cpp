@@ -1778,7 +1778,7 @@ namespace {
         compare_development(true);
     }
 
-    TEST_F(ProductionScan, SyntheticCancellingPrintWeightsReachTheSameFloorInBothSchedules) {
+    TEST_F(ProductionScan, CancellingWeightsSharePrintFloor) {
         compare_development(true, PaperScanWitness::Cancelling);
     }
 
@@ -1804,7 +1804,7 @@ namespace {
         return value;
     }
 
-    TEST_F(ProductionScan, FixedSeedFilmAndGateDustOnDirectAndPrint) {
+    TEST_F(ProductionScan, FixedSeedFilmAndGateDust) {
         const Input backing(true);
         frame.session_seed = 0x984f2b76;
         frame.clip_token = 0xb3905ffe;
@@ -1881,7 +1881,7 @@ namespace {
         EXPECT_NE(woven, clean);
     }
 
-    TEST_F(ProductionScan, SourcePlanesAndFusedDirForBothPolarities) {
+    TEST_F(ProductionScan, ScanPathsByPolarity) {
         const Input backing(true);
         std::uint64_t id = 1;
         for (std::uint32_t route = 0; route <= FJ_ROUTE_POSITIVE_PRINT; ++route) {
@@ -1931,7 +1931,7 @@ namespace {
         }
     }
 
-    TEST_F(ProductionScan, DeferredFailuresReportProducingSubmissionAndRecover) {
+    TEST_F(ProductionScan, DeferredFailureIdentifiesProducer) {
         const Input backing;
         std::uint64_t id = 1;
         for (const bool dir : {false, true}) {
@@ -1968,7 +1968,7 @@ namespace {
         compare({kFilmDensity, kD50, 0.F});
     }
 
-    TEST_F(ProductionScan, NegativeDirectRadiusTwoUnsharpMatchesExactWords) {
+    TEST_F(ProductionScan, RadiusTwoUnsharpExactness) {
         const Input backing(true);
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Planes);
         input.scanner_post = {};
@@ -2062,7 +2062,7 @@ namespace {
         EXPECT_TRUE(differsFromBypass);
     }
 
-    TEST_F(ProductionScan, MaterializedDirFiltersNonuniformDensity) {
+    TEST_F(ProductionScan, NonuniformMaterializedDir) {
         const Input backing(true);
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Planes, true);
         input.scanner_post = {};
@@ -2800,7 +2800,7 @@ namespace {
         HalfGridPixels halfGridPixels;
     };
 
-    TEST_F(DirLayouts, ReducedBouncesRejectInvalidSlotsKindsAndExtents) {
+    TEST_F(DirLayouts, InvalidReducedBounceDescriptors) {
         auto input = halation_dir_input(backing);
         add_reduced_bounces(input);
         auto& red = input.optics.scatter_halation.channels[0];
@@ -2830,7 +2830,7 @@ namespace {
         EXPECT_FALSE(decode(8, 8));
     }
 
-    TEST_F(DirLayouts, WideHalationValidatesKindFactorsAndGrid) {
+    TEST_F(DirLayouts, WideHalationDescriptorValidation) {
         auto input = halation_dir_input(backing);
         add_reduced_bounces(input);
         auto& red = input.optics.scatter_halation.channels[0];
@@ -2878,7 +2878,7 @@ namespace {
         EXPECT_FALSE(decode());
     }
 
-    TEST_F(DirLayouts, ReducedBouncesMatchWithBorrowedAndDedicatedScratch) {
+    TEST_F(DirLayouts, ReducedBounceScratchParity) {
         const auto boundary = half_grid_fixture();
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide, true));
         for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
@@ -2906,7 +2906,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, ReducedBouncesMatchSequentialFiltersAndReplicateBorders) {
+    TEST_F(DirLayouts, ReducedBounceBorderParity) {
         constexpr int width = 18;
         constexpr int height = 10;
         constexpr std::size_t stride = width + 3;
@@ -3121,7 +3121,7 @@ namespace {
         EXPECT_EQ(pair.front(), 0.F);
     }
 
-    TEST_F(DirLayouts, HalfGridDispatchAcrossLayoutsAndConsumers) {
+    TEST_F(DirLayouts, HalfGridDispatchByLayout) {
         const auto boundary = half_grid_fixture();
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
         for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
@@ -3210,12 +3210,12 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, HalfGridPairMatchesSequentialBitsAcrossLayoutsAndConsumers) {
+    TEST_F(DirLayouts, HalfGridPairMatchesSequentialBits) {
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
         check_half_grid_tails({});
     }
 
-    TEST_F(DirLayouts, HalfGridPairPreservesDistinctCertifiedFilters) {
+    TEST_F(DirLayouts, HalfGridPairKeepsDistinctFilters) {
         std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
         ASSERT_TRUE(file.is_open());
         const auto payload = Json::parse(file);
@@ -3265,7 +3265,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, FailedCorrectionReadbacksCannotMatchBySize) {
+    TEST_F(DirLayouts, ReadbackFailureInvalidatesPlanes) {
         Observation sequential;
         Observation shared;
         for (auto* result : {&sequential, &shared}) {
@@ -3279,7 +3279,7 @@ namespace {
         EXPECT_EQ(sequential.planes, shared.planes);
     }
 
-    TEST_F(DirLayouts, HalfGridTripleMatchesSequentialWithThreeCertifiedFilters) {
+    TEST_F(DirLayouts, HalfGridTripleMatchesSequential) {
         std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
         ASSERT_TRUE(file.is_open());
         const auto payload = Json::parse(file);
@@ -3333,7 +3333,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, HalfGridSharesAcrossZeroWeightsButKeepsFullGridOrder) {
+    TEST_F(DirLayouts, HalfGridOrderWithZeroWeights) {
         const auto boundary = half_grid_fixture();
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
         // Dispatch each contribution alone. A power-of-two identity weight
@@ -3420,7 +3420,7 @@ namespace {
         EXPECT_TRUE(distinguishesOrder);
     }
 
-    TEST_F(DirLayouts, HalfGridReconstructionRoundsInterpolationProductsAndOrderedAdds) {
+    TEST_F(DirLayouts, HalfGridInterpolationRounding) {
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(8, 8));
         // At (1,1) the 4x4 grid uses taps 0,1,4,5. The first tail is two planes past the second.
         std::array<float, 64> reduced{};
@@ -3523,7 +3523,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, HalfGridRejectsStaleBoundaryOnColdAndWarmRoots) {
+    TEST_F(DirLayouts, HalfGridRejectsStaleBoundary) {
         const auto boundary = half_grid_fixture();
         constexpr auto route = FJ_ROUTE_NEGATIVE_DIRECT;
         constexpr auto first = DirAccumulation::First;
@@ -3595,7 +3595,7 @@ namespace {
         EXPECT_EQ(hit.planes, valid.planes);
     }
 
-    TEST_F(DirLayouts, HalfGridAdmitsTheSameFilterInEachTailSlot) {
+    TEST_F(DirLayouts, HalfGridTailSlotParity) {
         const auto boundary = half_grid_fixture();
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
         Observation last;
@@ -3617,7 +3617,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, HalfGridRejectsMalformedRawEligibilityBeforePreparation) {
+    TEST_F(DirLayouts, HalfGridEligibilityRejection) {
         const auto boundary = half_grid_fixture();
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
         const auto reject = [&](const char* reason, const auto& invalidate) {
@@ -3669,19 +3669,19 @@ namespace {
         }));
     }
 
-    TEST_F(DirLayouts, HalfGridFailureAfterDownsampleFencesScratchForSuccessor) {
+    TEST_F(DirLayouts, HalfGridAbortFencesScratch) {
         check_half_grid_abort(1);
     }
 
-    TEST_F(DirLayouts, HalfGridPairFailureAfterDownsampleFencesScratchForSuccessor) {
+    TEST_F(DirLayouts, HalfGridPairAbortFencesScratch) {
         check_half_grid_abort(2);
     }
 
-    TEST_F(DirLayouts, HalfGridTripleFailureAfterDownsampleFencesScratchForSuccessor) {
+    TEST_F(DirLayouts, HalfGridTripleAbortFencesScratch) {
         check_half_grid_abort(3);
     }
 
-    TEST_F(DirLayouts, ReducedBouncesFenceBorrowedScratchAfterDownstreamAbort) {
+    TEST_F(DirLayouts, ReducedBounceAbortFencesScratch) {
         check_half_grid_abort(1, true);
     }
 
@@ -3780,7 +3780,7 @@ namespace {
         EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
     }
 
-    TEST_F(DirLayouts, ActiveIdentitiesSurviveColdAndWarmBindings) {
+    TEST_F(DirLayouts, ActiveHashReuse) {
         cudaStream_t other = nullptr;
         ASSERT_EQ(cudaStreamCreateWithFlags(&other, cudaStreamNonBlocking), cudaSuccess);
         const std::unique_ptr<std::remove_pointer_t<cudaStream_t>, decltype(&cudaStreamDestroy)> next(other, cudaStreamDestroy);
@@ -3980,7 +3980,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, SourceFaultPrecedesFilteringAndStopsTheReportingRequest) {
+    TEST_F(DirLayouts, SourceFaultBlocksNextRequest) {
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
@@ -4120,7 +4120,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, MaterializedPrintUsesDedicatedGlareBlurWithoutGrainV2) {
+    TEST_F(DirLayouts, DedicatedGlareWithoutGrainV2) {
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         GaussianObservations probe;
@@ -4152,7 +4152,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, MaterializedNegativePrintReusesCAndRetiresDedicatedBlur) {
+    TEST_F(DirLayouts, NegativePrintReusesPlaneC) {
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         const auto grain = test_grain_v2();
@@ -4207,7 +4207,7 @@ namespace {
         EXPECT_EQ(restoredPixels, baseline);
     }
 
-    TEST_F(DirLayouts, GrainOffPrintSharesFourPlanesOnlyAtLargeExtent) {
+    TEST_F(DirLayouts, LargePrintSharesFourPlanes) {
         using JuicerCuda::ResourceManager::DirFilteredStorage;
         std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
         JuicerTest::CertifiedBoundary boundary;
@@ -4294,7 +4294,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, GrainOffPrintRespectsRetainedPlanesAcrossResizes) {
+    TEST_F(DirLayouts, GrainOffPrintResizeRetention) {
         using JuicerCuda::ResourceManager::DirFilteredStorage;
         std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
         JuicerTest::CertifiedBoundary boundary;
@@ -4331,7 +4331,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, MixedPrintOperatorsKeepBothDedicatedBackings) {
+    TEST_F(DirLayouts, MixedPrintKeepsDedicatedStorage) {
         std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
         JuicerTest::CertifiedBoundary boundary;
         ASSERT_NO_FATAL_FAILURE(load_boundary(Json::parse(file).at("cases"), "literal-257x129", boundary));
@@ -4348,7 +4348,7 @@ namespace {
         EXPECT_EQ(mixed.cameraDevelops, 1U);
     }
 
-    TEST_F(DirLayouts, GrainOffPrintAbortsAndRecoversOnTheSameOwner) {
+    TEST_F(DirLayouts, GrainOffPrintAbortRecovery) {
         using JuicerCuda::ResourceManager::DirFilteredStorage;
         using JuicerTest::DirPlaneFault;
         std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
@@ -4449,7 +4449,7 @@ namespace {
         EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
     }
 
-    TEST_F(DirLayouts, MaterializedPrintWithDedicatedHalationCarrier) {
+    TEST_F(DirLayouts, PrintWithDedicatedHalationCarrier) {
         using namespace JuicerCuda::ResourceManager;
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
@@ -4532,7 +4532,7 @@ namespace {
         EXPECT_EQ(unblurred.cameraDevelops, 1U);
     }
 
-    TEST_F(DirLayouts, SiblingQueryFailureReleasesUnusedCarrierBeforeNextAdmission) {
+    TEST_F(DirLayouts, SiblingQueryFailureReleasesCarrier) {
         using namespace JuicerCuda;
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
@@ -4719,7 +4719,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, DonatedCarrierIsReleasedOnLaterScanPreparationFailure) {
+    TEST_F(DirLayouts, ScanFailureReleasesDonatedCarrier) {
         using namespace JuicerCuda;
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
@@ -4775,7 +4775,7 @@ namespace {
         EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
     }
 
-    TEST_F(DirLayouts, CompetingReaperAndCarrierTransferHaveOneWinner) {
+    TEST_F(DirLayouts, CarrierTransferRacesReaper) {
         using namespace JuicerCuda;
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
@@ -4900,7 +4900,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, CarrierRejectionAndFreeRetryPreserveOneCharge) {
+    TEST_F(DirLayouts, CarrierFreeRetryKeepsOneCharge) {
         using namespace JuicerCuda;
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
@@ -4994,7 +4994,7 @@ namespace {
         EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
     }
 
-    TEST_F(DirLayouts, FailureAfterCarrierTagKeepsOneOwnerUntilShutdown) {
+    TEST_F(DirLayouts, TaggedCarrierKeepsOneOwner) {
         using namespace JuicerCuda;
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
@@ -5045,7 +5045,7 @@ namespace {
         EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
     }
 
-    TEST_F(DirLayouts, CompletedHalationCarrierMovesOnceAndSurvivesSuccessorAbort) {
+    TEST_F(DirLayouts, TransferredCarrierSurvivesAbort) {
         using namespace JuicerCuda;
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
@@ -5142,7 +5142,7 @@ namespace {
         EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
     }
 
-    TEST_F(DirLayouts, HalationCarrierStaysRetiringThroughTheSuccessorWait) {
+    TEST_F(DirLayouts, CarrierHeldThroughSuccessorWait) {
         using namespace JuicerCuda;
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
@@ -5254,7 +5254,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, HalationCarrierLateLogMissPreservesFallbackAndRollback) {
+    TEST_F(DirLayouts, CarrierLogMissRollback) {
         using namespace JuicerCuda;
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
@@ -5426,15 +5426,15 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, OpticsRetirementCodeTwoClosesRetryWithoutSpareBytes) {
+    TEST_F(DirLayouts, OpticsRetirementFailureNoSpare) {
         check_optics_retirement_capacity_failure(false);
     }
 
-    TEST_F(DirLayouts, OpticsRetirementCodeTwoClosesRetryWithSpareBytes) {
+    TEST_F(DirLayouts, OpticsRetirementFailureWithSpare) {
         check_optics_retirement_capacity_failure(true);
     }
 
-    TEST_F(DirLayouts, DedicatedBlurGrowthPreservesFailureAndFencesTheOldBacking) {
+    TEST_F(DirLayouts, BlurGrowthFailureFencesOldStorage) {
         using namespace JuicerCuda;
         const auto& full = fixture.at("cases").at(0);
         const auto& small = fixture.at("cases").at(1);
@@ -5669,7 +5669,7 @@ namespace {
     }
 
 #if JUICER_DIAGNOSTICS_COMPILED
-    TEST_F(DirLayouts, LegacyTraceFailurePreservesRenderOutcomes) {
+    TEST_F(DirLayouts, LegacyTraceKeepsRenderStatus) {
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         Observation ordinary;
@@ -5713,7 +5713,7 @@ namespace {
     }
 #endif
 
-    TEST_F(DirLayouts, RejectsUndersizedBlurBeforeGlareOrLegacyScaleWork) {
+    TEST_F(DirLayouts, UndersizedBlurStopsWork) {
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         GaussianObservations probe;
@@ -5768,7 +5768,7 @@ namespace {
         EXPECT_EQ(settled.reservedBytes + settled.committedBytes + settled.retiringBytes, 0U);
     }
 
-    TEST_F(DirLayouts, AbortedGlareKeepsBorrowedCUntilTheNextStreamWaits) {
+    TEST_F(DirLayouts, GlareAbortFencesPlaneC) {
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         const auto grain = test_grain_v2();
@@ -5815,7 +5815,7 @@ namespace {
         EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
     }
 
-    TEST_F(DirLayouts, GlareFallbackPixelsMatchDedicatedAtAdmittedTier) {
+    TEST_F(DirLayouts, GlareFallbackMatchesDedicated) {
         using Tier = Spektrafilm::DirScratchTier;
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
@@ -5931,7 +5931,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, StagedCacheRefillResizeAndRecovery) {
+    TEST_F(DirLayouts, StagedLogCacheRecovery) {
         const auto& full = fixture.at("cases").at(0);
         const auto& crop = fixture.at("cases").at(1);
         Words fullWords{};
@@ -5974,7 +5974,7 @@ namespace {
         EXPECT_EQ(words, fullWords);
     }
 
-    TEST_F(DirLayouts, LateStagedLogMissWithFailedRollbackStopsBeforeFinalDevelop) {
+    TEST_F(DirLayouts, LogRollbackBlocksFinalDevelop) {
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         GaussianObservations probe;
@@ -6007,7 +6007,7 @@ namespace {
         }));
     }
 
-    TEST_F(DirLayouts, StagedLogsKeepTheRetainedCapacityAfterFailedLargerStage) {
+    TEST_F(DirLayouts, FailedLogGrowthKeepsCapacity) {
         const auto& full = fixture.at("cases").at(0);
         const auto& crop = fixture.at("cases").at(1);
         const auto fullElements = full.at("width").get<std::size_t>() * full.at("height").get<std::size_t>();
@@ -6116,7 +6116,7 @@ namespace {
         EXPECT_EQ(observation.builds, 0u);
     }
 
-    TEST_F(DirLayouts, EnforcesBuildAndFinalPlaneRequirements) {
+    TEST_F(DirLayouts, BuildAndFinalPlaneRequirements) {
         using JuicerTest::DirPlaneFault;
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
@@ -6177,7 +6177,7 @@ namespace {
         EXPECT_EQ(bgrWords, bgWords);
     }
 
-    TEST_F(ProductionScan, HalationUsesDedicatedFilterAfterCleanRawPairCapacityMiss) {
+    TEST_F(ProductionScan, HalationPairMissUsesDedicatedFilter) {
         const Input backing;
         const auto input = halation_dir_input(backing);
         JuicerTest::DirObservation observation;
@@ -6193,7 +6193,7 @@ namespace {
         EXPECT_EQ(observation.builds, 1U);
     }
 
-    TEST_F(ProductionScan, HalationRawPairRollbackFailureStopsBeforeFallback) {
+    TEST_F(ProductionScan, HalationRollbackBlocksFallback) {
         const Input backing;
         const auto input = halation_dir_input(backing);
         GaussianObservations probe;
@@ -6339,23 +6339,23 @@ namespace {
         }
     };
 
-    TEST_F(DirPreflight, EventOnlyDestroyLossStopsAtTheTransitionCheckpoint) {
+    TEST_F(DirPreflight, TransitionDestroyLoss) {
         check_context_loss(Fault::TransitionDestroy, {.stage = "prepare_scatter_halation_resources", .diagnostic = "retired completion event disposal failed"});
     }
 
-    TEST_F(DirPreflight, PriorUseQueryLossStopsAtLeaseOpening) {
+    TEST_F(DirPreflight, LeaseQueryLoss) {
         check_context_loss(Fault::LeaseQuery, {.stage = "prepare_scatter_halation_resources", .diagnostic = "frame use completion query failed"});
     }
 
-    TEST_F(DirPreflight, EventOnlyDestroyLossStopsFocusedPreparationWithoutHalation) {
+    TEST_F(DirPreflight, FocusedDestroyLoss) {
         check_context_loss(Fault::FocusedDestroy, {.stage = "prepare_focused_route_resources", .diagnostic = "retired completion event disposal failed"});
     }
 
-    TEST_F(DirPreflight, PendingRetirementCanFirstReportLossAtPrintPreparation) {
+    TEST_F(DirPreflight, PrintRetirementQueryLoss) {
         check_context_loss(Fault::PrintQuery, {.stage = "prepare_print_resources", .diagnostic = "retired allocation completion query failed"});
     }
 
-    TEST_F(DirPreflight, FrameUseKeepsRetirementFailureThroughRecordAndSynchronization) {
+    TEST_F(DirPreflight, RetirementFailureSurvivesSync) {
         using namespace JuicerCuda;
         const Input backing;
         const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::FusedDir, true);
@@ -6594,23 +6594,23 @@ namespace {
         }
     };
 
-    TEST_F(PreparedRollback, DefectLossClosesOpticsRetryWithoutReclaimableBytes) {
+    TEST_F(PreparedRollback, DefectLossWithoutSpareBytes) {
         check_defect_rollback(false, cudaErrorContextIsDestroyed);
     }
 
-    TEST_F(PreparedRollback, DefectLossClosesOpticsRetryWithReclaimableBytes) {
+    TEST_F(PreparedRollback, DefectLossWithSpareBytes) {
         check_defect_rollback(true, cudaErrorContextIsDestroyed);
     }
 
-    TEST_F(PreparedRollback, DefectNonLossCleanupFailureAlsoClosesOpticsRetry) {
+    TEST_F(PreparedRollback, DefectCleanupErrorStopsRetry) {
         check_defect_rollback(true, cudaErrorInvalidValue);
     }
 
-    TEST_F(PreparedRollback, CleanDefectCapacityMissStillRetriesAfterReclaim) {
+    TEST_F(PreparedRollback, CleanDefectMissRetries) {
         check_defect_rollback(true, cudaSuccess);
     }
 
-    TEST_F(PreparedRollback, DefectFenceFailurePreservesLossFromEventDisposal) {
+    TEST_F(PreparedRollback, DefectFenceKeepsDisposalLoss) {
         const Input backing;
         auto input = with_dust(backing);
         GaussianObservations probe;
@@ -6648,7 +6648,7 @@ namespace {
         JuicerTest::calls.observedDestroyEvent = nullptr;
     }
 
-    TEST_F(PreparedRollback, ScannerRgbRollbackPreservesLossOnTheFirstPlane) {
+    TEST_F(PreparedRollback, ScannerRollbackKeepsFirstPlaneLoss) {
         const Input backing;
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::Source);
         input.scanner_post.hash = 13;
@@ -6671,7 +6671,7 @@ namespace {
         drain_loss(result, *probe.resources, probe, observation.trackedAllocation.pointer, input, 1U);
     }
 
-    TEST_F(PreparedRollback, OutputGamutCandidateFreePreservesSecondaryLoss) {
+    TEST_F(PreparedRollback, GamutFreeReportsSecondaryLoss) {
         using namespace JuicerCuda;
         const Input backing;
         std::vector<float> table(std::size_t{64} * 720, 1.F);
@@ -6725,7 +6725,7 @@ namespace {
         drain_loss(result, root, probe, observation.trackedAllocation.pointer, input, 2U);
     }
 
-    TEST_F(PreparedRollback, GrainBankUploadPreservesTheFirstResultAndFreeLoss) {
+    TEST_F(PreparedRollback, GrainUploadPreservesBothErrors) {
         const Input backing;
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir, true);
         const auto grain = test_grain_v2();
@@ -6747,7 +6747,7 @@ namespace {
         drain_loss(result, *probe.resources, probe, observation.trackedAllocation.pointer, input, 1U);
     }
 
-    TEST_F(PreparedRollback, ScanErrorColdFillAndLeasedGrowthAllocateOutsideResourceLock) {
+    TEST_F(PreparedRollback, ScanErrorAllocationOutsideLock) {
         using namespace JuicerCuda;
         const Input backing;
         const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
@@ -6793,7 +6793,7 @@ namespace {
         }
     }
 
-    TEST_F(PreparedRollback, ScanErrorStaleInventoryWithholdsAndFreesCandidate) {
+    TEST_F(PreparedRollback, StaleScanInventoryFreesCandidate) {
         const Input backing;
         const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         ScanErrorAllocations probe;
@@ -6814,7 +6814,7 @@ namespace {
         EXPECT_GT(JuicerTest::calls.successfulHostFrees, hostFrees);
     }
 
-    TEST_F(PreparedRollback, ScanErrorPinnedMissPreservesTheFirstResultAndFreeLoss) {
+    TEST_F(PreparedRollback, PinnedScanMissKeepsFreeLoss) {
         const Input backing;
         const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir, true);
         GaussianObservations probe;
@@ -6834,7 +6834,7 @@ namespace {
         drain_loss(result, *probe.resources, probe, observation.trackedAllocation.pointer, input, 1U);
     }
 
-    TEST_F(PreparedRollback, GrainStaticOwnerRollbackReportsLossFromItsDrain) {
+    TEST_F(PreparedRollback, GrainOwnerDrainLoss) {
         const Input backing;
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         const std::array<std::uint8_t, 1> noise{0};
@@ -6916,7 +6916,7 @@ namespace {
         }
     };
 
-    TEST_F(DirRetirement, TrackedAllocationReportsDistinctRuntimeErrorsAndRollsBack) {
+    TEST_F(DirRetirement, AllocationErrorsStayDistinct) {
         using namespace JuicerCuda;
         using namespace JuicerCuda::ResourceManager;
         constexpr ActiveDirScratch::Layout roles{Spektrafilm::DirScratchTier::Tier2, {3, 3, 3, 3}};
@@ -7000,7 +7000,7 @@ namespace {
         }
     }
 
-    TEST_F(DirRetirement, UploadRelockPreservesTheFirstFailureAndRetirementLoss) {
+    TEST_F(DirRetirement, UploadRelockKeepsRetirementLoss) {
         using namespace JuicerCuda;
         auto& root = *resources;
         for (const bool copyFails : {false, true}) {
@@ -7035,7 +7035,7 @@ namespace {
         }
     }
 
-    TEST_F(DirRetirement, FailedOlderRetirementClosesAdmissionWithOrWithoutProgress) {
+    TEST_F(DirRetirement, FailedRetirementBlocksAdmission) {
         using namespace JuicerCuda;
         using namespace JuicerCuda::ResourceManager;
         constexpr ActiveDirScratch::Layout roles{Spektrafilm::DirScratchTier::Tier2, {3, 3, 3, 3}};
@@ -7097,7 +7097,7 @@ namespace {
         }
     }
 
-    TEST_F(DirRetirement, FrameUseQueryAndDisposalFailuresReachCheckedReclaim) {
+    TEST_F(DirRetirement, ReclaimReportsFrameUseErrors) {
         using namespace JuicerCuda;
         auto& root = *resources;
         std::size_t reclaimed = 0;
@@ -7131,7 +7131,7 @@ namespace {
         EXPECT_TRUE(root.pendingFrameUseEvents.empty());
     }
 
-    TEST_F(DirRetirement, LeasedRetirementKeepsPlaneAndFailedEventOwned) {
+    TEST_F(DirRetirement, FailedRetirementKeepsPlaneAndEvent) {
         using namespace JuicerCuda;
         auto& root = *resources;
         void* allocation = nullptr;
@@ -7160,7 +7160,7 @@ namespace {
         EXPECT_TRUE(free_owned_device(root, plane, failure)) << failure.diagnostic;
     }
 
-    TEST_F(DirRetirement, LedgerOnlyRollbackAllowsTheDeviceAddressToBeReissued) {
+    TEST_F(DirRetirement, LedgerRollbackAllowsAddressReuse) {
         using namespace JuicerCuda;
         auto& root = *resources;
         JuicerTest::ReissuedDeviceAddress address;
@@ -7200,7 +7200,7 @@ namespace {
         EXPECT_EQ(root.deviceLedger->record_count_for_context(root.ownerContextKey, root.contextEpoch), 0U);
     }
 
-    TEST_F(DirLayouts, LateCapacityMissWithFailedCRollbackEndsAdmission) {
+    TEST_F(DirLayouts, PlaneCRollbackStopsAdmission) {
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         for (const auto& [primary, fault] : {std::pair{cudaErrorMemoryAllocation, cudaErrorMemoryAllocation},
@@ -7249,7 +7249,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, FailedRetainedRefillKeepsPreviouslyAdmittedPlanes) {
+    TEST_F(DirLayouts, FailedRefillKeepsAdmittedPlanes) {
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         GaussianObservations probe;
@@ -7311,7 +7311,7 @@ namespace {
         EXPECT_EQ(refill.cFrees, 1U);
     }
 
-    TEST_F(DirLayouts, PendingHalationDowngradesToStreamedDirAndDedicatedGlare) {
+    TEST_F(DirLayouts, PendingHalationStreamsDir) {
         using namespace JuicerCuda;
         using Tier = Spektrafilm::DirScratchTier;
         const auto& reference = fixture.at("cases").at(0);
@@ -7480,7 +7480,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, HalationKeepsMWhenStreamedDirRetirementCannotReserve) {
+    TEST_F(DirLayouts, FailedDirReservationKeepsPlaneM) {
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         GaussianObservations probe;
@@ -7534,7 +7534,7 @@ namespace {
         EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
     }
 
-    TEST_F(ProductionScan, HalationAbortFencesPendingBorrowedScratch) {
+    TEST_F(ProductionScan, HalationAbortFencesBorrowedScratch) {
         const Input backing;
         const auto input = halation_dir_input(backing);
         GaussianObservations probe;
@@ -7577,7 +7577,7 @@ namespace {
         EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
     }
 
-    TEST_F(ProductionScan, ScannerGaussianAllocationsSurvivePendingReadsAcrossABA) {
+    TEST_F(ProductionScan, ScannerGaussianABAReuse) {
         const Input backing(true);
         auto a = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Planes);
         a.dir_couplers = {};
@@ -7827,7 +7827,7 @@ namespace {
         std::puts("Gaussian A1 and B fenced and freed once; A2 freed once after deliberate abort fence completion");
     }
 
-    TEST_F(ProductionScan, GaussianResidencyFollowsAuthoredScannerDirAndGrainSlots) {
+    TEST_F(ProductionScan, GaussianResidencyBySlot) {
         const Input backing;
         const std::array<std::uint8_t, 1> noise{0};
         GaussianObservations probe;
@@ -8001,7 +8001,7 @@ namespace {
         frame.pixel_size_um = static_cast<float>(fixture_double(camera.at("sample").at("pixel")));
     }
 
-    TEST_F(ProductionScan, PrintEnlargerDiffusionFeedsRotatedPlanesToPaperDevelopment) {
+    TEST_F(ProductionScan, EnlargerDiffusionRotatesPlanes) {
         const auto row = diffusion_product("product/1/2/landscape");
         const auto& descriptor = row.at("frame");
         ASSERT_TRUE(descriptor.at("camera").is_null());
@@ -8153,7 +8153,7 @@ namespace {
                     static_cast<double>(maxRgbChange));
     }
 
-    TEST_F(ProductionScan, DiffusionVersionedContextLookupPreservesFailureAndQuerySemantics) {
+    TEST_F(ProductionScan, VersionedDiffusionContextLookup) {
         struct LookupCase {
             cudaError_t runtimeResult;
             cudaDriverEntryPointQueryResult queryResult;
@@ -8228,7 +8228,7 @@ namespace {
         }
     }
 
-    TEST(FilmEffectsPayload, PreservesDustAndScratchWordsForFilmAndGate) {
+    TEST(FilmEffectsPayload, FilmAndGateDefectWords) {
         const auto words = []<std::size_t N>(std::array<std::uint32_t, N> values, std::uint32_t first) {
             for (std::size_t index = 0; index < values.size(); ++index) {
                 values[index] = first + static_cast<std::uint32_t>(index) * 0x00010000U;
@@ -8273,7 +8273,7 @@ namespace {
         check("GateScratch", payload.gateScratch, gateScratch);
     }
 
-    TEST_F(ProductionScan, CameraDiffusionMatchesConvolutionOfTaggedComponentWords) {
+    TEST_F(ProductionScan, CameraDiffusionConvolutionParity) {
         const Input backing(true);
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         input.scanner_correction = {0, 1.F, 0.F, 1.F};
@@ -8332,7 +8332,7 @@ namespace {
         }
     }
 
-    TEST_F(ProductionScan, DiffusionRollbackKeepsCufftStatusAndClosesAdmission) {
+    TEST_F(ProductionScan, DiffusionRollbackKeepsCufftStatus) {
         const Input backing;
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         ASSERT_NO_FATAL_FAILURE(set_camera_diffusion(input, frame));
@@ -8357,7 +8357,7 @@ namespace {
 
     class DiffusionTrimFailure : public ProductionScan, public testing::WithParamInterface<bool> {};
 
-    TEST_P(DiffusionTrimFailure, TrimPreservesCudaStatusAndClosesTheEpoch) {
+    TEST_P(DiffusionTrimFailure, FailureClosesEpoch) {
         const Input backing;
         auto active = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         ASSERT_NO_FATAL_FAILURE(set_camera_diffusion(active, frame));
@@ -8393,7 +8393,7 @@ namespace {
 
     INSTANTIATE_TEST_SUITE_P(Annotations, DiffusionTrimFailure, testing::Bool());
 
-    TEST_F(ProductionScan, CancelsBeforeAdmissionAndLeavesAnIdleEpoch) {
+    TEST_F(ProductionScan, CancelBeforeAdmissionLeavesIdleEpoch) {
         const Input backing;
         frame.flags = 0;
         frame.stream = 0;
@@ -8424,7 +8424,7 @@ namespace {
         EXPECT_EQ(fj_cuda_retire_context(owner, &idle, nullptr).category, FJ_STATUS_SUCCESS);
     }
 
-    TEST_F(ProductionScan, CancelsAfterScanAndFencesTheAbortedFrame) {
+    TEST_F(ProductionScan, PostScanCancelFencesFrame) {
         const Input backing;
         const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         ASSERT_EQ(render(input, 1).status.category, FJ_STATUS_SUCCESS) << diagnostic;
@@ -8446,7 +8446,7 @@ namespace {
         compare({kFilmDensity, kD50, 0.F});
     }
 
-    TEST_F(ProductionScan, ClassifiesEachAbortResultAtTheLaterNativeQuery) {
+    TEST_F(ProductionScan, AbortStatusAtNativeQuery) {
         const Input backing;
         const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         struct Query {
@@ -8485,7 +8485,7 @@ namespace {
         }
     }
 
-    TEST_F(ProductionScan, ImplicitStreamCompletionReportsFailureAfterCancellation) {
+    TEST_F(ProductionScan, ImplicitWaitFailureAfterCancel) {
         const Input backing;
         const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         frame.flags = 0;
@@ -8534,7 +8534,7 @@ namespace {
         compare({kFilmDensity, kD50, 0.F});
     }
 
-    TEST_F(ProductionScan, ReportsDeferredDirAndTheProducingEpochWhenImplicitCompletionFails) {
+    TEST_F(ProductionScan, DeferredDirProducerOnWaitFailure) {
         const Input backing;
         auto producer = backing.prepared(FJ_ROUTE_POSITIVE_DIRECT, Schedule::FusedDir);
         producer.dir_couplers.receiver_c_ref_rgb[1] = 0.1F;
@@ -8570,7 +8570,7 @@ namespace {
 
     class DetachedFrameRetirement : public ProductionScan, public testing::WithParamInterface<bool> {};
 
-    TEST_P(DetachedFrameRetirement, PublicShutdownReleasesEachDetachedAllocationOnce) {
+    TEST_P(DetachedFrameRetirement, ShutdownReleasesOnce) {
         const bool abortAfterScan = GetParam();
         const Input backing;
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
@@ -8630,7 +8630,7 @@ namespace {
         return info.param ? "Abort" : "Finish";
     });
 
-    TEST_F(ProductionScan, FrameAllocationRecoveryRequiresImmediateReleaseWithoutLoss) {
+    TEST_F(ProductionScan, FrameRecoveryNeedsCleanRelease) {
         const Input backing;
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         input.film_exposure.flags |= FJ_FILM_AUTO_EXPOSURE;
@@ -8692,7 +8692,7 @@ namespace {
         EXPECT_EQ(render(input, id).status.category, FJ_STATUS_SUCCESS) << diagnostic;
     }
 
-    TEST_F(ProductionScan, ProducerLossQuarantineSurvivesOrdinaryDrainOnTheSameOwner) {
+    TEST_F(ProductionScan, QuarantineSurvivesDrain) {
         const Input backing;
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         input.film_exposure.flags |= FJ_FILM_AUTO_EXPOSURE;
@@ -8789,7 +8789,7 @@ namespace {
         EXPECT_EQ(cudaStreamSynchronize(cudaStreamPerThread), cudaSuccess);
     }
 
-    TEST_F(ProductionScan, AllocationConsumeContextLossRetiresOnlyItsProducingEpoch) {
+    TEST_F(ProductionScan, AllocationLossRetiresProducerEpoch) {
         const Input backing;
         const auto input = halation_dir_input(backing);
         FjCudaContext context{};
@@ -8822,7 +8822,7 @@ namespace {
         EXPECT_EQ(render(input, 3U).status.category, FJ_STATUS_SUCCESS) << diagnostic;
     }
 
-    TEST_F(ProductionScan, MeterLaunchFailuresRetireTheirProducingEpoch) {
+    TEST_F(ProductionScan, MeterLaunchLossRetiresEpoch) {
         using Launch = JuicerCuda::ResourceOperations::MeterLaunch;
         const Input backing;
         std::uint64_t id = 1;
@@ -8871,7 +8871,7 @@ namespace {
         }
     }
 
-    TEST_F(ProductionScan, MeterRejectionAndSecondaryFenceLossPreservePrimaryStatus) {
+    TEST_F(ProductionScan, MeterRejectionKeepsPrimaryStatus) {
         const Input backing;
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         input.film_exposure.flags |= FJ_FILM_AUTO_EXPOSURE;
@@ -8907,7 +8907,7 @@ namespace {
         EXPECT_EQ(render(input, 3).status.category, FJ_STATUS_SUCCESS) << diagnostic;
     }
 
-    TEST_F(ProductionScan, StreamPresenceControlsWhetherEnqueuedWorkMayRemainPending) {
+    TEST_F(ProductionScan, StreamPresenceGovernsCompletion) {
         const Input backing;
         const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         std::uint64_t id = 1;
@@ -8986,7 +8986,7 @@ namespace {
         EXPECT_EQ(first, next);
     }
 
-    TEST_F(ProductionScan, RejectedFrameCannotDischargeAnEarlierUnfencedUse) {
+    TEST_F(ProductionScan, RejectionKeepsPriorUsePending) {
         const Input backing;
         const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         ASSERT_EQ(render(input, 1).status.category, FJ_STATUS_SUCCESS) << diagnostic;
@@ -9046,7 +9046,7 @@ namespace {
         EXPECT_TRUE(stillPending) << "the completed rejected stream displaced the original completion obligation";
     }
 
-    TEST_F(ProductionScan, AdmissionRevalidatesCurrentContextAndStream) {
+    TEST_F(ProductionScan, RecheckContextAndStreamOnAdmission) {
         const Input backing;
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         input.auto_exposure = meter;
@@ -9078,7 +9078,7 @@ namespace {
         compare({kFilmDensity, kD50, 0.F});
     }
 
-    TEST_F(ProductionScan, FrameUseFailureSurvivesAbortCleanup) {
+    TEST_F(ProductionScan, AbortKeepsFrameUseFailure) {
         const Input backing;
         const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         ASSERT_EQ(render(input, 1).status.category, FJ_STATUS_SUCCESS) << diagnostic;
@@ -9118,7 +9118,7 @@ namespace {
 
     class GrainOwnerFence : public ProductionScan, public testing::WithParamInterface<bool> {};
 
-    TEST_F(ProductionScan, ContextRetirementPreservesExceptionDetailsWithoutAllocating) {
+    TEST_F(ProductionScan, RetirementExceptionWithoutAllocation) {
         FjCudaContext context{};
         ASSERT_EQ(fj_cuda_inspect(owner, &frame, &context, nullptr).category, FJ_STATUS_SUCCESS);
         const FjCudaRetirement identity{context, 0, 0};
@@ -9157,7 +9157,7 @@ namespace {
         EXPECT_EQ(fj_cuda_retire_context(owner, &identity, nullptr).category, FJ_STATUS_SUCCESS);
     }
 
-    TEST_F(ProductionScan, GrainStaticCreatePreservesTheOriginalFailureAtTheAbi) {
+    TEST_F(ProductionScan, GrainCreateFailureAtAbi) {
         const Input backing;
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         const std::array<std::uint8_t, 1> noise{0};
@@ -9194,7 +9194,7 @@ namespace {
         EXPECT_EQ(diagnostic, "specific grain-static resource create diagnostic route=NegativeDirectScan");
     }
 
-    TEST_P(GrainOwnerFence, PersistentFrameFenceFailureStillFencesTheGrainOwnerBeforeInstanceRetirement) {
+    TEST_P(GrainOwnerFence, FrameFailureStillFencesOwner) {
         const Input backing;
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         const std::array<std::uint8_t, 1> noise{0};
@@ -9251,7 +9251,7 @@ namespace {
 
     INSTANTIATE_TEST_SUITE_P(Completion, GrainOwnerFence, testing::Bool());
 
-    TEST_F(ProductionScan, DestroySkipsAnInspectionOnlyEpochWhoseContextWasDestroyed) {
+    TEST_F(ProductionScan, DestroySkipsLostInspectionEpoch) {
         const Input backing;
         const auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
         ASSERT_EQ(render(input, 1).status.category, FJ_STATUS_SUCCESS) << diagnostic;
@@ -9291,7 +9291,7 @@ namespace {
         EXPECT_EQ(fj_cuda_destroy(std::exchange(owner, nullptr), &error).category, FJ_STATUS_SUCCESS) << message.data();
     }
 
-    TEST_F(ProductionScan, SyncContextLossRetiresOnlyTheFaultedEpoch) {
+    TEST_F(ProductionScan, SyncLossRetiresOnlyFailedEpoch) {
         namespace Registry = JuicerCuda::ResourceManager;
         const Input backing;
         auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);

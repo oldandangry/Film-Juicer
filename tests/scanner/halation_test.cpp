@@ -78,7 +78,7 @@ namespace {
         }
     };
 
-    TEST(WideHalation, UnroundedStateDistinguishesEachFusedOperation) {
+    TEST(WideHalation, FusedStateRounding) {
         const auto filter = wide_filter(32.0);
         const auto witnesses = [&](Split split) {
             Sweep state{};
@@ -236,7 +236,7 @@ namespace {
         }
     }
 
-    TEST(WideHalation, BothAxesAndScatterMatchExactAndUnroundedReferences) {
+    TEST(WideHalation, AxisAndScatterReferences) {
         for (const auto raster : {Raster{257, 33, 32.0}, Raster{16, 8, 1200.0}, Raster{16384, 1, 4200.0}, Raster{7, 24113, 678.680271129858}, Raster{8, 33696, 547.5599906331469}}) {
             ASSERT_NO_FATAL_FAILURE(check_signals(raster));
         }

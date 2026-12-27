@@ -188,7 +188,7 @@ changes, also run the following from the workspace root with each affected
 preset's `CARGO_TARGET_DIR` as above. Add `--release` for Release.
 
 ```sh
-cargo nextest run --locked -p film-juicer-plugin --features dir-test-support -E 'test(dir_projection_spread_and_submission_share_the_prepared_identity)'
+cargo nextest run --locked -p film-juicer-plugin --features dir-test-support -E 'test(prepared_dir_identity)'
 ```
 
 This enables the constructor injections across the crate boundary. Keep
