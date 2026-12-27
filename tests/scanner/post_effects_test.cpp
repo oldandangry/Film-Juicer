@@ -181,7 +181,7 @@ namespace {
 
     TEST(ScannerPostEffects, UnsharpPreservesFloat32WordsAtTileEdges) {
         constexpr std::array extents{
-            std::pair{1, 1}, std::pair{2, 3}, std::pair{31, 7}, std::pair{32, 8}, std::pair{32, 16}, std::pair{35, 17}, std::pair{32, 32}, std::pair{35, 33}};
+            std::pair{1, 1}, std::pair{2, 3}, std::pair{31, 7}, std::pair{32, 8}, std::pair{32, 16}, std::pair{35, 17}, std::pair{33, 31}, std::pair{32, 32}, std::pair{33, 33}, std::pair{35, 33}, std::pair{65, 34}};
         struct SharpeningCase {
             int radius = 0;
             float amount = 0.0F;

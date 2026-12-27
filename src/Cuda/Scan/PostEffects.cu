@@ -106,9 +106,6 @@ namespace {
         constexpr int radius = kUnsharpFiveTapRadius;
         constexpr int tapCount = 2 * radius + 1;
         constexpr int tileHeight = kUnsharpOutputRows + 2 * radius;
-        __shared__ float weights[tapCount];
-        __shared__ double sourceTile[tileHeight][kUnsharpBlockWidth + 2 * radius];
-        __shared__ double horizontalWeights[tapCount];
         __shared__ float horizontal[tileHeight][kUnsharpBlockWidth];
 
         const int localX = static_cast<int>(threadIdx.x);
@@ -116,34 +113,54 @@ namespace {
         const auto left = static_cast<std::int64_t>(blockIdx.x) * kUnsharpBlockWidth;
         const auto top = static_cast<std::int64_t>(firstRow.value) + static_cast<std::int64_t>(blockIdx.y) * kUnsharpOutputRows;
         const auto x = left + localX;
-        if (localY == 0 && localX < tapCount) {
-            weights[localX] = input.kernel[localX];
-            horizontalWeights[localX] = static_cast<double>(weights[localX]);
+        float weights[tapCount];
+#pragma unroll
+        for (int tap = 0; tap < tapCount; ++tap) {
+            weights[tap] = input.kernel[tap];
         }
+
+        // A whole warp owns one row, including reflected lanes past a partial tile.
         const int centerX = x < input.width ? static_cast<int>(x) : reflect_index_half_sample_wide_device(x, input.width);
-        for (int tileY = localY; tileY < tileHeight; tileY += kUnsharpBlockHeight) {
+        const bool edge = localX < radius || localX >= kUnsharpBlockWidth - radius;
+        const auto haloX = localX < radius ? x - radius : x + radius;
+        const int halo = edge ? reflect_index_half_sample_wide_device(haloX, input.width) : 0;
+        const int haloRow = localY < radius ? localY : kUnsharpOutputRows + localY;
+        float centers[kUnsharpRowsPerThread];
+#pragma unroll
+        for (int row = 0; row <= kUnsharpRowsPerThread; ++row) {
+            // After the 32 output rows, four warps cover the top and bottom halos.
+            const bool extra = row == kUnsharpRowsPerThread;
+            if (extra && localY >= 2 * radius) {
+                break;
+            }
+            const int tileY = extra ? haloRow : radius + localY + row * kUnsharpBlockHeight;
             const auto y = top + tileY - radius;
             const int sourceY = y >= 0 && y < input.height ? static_cast<int>(y) : reflect_index_half_sample_wide_device(y, input.height);
-            const auto* row = input.source + static_cast<std::size_t>(sourceY) * input.width;
-            sourceTile[tileY][localX + radius] = static_cast<double>(row[centerX]);
-            if (localX < radius) {
-                const auto haloX = left + localX - radius;
-                const int sourceX = haloX >= 0 ? static_cast<int>(haloX) : reflect_index_half_sample_wide_device(haloX, input.width);
-                sourceTile[tileY][localX] = static_cast<double>(row[sourceX]);
+            const auto* source = input.source + static_cast<std::size_t>(sourceY) * input.width;
+            const float center = source[centerX];
+            if (!extra) {
+                centers[row] = center;
             }
-            if (localX >= kUnsharpBlockWidth - radius) {
-                const auto haloX = x + radius;
-                const int sourceX = haloX < input.width ? static_cast<int>(haloX) : reflect_index_half_sample_wide_device(haloX, input.width);
-                sourceTile[tileY][localX + 2 * radius] = static_cast<double>(row[sourceX]);
-            }
-        }
-        __syncthreads();
 
-        for (int tileY = localY; tileY < tileHeight; tileY += kUnsharpBlockHeight) {
+            // Lanes 0,1 and 30,31 fetch the two exterior taps on each side.
+            // The outermost lane also needs its partner's tap one step away.
+            constexpr unsigned mask = 0xffffffffU;
+            const float outside = edge ? source[halo] : 0.0f;
+            const float adjacent = __shfl_xor_sync(mask, outside, 1);
+            const float leftTwo = __shfl_up_sync(mask, center, 2);
+            const float leftOne = __shfl_up_sync(mask, center, 1);
+            const float rightOne = __shfl_down_sync(mask, center, 1);
+            const float rightTwo = __shfl_down_sync(mask, center, 2);
+            const float samples[tapCount] = {
+                localX < radius ? outside : leftTwo,
+                localX == 0 ? adjacent : leftOne,
+                center,
+                localX == kUnsharpBlockWidth - 1 ? adjacent : rightOne,
+                localX >= kUnsharpBlockWidth - radius ? outside : rightTwo};
             double acc = 0.0;
 #pragma unroll
             for (int tap = 0; tap < tapCount; ++tap) {
-                acc = __fma_rn(sourceTile[tileY][localX + tap], horizontalWeights[tap], acc);
+                acc = __fma_rn(static_cast<double>(samples[tap]), static_cast<double>(weights[tap]), acc);
             }
             // Round to Float32 before either vertical accumulation to preserve the intermediate precision.
             horizontal[tileY][localX] = (isfinite(acc) && !isnan(acc)) ? static_cast<float>(acc) : 0.0f;
@@ -152,7 +169,7 @@ namespace {
 
 #pragma unroll
         for (int row = 0; row < kUnsharpRowsPerThread; ++row) {
-            const int tileY = localY * kUnsharpRowsPerThread + row;
+            const int tileY = localY + row * kUnsharpBlockHeight;
             const auto y = top + tileY;
             if (x >= input.width || y >= input.height) {
                 continue;
@@ -163,8 +180,7 @@ namespace {
                 acc = __fmaf_rn(horizontal[tileY + tap][localX], weights[tap], acc); // NOLINT(clang-analyzer-security.ArrayBound) The fixed 8-row block gives tileY <= 31 and tap <= 4.
             }
             const auto idx = static_cast<std::size_t>(y) * input.width + static_cast<std::size_t>(x);
-            // Staging widened this centre sample exactly. The guard uses its original Float32 value.
-            const float source = static_cast<float>(sourceTile[tileY + radius][localX + radius]);
+            const float source = centers[row];
 
             // For finite results, the five FP32 FMAs differ from the FP64 sum rounded to FP32 by less than 2^106.
             // Allow for that error and the sharpening gain before narrowing the blur and the output.
