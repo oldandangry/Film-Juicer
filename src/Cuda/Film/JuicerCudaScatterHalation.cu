@@ -472,8 +472,7 @@ namespace {
         return cudaSuccess;
     }
 
-    // One band of complete column tiles. The last warp can still have unused rows.
-    template <ScatterHalationGaussianKind Kind, bool FullTiles = false>
+    template <ScatterHalationGaussianKind Kind>
     __global__ void yvv_horizontal_kernel(
         const float* source,
         std::size_t sourceStride,
@@ -484,8 +483,7 @@ namespace {
         float B1,
         float B2,
         float B3,
-        SweepBand requested) {
-        const SweepBand band = FullTiles ? SweepBand{nullptr, 0, width, false} : requested;
+        SweepBand band) {
         __shared__ float tile[kYvvTileSize][kYvvTileSize + 1];
         const int lane = static_cast<int>(threadIdx.x);
         const int firstRow = static_cast<int>(blockIdx.x) * kYvvTileSize;
@@ -520,12 +518,12 @@ namespace {
                     if (sourceY < height && prefetchNext) {
                         asm volatile("prefetch.global.L1 [%0];" : : "l"(source + (index + kYvvTileSize)));
                     }
-                    tile[row][lane] = sourceY < height && (FullTiles || x < length)
+                    tile[row][lane] = sourceY < height && x < length
                                           ? source[index]
                                           : 0.0f;
                 }
                 __syncwarp();
-                const int columns = FullTiles ? kYvvTileSize : min(kYvvTileSize, length - firstColumn);
+                const int columns = min(kYvvTileSize, length - firstColumn);
                 for (int column = 0; column < columns; ++column) {
                     const float w = yvv_step<Kind>(tile[lane][column], B, B1, B2, B3, w1, w2, w3);
                     tile[lane][column] = w;
@@ -533,7 +531,7 @@ namespace {
                 __syncwarp();
                 for (int row = 0; row < kYvvTileSize; ++row) {
                     const int destinationY = firstRow + row;
-                    if (destinationY < height && (FullTiles || x < length)) {
+                    if (destinationY < height && x < length) {
                         temporary[static_cast<std::size_t>(destinationY) * width + band.begin + x] = tile[row][lane];
                     }
                 }
@@ -572,12 +570,12 @@ namespace {
                 if (sourceY < height && prefetchNext) {
                     asm volatile("prefetch.global.L1 [%0];" : : "l"(temporary + (index - kYvvTileSize)));
                 }
-                tile[row][lane] = sourceY < height && (FullTiles || x < length)
+                tile[row][lane] = sourceY < height && x < length
                                       ? temporary[index]
                                       : 0.0f;
             }
             __syncwarp();
-            const int columns = FullTiles ? kYvvTileSize : min(kYvvTileSize, length - firstColumn);
+            const int columns = min(kYvvTileSize, length - firstColumn);
             for (int column = columns - 1; column >= 0; --column) {
                 const float value = yvv_step<Kind>(tile[lane][column], B, B1, B2, B3, y1, y2, y3);
                 tile[lane][column] = value;
@@ -585,7 +583,7 @@ namespace {
             __syncwarp();
             for (int row = 0; row < kYvvTileSize; ++row) {
                 const int destinationY = firstRow + row;
-                if (destinationY < height && (FullTiles || x < length)) {
+                if (destinationY < height && x < length) {
                     temporary[static_cast<std::size_t>(destinationY) * width + band.begin + x] = tile[row][lane];
                 }
             }
@@ -978,18 +976,13 @@ namespace {
             case ScatterHalationGaussianKind::YvvReplicate:
             case ScatterHalationGaussianKind::YvvReplicateFactored:
             case ScatterHalationGaussianKind::YvvReplicateWide: {
-                const auto launch = [&]<ScatterHalationGaussianKind Kind, bool FullTiles = false>(const std::array<float, 4>& coefficients) {
-                    const auto horizontal = launch_sweep({width, height}, kYvvTileSize, sweep, stream, yvv_horizontal_kernel<Kind, FullTiles>, source, sourceStride, temporary, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3]);
+                const auto launch = [&]<ScatterHalationGaussianKind Kind>(const std::array<float, 4>& coefficients) {
+                    const auto horizontal = launch_sweep({width, height}, kYvvTileSize, sweep, stream, yvv_horizontal_kernel<Kind>, source, sourceStride, temporary, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3]);
                     if (horizontal != cudaSuccess) {
                         return horizontal;
                     }
                     return launch_sweep({height, width}, kLineThreads, sweep, stream, yvv_vertical_accumulate_kernel<Kind>, temporary, accumulation, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3], componentWeight, mode);
                 };
-                if (gaussian.kind == ScatterHalationGaussianKind::YvvReplicate && !gaussian.halfGrid &&
-                    width % kYvvTileSize == 0 &&
-                    std::max(width, height) <= JuicerCuda::ResourceOperations::halation_band_samples()) {
-                    return launch.template operator()<ScatterHalationGaussianKind::YvvReplicate, true>(gaussian.yvv);
-                }
                 if (gaussian.kind == ScatterHalationGaussianKind::YvvReplicateWide) {
                     return launch.template operator()<ScatterHalationGaussianKind::YvvReplicateWide>(gaussian.yvv);
                 }
