@@ -234,9 +234,61 @@ namespace JuicerCuda::GrainV2 {
             return -log10f(fmaxf(light, 1e-9F)) - level.meanDensity;
         }
 
-        // One blend and footprint at this film-space center for the chosen lane.
+        struct RecordBlend {
+            int low;
+            float fraction;
+        };
+
+        __device__ RecordBlend record_blend(const FilmTables& tables, int record, const float (&input)[kRecords]) {
+            const auto& table = tables.records[record];
+            const float net = input[record];
+            // Reversal bank levels advance toward lower developed density.
+            const float gross = tables.reverseDensityLookup ? table.maximumGross - net : net + table.offset;
+            const float level = __saturatef((gross - table.minimumGross) /
+                                            fmaxf(table.maximumGross - table.minimumGross, 1e-6F)) *
+                                (kLevels - 1);
+            const int low = min(static_cast<int>(level), kLevels - 2);
+            const float fraction = level - static_cast<float>(low);
+            return {low, fraction};
+        }
+
+        // Rotate and integrate independently for each record, even on a shared seam.
+        __device__ float placement_delta(const FilmQuad* sums, const FilmTables& tables, RecordBlend blend, int record, FilmBox local, std::uint32_t hash) {
+            const float footprint = tables.footprint;
+            const auto* levels = tables.records[record].levels + blend.low;
+            const auto lowLayout = film_quad_level_layout(record, blend.low);
+            const auto highLayout = film_quad_level_layout(record, blend.low + 1);
+            const FilmQuadLevel lowSums{sums + lowLayout.offset, lowLayout.texelStride};
+            const FilmQuadLevel highSums{sums + highLayout.offset, highLayout.texelStride};
+            if (footprint > kSingleWrapMaxFootprint) {
+                const auto center = place_box(local, hash);
+                const float low = density_delta_periodic(lowSums, center, footprint, levels[0]);
+                const float high = density_delta_periodic(highSums, center, footprint, levels[1]);
+                return low + (high - low) * blend.fraction;
+            }
+            FilmBox box = place_box(local, hash);
+            float area = fmaxf((local.right - local.left) * (local.bottom - local.top), 1e-6F);
+            if (footprint > kCalibratedMaxFootprint) {
+                // Each center-weighted placement contributes its full
+                // square in transmission. Translate the box to a first
+                // corner in [0, 256), with at most one wrap per axis.
+                const float dx = floorf(box.left / kTileSide) * kTileSide;
+                const float dy = floorf(box.top / kTileSide) * kTileSide;
+                box = {box.left - dx, box.right - dx, box.top - dy, box.bottom - dy};
+                area = (box.right - box.left) * (box.bottom - box.top);
+            }
+            const bool subtexel = footprint < 1.F;
+            const float low = subtexel ? density_delta_subtexel(lowSums, box, footprint, levels[0])
+                                       : density_delta_quad(lowSums, box, area, levels[0]);
+            const float high = subtexel ? density_delta_subtexel(highSums, box, footprint, levels[1])
+                                        : density_delta_quad(highSums, box, area, levels[1]);
+            return low + (high - low) * blend.fraction;
+        }
+
+        // The three records see the same blocks in the same row-major order.
         // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-        __device__ float sample_laying_quad(FilmQuadLevel lowSums, FilmQuadLevel highSums, const FilmLevel* levels, float fraction, float footprint, float cx, float cy, std::uint32_t seed, int laying, int record) {
+        __device__ void sample_laying_quad(const FilmQuad* sums, const FilmTables& tables, const RecordBlend (&blends)[kRecords], float cx, float cy, std::uint32_t seed, int laying, float (&totals)[kRecords]) {
+            const float footprint = tables.footprint;
             const int firstX = static_cast<int>(floorf((cx - kSeam) / kPlacementBlock));
             const int lastX = static_cast<int>(floorf((cx + kSeam) / kPlacementBlock));
             const int firstY = static_cast<int>(floorf((cy - kSeam) / kPlacementBlock));
@@ -245,7 +297,7 @@ namespace JuicerCuda::GrainV2 {
             const bool wide = footprint > kCalibratedMaxFootprint;
             const bool subtexel = footprint < 1.0F;
             const bool periodic = footprint > kSingleWrapMaxFootprint;
-            float value = 0;
+            float value[kRecords]{};
             float normSquared = 0;
             for (int by = firstY; by <= lastY; ++by) {
                 const float top = static_cast<float>(by * kPlacementBlock);
@@ -256,21 +308,13 @@ namespace JuicerCuda::GrainV2 {
                     if (weight == 0) {
                         continue;
                     }
-                    const auto hash = placement_hash(bx, by, seed, laying, record);
+                    FilmBox local{};
                     if (periodic) {
-                        // Rotate the center first, then form the physical
-                        // square in Float64 so its sides retain the same width.
+                        // Rotate the center before forming the Float64 square.
                         const float x = cx - left;
                         const float y = cy - top;
-                        const auto center = place_box({x, x, y, y}, hash);
-                        const float low = density_delta_periodic(lowSums, center, footprint, levels[0]);
-                        const float high = density_delta_periodic(highSums, center, footprint, levels[1]);
-                        value += weight * (low + (high - low) * fraction);
-                        normSquared += weight * weight;
-                        continue;
-                    }
-                    FilmBox local{};
-                    if (wide || subtexel) {
+                        local = {x, x, y, y};
+                    } else if (wide || subtexel) {
                         // Form edges in placement coordinates to keep their
                         // accuracy independent of the global edge.
                         const float x0 = (cx - left) - half;
@@ -282,82 +326,65 @@ namespace JuicerCuda::GrainV2 {
                         const float y0 = cy - half;
                         local = {x0 - left, (x0 + footprint) - left, y0 - top, (y0 + footprint) - top};
                     }
-                    FilmBox box = place_box(local, hash);
-                    float area = fmaxf((local.right - local.left) * (local.bottom - local.top), 1e-6F);
-                    if (wide) {
-                        // Each center-weighted placement contributes its full
-                        // square in transmission. Translate the box to a first
-                        // corner in [0, 256), with at most one wrap per axis.
-                        const float dx = floorf(box.left / kTileSide) * kTileSide;
-                        const float dy = floorf(box.top / kTileSide) * kTileSide;
-                        box = {box.left - dx, box.right - dx, box.top - dy, box.bottom - dy};
-                        area = (box.right - box.left) * (box.bottom - box.top);
+#pragma unroll
+                    for (int record = 0; record < kRecords; ++record) {
+                        const auto hash = placement_hash(bx, by, seed, laying, record);
+                        value[record] += weight * placement_delta(sums, tables, blends[record], record, local, hash);
                     }
-                    const float low = subtexel ? density_delta_subtexel(lowSums, box, footprint, levels[0])
-                                               : density_delta_quad(lowSums, box, area, levels[0]);
-                    const float high = subtexel ? density_delta_subtexel(highSums, box, footprint, levels[1])
-                                                : density_delta_quad(highSums, box, area, levels[1]);
-                    value += weight * (low + (high - low) * fraction);
                     normSquared += weight * weight;
                 }
             }
-            return value / sqrtf(fmaxf(normSquared, 1e-12F));
+            const float norm = sqrtf(fmaxf(normSquared, 1e-12F));
+            for (int record = 0; record < kRecords; ++record) {
+                totals[record] += value[record] / norm;
+            }
         }
 
-        template <int Record>
         // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) Pitch, seed and pixel coordinates follow the original sampler's operands.
-        __device__ float sample_quad(const FilmQuad* sums, const FilmTables& tables, float pitch, std::uint32_t seed, int x, int y, float net) {
-            const auto& table = tables.records[Record];
-            // Reversal bank levels advance toward lower developed density.
-            const float gross = tables.reverseDensityLookup ? table.maximumGross - net : net + table.offset;
-            const float level = __saturatef((gross - table.minimumGross) /
-                                            fmaxf(table.maximumGross - table.minimumGross, 1e-6F)) *
-                                (kLevels - 1);
-            const int low = min(static_cast<int>(level), kLevels - 2);
-            const float fraction = level - static_cast<float>(low);
-            const auto lowLayout = film_quad_level_layout(Record, low);
-            const auto highLayout = film_quad_level_layout(Record, low + 1);
-            const FilmQuadLevel lowSums{sums + lowLayout.offset, lowLayout.texelStride};
-            const FilmQuadLevel highSums{sums + highLayout.offset, highLayout.texelStride};
+        __device__ void sample_quad(const FilmQuad* sums, const FilmTables& tables, float pitch, std::uint32_t seed, int x, int y, const float (&input)[kRecords], float (&delta)[kRecords]) {
+            RecordBlend blends[kRecords];
+            for (int record = 0; record < kRecords; ++record) {
+                blends[record] = record_blend(tables, record, input);
+            }
             const float cx = (static_cast<float>(x) + 0.5F) * pitch;
             const float cy = (static_cast<float>(y) + 0.5F) * pitch;
-            float sum = 0;
+            float sum[kRecords]{};
             for (int laying = 0; laying < kLayings; ++laying) {
                 const int texelShift = kPlacementBlock * laying / kLayings;
                 const float shift = static_cast<float>(texelShift);
-                sum += sample_laying_quad(lowSums, highSums, table.levels + low, fraction, tables.footprint, cx + shift, cy + shift, seed, laying, Record);
+                sample_laying_quad(sums, tables, blends, cx + shift, cy + shift, seed, laying, sum);
             }
-            const float other = 1 - fraction;
-            const float kept = other * other + fraction * fraction +
-                               2 * fraction * other * table.levels[low].correlation;
-            return sum / sqrtf(fmaxf(kept * kLayings, 1e-12F));
-        }
-
-        template <int Record>
-        // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) Time blends the seed sample into the nextSeed sample, then amount scales the result.
-        __device__ float grain_quad(const FilmQuad* sums, const FilmTables& tables, float pitch, std::uint32_t seed, std::uint32_t nextSeed, float time, float amount, int x, int y, float density, bool& changed) {
-            const float delta = sample_quad<Record>(sums, tables, pitch, seed, x, y, density);
-            float blended = delta;
-            if (time != 0.F) {
-                const float other = sample_quad<Record>(sums, tables, pitch, nextSeed, x, y, density);
-                const float t = time;
-                const float weight = 1.F - t;
-                blended = (weight * delta + t * other) / sqrtf(weight * weight + t * t);
+            for (int record = 0; record < kRecords; ++record) {
+                const auto& table = tables.records[record];
+                const auto [low, fraction] = blends[record];
+                const float other = 1 - fraction;
+                const float kept = other * other + fraction * fraction +
+                                   2 * fraction * other * table.levels[low].correlation;
+                delta[record] = sum[record] / sqrtf(fmaxf(kept * kLayings, 1e-12F));
             }
-            float grained = density;
-            if (blended != 0.F && amount != 0.F) {
-                grained += amount * blended;
-                changed = changed || grained != density;
-            }
-            return grained;
         }
 
         // Coordinates are in the selected raster or Full sampling lattice.
         __device__ void grain_at(const FilmQuad* sums, const FilmTables& tables, const FilmFrame& frame, float pitch, int x, int y, const float (&input)[kRecords], float (&grained)[kRecords]) {
+            float blended[kRecords];
+            sample_quad(sums, tables, pitch, frame.seed, x, y, input, blended);
+            const float t = frame.temporalFraction;
+            if (t != 0.F) {
+                float other[kRecords];
+                sample_quad(sums, tables, pitch, frame.nextSeed, x, y, input, other);
+                const float weight = 1.F - t;
+                for (int record = 0; record < kRecords; ++record) {
+                    blended[record] = (weight * blended[record] + t * other[record]) / sqrtf(weight * weight + t * t);
+                }
+            }
             bool changed = false;
-            grained[0] = grain_quad<0>(sums, tables, pitch, frame.seed, frame.nextSeed, frame.temporalFraction, frame.amounts[0], x, y, input[0], changed);
-            grained[1] = grain_quad<1>(sums, tables, pitch, frame.seed, frame.nextSeed, frame.temporalFraction, frame.amounts[1], x, y, input[1], changed);
-            grained[2] = grain_quad<2>(sums, tables, pitch, frame.seed, frame.nextSeed, frame.temporalFraction, frame.amounts[2], x, y, input[2], changed);
+            for (int record = 0; record < kRecords; ++record) {
+                grained[record] = input[record];
+                if (blended[record] != 0.F && frame.amounts[record] != 0.F) {
+                    grained[record] += frame.amounts[record] * blended[record];
+                    changed = changed || grained[record] != input[record];
+                }
+            }
             if (changed && frame.chromaFraction < 1.F) {
                 reduce_chroma(input, grained, frame.chromaFraction);
             }
