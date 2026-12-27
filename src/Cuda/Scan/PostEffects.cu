@@ -106,95 +106,107 @@ namespace {
         constexpr int radius = kUnsharpFiveTapRadius;
         constexpr int tapCount = 2 * radius + 1;
         constexpr int tileHeight = kUnsharpOutputRows + 2 * radius;
-        __shared__ float horizontal[tileHeight][kUnsharpBlockWidth];
+        constexpr int lanesPerRow = kUnsharpBlockWidth / 2;
+        constexpr int rowStride = kUnsharpBlockHeight * 2;
+        constexpr int rowsPerLane = kUnsharpOutputRows / rowStride;
+        __shared__ float2 horizontal[tileHeight][lanesPerRow];
 
-        const int localX = static_cast<int>(threadIdx.x);
-        const int localY = static_cast<int>(threadIdx.y);
+        // Each half warp owns one row of adjacent pixel pairs.
+        const int lane = static_cast<int>(threadIdx.x) % lanesPerRow;
+        const int localY = 2 * static_cast<int>(threadIdx.y) + static_cast<int>(threadIdx.x) / lanesPerRow;
         const auto left = static_cast<std::int64_t>(blockIdx.x) * kUnsharpBlockWidth;
         const auto top = static_cast<std::int64_t>(firstRow.value) + static_cast<std::int64_t>(blockIdx.y) * kUnsharpOutputRows;
-        const auto x = left + localX;
+        const auto x = left + std::int64_t{2} * lane;
         float weights[tapCount];
 #pragma unroll
         for (int tap = 0; tap < tapCount; ++tap) {
             weights[tap] = input.kernel[tap];
         }
 
-        // A whole warp owns one row, including reflected lanes past a partial tile.
-        const int centerX = x < input.width ? static_cast<int>(x) : reflect_index_half_sample_wide_device(x, input.width);
-        const bool edge = localX < radius || localX >= kUnsharpBlockWidth - radius;
-        const auto haloX = localX < radius ? x - radius : x + radius;
-        const int halo = edge ? reflect_index_half_sample_wide_device(haloX, input.width) : 0;
+        const auto column = [width = input.width](std::int64_t index) {
+            return index >= 0 && index < width ? static_cast<int>(index) : reflect_index_half_sample_wide_device(index, width);
+        };
+        const int firstX = column(x);
+        const int secondX = column(x + 1);
+        const auto haloX = lane == 0 ? x - radius : x + radius;
         const int haloRow = localY < radius ? localY : kUnsharpOutputRows + localY;
-        float centers[kUnsharpRowsPerThread];
+        float2 centers[rowsPerLane];
 #pragma unroll
-        for (int row = 0; row <= kUnsharpRowsPerThread; ++row) {
-            // After the 32 output rows, four warps cover the top and bottom halos.
-            const bool extra = row == kUnsharpRowsPerThread;
+        for (int row = 0; row <= rowsPerLane; ++row) {
+            // Only the first two full warps handle the four extra rows.
+            const bool extra = row == rowsPerLane;
             if (extra && localY >= 2 * radius) {
                 break;
             }
-            const int tileY = extra ? haloRow : radius + localY + row * kUnsharpBlockHeight;
+            const int tileY = extra ? haloRow : radius + localY + row * rowStride;
             const auto y = top + tileY - radius;
             const int sourceY = y >= 0 && y < input.height ? static_cast<int>(y) : reflect_index_half_sample_wide_device(y, input.height);
             const auto* source = input.source + static_cast<std::size_t>(sourceY) * input.width;
-            const float center = source[centerX];
+            const float2 center = make_float2(source[firstX], source[secondX]);
             if (!extra) {
                 centers[row] = center;
             }
 
-            // Lanes 0,1 and 30,31 fetch the two exterior taps on each side.
-            // The outermost lane also needs its partner's tap one step away.
             constexpr unsigned mask = 0xffffffffU;
-            const float outside = edge ? source[halo] : 0.0f;
-            const float adjacent = __shfl_xor_sync(mask, outside, 1);
-            const float leftTwo = __shfl_up_sync(mask, center, 2);
-            const float leftOne = __shfl_up_sync(mask, center, 1);
-            const float rightOne = __shfl_down_sync(mask, center, 1);
-            const float rightTwo = __shfl_down_sync(mask, center, 2);
-            const float samples[tapCount] = {
-                localX < radius ? outside : leftTwo,
-                localX == 0 ? adjacent : leftOne,
-                center,
-                localX == kUnsharpBlockWidth - 1 ? adjacent : rightOne,
-                localX >= kUnsharpBlockWidth - radius ? outside : rightTwo};
-            double acc = 0.0;
+            float2 before = make_float2(__shfl_up_sync(mask, center.x, 1, lanesPerRow), __shfl_up_sync(mask, center.y, 1, lanesPerRow));
+            float2 after = make_float2(__shfl_down_sync(mask, center.x, 1, lanesPerRow), __shfl_down_sync(mask, center.y, 1, lanesPerRow));
+            if (lane == 0 || lane == lanesPerRow - 1) {
+                const auto outside = make_float2(source[column(haloX)], source[column(haloX + 1)]);
+                if (lane == 0) {
+                    before = outside;
+                } else {
+                    after = outside;
+                }
+            }
+
+            // Reuse the four common samples without changing either FMA chain.
+            const double samples[tapCount + 1] = {before.x, before.y, center.x, center.y, after.x, after.y};
+            double first = 0.0;
+            double second = 0.0;
 #pragma unroll
             for (int tap = 0; tap < tapCount; ++tap) {
-                acc = __fma_rn(static_cast<double>(samples[tap]), static_cast<double>(weights[tap]), acc);
+                first = __fma_rn(samples[tap], static_cast<double>(weights[tap]), first);
+                second = __fma_rn(samples[tap + 1], static_cast<double>(weights[tap]), second);
             }
-            // Round to Float32 before either vertical accumulation to preserve the intermediate precision.
-            horizontal[tileY][localX] = (isfinite(acc) && !isnan(acc)) ? static_cast<float>(acc) : 0.0f;
+            horizontal[tileY][lane] = make_float2(
+                (isfinite(first) && !isnan(first)) ? static_cast<float>(first) : 0.0f,
+                (isfinite(second) && !isnan(second)) ? static_cast<float>(second) : 0.0f);
         }
         __syncthreads();
 
 #pragma unroll
-        for (int row = 0; row < kUnsharpRowsPerThread; ++row) {
-            const int tileY = localY + row * kUnsharpBlockHeight;
+        for (int row = 0; row < rowsPerLane; ++row) {
+            const int tileY = localY + row * rowStride;
             const auto y = top + tileY;
-            if (x >= input.width || y >= input.height) {
-                continue;
-            }
-            float acc = 0.0f;
 #pragma unroll
-            for (int tap = 0; tap < tapCount; ++tap) {
-                acc = __fmaf_rn(horizontal[tileY + tap][localX], weights[tap], acc); // NOLINT(clang-analyzer-security.ArrayBound) The fixed 8-row block gives tileY <= 31 and tap <= 4.
-            }
-            const auto idx = static_cast<std::size_t>(y) * input.width + static_cast<std::size_t>(x);
-            const float source = centers[row];
-
-            // For finite results, the five FP32 FMAs differ from the FP64 sum rounded to FP32 by less than 2^106.
-            // Allow for that error and the sharpening gain before narrowing the blur and the output.
-            constexpr float blurErrorBound = 0x1p106f;
-            const float magnitude = fmaxf(blurErrorBound, fmaxf(fabsf(acc), fabsf(source)));
-            double sum = static_cast<double>(acc);
-            if (__fmaf_rn(magnitude, input.amount, magnitude) >= 0x1p126f) {
-                sum = 0.0;
+            for (int offset = 0; offset < 2; ++offset) {
+                if (x + offset >= input.width || y >= input.height) {
+                    continue;
+                }
+                float acc = 0.0f;
 #pragma unroll
                 for (int tap = 0; tap < tapCount; ++tap) {
-                    sum = __fma_rn(static_cast<double>(horizontal[tileY + tap][localX]), static_cast<double>(weights[tap]), sum);
+                    const auto values = horizontal[tileY + tap][lane];
+                    acc = __fmaf_rn(offset == 0 ? values.x : values.y, weights[tap], acc);
                 }
+                const auto idx = static_cast<std::size_t>(y) * input.width + static_cast<std::size_t>(x + offset);
+                const float source = offset == 0 ? centers[row].x : centers[row].y;
+
+                // For finite results, the five FP32 FMAs differ from the FP64 sum rounded to FP32 by less than 2^106.
+                // Allow for that error and the sharpening gain before narrowing the blur and the output.
+                constexpr float blurErrorBound = 0x1p106f;
+                const float magnitude = fmaxf(blurErrorBound, fmaxf(fabsf(acc), fabsf(source)));
+                double sum = static_cast<double>(acc);
+                if (__fmaf_rn(magnitude, input.amount, magnitude) >= 0x1p126f) {
+                    sum = 0.0;
+#pragma unroll
+                    for (int tap = 0; tap < tapCount; ++tap) {
+                        const auto values = horizontal[tileY + tap][lane];
+                        sum = __fma_rn(static_cast<double>(offset == 0 ? values.x : values.y), static_cast<double>(weights[tap]), sum);
+                    }
+                }
+                input.output[idx] = unsharp_value(source, sum, input.amount);
             }
-            input.output[idx] = unsharp_value(source, sum, input.amount);
         }
     }
 
