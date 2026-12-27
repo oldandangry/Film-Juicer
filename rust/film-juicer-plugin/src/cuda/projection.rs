@@ -498,7 +498,7 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn dir_projection_spread_and_submission_share_the_prepared_identity() {
+    fn prepared_dir_identity() {
         use crate::{
             cuda::{edge::FramePolicy, frame, render},
             instance::Instance,
@@ -642,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn scanner_output_space_keeps_the_native_tag() {
+    fn scanner_keeps_native_tag() {
         let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
         let mut params = capture::Params {
             film_profile_key: "kodak_portra_400".into(),

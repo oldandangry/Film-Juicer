@@ -3,7 +3,7 @@ use crate::{assets::Assets, film, route::ScanRoute};
 use std::path::Path;
 
 #[test]
-fn active_finishes_reserve_both_inactive_words_and_fold_raw_axes() {
+fn active_hash_encoding() {
     use dir::test_support::{Finish, force};
 
     let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
@@ -56,7 +56,7 @@ fn active_finishes_reserve_both_inactive_words_and_fold_raw_axes() {
 }
 
 #[test]
-fn matrix_and_axis_errors_precede_knees() {
+fn matrix_and_axis_error_order() {
     let resources = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/film/development/synthetic/duplicates");
     let duplicate_assets = Assets::new(resources);

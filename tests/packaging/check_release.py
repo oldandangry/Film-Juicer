@@ -146,7 +146,7 @@ raise SystemExit(audit.main())
         self.assertFalse((self.build / "launched").exists())
         self.assertEqual(before, self.inventory())
 
-    def test_product_roots_and_analysis_scope(self):
+    def test_release_build_scope(self):
         self.configure()
         self.build_target("juicer_analysis_inputs")
         self.build_target()
@@ -169,7 +169,7 @@ raise SystemExit(audit.main())
                 self.assertIn("Full analysis requires a producer compile database", tidy)
             self.assertEqual(self.inventory(), before)
 
-    def test_consumers_reject_damage_without_repair(self):
+    def test_damage_stops_consumers(self):
         self.configure()
         self.build_target()
         for tests, benchmarks, target in (("ON", "OFF", "all"), ("OFF", "ON", "JuicerRenderBenchmark")):
@@ -233,7 +233,7 @@ raise SystemExit(audit.main())
         self.commit()
         self.reject("bundle-archive")
 
-    def test_round_trip_rule_invalidation_and_time(self):
+    def test_package_rule_and_timestamp(self):
         self.configure()
         start = datetime.now(UTC).replace(microsecond=0)
         self.build_target()

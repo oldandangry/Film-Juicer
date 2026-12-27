@@ -41,7 +41,7 @@ namespace {
     static_assert(!std::is_aggregate_v<WorkspaceLayout>);
     static_assert(std::is_same_v<decltype(std::declval<const WorkspaceLayout&>().allocation()), const ScratchRequestDescriptor&>);
 
-    TEST(ScratchRequest, HalationAdmissionDiagnosticUsesDedicatedBlocks) {
+    TEST(ScratchRequest, HalationBlockDiagnostics) {
         using JuicerCuda::ScatterHalationCarrierSource;
         using JuicerProcess::ScatterHalationAllocationShape;
         constexpr int width = 16;
@@ -75,7 +75,7 @@ namespace {
         }
     }
 
-    TEST(ScratchRequest, SweepStorageUsesTheExecutingGridAndLargestLiveTriple) {
+    TEST(ScratchRequest, PeakSweepBytesByGrid) {
         using Source = JuicerCuda::ScatterHalationCarrierSource;
         ScatterHalationFrameDescriptor descriptor{};
         descriptor.bounceCount = 3;
@@ -104,7 +104,7 @@ namespace {
         check({131074, 65538}, 131074 * std::size_t{3} * sizeof(double));
     }
 
-    TEST(ScratchRequest, SpatialDirShedsAtEitherLargeFrameBoundary) {
+    TEST(ScratchRequest, LargeFrameDirShedding) {
         const auto dir = ActiveDirScratch::create(kDescriptorHash, kCached, kCached);
         ASSERT_TRUE(dir);
         ScratchRequestAttachments attachments;
@@ -165,7 +165,7 @@ namespace {
         EXPECT_FALSE(ActiveDirScratch::create(kDescriptorHash, {}, kFir));
     }
 
-    TEST(ScratchRequest, ActiveDirRejectsMismatchedSourceAndTargetLayouts) {
+    TEST(ScratchRequest, DirLayoutMismatch) {
         const std::array<ActiveDirScratch::Layout, 5> invalidLayouts{{{DirScratchTier::Tier1F, {3, 3, 3, 0}},
                                                                       {DirScratchTier::Tier1IChannels, {3, 3, 1, 3}},
                                                                       {DirScratchTier::Tier2, {3, 3, 3, 0}},
@@ -204,7 +204,7 @@ namespace {
         }
     }
 
-    TEST(ScratchRequest, GateAttachmentRequiresPositiveGateExtent) {
+    TEST(ScratchRequest, GateNeedsPositiveExtent) {
         ScratchRequestAttachments attachments;
         attachments.needOptics = true;
         attachments.needGateTransmittance = true;
@@ -226,7 +226,7 @@ namespace {
         EXPECT_EQ(withoutGate->gateHeight, 0);
     }
 
-    TEST(ScratchRequest, SharedTemporaryStorageRequiresAConsumer) {
+    TEST(ScratchRequest, SharedStorageNeedsConsumer) {
         const auto active = ActiveDirScratch::create(kDescriptorHash, kYvv, kCached);
         ASSERT_TRUE(active);
         ScratchRequestAttachments attachments;
@@ -238,7 +238,7 @@ namespace {
         EXPECT_TRUE(make_scratch_request_descriptor(kExtent, std::monostate{}, attachments));
     }
 
-    TEST(ScratchRequest, OpticsAttachmentsAreRejectedWithoutOptics) {
+    TEST(ScratchRequest, AttachmentsNeedOptics) {
         const auto active = ActiveDirScratch::create(kDescriptorHash, kFir, kFir);
         ASSERT_TRUE(active);
         const std::array<bool ScratchRequestAttachments::*, 7> opticsFlags{{&ScratchRequestAttachments::needBlurred,
@@ -258,14 +258,14 @@ namespace {
         }
     }
 
-    TEST(ScratchRequest, NoFamilySentinelRemainsDistinctFromConstructionFailure) {
+    TEST(ScratchRequest, EmptyRequestVsFailure) {
         const ScratchRequestDescriptor absent{};
         EXPECT_FALSE(absent.has_any_family());
         EXPECT_EQ(absent.generation, 0u);
         EXPECT_FALSE(make_scratch_request_descriptor(kExtent, std::monostate{}, {}));
     }
 
-    TEST(ScratchRequest, DirectAndPrintTierCompositionsUseTheCorrectOffset) {
+    TEST(ScratchRequest, TierOffsetsByRoute) {
         struct Composition {
             const char* name = nullptr;
             ActiveDirScratch::Layout source;
@@ -319,7 +319,7 @@ namespace {
         }
     }
 
-    TEST(ScratchRequest, CompletedLayoutKeepsLogicalGrainSeparateFromAllocation) {
+    TEST(ScratchRequest, LogicalGrainVsAllocation) {
         const auto dir = ActiveDirScratch::create(kDescriptorHash, kYvv, kYvv);
         ASSERT_TRUE(dir);
         ScratchRequestAttachments attachments;
@@ -355,7 +355,7 @@ namespace {
         }
     }
 
-    TEST(ScratchRequest, GlareBlurProjectsOnlyTheAdmittedFullDirLayout) {
+    TEST(ScratchRequest, GlareBlurNeedsFullDir) {
         ScratchRequestAttachments attachments;
         attachments.needOptics = true;
         attachments.needSharedTmp = true;
@@ -394,7 +394,7 @@ namespace {
         EXPECT_TRUE(stagedTarget->allocation().needBlurred);
     }
 
-    TEST(ScratchRequest, LayoutConstructionRejectsContradictionsAndKeepsInactiveExplicit) {
+    TEST(ScratchRequest, RejectsConflictingLayouts) {
         EXPECT_FALSE(WorkspaceLayout::create(kExtent, std::monostate{}, {}, LegacyGrainScratchShape::None));
         ScratchRequestAttachments attachments;
         attachments.needOptics = true;
@@ -420,7 +420,7 @@ namespace {
         EXPECT_FALSE(dedicated->with_dir_layout({DirScratchTier::Unsupported, {}}, kFir));
     }
 
-    TEST(ScratchRequest, BuildToFinalLayoutPreservesRetentionAndGenerationAuthority) {
+    TEST(ScratchRequest, FinalLayoutUpdatesGeneration) {
         const auto dir = ActiveDirScratch::create(kDescriptorHash, kYvv, kCached);
         ASSERT_TRUE(dir);
         ScratchRequestAttachments attachments;
@@ -440,7 +440,7 @@ namespace {
         EXPECT_FALSE(*final == *build);
     }
 
-    TEST(ScratchRequest, RawAdmissionRequiresCanonicalSentinelAndConsistentGeneration) {
+    TEST(ScratchRequest, RawSentinelAndGeneration) {
         EXPECT_TRUE(scratch_request_descriptor_is_valid({}));
         const std::array<int ScratchRequestDescriptor::*, 4> extents{
             &ScratchRequestDescriptor::requestedWidth, &ScratchRequestDescriptor::requestedHeight, &ScratchRequestDescriptor::gateWidth, &ScratchRequestDescriptor::gateHeight};

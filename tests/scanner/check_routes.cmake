@@ -4,7 +4,7 @@ execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env
         "JUICER_DIAGNOSTICS=3" "JUICER_DIAGNOSTICS_PATH=${SCANNER_TRACE}"
         "${SCANNER_TEST}" --gtest_fail_if_no_test_selected
-        --gtest_filter=ProductionScan.SourcePlanesAndFusedDirForBothPolarities:ProductionScan.MaterializedDirFiltersNonuniformDensity
+        --gtest_filter=ProductionScan.ScanPathsByPolarity:ProductionScan.NonuniformMaterializedDir
     COMMAND_ERROR_IS_FATAL ANY)
 
 file(STRINGS "${SCANNER_TRACE}" launches REGEX "^CUDA_SCAN [|] route=")
@@ -29,5 +29,5 @@ endif()
 message(STATUS "Observed all 12 scanner selections and the nonuniform materialized DIR case at their CUDA launch sites")
 execute_process(
     COMMAND "${SCANNER_TEST}" --gtest_fail_if_no_test_selected
-        --gtest_filter=-ProductionScan.SourcePlanesAndFusedDirForBothPolarities:ProductionScan.MaterializedDirFiltersNonuniformDensity:DirLayouts.*
+        --gtest_filter=-ProductionScan.ScanPathsByPolarity:ProductionScan.NonuniformMaterializedDir:DirLayouts.*
     COMMAND_ERROR_IS_FATAL ANY)

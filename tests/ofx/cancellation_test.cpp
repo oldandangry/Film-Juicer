@@ -249,7 +249,7 @@ namespace {
         return 0;
     }
 
-    TEST(OfxUnload, RustDropNeverRetriesTheFailedConsumingCall) {
+    TEST(OfxUnload, NoRetryAfterFailedDrop) {
         GTEST_FLAG_SET(death_test_style, "threadsafe");
         ASSERT_EXIT(std::_Exit(unload_child(true)), testing::ExitedWithCode(0), "OFX unload failure=.*destroy_entries=1 retained=1");
     }
@@ -347,7 +347,7 @@ namespace {
         RenderFailureOfx() : ImplicitStreamOfx({GetParam().name, GetParam().name, GetParam().route, 0, 4, 16, 8}) {}
     };
 
-    TEST_P(RenderFailureOfx, DiagnosticReachesOfxFromNativeErrorBuffer) {
+    TEST_P(RenderFailureOfx, NativeDiagnosticReachesHost) {
         const auto& test = GetParam();
         const bool invalidMeter = test.fault == RenderFault::MeterArguments;
         switch (test.fault) {
@@ -428,7 +428,7 @@ namespace {
         AdvancedHalationOfx() : ImplicitStreamOfx({"advanced-halation", "negative-direct", "NegativeDirectScan", 0, 4, 16, 8}) {}
     };
 
-    TEST_F(AdvancedHalationOfx, RejectedFrameNeverSubmitsAndRestoredControlRenders) {
+    TEST_F(AdvancedHalationOfx, RejectedFrameRecovery) {
         host.set_value(effect, "CameraFilmFormatMm", {8.0});
         host.set_value(effect, "HalationActive", {1});
         host.set_value(effect, "HalationScatterAmount", {0.0});
@@ -515,7 +515,7 @@ namespace {
         }
     };
 
-    TEST_F(ImplicitStreamOfx, StreamPropertyControlsImageLeaseCompletion) {
+    TEST_F(ImplicitStreamOfx, StreamControlsLeaseCompletion) {
         cudaStream_t nonblocking = nullptr;
         ASSERT_EQ(cudaStreamCreateWithFlags(&nonblocking, cudaStreamNonBlocking), cudaSuccess);
         enum class Property : std::uint8_t {
@@ -612,7 +612,7 @@ namespace {
         EXPECT_EQ(cudaStreamDestroy(nonblocking), cudaSuccess);
     }
 
-    TEST_F(ImplicitStreamOfx, CancellationBeforeNativeAdmissionPreservesThePublishedId) {
+    TEST_F(ImplicitStreamOfx, EarlyCancelPreservesPublishedId) {
         std::vector<FjSubmission> selections;
         auto& observe = beforeRenderAdmission;
         observe = [&](FjCuda*, const FjCudaContext&, const FjSubmission& selected) {
@@ -643,7 +643,7 @@ namespace {
         EXPECT_EQ(actual, expected);
     }
 
-    TEST_F(ImplicitStreamOfx, ProcessingEditsPreserveTheSampledFrame) {
+    TEST_F(ImplicitStreamOfx, EditsPreserveSampledFrame) {
         const auto edit = [&](double stops) {
             host.set_value(effect, "NegativePush", {stops});
             auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "NegativePush"});
@@ -745,7 +745,7 @@ namespace {
         std::array<cudaStream_t, 2> streams{};
     };
 
-    TEST_P(DirEditsOfx, TwoInstancesMatchFirstPicturesAcrossProcessingEdits) {
+    TEST_P(DirEditsOfx, EditsMatchColdRenders) {
         for (auto& stream : streams) {
             ASSERT_EQ(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), cudaSuccess);
         }
@@ -866,7 +866,7 @@ namespace {
         }
     };
 
-    TEST_F(LargePrintOfx, ProcessingAndExposureEditsMatchDedicatedThroughReturn) {
+    TEST_F(LargePrintOfx, EditsMatchDedicatedStorage) {
         ASSERT_NO_FATAL_FAILURE(enable_print());
         std::vector<float> dedicated(source.size()), actual(source.size());
         auto& calls = JuicerTest::calls;
@@ -900,7 +900,7 @@ namespace {
         EXPECT_EQ(std::memcmp(neutral.data(), actual.data(), bytes()), 0);
     }
 
-    TEST_F(LargePrintOfx, IncompatibleSchedulesKeepDedicatedStorage) {
+    TEST_F(LargePrintOfx, IncompatibleSchedulesStayDedicated) {
         ASSERT_NO_FATAL_FAILURE(enable_print());
         std::vector<float> actual(source.size());
         auto& calls = JuicerTest::calls;
@@ -973,7 +973,7 @@ namespace {
 
     class StaleOfxSelection : public ImplicitStreamOfx, public testing::WithParamInterface<Pause> {};
 
-    TEST_P(StaleOfxSelection, LeavesTheSuccessorSubmissionAndResourcesIntact) {
+    TEST_P(StaleOfxSelection, SuccessorStaysIntact) {
         namespace Registry = JuicerCuda::ResourceManager;
         struct Selection {
             FjCudaContext context;
@@ -1100,7 +1100,7 @@ namespace {
         }
     };
 
-    TEST_F(PortraCompletionOfx, GateWeaveAloneReportsInvalidFrameTiming) {
+    TEST_F(PortraCompletionOfx, GateWeaveNeedsFrameTiming) {
         host.set_value(effect, "GateWeaveAmount", {1.0});
         auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "GateWeaveAmount"});
         ASSERT_EQ(plugin->mainEntry(kOfxActionInstanceChanged, effect, change, nullptr), kOfxStatReplyDefault);
@@ -1136,7 +1136,7 @@ namespace {
         EXPECT_FALSE(host.callback_error());
     }
 
-    TEST_F(PortraCompletionOfx, ReportsFailedCompletionThroughTheProductionHost) {
+    TEST_F(PortraCompletionOfx, CompletionFailureReachesHost) {
         struct GrainMode {
             const char* name;
             const char* model;
@@ -1197,7 +1197,7 @@ namespace {
         EXPECT_NE(modes[2].pixels, modes[1].pixels);
     }
 
-    TEST_F(PortraCompletionOfx, GrainV2ReentryOnTheRetiringEpochIsQuiet) {
+    TEST_F(PortraCompletionOfx, RetiringEpochRejectsGrainReentry) {
         namespace Registry = JuicerCuda::ResourceManager;
         std::vector<float> off(source.size()), expected(source.size()), actual(source.size());
         ASSERT_NO_FATAL_FAILURE(render_and_read(kOfxStatOK, off));
@@ -1280,7 +1280,7 @@ namespace {
         EXPECT_TRUE(Registry::registry_accepts_epoch(key, lastContext.epoch));
     }
 
-    TEST_F(ImplicitStreamOfx, CompletionReentryCannotAdmitTheFailedEpoch) {
+    TEST_F(ImplicitStreamOfx, ReentryRejectsFailedEpoch) {
         std::vector<float> expected(source.size()), actual(source.size());
         ASSERT_NO_FATAL_FAILURE(render_and_read(kOfxStatOK, expected));
         unsigned queries = 0;
@@ -1317,7 +1317,7 @@ namespace {
         EXPECT_EQ(actual, expected);
     }
 
-    TEST_F(ImplicitStreamOfx, DeferredDirCompletionRejectsReentryAfterImplicitWaitLosesContext) {
+    TEST_F(ImplicitStreamOfx, DeferredDirReentryAfterContextLoss) {
         namespace Registry = JuicerCuda::ResourceManager;
         host.set_value(effect, "CouplersActive", {1});
         auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "CouplersActive"});

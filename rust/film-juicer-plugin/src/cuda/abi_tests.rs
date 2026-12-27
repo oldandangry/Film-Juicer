@@ -725,7 +725,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn facts_cover_generated_records_and_values() {
+    fn generated_abi_coverage() {
         // Cardinality changes require reviewing both native and Rust fact lists.
         let declaration = include_str!("../../../../tests/ffi/cuda_abi_facts.inc");
         let expected: Vec<usize> = declaration
@@ -743,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_image_types_preserve_signed_strides_and_distinct_stream_presence() {
+    fn signed_stride_and_stream_presence() {
         let image = FjImage {
             address: 0,
             bounds: FjRect {

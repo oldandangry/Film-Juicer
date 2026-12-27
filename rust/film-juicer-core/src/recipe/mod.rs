@@ -1191,7 +1191,7 @@ mod tests {
     use super::test_support::{assets, params};
 
     #[test]
-    fn grain_v2_checks_stock_polarity_before_raster_or_thumbnail_admission() {
+    fn grain_v2_polarity_precedence() {
         use grain::grain_v2::{Controls, Raster, Selection};
 
         let assets = assets();
@@ -1271,7 +1271,7 @@ mod tests {
     }
 
     #[test]
-    fn processing_grain_bounds_cover_both_routes() {
+    fn grain_bounds_across_routes() {
         let mut digest = hash::FNV_OFFSET;
         let mut count = 0;
         let assets = assets();
@@ -1397,7 +1397,7 @@ mod tests {
     }
 
     #[test]
-    fn portra_high_gain_checks_headroom_with_the_resolved_route() {
+    fn portra_high_gain_headroom() {
         let assets = assets();
         let frame = RenderFrame::Ordinary(grain::grain_v2::Raster {
             rendered_long_edge_px: 64_000,
@@ -1429,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn ultramax_400_high_gain_keeps_the_standard_density_guards() {
+    fn ultramax_high_gain_limits() {
         let assets = assets();
         for route in [ScanRoute::NegativeDirect, ScanRoute::NegativePrint] {
             let mut params = params(route, 1);
@@ -1466,7 +1466,7 @@ mod tests {
     }
 
     #[test]
-    fn vision3_narrow_footprints_keep_the_standard_density_guards() {
+    fn vision3_narrow_density_limits() {
         use density::Error::{FilmProjectionSpan, FilmSpectralRange};
 
         let assets = assets();
@@ -1521,7 +1521,7 @@ mod tests {
     }
 
     #[test]
-    fn scanner_recipe_binds_the_raw_digest_after_the_profile_label() {
+    fn scanner_digest_after_label() {
         let stock = assets();
         for (route, tags) in [
             (ScanRoute::NegativeDirect, [0_u8, 0, 0]),
@@ -1603,7 +1603,7 @@ mod tests {
     }
 
     #[test]
-    fn full_route_recipe_folds_the_surviving_owner_words() {
+    fn route_hash_composition() {
         let stock = assets();
         for (route, dir_enabled) in [
             (ScanRoute::NegativeDirect, true),
@@ -1669,7 +1669,7 @@ mod tests {
     }
 
     #[test]
-    fn athanor_uses_its_own_reflectance_and_compression_identity() {
+    fn athanor_compression_identity() {
         let assets = assets();
         let lut = assets.athanor().unwrap();
         assert_eq!(lut.asset_hash(), 0x9637_6c31_a799_95ca);
@@ -1697,7 +1697,7 @@ mod tests {
     }
 
     #[test]
-    fn all_routes_and_methods_complete_with_active_spatial_dir() {
+    fn spatial_dir_route_matrix() {
         let assets = assets();
         let mut count = 0;
         let routes = [
@@ -1763,7 +1763,7 @@ mod tests {
         );
     }
     #[test]
-    fn direct_ignores_print_only_sources_and_controls() {
+    fn direct_ignores_print_inputs() {
         let assets = assets();
         let mut params = params(ScanRoute::NegativeDirect, 1);
         let expected = prepare(&assets, &params).unwrap();
@@ -1776,7 +1776,7 @@ mod tests {
         assert_eq!(actual.scanner_hash(), expected.scanner_hash());
     }
     #[test]
-    fn unknown_reconstruction_is_rejected_in_input_control_order() {
+    fn reconstruction_error_order() {
         let assets = assets();
         let mut controls = params(ScanRoute::NegativeDirect, -1);
         assert!(matches!(
@@ -1795,7 +1795,7 @@ mod tests {
         ));
     }
     #[test]
-    fn route_prechecks_precede_input_policy_after_development() {
+    fn route_precheck_order() {
         let assets = assets();
         let mut direct = params(ScanRoute::NegativeDirect, -1);
         direct.scanner_black_level = f64::NAN;
@@ -1839,7 +1839,7 @@ mod tests {
         }
     }
     #[test]
-    fn state_holds_derived_backing_after_asset_release_and_drop() {
+    fn state_outlives_assets() {
         let assets = assets();
         let state = prepare(&assets, &params(ScanRoute::NegativeDirect, 0)).unwrap();
         let hull = state.input_hull().unwrap().hull().xy().as_ptr();
@@ -1863,7 +1863,7 @@ mod tests {
     }
 
     #[test]
-    fn print_tones_prepare_the_same_stock_table_across_routes_and_preflash() {
+    fn print_tone_table_by_stock() {
         use crate::profile::PrintTones;
 
         let assets = assets();
@@ -1952,7 +1952,7 @@ mod tests {
     }
 
     #[test]
-    fn print_tones_reuse_the_same_resource_when_only_the_capture_identity_changes() {
+    fn capture_edits_reuse_print_tones() {
         use crate::profile::PrintTones;
 
         let assets = assets();
@@ -1995,7 +1995,7 @@ mod tests {
     }
 
     #[test]
-    fn print_glare_identity_matches_reviewed_known_answers() {
+    fn print_glare_hash_vectors() {
         let mut params = scanner::PostEffectsParams {
             route: ScanRoute::NegativePrint,
             glare_active: true,

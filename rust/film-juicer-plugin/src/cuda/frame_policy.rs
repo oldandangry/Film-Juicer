@@ -328,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn executing_grid_selects_wide_at_equality_for_stock_and_custom_bounces() {
+    fn wide_at_grid_threshold() {
         let wide = [0x3d16556e, 0x3b501afb, 0x3d903d99, 0];
         let custom = [0x3d16eea8, 0x3b50830b, 0x3f6e018b, 0];
         let stock = [0x38f5de56, 0x4038f087, 0xc032418b, 0x3f653c5e];
@@ -391,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn half_grid_tag_only_modifies_eligible_bounce_kinds() {
+    fn half_grid_bounce_eligibility() {
         for legacy in [true, false] {
             let input = halation_input(legacy);
             let plan = optics::HalationFrame::new(input, 5.787037, [6048, 4032])
