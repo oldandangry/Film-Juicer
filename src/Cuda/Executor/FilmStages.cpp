@@ -7,7 +7,7 @@
 namespace JuicerTest {
     void before_capture_workspace_binding() noexcept;
     const void* meter_source(const void* source) noexcept;
-    void observe_dir_build() noexcept;
+    void observe_dir_build(const Spektrafilm::SpatialDirDescriptor& descriptor, std::uint64_t boundHash, const float* weights) noexcept;
     void observe_camera_exposure_develop(bool cachedLogBgr) noexcept;
     bool use_dedicated_glare_blur() noexcept;
     void observe_dir_final(const JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView&,
@@ -972,7 +972,7 @@ namespace JuicerCuda {
         }
         dirBuildRequest.streamOpaque = stream;
 #if defined(JUICER_TEST_SEAMS)
-        JuicerTest::observe_dir_build();
+        JuicerTest::observe_dir_build(descriptor, resources.descriptorHash, dirBuildRequest.gaussian.kernel);
 #endif
         const cudaError_t dirError = juicer_cuda_build_spatial_dir(
             &run,

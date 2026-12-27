@@ -1055,6 +1055,9 @@ static cudaError_t build_spatial_dir_impl(
         if (err != cudaSuccess) {
             return err;
         }
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::observe_dir_source(params.scanStage.scanErrorFlag, -1, stream);
+#endif
     }
 
     auto accumulateFirPlane = [&](const float* rawCorrection, float* filteredCorrection, const float* k, int r, float sigma, // NOLINT(bugprone-easily-swappable-parameters) Radius and sigma describe the same FIR kernel.
@@ -1506,6 +1509,9 @@ static cudaError_t build_spatial_dir_impl(
         if (err != cudaSuccess) {
             return err;
         }
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::observe_dir_source(params.scanStage.scanErrorFlag, channel, stream);
+#endif
         err = accumulateComponents([&](DirComponents components, bool initialize) {
             return accumulateStreamedComponent(channel, components, initialize);
         });

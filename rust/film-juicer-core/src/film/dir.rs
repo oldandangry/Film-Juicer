@@ -46,7 +46,6 @@ pub enum Error {
     CompensatedAxis { channel: usize, sample: usize },
     Size,
     Allocation,
-    ZeroIdentity,
 }
 
 impl fmt::Display for Error {
@@ -82,7 +81,6 @@ impl fmt::Display for Error {
             ),
             Self::Size => f.write_str("DIR axis exceeds addressable storage"),
             Self::Allocation => f.write_str("DIR axis reservation failed"),
-            Self::ZeroIdentity => f.write_str("DIR identity is zero"),
         }
     }
 }
@@ -103,6 +101,48 @@ pub struct Recipe {
     compensated_axes_rgb: [Vec<f32>; 3],
     compensated_axes_hash: u64,
     hash: u64,
+}
+
+// Zero denotes inactivity and submission reserves one for a missing digest.
+fn active_hash(raw: u64) -> u64 {
+    match raw {
+        0 => 2,
+        1 => 3,
+        _ => raw,
+    }
+}
+
+#[cfg(any(test, feature = "dir-test-support"))]
+#[doc(hidden)]
+pub mod test_support {
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Finish {
+        Axes,
+        Recipe,
+    }
+
+    thread_local! {
+        static FORCED: Cell<Option<(Finish, u64)>> = const { Cell::new(None) };
+    }
+
+    pub fn force<T>(site: Finish, raw: u64, build: impl FnOnce() -> T) -> T {
+        assert!(FORCED.replace(Some((site, raw))).is_none());
+        let result = build();
+        assert!(FORCED.take().is_none(), "DIR finish was not reached");
+        result
+    }
+
+    pub(super) fn finish(site: Finish, hash: u64) -> u64 {
+        if let Some((target, raw)) = FORCED.get()
+            && target == site
+        {
+            FORCED.set(None);
+            return raw;
+        }
+        hash
+    }
 }
 
 fn langmuir(value: f64, knee: f64, reference: f64) -> Option<f64> {
@@ -316,7 +356,10 @@ impl Recipe {
                 &hash::u64s(&[pair.values, pair.nan_mask]).to_le_bytes(),
             );
         }
-        result.compensated_axes_hash = axes_hash;
+        #[cfg(any(test, feature = "dir-test-support"))]
+        let axes_hash = test_support::finish(test_support::Finish::Axes, axes_hash);
+        // The recipe below still folds the raw axes word in its original position.
+        result.compensated_axes_hash = active_hash(axes_hash);
         let mut identity = hash::FNV_OFFSET;
         hash::update_bytes(&mut identity, &3_u64.to_le_bytes());
         hash::update_bytes(
@@ -351,10 +394,9 @@ impl Recipe {
                 );
             }
         }
-        result.hash = identity;
-        if result.hash == 0 || result.compensated_axes_hash == 0 {
-            return Err(Error::ZeroIdentity);
-        }
+        #[cfg(any(test, feature = "dir-test-support"))]
+        let identity = test_support::finish(test_support::Finish::Recipe, identity);
+        result.hash = active_hash(identity);
         Ok(result)
     }
 

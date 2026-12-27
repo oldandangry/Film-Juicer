@@ -4,6 +4,10 @@
 
 #include "ProcessRoot.h"
 
+#if defined(JUICER_TEST_SEAMS)
+#include "dir_layout_observation.h"
+#endif
+
 #if defined(JUICER_TALL_FRAME_TESTS)
 namespace JuicerTest {
     extern thread_local bool forceDedicatedFilter;
@@ -2017,6 +2021,9 @@ namespace JuicerProcess {
             outError.diagnostic = "CUDA scan error flag memset failed";
             return ScanErrorStageResult::Failed;
         }
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::observe_dir_initialization(outScanErrorFlag, stream);
+#endif
         return ScanErrorStageResult::Ready;
     }
 
@@ -2049,6 +2056,9 @@ namespace JuicerProcess {
         cudaEvent_t scanEvent = stage.buffer.event;
         cudaStream_t stream = reinterpret_cast<cudaStream_t>(cudaStreamOpaque);
         if (stage.buffer.host && scanEvent) {
+#if defined(JUICER_TEST_SEAMS)
+            JuicerTest::observe_dir_completion(scanErrorFlag, stream);
+#endif
             const cudaError_t flagErr = JuicerCuda::ResourceOperations::read_scan_error(stage.buffer.host, scanErrorFlag, stream);
             if (flagErr != cudaSuccess) {
                 _state->set_failure(

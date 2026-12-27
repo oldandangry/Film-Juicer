@@ -180,6 +180,31 @@ order without a GPU. `Ofx.Gpu.FrameAndPrintEdits` runs the staged probe with
 `--frame-and-print-edits` and checks the first wide-halation picture after
 reopening. `Ffi.Gpu.ProductionPreparedRender` runs the probe with `--summary`.
 
+### DIR identities and source faults
+
+The default core tests force the two active Rust finishes and check the raw
+axes word in the recipe. For DIR construction, projection or submission
+changes, also run the following from the workspace root with each affected
+preset's `CARGO_TARGET_DIR` as above. Add `--release` for Release.
+
+```sh
+cargo nextest run --locked -p film-juicer-plugin --features dir-test-support -E 'test(dir_projection_spread_and_submission_share_the_prepared_identity)'
+```
+
+This enables the constructor injections across the crate boundary. Keep
+the feature out of product builds. The default projection test covers
+ordinary inactive, zero-width and spatial recipes.
+
+`Scanner.Gpu.DirLayouts` links production Rust. Its native tests supply the
+mapped Rust fields, force the spread finish during decode and check actual
+prepared tables, payloads, launches and cold and warm pixels on both routes.
+They also sample the device flag immediately after combined and streamed DIR
+sources and check deferred attribution, stopped work and recovery. The extra
+readbacks run only in the source-fault test. `Scanner.Gpu.Routes` compares
+edits on two instances and streams with first pictures from fresh instances.
+These small cases run in each GPU selection because ordinary pixel comparisons
+cannot detect a reserved key or a fault lost before filtering.
+
 ### Tall frames and long halation sweeps
 
 The full GPU selection includes all 35 cases. Routine runs keep

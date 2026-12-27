@@ -3,7 +3,21 @@
 #include <cstdint>
 #include <cuda_runtime_api.h>
 
+namespace JuicerCuda {
+    struct Resources;
+    struct FilmPayloadInput;
+    struct FilmPreparedView;
+    struct FilmPayloadPack;
+} // namespace JuicerCuda
+
 namespace JuicerTest {
+
+    std::uint64_t dir_spread_finish(std::uint64_t raw) noexcept;
+    void observe_dir_resources(JuicerCuda::Resources& resources, bool reused) noexcept;
+    void observe_dir_payload(const JuicerCuda::FilmPayloadInput& input, const JuicerCuda::FilmPreparedView& prepared, const JuicerCuda::FilmPayloadPack& payload) noexcept;
+    void observe_dir_initialization(const int* flag, cudaStream_t stream);
+    void observe_dir_source(const int* flag, int channel, cudaStream_t stream);
+    void observe_dir_completion(const int* flag, cudaStream_t stream);
 
     struct YvvScratchCapacity {
         int rawPlanes;

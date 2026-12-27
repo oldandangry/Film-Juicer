@@ -481,6 +481,10 @@ endforeach()
 # their uninstrumented copies from juicer_core. The module uses the archive.
 add_executable(JuicerScannerRouteTests
     ${juicer_failure_sources}
+    "${JUICER_TEST_ROOT}/src/RenderValues.cpp"
+    "${JUICER_TEST_ROOT}/src/PreparedCudaFrame.cpp"
+    "${JUICER_TEST_ROOT}/src/Cuda/Resources/RouteResources.cpp"
+    "${JUICER_TEST_ROOT}/src/Cuda/JuicerCudaFilmPayloads.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Executor/FilmStages.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Film/SpatialDir.cu"
     "${JUICER_TEST_ROOT}/src/Cuda/Film/JuicerCudaScatterHalation.cu"

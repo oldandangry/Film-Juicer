@@ -15,6 +15,10 @@
 
 #include "Logging.h"
 
+#if defined(JUICER_TEST_SEAMS)
+#include "dir_layout_observation.h"
+#endif
+
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -605,6 +609,9 @@ namespace JuicerCuda {
               !resources.mallettBasis) ||
              (filmRaw.rgbToRawMethod == Spektrafilm::RgbToRawMethod::Mallett2019 &&
               resources.mallettBasis && !resources.filmTcLut));
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::observe_dir_resources(resources, coreAlreadyPrepared);
+#endif
         if (coreAlreadyPrepared) {
             return prepare_output_gamut_table_locked(
                 resources,
