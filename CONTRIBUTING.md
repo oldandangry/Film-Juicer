@@ -166,9 +166,11 @@ the [build](docs/building.md) and [test](tests/README.md) guides.
 For unrelated, low-risk changes that already warrant broad local validation,
 the [routine local selections](tests/README.md#routine-local-selections)
 retain 124 single-GPU cases and 44 Rust placement proof executions across
-the four presets. Use the full matrix when any of the listed qualification
-triggers apply. Run the focused consumers, all host checks and workspace
-doctests in either cadence. Hosted checks keep their full selections.
+the four presets. Changes to product implementation, execution behavior or
+shared infrastructure require fresh full qualification. Follow the test
+guide for all triggers and isolated exceptions. Run the focused consumers,
+all host checks and workspace doctests in either cadence. Hosted checks
+keep their full selections.
 
 Choose the scope once from the diff and its consumers. Record the reason
 in the existing work record. For any new recurring case, identify what

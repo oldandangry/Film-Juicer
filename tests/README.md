@@ -73,7 +73,11 @@ current package, even a linked test can require the
 [production sequence](#release-package-checks) on both systems. Never
 edit a stamp or combine different candidates into a fresh matrix result.
 
-**Run the full four-preset matrix** for shared harness or selection changes,
+**Run a fresh full four-preset matrix** whenever product implementation,
+execution behavior or shared infrastructure changes. Even a change to when
+the product flushes diagnostic logs requires full qualification.
+
+Examples include changes to the shared harness, test selection,
 fixture infrastructure, discovery, dispatch, failure policy, assertion
 coverage, toolchains, product or package graphs, verification, ABI, exports,
 settings, features, resources, decoding, scientific or numerical behavior,
@@ -102,10 +106,10 @@ dependencies, resources and commands against a known good control. Account
 for the intended content, record and archive differences. Use the full
 matrix without a control or on any unexplained difference.
 
-**Routine broad runs** apply to other unrelated, low-risk work that warrants
-broad validation. Keep all host checks and workspace doctests in both broad
-modes. MultiDevice stays optional. Count automatic Release host setup
-separately from GPU cases.
+**Routine broad runs** apply only to unrelated, low-risk work that warrants
+broad validation and meets no full qualification trigger. Keep all host
+checks and workspace doctests in both broad modes. MultiDevice stays
+optional. Count automatic Release host setup separately from GPU cases.
 
 | Preset | Full single GPU | Routine single GPU | Routine Rust placement proofs |
 | --- | ---: | ---: | ---: |
