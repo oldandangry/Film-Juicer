@@ -912,6 +912,11 @@ int main() try {
         }
     }
     check_case(Shape::Triplet, 65, 17, -0.07f, std::array{0.13f, 0.59f, 0.28f}, 0.0f, Correlation::SharedScalePair);
+    for (const auto extent : {std::array{2, 1}, std::array{1, 2}, std::array{2, 3}, std::array{31, 15}, std::array{32, 16}, std::array{33, 17}, std::array{34, 18}, std::array{65, 33}}) {
+        for (const auto chroma : {ChromaCase{}, ChromaCase{0.72f, 0.39f, 0.91f, 0}}) {
+            check_case(Shape::Triplet, extent[0], extent[1], -0.07f, std::array{0.13f, 0.59f, 0.28f}, 0.0f, Correlation::SharedScalePair, chroma);
+        }
+    }
     std::cout << "PASS: Legacy shared and independent M/Y fine/coarse pairs and fractional retime fallback\n";
 
     for (const auto extent : {std::array{1, 1}, std::array{1, 11}, std::array{33, 9}}) {
