@@ -421,6 +421,66 @@ namespace {
         std::cout << "PASS: Legacy particle specialisation, both kernels with STBN and Philox across retime limits\n";
     }
 
+    template <int Channel>
+    void check_scale_pair_layers() {
+        constexpr int width = 33;
+        constexpr int height = 9;
+        constexpr std::size_t pixels = static_cast<std::size_t>(width) * height;
+        const dim3 blocks(2, 2);
+        const dim3 threads(32, 8);
+        const DeviceBuffer input(pixels);
+        const DeviceBuffer output(4 * pixels);
+        std::array<float, pixels> density{};
+        for (std::size_t i = 0; i < pixels; ++i) {
+            density[i] = static_cast<float>(i % 41) * 0.0625f - 0.125f;
+        }
+        require_cuda(cudaMemcpy(input.data, density.data(), sizeof(density), cudaMemcpyHostToDevice));
+        const ParticleStbnTile tile;
+        for (const bool stbn : {true, false}) {
+            for (int layer = 0; layer < 3; ++layer) {
+                JuicerCuda::GrainPayload fine{};
+                fine.originX = -73;
+                fine.originY = -91;
+                fine.pitchPx = 29;
+                fine.seedBase = 0xfedcb98765412345ULL;
+                fine.uniformity[Channel] = 0.73f;
+                if (stbn) {
+                    tile.bind(fine);
+                }
+                // Zero counts on the two other layers isolate one contribution
+                // with clump and breathing inactive.
+                for (int i = 0; i < 3; ++i) {
+                    fine.densityMaxLayers[i][Channel] = 1.25f + 0.5f * static_cast<float>(i);
+                }
+                fine.nParticlesLayers[layer][Channel] = 17.0f + static_cast<float>(layer);
+                fine.odParticleLayers[layer][Channel] = 0.04f;
+                auto coarse = fine;
+                coarse.seedBase = 0x187bac0991ULL;
+                coarse.nParticlesLayers[layer][Channel] = 6.0f + static_cast<float>(layer);
+                coarse.odParticleLayers[layer][Channel] = 0.125f;
+                GrainTripletScalePair pair{};
+                pair.fineOutput = output.data;
+                pair.coarseOutput = output.data + pixels;
+                pair.coarseSeed = coarse.seedBase;
+                pair.coarseParticles[layer] = coarse.nParticlesLayers[layer][Channel];
+                pair.coarseOpticalDensities[layer] = coarse.odParticleLayers[layer][Channel];
+                std::array<float, 4 * pixels> result{};
+                require_cuda(cudaMemset(output.data, 0xff, sizeof(result)));
+                require_cuda(launch_grain_triplet_scale_pair<Channel>({blocks, threads}, fine, width, height, input.data, pair));
+                grain_layer_triplet_current_frame_kernel<<<blocks, threads>>>(fine, width, height, input.data, output.data + 2 * pixels, Channel, {});
+                require_cuda(cudaGetLastError());
+                grain_layer_triplet_current_frame_kernel<<<blocks, threads>>>(coarse, width, height, input.data, output.data + 3 * pixels, Channel, {});
+                require_cuda(cudaGetLastError());
+                require_cuda(cudaMemcpy(result.data(), output.data, sizeof(result), cudaMemcpyDeviceToHost));
+                for (std::size_t i = 0; i < 2 * pixels; ++i) {
+                    require(std::isfinite(result[i]) &&
+                                std::bit_cast<std::uint32_t>(result[i]) == std::bit_cast<std::uint32_t>(result[i + 2 * pixels]),
+                            "Legacy paired particles differ from separate scales");
+                }
+            }
+        }
+    }
+
     void check_layer_density_lookup() {
         constexpr int channel = 1;
         constexpr std::size_t samples = 256;
@@ -872,6 +932,9 @@ int main() try {
     require_cuda(cudaSetDevice(0));
     check_stbn_sampling();
     check_particle_specialisation();
+    check_scale_pair_layers<1>();
+    check_scale_pair_layers<2>();
+    std::cout << "PASS: Legacy paired particles match separate scales for each M/Y layer with STBN and Philox\n";
     check_layer_density_lookup();
     std::size_t caseIndex = 0;
     for (const Shape shape : {Shape::Triplet, Shape::SeparateLayers, Shape::FinalLayerUnblurred, Shape::Unblurred, Shape::Simple}) {

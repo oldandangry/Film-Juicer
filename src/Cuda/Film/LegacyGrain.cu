@@ -621,17 +621,16 @@ namespace {
         return fast_poisson_device(lambda, rng);
     }
 
-    __device__ __forceinline__ float layer_particle_model_device(
-        LayerParticleModelSampleDevice sample) {
-        if (!sample.grain) {
-            return 0.0f;
-        }
+    struct LayerParticleTerms {
+        float probability;
+        float saturation;
+    };
+
+    __device__ __forceinline__ LayerParticleTerms layer_particle_terms_device(
+        const LayerParticleModelSampleDevice& sample) {
         float density = sample.density;
         const float densityMax = sample.densityMaximum;
-        const float nParticles = sample.particleCount;
-        const float odParticle = sample.particleOpticalDensity;
         const float uniformity = sample.uniformity;
-        const JuicerCuda::GrainPayload& grain = *sample.grain;
         if (!device_isfinite(density) || density < 0.0f) {
             density = 0.0f;
         }
@@ -643,7 +642,11 @@ namespace {
         if (!device_isfinite(saturation) || saturation <= 0.0f) {
             saturation = 1e-6f;
         }
+        return {probability, saturation};
+    }
 
+    __device__ __forceinline__ float sample_layer_particles_device(
+        const LayerParticleModelSampleDevice& sample, LayerParticleTerms terms) {
         GrainRngInitializationDevice initialization{};
         initialization.offsets = sample.offsets;
         initialization.seed = sample.seed;
@@ -655,17 +658,25 @@ namespace {
         initialization.frameOffset = sample.frameOffset;
         initialization.wangOffsetX = sample.wangOffsetX;
         initialization.wangOffsetY = sample.wangOffsetY;
-        GrainRngDevice rng(&grain, initialization);
-        const float lambda = nParticles / saturation;
+        GrainRngDevice rng(sample.grain, initialization);
+        const float lambda = sample.particleCount / terms.saturation;
         // Poisson thinning collapses the compound particle count into its
         // single-sample marginal without a second random sampler.
         const int grainCount =
-            poisson_sample_device(lambda * probability, rng);
-        float grainValue = static_cast<float>(grainCount) * odParticle * saturation;
+            poisson_sample_device(lambda * terms.probability, rng);
+        float grainValue = static_cast<float>(grainCount) * sample.particleOpticalDensity * terms.saturation;
         if (!device_isfinite(grainValue)) {
             grainValue = 0.0f;
         }
         return grainValue;
+    }
+
+    __device__ __forceinline__ float layer_particle_model_device(
+        LayerParticleModelSampleDevice sample) {
+        if (!sample.grain) {
+            return 0.0f;
+        }
+        return sample_layer_particles_device(sample, layer_particle_terms_device(sample));
     }
 
     struct LayerDensityPosition {
@@ -1620,14 +1631,6 @@ __global__ void __maxnreg__(79) grain_layer_triplet_current_frame_kernel(
 
 namespace {
     constexpr int kSharedChromaChannel = 1;
-
-    struct GrainTripletScalePair {
-        float* fineOutput = nullptr;
-        float* coarseOutput = nullptr;
-        std::uint64_t coarseSeed = 0;
-        float coarseParticles[3]{};
-        float coarseOpticalDensities[3]{};
-    };
 } // namespace
 
 template <int Channel>
@@ -1658,7 +1661,7 @@ static __global__ void __maxnreg__(79) grain_layer_triplet_scale_pair_kernel(
     const std::size_t index = y * static_cast<std::size_t>(width) + x;
     const auto absX = static_cast<std::uint64_t>(static_cast<std::int64_t>(fine.originX) + static_cast<std::int64_t>(x));
     const auto absY = static_cast<std::uint64_t>(static_cast<std::int64_t>(fine.originY) + static_cast<std::int64_t>(y));
-    const float3 densities = grain_triplet_densities_device(fine, inDensity[index], Channel);
+    float3 densities = grain_triplet_densities_device(fine, inDensity[index], Channel);
     const int useStbn = (fine.stbn && fine.stbnWidth > 0 && fine.stbnHeight > 0 && fine.stbnFrames > 0) ? 1 : 0;
     const float clumpFactor = grain_clump_factor_device(fine, absX, absY);
     const float breathingFactor = grain_breathing_factor_device(fine, absX, absY);
@@ -1668,38 +1671,48 @@ static __global__ void __maxnreg__(79) grain_layer_triplet_scale_pair_kernel(
         wang_offsets_device(fine, absX, absY, wangOffsetX, wangOffsetY);
     }
 
-    for (int scale = 0; scale < 2; ++scale) {
-        const bool coarse = scale != 0;
-        const auto seed = coarse ? pair.coarseSeed : fine.seedBase;
-        float3 scaleDensities = densities;
-        float sum = 0.0f;
-        for (int layer = 0; layer < 3; ++layer) {
-            const float density = scaleDensities.x;
-            scaleDensities.x = scaleDensities.y;
-            scaleDensities.y = scaleDensities.z;
-
-            LayerParticleModelSampleDevice sample{};
+    float sums[2]{};
+    for (int layer = 0; layer < 3; ++layer) {
+        const float density = densities.x;
+        densities.x = densities.y;
+        densities.y = densities.z;
+        LayerParticleModelSampleDevice sample{};
+        sample.density = density;
+        sample.densityMaximum = fine.densityMaxLayers[layer][Channel];
+        sample.uniformity = fine.uniformity[Channel];
+        sample.absoluteX = absX;
+        sample.absoluteY = absY;
+        sample.grain = &fine;
+        sample.useStbn = useStbn;
+        sample.wangOffsetX = wangOffsetX;
+        sample.wangOffsetY = wangOffsetY;
+        const auto terms = layer_particle_terms_device(sample);
+        // Keep both layer sums in order and each scale's draws independent.
+#pragma unroll
+        for (int scale = 0; scale < 2; ++scale) {
+            const bool coarse = scale != 0;
+            const auto seed = coarse ? pair.coarseSeed : fine.seedBase;
             sample.offsets = &offsets[scale][layer];
-            sample.density = density;
-            sample.densityMaximum = fine.densityMaxLayers[layer][Channel];
             sample.particleCount = coarse ? pair.coarseParticles[layer] : fine.nParticlesLayers[layer][Channel];
             sample.particleOpticalDensity = coarse ? pair.coarseOpticalDensities[layer] : fine.odParticleLayers[layer][Channel];
-            sample.uniformity = fine.uniformity[Channel];
-            sample.absoluteX = absX;
-            sample.absoluteY = absY;
             sample.seed = GrainLayer{Channel, layer}.seed(seed);
-            sample.grain = &fine;
-            sample.useStbn = useStbn;
-            sample.wangOffsetX = wangOffsetX;
-            sample.wangOffsetY = wangOffsetY;
-            const float particles = layer_particle_model_device(sample);
+            const float particles = sample_layer_particles_device(sample, terms);
             const float value = density + (particles - density) * breathingFactor * clumpFactor;
-            sum += device_isfinite(value) ? value : 0.0f;
+            sums[scale] += device_isfinite(value) ? value : 0.0f;
         }
-        float* output = coarse ? pair.coarseOutput : pair.fineOutput;
-        output[index] = device_isfinite(sum) ? sum : 0.0f;
     }
+    pair.fineOutput[index] = device_isfinite(sums[0]) ? sums[0] : 0.0f;
+    pair.coarseOutput[index] = device_isfinite(sums[1]) ? sums[1] : 0.0f;
 }
+
+template <int Channel>
+cudaError_t launch_grain_triplet_scale_pair(
+    JuicerCuda::ImageLaunch launch, const JuicerCuda::GrainPayload& fine, int width, int height, const float* inDensity, const GrainTripletScalePair& pair) {
+    return JuicerCuda::launch_rows(launch, launch.block.y, grain_layer_triplet_scale_pair_kernel<Channel>, fine, width, height, inDensity, pair);
+}
+
+template cudaError_t launch_grain_triplet_scale_pair<1>(JuicerCuda::ImageLaunch, const JuicerCuda::GrainPayload&, int, int, const float*, const GrainTripletScalePair&);
+template cudaError_t launch_grain_triplet_scale_pair<2>(JuicerCuda::ImageLaunch, const JuicerCuda::GrainPayload&, int, int, const float*, const GrainTripletScalePair&);
 
 namespace {
     struct GrainBlurAccumulateInput {
@@ -2603,7 +2616,7 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             pair.coarseParticles[layer] = coarse.nParticlesLayers[layer][Channel];
             pair.coarseOpticalDensities[layer] = coarse.odParticleLayers[layer][Channel];
         }
-        auto error = JuicerCuda::launch_rows({blocks2D, threads2D, 0, stream}, threads2D.y, grain_layer_triplet_scale_pair_kernel<Channel>, fine, width, height, input, pair);
+        auto error = launch_grain_triplet_scale_pair<Channel>({blocks2D, threads2D, 0, stream}, fine, width, height, input, pair);
         if (error != cudaSuccess) {
             return error;
         }
