@@ -454,7 +454,8 @@ add_dependencies(JuicerTallFrameTests juicer_test_resources)
 foreach(scene IN ITEMS Quality Stock8 Stock35)
     add_test(NAME Ofx.Gpu.TallFrames.Halation.${scene} COMMAND JuicerTallFrameTests
         --gtest_filter=LongHalation.${scene} --gtest_fail_if_no_test_selected)
-    set_tests_properties(Ofx.Gpu.TallFrames.Halation.${scene} PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+    set_tests_properties(Ofx.Gpu.TallFrames.Halation.${scene} PROPERTIES
+        LABELS "gpu;tall-stress" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 endforeach()
 add_test(NAME Ofx.Gpu.TallFrames.Grain.Prepared COMMAND JuicerTallFrameTests
     --gtest_filter=LegacyGrain.PreparedLayers --gtest_fail_if_no_test_selected)
@@ -468,7 +469,7 @@ foreach(route IN ITEMS Direct Print)
         add_test(NAME Ofx.Gpu.TallFrames.${route}.${extent}
             COMMAND JuicerTallFrameTests --gtest_filter=Real/TallPicture.${route}/${extent} --gtest_fail_if_no_test_selected)
         set_tests_properties(Ofx.Gpu.TallFrames.${route}.${extent} PROPERTIES
-            LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+            LABELS "gpu;tall-stress" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
     endforeach()
     add_test(NAME Ofx.Gpu.TallFrames.${route}.Ordinary
         COMMAND JuicerTallFrameTests --gtest_filter=TallFrames.${route}* --gtest_fail_if_no_test_selected)

@@ -195,6 +195,11 @@ a saved selection default to **Legacy**.
 The testing-enabled build supplies CTest's executables and fixtures.
 Release module tests use the production candidate from the same preset. Run Windows and WSL GPU checks
 one OS at a time. CTest uses a 300-second per-test timeout.
+The examples below show full selections. Use the
+[local scope and filters](../tests/README.md#routine-local-selections)
+to decide when a focused or routine run applies. Complete both local
+Release production checks before enabling tests in either Release tree,
+including when a focused consumer needs a new package.
 
 The following example uses WSL Debug. The testing-enabled build supplies the
 registered binaries, runtime resources and staged module used by the production

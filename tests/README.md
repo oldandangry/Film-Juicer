@@ -63,34 +63,72 @@ that label. Retain the CTest and Cargo output and exit status for review.
 
 ### Routine local selections
 
-These selections apply to unrelated, low-risk changes that already warrant
-broad local validation. Run focused consumers while editing and all host
-checks and workspace doctests at cutover. The GPU selection continues to
-exclude the optional MultiDevice case. Hosted jobs use the full selections.
+Choose local scope from the diff and the consumers it can affect. Combine
+risks and follow stricter active requirements. A new review, handoff or
+commit ID alone does not require another matrix. Reuse an unaffected pass
+under its original identity only after matching sources, generated rules,
+dependencies, flags, tools, resources, fixtures, binaries and commands.
+Recheck changed behavior and its family. If a Release consumer needs a
+current package, even a linked test can require the
+[production sequence](#release-package-checks) on both systems. Never
+edit a stamp or combine different candidates into a fresh matrix result.
 
-Use the full four-preset matrix for changes to the harness, toolchains,
-packaging, resources, decoding, scientific or numerical behavior, stocks,
-grain, spectral or Print math, rendering, geometry, seeds, OFX admission,
-ownership, lifetimes or CUDA. Use it for changed expectations, uncertain
-impact, failure investigations and release qualification.
+**Run a fresh full four-preset matrix** whenever product implementation,
+execution behavior or shared infrastructure changes. Even a change to when
+the product flushes diagnostic logs requires full qualification.
 
-| Preset | Single-GPU cases | Rust placement proofs |
-| --- | ---: | ---: |
-| Windows Release | 42 | 20 |
-| WSL Release | 26 | 20 |
-| Windows Debug | 18 | 2 |
-| WSL Debug | 18 | 2 |
+Examples include changes to the shared harness, test selection,
+fixture infrastructure, discovery, dispatch, failure policy, assertion
+coverage, toolchains, product or package graphs, verification, ABI, exports,
+settings, features, resources, decoding, scientific or numerical behavior,
+stocks, grain, spectral or Print math, rendering, geometry, launch or sweep
+policy, seeds, OFX admission, ownership, lifetimes and CUDA. Include changed
+expectations, product failure investigations, uncertain impact and release
+qualification. Hosted jobs keep their full selections.
 
-Use the full GPU command for Windows Release. WSL Release omits 16 bank
-tests. Both Debug presets omit the same banks and eight staged witnesses.
-The reduced selections retain Ektar and Velvia100 bank faults and all 13
-non-bank, non-staged single-GPU cases. The Debug selections also retain
-the baseline, VeritaAndVision3 and Velvia staged witnesses. Use the second
-command with the corresponding Debug preset.
+The following narrower scopes apply only in isolation. Establish that a
+test defect is confined to the test before taking a narrower path.
+
+| Change | Minimum local checks |
+| --- | --- |
+| Unshipped prose | Whitespace, links and contextual review. |
+| Isolated tooling or disposable test correction without changing product inputs, dispatch, coverage or verifier | Affected tests on Windows and WSL, applicable formatting and lint. For tidy, include positive and negative real inputs in memory, a direct command and both CUDA sides. For disposable tests run the whole [packaging suite](#release-package-checks) on both systems. No product build needed. |
+| Native test body only, such as cleanup in one case | Build and analyze the target, run its complete family and neighboring consumers in all four presets. Keep actual staged checks for staged or loader paths. A tall-frame test change runs all 35 in each preset. |
+| Installed, non-executable content alone with unchanged membership and no runtime reader, such as a notice correction | Both disposable suites, all four builds and package checks, all host, full Rust and doctests, all staged GPU routes and affected linked consumers. Require the equivalence checks below. |
+
+For the installed-content exception, identify staged commands from
+`juicer_add_staged_test` and Release `audited_release` requirements. Check
+the equivalent Debug commands. Expect 47 Windows or 36 Linux staged routes
+per preset including host, of which 34 are GPU. Run the exact GPU names
+with an anchored `-R` union and the full GPU label flags, including automatic
+Release setup. Compare shipping inputs, effective flags, libraries, modules,
+dependencies, resources and commands against a known good control. Account
+for the intended content, record and archive differences. Use the full
+matrix without a control or on any unexplained difference.
+
+**Routine broad runs** apply only to unrelated, low-risk work that warrants
+broad validation and meets no full qualification trigger. Keep all host
+checks and workspace doctests in both broad modes. MultiDevice stays
+optional. Count automatic Release host setup separately from GPU cases.
+
+| Preset | Full single GPU | Routine single GPU | Routine Rust placement proofs |
+| --- | ---: | ---: | ---: |
+| Windows Release | 78 | 47 | 20 |
+| WSL Release | 78 | 31 | 20 |
+| Windows Debug | 78 | 23 | 2 |
+| WSL Debug | 78 | 23 | 2 |
+
+Routine GPU runs omit only the 31 [tall stress cases](#tall-frames-and-long-halation-sweeps)
+per preset plus the following name exclusions. WSL Release omits 16 bank
+faults. Both Debug presets omit the same banks and eight staged witnesses.
+Keep Ektar and Velvia100 bank faults, the baseline, VeritaAndVision3 and
+Velvia staged witnesses, FilmProcessing and independent lifetime tests.
+Use the last command with either Debug preset.
 
 ```sh
-ctest --preset linux-release -L '^gpu$' -LE '^multi-gpu$' -E '^Ffi[.]Gpu[.](C200|Pro400H|Xtra400|UltraMax400|Verita200D|Vision3250D|Vision3500T|Provia100F|Ektachrome100|Kodachrome64|Vision350D|Vision3200T|Portra160|Portra800|Portra800Push1|Portra800Push2)BankFailure$' --no-tests=error --output-on-failure
-ctest --preset linux-debug -L '^gpu$' -LE '^multi-gpu$' -E '^Ffi[.]Gpu[.]((C200|Pro400H|Xtra400|UltraMax400|Verita200D|Vision3250D|Vision3500T|Provia100F|Ektachrome100|Kodachrome64|Vision350D|Vision3200T|Portra160|Portra800|Portra800Push1|Portra800Push2)BankFailure|GrainV2(XtraAndUltraMax|Provia|Ektachrome|Kodachrome|Vision350DAnd200T|Portra160|Portra800|Portra800Push)Staged)$' --no-tests=error --output-on-failure
+ctest --preset windows-clang-release -L '^gpu$' -LE '^(multi-gpu|tall-stress)$' --no-tests=error --output-on-failure
+ctest --preset linux-release -L '^gpu$' -LE '^(multi-gpu|tall-stress)$' -E '^Ffi[.]Gpu[.](C200|Pro400H|Xtra400|UltraMax400|Verita200D|Vision3250D|Vision3500T|Provia100F|Ektachrome100|Kodachrome64|Vision350D|Vision3200T|Portra160|Portra800|Portra800Push1|Portra800Push2)BankFailure$' --no-tests=error --output-on-failure
+ctest --preset linux-debug -L '^gpu$' -LE '^(multi-gpu|tall-stress)$' -E '^Ffi[.]Gpu[.]((C200|Pro400H|Xtra400|UltraMax400|Verita200D|Vision3250D|Vision3500T|Provia100F|Ektachrome100|Kodachrome64|Vision350D|Vision3200T|Portra160|Portra800|Portra800Push1|Portra800Push2)BankFailure|GrainV2(XtraAndUltraMax|Provia|Ektachrome|Kodachrome|Vision350DAnd200T|Portra160|Portra800|Portra800Push)Staged)$' --no-tests=error --output-on-failure
 ```
 
 In both Debug workspaces, keep the Portra 400 and Velvia 100 placement
@@ -109,7 +147,8 @@ binary IDs and full test names. Require exactly the named omissions and
 retain newly added unrelated cases. Use the full matrix on unexplained
 drift or an empty selection. Confirm completions against discovery.
 
-The local trade-off is later detection of stock-specific Linux path defects,
+The local trade-off is later detection of large-frame and long-sweep
+regressions, stock-specific Linux path defects,
 Debug-only render and recovery failures, or Debug-only placement and
 rounding regressions.
 
@@ -142,6 +181,25 @@ order without a GPU. `Ofx.Gpu.FrameAndPrintEdits` runs the staged probe with
 reopening. `Ffi.Gpu.ProductionPreparedRender` runs the probe with `--summary`.
 
 ### Tall frames and long halation sweeps
+
+The full GPU selection includes all 35 cases. Routine runs keep
+`Direct.Ordinary`, `Print.Ordinary`, `Grain.Prepared` and `Halation.Bands`,
+including stop, gate-tap and setup-failure checks. Verify that
+`tall-stress` selects exactly `Halation.Quality`, `Halation.Stock8`,
+`Halation.Stock35` and both Direct and Print for each of these extents
+under `Ofx.Gpu.TallFrames.`.
+
+```text
+8x131070 7x131071 8x524280 7x524281 8x1048560 7x1048561 8x1048562
+8x2097120 7x2097121 8x2097122 7x5592405 8x5592406 524281x8 2097121x8
+```
+
+For stress-only discovery add `-N -V` to this command. No routine case may
+appear in that selection.
+
+```sh
+ctest --preset linux-debug -L '^tall-stress$' -LE '^multi-gpu$' --no-tests=error --output-on-failure
+```
 
 `Ofx.Gpu.TallFrames.*` uses [the in-process OFX host](ofx/tall_frames_test.cpp)
 with observed CUDA objects and test replacements for the block-row and band limits.
@@ -253,7 +311,12 @@ consumer requests a full read-only audit. CTest also runs the
 loads the Release bundle, even when running only GPU cases. Leave fixture
 setup enabled and count this host check separately from GPU results.
 
-Run `python3.13 tests/packaging/check_release.py` (Windows `python` in the
+Run the disposable suite on both systems for packaging and its tests,
+configuration, install rules, package verification, fixture gating, CI
+affecting those paths and release qualification. Omit it on unrelated
+local edits. Both hosted Release jobs retain it.
+
+Use `python3.13 tests/packaging/check_release.py` (Windows `python` in the
 developer shell) to exercise the graph on small disposable files. It checks
 missing and altered inputs, the benchmark launch guard without a benchmark
 run, branch and option changes, project-root validation, the analysis target
