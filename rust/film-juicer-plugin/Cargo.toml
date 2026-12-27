@@ -12,6 +12,7 @@ crate-type = ["staticlib"]
 film-juicer-core = { path = "../film-juicer-core" }
 
 [features]
+dir-test-support = ["film-juicer-core/dir-test-support"]
 publication-test-support = ["film-juicer-core/publication-test-support"]
 
 [lints]

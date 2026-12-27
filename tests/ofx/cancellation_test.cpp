@@ -719,6 +719,136 @@ namespace {
         EXPECT_EQ(submissions, 1U);
     }
 
+    class DirEditsOfx : public ImplicitStreamOfx, public testing::WithParamInterface<bool> {
+    protected:
+        DirEditsOfx() : ImplicitStreamOfx({"dir-edits", GetParam() ? "negative-print" : "negative-direct", GetParam() ? "NegativePrintScan" : "NegativeDirectScan", 1, 4, 1024, 8, 0, 37.25}) {}
+
+        void TearDown() override {
+            beforeRenderAdmission = {};
+            for (auto* const stream : streams) {
+                if (stream) {
+                    EXPECT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                }
+            }
+            if (other) {
+                EXPECT_EQ(plugin->mainEntry(kOfxActionDestroyInstance, other, nullptr, nullptr), kOfxStatOK);
+            }
+            ImplicitStreamOfx::TearDown();
+            for (auto* const stream : streams) {
+                if (stream) {
+                    EXPECT_EQ(cudaStreamDestroy(stream), cudaSuccess);
+                }
+            }
+        }
+
+        OfxImageEffectHandle other = nullptr;
+        std::array<cudaStream_t, 2> streams{};
+    };
+
+    TEST_P(DirEditsOfx, TwoInstancesMatchFirstPicturesAcrossProcessingEdits) {
+        for (auto& stream : streams) {
+            ASSERT_EQ(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), cudaSuccess);
+        }
+        struct Grade {
+            double stops;
+            int link;
+            int dir;
+        };
+        constexpr std::array grades{Grade{0., 0, 1}, Grade{1.125, 0, 1}, Grade{1.125, 1, 1}, Grade{1.125, 1, 0}, Grade{-0.75, 1, 1}};
+        const auto set = [&](OfxImageEffectHandle target, Grade grade) {
+            host.set_value(target, "NegativePush", {grade.stops});
+            host.set_value(target, "LinkCameraExposureToPush", {grade.link});
+            host.set_value(target, "CouplersActive", {grade.dir});
+        };
+        const auto open = [&](OfxImageEffectHandle& target, Grade grade) {
+            auto* const candidate = host.create_effect();
+            ofx_test::author_parameters(host, candidate, renderCase);
+            host.set_value(candidate, "GlareActive", {0});
+            set(candidate, grade);
+            ASSERT_EQ(plugin->mainEntry(kOfxActionCreateInstance, candidate, nullptr, nullptr), kOfxStatOK);
+            target = candidate;
+        };
+        std::array<std::uint64_t, 2> tokens{};
+        const auto draw = [&](OfxImageEffectHandle target, std::size_t lane, Grade grade, std::vector<float>& words) {
+            images.stream = streams[lane];
+            ofx_test::configure(host, target, renderCase, images);
+            ASSERT_EQ(cudaMemcpyAsync(images.destination, canaries.data(), bytes(), cudaMemcpyHostToDevice, images.stream), cudaSuccess);
+            host.clear_calls();
+            unsigned submissions = 0;
+            beforeRenderAdmission = [&](FjCuda*, const FjCudaContext&, const FjSubmission& selection) {
+                ++submissions;
+                tokens[lane] = selection.instance_token;
+                EXPECT_EQ(selection.dir_hash > 1, grade.dir != 0);
+            };
+            const auto status = plugin->mainEntry(kOfxImageEffectActionRender, target, host.action_args(), nullptr);
+            beforeRenderAdmission = {};
+            ASSERT_EQ(status, kOfxStatOK);
+            ASSERT_EQ(submissions, 1U);
+            words.resize(source.size());
+            ASSERT_EQ(cudaMemcpyAsync(words.data(), images.destination, bytes(), cudaMemcpyDeviceToHost, images.stream), cudaSuccess);
+            ASSERT_EQ(cudaStreamSynchronize(images.stream), cudaSuccess);
+            EXPECT_TRUE(ofx_test::canaries_preserved(canaries, words, renderCase));
+            EXPECT_TRUE(ofx_test::alpha_preserved(source, words, renderCase));
+            unsigned stops = 0;
+            unsigned links = 0;
+            unsigned active = 0;
+            for (const auto& read : host.parameter_reads()) {
+                if (!read.time) {
+                    continue;
+                }
+                EXPECT_EQ(read.time, renderCase.time);
+                if (read.name == "NegativePush") {
+                    ++stops;
+                    EXPECT_EQ(read.values, (std::vector<ofx_test::InstanceValue>{grade.stops}));
+                } else if (read.name == "LinkCameraExposureToPush") {
+                    ++links;
+                    EXPECT_EQ(read.values, (std::vector<ofx_test::InstanceValue>{grade.link}));
+                } else if (read.name == "CouplersActive") {
+                    ++active;
+                    EXPECT_EQ(read.values, (std::vector<ofx_test::InstanceValue>{grade.dir}));
+                }
+            }
+            EXPECT_EQ(stops, 1U);
+            EXPECT_EQ(links, grade.stops == 0. ? 0U : 1U);
+            EXPECT_EQ(active, 1U);
+        };
+
+        ASSERT_EQ(plugin->mainEntry(kOfxActionDestroyInstance, effect, nullptr, nullptr), kOfxStatOK);
+        effect = nullptr;
+        std::array<std::vector<float>, grades.size()> controls;
+        for (std::size_t i = 0; i < grades.size(); ++i) {
+            ASSERT_NO_FATAL_FAILURE(open(other, grades[i]));
+            ASSERT_NO_FATAL_FAILURE(draw(other, 1, grades[i], controls[i]));
+            ASSERT_EQ(plugin->mainEntry(kOfxActionDestroyInstance, other, nullptr, nullptr), kOfxStatOK);
+            other = nullptr;
+            // Unload the submitted owner so every control starts without warm tables.
+            ASSERT_EQ(plugin->mainEntry(kOfxActionUnload, nullptr, nullptr, nullptr), kOfxStatOK);
+            loaded = false;
+            ASSERT_EQ(plugin->mainEntry(kOfxActionLoad, nullptr, nullptr, nullptr), kOfxStatOK);
+            loaded = true;
+            if (i != 0) {
+                ASSERT_NE(controls[i], controls[i - 1]);
+            }
+        }
+        ASSERT_NO_FATAL_FAILURE(open(effect, grades[0]));
+        ASSERT_NO_FATAL_FAILURE(open(other, grades[0]));
+        std::vector<float> actual;
+        for (const auto index : {0U, 1U, 1U, 2U, 3U, 2U, 4U, 0U}) {
+            SCOPED_TRACE(index);
+            for (const auto lane : {0U, 1U}) {
+                auto* const target = lane == 0 ? effect : other;
+                set(target, grades[index]);
+                ASSERT_NO_FATAL_FAILURE(draw(target, lane, grades[index], actual));
+                EXPECT_EQ(std::memcmp(actual.data(), controls[index].data(), bytes()), 0);
+            }
+            EXPECT_NE(tokens[0], tokens[1]);
+        }
+    }
+
+    INSTANTIATE_TEST_SUITE_P(Routes, DirEditsOfx, testing::Bool(), [](const testing::TestParamInfo<bool>& info) {
+        return info.param ? "Print" : "Direct";
+    });
+
     class LargePrintOfx : public ImplicitStreamOfx {
     protected:
         LargePrintOfx() : ImplicitStreamOfx({"negative-print", "negative-print", "NegativePrintScan", 0, 4, 7680, 540}) {}

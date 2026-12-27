@@ -7,6 +7,10 @@
 
 #include "Hash.h"
 
+#if defined(JUICER_TEST_SEAMS)
+#include "dir_layout_observation.h"
+#endif
+
 namespace {
 
     void copy_film_floats(float* dst, const float* src, int count) {
@@ -190,6 +194,9 @@ namespace JuicerCuda {
             out.filmDevelop.dirDensG = prepared.dirDensG;
             out.filmDevelop.dirDensR = prepared.dirDensR;
         }
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::observe_dir_payload(input, prepared, out);
+#endif
         return true;
     }
 

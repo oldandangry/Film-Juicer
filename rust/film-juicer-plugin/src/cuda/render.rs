@@ -110,24 +110,16 @@ pub(super) fn preflight_with_abort(
     Ok(abort.query()?.then(cancelled))
 }
 
-pub(super) fn render(
-    owner: &Owner,
-    assets: &Assets,
-    state: &RenderState,
-    frame: &Frame<'_>,
-    policy: &FramePolicy,
+pub(super) fn select_submission(
     instance: &Instance,
-    abort: &Abort<'_>,
-) -> Result<Completion, Failure> {
-    let grain_v2 = super::frame::grain_v2(state, frame.raw())?;
-    let preview = edge::metering(frame, meter(state.input().meter()))?;
-    let context = owner.inspect(frame)?;
-    if let Some(outcome) = preflight_with_abort(abort, || preflight(state, frame.raw(), policy))? {
-        return Ok(Completion::new(outcome, String::new(), Ok(())));
-    }
+    state: &RenderState,
+    frame_token: u64,
+    context: &sys::FjCudaContext,
+    preview: &sys::FjAutoExposure,
+) -> Result<(submission::Selection, sys::FjSubmission), Failure> {
     let selection = instance
         .select_submission(submission::Key {
-            frame_token: frame.frame_token(),
+            frame_token,
             device_id: context.device_id,
             context: context.context,
             epoch: context.epoch,
@@ -150,6 +142,27 @@ pub(super) fn render(
         scanner_hash: reservation.key.scanner,
         auto_exposure_hash: reservation.key.auto_exposure,
     };
+    Ok((selection, selected))
+}
+
+pub(super) fn render(
+    owner: &Owner,
+    assets: &Assets,
+    state: &RenderState,
+    frame: &Frame<'_>,
+    policy: &FramePolicy,
+    instance: &Instance,
+    abort: &Abort<'_>,
+) -> Result<Completion, Failure> {
+    let grain_v2 = super::frame::grain_v2(state, frame.raw())?;
+    let preview = edge::metering(frame, meter(state.input().meter()))?;
+    let context = owner.inspect(frame)?;
+    if let Some(outcome) = preflight_with_abort(abort, || preflight(state, frame.raw(), policy))? {
+        return Ok(Completion::new(outcome, String::new(), Ok(())));
+    }
+    let (selection, selected) =
+        select_submission(instance, state, frame.frame_token(), &context, &preview)?;
+    let reservation = &selection.reservation;
     let descriptors = super::frame::prepare(state, frame.raw())?;
     let noise = state
         .legacy_grain()

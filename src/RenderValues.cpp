@@ -7,6 +7,10 @@
 
 #include "Hash.h"
 
+#if defined(JUICER_TEST_SEAMS)
+#include "dir_layout_observation.h"
+#endif
+
 namespace {
 
     template <typename T>
@@ -180,8 +184,12 @@ namespace Spektrafilm {
         hash_dir_filter_plan(hash, out.filterPlan);
         hash_dir_plane_roles(hash, out.planeRoles);
         hash_dir_plane_roles(hash, out.targetPlaneRoles);
-        out.hash = hash;
-        return out.hash != 0;
+#if defined(JUICER_TEST_SEAMS)
+        hash = JuicerTest::dir_spread_finish(hash);
+#endif
+        // Only active descriptors reach this finish. Reserve both inactive words.
+        out.hash = hash < 2 ? hash + 2 : hash;
+        return true;
     }
 
     void resolve_spatial_dir_scratch(SpatialDirDescriptor& descriptor) noexcept {

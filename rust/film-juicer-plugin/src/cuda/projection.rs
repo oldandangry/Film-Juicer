@@ -498,6 +498,150 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn dir_projection_spread_and_submission_share_the_prepared_identity() {
+        use crate::{
+            cuda::{edge::FramePolicy, frame, render},
+            instance::Instance,
+        };
+        use film_juicer_core::frame::Domain;
+        let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+        let bounds = sys::FjRect {
+            x1: 0,
+            y1: 0,
+            x2: 1920,
+            y2: 1080,
+        };
+        let image = sys::FjImage {
+            address: 0,
+            bounds,
+            row_bytes: 0,
+            components: 4,
+            depth: 0,
+        };
+        let context = sys::FjCudaContext {
+            device_id: 0,
+            context: 5,
+            epoch: 1,
+        };
+        let preview = sys::FjAutoExposure {
+            source_bounds: bounds,
+            meter_bounds: bounds,
+            preview_width: 1920,
+            preview_height: 1080,
+            method: 0,
+            hash: 7,
+        };
+        let mut params = capture::Params {
+            film_profile_key: "kodak_portra_400".into(),
+            spectral_upsampling_mode: 1,
+            scan_route: ScanRoute::NegativeDirect,
+            output_gamut_compression_enabled: 0,
+            ..capture::defaults()
+        };
+        for (active, width) in [(false, 20.0), (true, 0.0), (true, 20.0)] {
+            params.dir_couplers.active = active;
+            params.dir_couplers.diffusion_size_um = width;
+            let build = || recipe::prepare(&assets, &params).unwrap();
+            let check = |state: recipe::RenderState| {
+                let policy = FramePolicy::prepare(
+                    &state,
+                    Domain {
+                        x: 0,
+                        y: 0,
+                        width: 1920,
+                        height: 1080,
+                    },
+                )
+                .unwrap();
+                let raw = sys::FjFrame {
+                    source: image,
+                    destination: image,
+                    render_window: bounds,
+                    full_frame_extent: bounds,
+                    stream: 0,
+                    flags: 0,
+                    pixel_size_um: policy.pixel_size_um(),
+                    time_frames: 0.,
+                    frame_rate: 24.,
+                    session_seed: 42,
+                    clip_token: 7,
+                    effects_geometry: sys::FjEffectsGeometry {
+                        pixel_definition: policy.raw().geometry.full_frame,
+                        canonical_x: 0.,
+                        canonical_y: 0.,
+                        canonical_width: 1920.,
+                        canonical_height: 1080.,
+                        scale_x: 1.,
+                        scale_y: 1.,
+                        pixel_aspect_ratio: 1.,
+                    },
+                };
+                let instance = Instance::new();
+                instance.bind_identity(42, 1).unwrap();
+                let mut first = None;
+                for warm in [false, true] {
+                    let descriptors = frame::prepare(&state, &raw)
+                        .map_err(|e| e.diagnostic)
+                        .unwrap();
+                    let prepared =
+                        host_data(&state, &policy.raw().optics, &descriptors, &preview, None)
+                            .unwrap();
+                    let dir = prepared.dir_couplers;
+                    assert_eq!(dir.hash, state.dir().hash());
+                    assert_eq!(
+                        dir.compensated_axes_hash,
+                        state.dir().compensated_axes_hash()
+                    );
+                    assert_eq!(dir.mode != sys::FJ_DIR_INACTIVE, active);
+                    if active {
+                        assert!(dir.hash > 1 && dir.compensated_axes_hash > 1);
+                        for (span, axis) in dir
+                            .compensated_axes_rgb
+                            .iter()
+                            .zip(state.dir().compensated_axes_rgb())
+                        {
+                            assert_eq!(span.data, axis.as_ptr());
+                            assert_eq!(span.count, axis.len());
+                        }
+                    } else {
+                        assert_eq!((dir.hash, dir.compensated_axes_hash), (0, 0));
+                    }
+                    let spread = active && width > 0.0;
+                    assert_eq!(
+                        prepared.spatial_dir.recipe_hash,
+                        if spread { dir.hash } else { 0 }
+                    );
+                    assert_eq!(prepared.spatial_dir.component_count > 0, spread);
+                    let (selection, selected) =
+                        render::select_submission(&instance, &state, 0, &context, &preview)
+                            .map_err(|e| e.diagnostic)
+                            .unwrap();
+                    assert_eq!(selected.dir_hash, if active { dir.hash } else { 1 });
+                    assert_eq!(selection.reused, warm);
+                    assert_eq!(
+                        *first.get_or_insert(selected.submission_id),
+                        selected.submission_id
+                    );
+                    instance.publish_submission(&selection.reservation).unwrap();
+                }
+            };
+            check(build());
+            #[cfg(feature = "dir-test-support")]
+            if active {
+                use film_juicer_core::film::dir::test_support::{Finish, force};
+                for (raw, expected) in [(0, 2), (1, 3)] {
+                    let axes = force(Finish::Axes, raw, build);
+                    assert_eq!(axes.dir().compensated_axes_hash(), expected);
+                    check(axes);
+                    let recipe = force(Finish::Recipe, raw, build);
+                    assert_eq!(recipe.dir().hash(), expected);
+                    check(recipe);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn scanner_output_space_keeps_the_native_tag() {
         let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
         let mut params = capture::Params {

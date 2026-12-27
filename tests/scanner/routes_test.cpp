@@ -120,7 +120,36 @@ namespace JuicerTest {
         std::vector<double> weights;
     };
 
+    struct DirBindings {
+        std::optional<std::uint64_t> forceSpread;
+        std::uint64_t rawSpread = 0;
+        unsigned finishes = 0;
+        unsigned preparations = 0;
+        unsigned payloads = 0;
+        unsigned gaussianRequests = 0;
+        bool reused = false;
+        JuicerCuda::Resources* resources = nullptr;
+        std::uint64_t axes = 0;
+        std::uint64_t recipe = 0;
+        std::uint64_t preparedRecipe = 0;
+        std::uint64_t spreadOwner = 0;
+        std::uint64_t descriptor = 0;
+        const float* weights = nullptr;
+        std::array<const float*, 6> prepared{};
+        std::array<const float*, 6> payload{};
+        JuicerCuda::DirMode mode = JuicerCuda::DirMode::Inactive;
+        unsigned initializations = 0;
+        unsigned completions = 0;
+        unsigned combined = 0;
+        unsigned channels = 0;
+        const int* flag = nullptr;
+        bool sampleFlag = false;
+        int sourceBits = 0;
+        int finalBits = 0;
+    };
+
     struct DirObservation {
+        DirBindings* bindings = nullptr;
         std::span<const CertifiedBoundary> certifiedBoundaries;
         std::unique_ptr<float, decltype(&cudaFree)>* pendingBlurBacking = nullptr;
         JuicerCuda::Resources* undersizeBlur = nullptr;
@@ -528,7 +557,96 @@ namespace JuicerTest {
         }
     }
 
-    void observe_dir_build() noexcept {
+    static DirBindings* dir_bindings() noexcept {
+        return dirObservation ? dirObservation->bindings : nullptr;
+    }
+
+    std::uint64_t dir_spread_finish(std::uint64_t raw) noexcept {
+        if (auto* const binding = dir_bindings()) {
+            ++binding->finishes;
+            binding->rawSpread = binding->forceSpread.value_or(raw);
+            return binding->rawSpread;
+        }
+        return raw;
+    }
+
+    void observe_dir_resources(JuicerCuda::Resources& resources, bool reused) noexcept {
+        if (auto* const binding = dir_bindings()) {
+            ++binding->preparations;
+            binding->resources = &resources;
+            binding->reused = reused;
+        }
+    }
+
+    void observe_dir_payload(const JuicerCuda::FilmPayloadInput& input, const JuicerCuda::FilmPreparedView& prepared, const JuicerCuda::FilmPayloadPack& payload) noexcept {
+        if (auto* const binding = dir_bindings()) {
+            ++binding->payloads;
+            binding->axes = input.dirAxesHash;
+            binding->recipe = input.dirHash;
+            binding->preparedRecipe = prepared.dirCouplersHash;
+            const auto& film = payload.filmDevelop;
+            binding->mode = film.dir.mode;
+            binding->prepared = {prepared.dirDensB.x, prepared.dirDensB.y, prepared.dirDensG.x, prepared.dirDensG.y, prepared.dirDensR.x, prepared.dirDensR.y};
+            binding->payload = {film.dirDensB.x, film.dirDensB.y, film.dirDensG.x, film.dirDensG.y, film.dirDensR.x, film.dirDensR.y};
+        }
+    }
+
+    static void sample_dir_flag(const int* flag, cudaStream_t stream, int& bits) {
+        ASSERT_NE(flag, nullptr);
+        ASSERT_EQ(cudaMemcpyAsync(&bits, flag, sizeof(bits), cudaMemcpyDeviceToHost, stream), cudaSuccess);
+        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+    }
+
+    void observe_dir_initialization(const int* flag, cudaStream_t stream) {
+        if (auto* const binding = dir_bindings()) {
+            ++binding->initializations;
+            binding->flag = flag;
+            if (binding->sampleFlag) {
+                int bits = -1;
+                sample_dir_flag(flag, stream, bits);
+                EXPECT_EQ(bits, 0);
+            }
+        }
+    }
+
+    void observe_dir_source(const int* flag, int channel, cudaStream_t stream) {
+        if (auto* const binding = dir_bindings()) {
+            if (channel < 0) {
+                ++binding->combined;
+            } else {
+                binding->channels |= 1U << channel;
+            }
+            EXPECT_EQ(binding->initializations, 1U);
+            EXPECT_NE(flag, nullptr);
+            EXPECT_EQ(flag, binding->flag);
+            if (binding->sampleFlag && flag) {
+                // Before filtering, development or even the next streamed channel.
+                int bits = 0;
+                sample_dir_flag(flag, stream, bits);
+                if (channel <= 0) {
+                    binding->sourceBits = bits;
+                }
+                EXPECT_EQ(bits, binding->sourceBits);
+            }
+        }
+    }
+
+    void observe_dir_completion(const int* flag, cudaStream_t stream) {
+        if (auto* const binding = dir_bindings()) {
+            ++binding->completions;
+            EXPECT_EQ(flag, binding->flag);
+            if (binding->sampleFlag) {
+                sample_dir_flag(flag, stream, binding->finalBits);
+            }
+        }
+    }
+
+    void observe_dir_build(const Spektrafilm::SpatialDirDescriptor& descriptor, std::uint64_t boundHash, const float* weights) noexcept {
+        if (auto* const binding = dir_bindings()) {
+            binding->spreadOwner = descriptor.dirRecipeHash;
+            binding->descriptor = boundHash;
+            binding->weights = weights;
+        }
         if (dirObservation) {
             ++dirObservation->builds;
         }
@@ -1160,6 +1278,9 @@ namespace {
     }
 
     FjStatus gaussian(void*, const FjGaussianKernelInput* input, FjGaussianKernelView* output, FjGaussianKernelFailure* failure, FjErrorBuffer*) {
+        if (auto* const binding = JuicerTest::dir_bindings()) {
+            ++binding->gaussianRequests;
+        }
         static constexpr std::array weights{0.25F, 0.5F, 0.25F};
         static constexpr std::array identity{0.F, 1.F, 0.F};
         if (input && input->radius == 2 && input->sigma_px == kRadiusTwoUnsharpSigma) {
@@ -1425,7 +1546,7 @@ namespace {
             const auto gamutHash = (value.output_color.flags & FJ_COLOR_GAMUT_COMPRESSION) ? value.output_color.gamut_recipe_hash : 0U;
             const auto binding = Hash::hash_uint64_values({JuicerCuda::spectral_binding_digest(value), gamutHash});
             const auto hashes = JuicerCuda::ResourceManager::make_key_digests(value.recipe_hash, value.dir_couplers.hash, binding, meter.hash);
-            return {1, 0, id, hashes.uploadCoreHash, hashes.dirHash, hashes.scannerHash, hashes.autoExposureHash};
+            return {instanceToken, 0, id, hashes.uploadCoreHash, hashes.dirHash, hashes.scannerHash, hashes.autoExposureHash};
         }
 
         FjRenderOutcome render(FjPreparedHostData value, std::uint64_t id, FjAbortCallback abort = {}) {
@@ -1647,6 +1768,7 @@ namespace {
         FjCuda* owner = nullptr;
         FjFrame frame{};
         FjAutoExposure meter{};
+        std::uint64_t instanceToken = 1;
         std::string diagnostic;
         std::array<float, kFrameWords> pixels{};
     };
@@ -3656,6 +3778,303 @@ namespace {
         const auto epoch = root.contextEpoch;
         ASSERT_EQ(fj_cuda_shutdown(owner, nullptr).category, FJ_STATUS_SUCCESS);
         EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
+    }
+
+    TEST_F(DirLayouts, ActiveIdentitiesSurviveColdAndWarmBindings) {
+        cudaStream_t other = nullptr;
+        ASSERT_EQ(cudaStreamCreateWithFlags(&other, cudaStreamNonBlocking), cudaSuccess);
+        const std::unique_ptr<std::remove_pointer_t<cudaStream_t>, decltype(&cudaStreamDestroy)> next(other, cudaStreamDestroy);
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                const auto offset = static_cast<std::size_t>(y) * kPitch + 4U * static_cast<std::size_t>(x);
+                const float level = x < kWidth / 2 ? 0.015F : 0.75F;
+                pixels[offset] = level;
+                pixels[offset + 1] = 0.5F * level;
+                pixels[offset + 2] = 0.25F * level;
+            }
+        }
+        ASSERT_EQ(cudaMemcpy(source, pixels.data(), sizeof(pixels), cudaMemcpyHostToDevice), cudaSuccess);
+
+        using Bindings = JuicerTest::DirBindings;
+        const auto draw = [&](const FjPreparedHostData& input, Bindings& binding, Words& words, bool second) {
+            const bool active = input.dir_couplers.mode != FJ_DIR_INACTIVE;
+            const bool spatial = input.spatial_dir.recipe_hash != 0;
+            auto* const selectedStream = second ? other : stream;
+            frame.stream = reinterpret_cast<std::uintptr_t>(selectedStream);
+            instanceToken = second ? 2 : 1;
+            ASSERT_NO_FATAL_FAILURE(reset());
+            Observation observation;
+            observation.bindings = &binding;
+            observation.useNonIdentityGaussian = true;
+            observation.observeBackingOnly = true;
+            EXPECT_EQ(submission(input, submissionId + 1).dir_hash, active ? input.dir_couplers.hash : 1U);
+            ASSERT_EQ(observe(input, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_EQ(cudaStreamSynchronize(selectedStream), cudaSuccess);
+            ASSERT_EQ(cudaMemcpy(words.data(), output, sizeof(words), cudaMemcpyDeviceToHost), cudaSuccess);
+            ASSERT_EQ(binding.preparations, 1U);
+            ASSERT_EQ(binding.payloads, 1U);
+            ASSERT_NE(binding.resources, nullptr);
+            EXPECT_EQ(binding.axes, input.dir_couplers.compensated_axes_hash);
+            EXPECT_EQ(binding.recipe, input.dir_couplers.hash);
+            EXPECT_EQ(binding.preparedRecipe, binding.recipe);
+            EXPECT_EQ(binding.resources->filmDirHash, binding.recipe);
+            EXPECT_EQ(binding.mode, active ? JuicerCuda::DirMode::NegativeDonorLangmuir : JuicerCuda::DirMode::Inactive);
+            EXPECT_EQ(binding.payload, binding.prepared);
+            for (const auto* pointer : binding.payload) {
+                EXPECT_EQ(pointer != nullptr, active);
+            }
+            EXPECT_EQ(binding.finishes, spatial ? 1U : 0U);
+            EXPECT_EQ(observation.builds, spatial ? 1U : 0U);
+            EXPECT_EQ(binding.combined, observation.builds);
+            EXPECT_EQ(binding.channels, 0U);
+            EXPECT_EQ(binding.spreadOwner, input.spatial_dir.recipe_hash);
+            EXPECT_EQ(binding.weights != nullptr, spatial);
+            EXPECT_EQ(binding.initializations, 1U);
+            EXPECT_EQ(binding.completions, 1U);
+            if (spatial) {
+                EXPECT_EQ(binding.spreadOwner, binding.recipe);
+                if (binding.forceSpread) {
+                    EXPECT_EQ(binding.rawSpread, *binding.forceSpread);
+                }
+                if (binding.rawSpread < 2) {
+                    EXPECT_EQ(binding.descriptor, binding.rawSpread == 0 ? 2U : 3U);
+                } else {
+                    EXPECT_EQ(binding.descriptor, binding.rawSpread);
+                }
+                EXPECT_EQ(observation.buildScratch.descriptorHash, binding.descriptor);
+            } else {
+                EXPECT_EQ(binding.descriptor, 0U);
+            }
+        };
+        const auto retire = [&](const JuicerCuda::Resources& resources) {
+            const auto ledger = resources.deviceLedger;
+            const auto key = resources.ownerContextKey;
+            const auto epoch = resources.contextEpoch;
+            ASSERT_GT(ledger->record_count_for_context(key, epoch), 0U);
+            ASSERT_EQ(fj_cuda_retire_instance(owner, 1, nullptr).category, FJ_STATUS_SUCCESS);
+            ASSERT_EQ(fj_cuda_retire_instance(owner, 2, nullptr).category, FJ_STATUS_SUCCESS);
+            ASSERT_NO_FATAL_FAILURE(new_owner());
+            EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
+        };
+        const auto repeat = [&](const FjPreparedHostData& input, const std::optional<std::uint64_t> forced, Words& control) {
+            Bindings cold;
+            cold.forceSpread = forced;
+            ASSERT_NO_FATAL_FAILURE(draw(input, cold, control, false));
+            EXPECT_FALSE(cold.reused);
+            EXPECT_EQ(cold.gaussianRequests, input.spatial_dir.recipe_hash ? 1U : 0U);
+            for (const bool second : {false, true}) {
+                Words words{};
+                Bindings warm;
+                // The ABI decodes the same immutable input on every call. Only device bindings persist.
+                warm.forceSpread = forced;
+                ASSERT_NO_FATAL_FAILURE(draw(input, warm, words, second));
+                EXPECT_TRUE(warm.reused);
+                EXPECT_EQ(warm.resources, cold.resources);
+                EXPECT_EQ(warm.payload, cold.payload);
+                EXPECT_EQ(warm.gaussianRequests, 0U);
+                EXPECT_EQ(warm.weights, cold.weights);
+                EXPECT_EQ(warm.descriptor, cold.descriptor);
+                EXPECT_EQ(words, control);
+            }
+            ASSERT_NO_FATAL_FAILURE(retire(*cold.resources));
+        };
+        for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
+            SCOPED_TRACE(route);
+            auto spread = backing.prepared(route, Schedule::FusedDir, true);
+            spread.scanner_post = {};
+            spread.print.glare_hash = 0;
+            auto local = spread;
+            local.spatial_dir = {};
+            local.dir_couplers.hash = 17;
+            auto off = spread;
+            off.spatial_dir = {};
+            off.dir_couplers = {};
+            Words offWords{}, localWords{}, spreadWords{};
+            ASSERT_NO_FATAL_FAILURE(repeat(off, {}, offWords));
+            ASSERT_NO_FATAL_FAILURE(repeat(local, {}, localWords));
+            ASSERT_NO_FATAL_FAILURE(repeat(spread, {}, spreadWords));
+            ASSERT_NE(offWords, localWords);
+            ASSERT_NE(localWords, spreadWords);
+            ASSERT_NE(spreadWords, offWords);
+
+            for (const auto& [raw, mapped] : std::array{std::pair{0U, 2U}, std::pair{1U, 3U}, std::pair{2U, 2U}, std::pair{3U, 3U}, std::pair{123U, 123U}}) {
+                SCOPED_TRACE(raw);
+                Words actual{};
+                ASSERT_NO_FATAL_FAILURE(repeat(spread, raw, actual));
+                EXPECT_EQ(actual, spreadWords);
+                if (raw > 1) {
+                    continue;
+                }
+                // Rust's constructor tests force these two finishes. Supply the mapped
+                // ABI fields here, including the recipe owner used by the submission.
+                for (const bool axes : {true, false}) {
+                    for (const bool spatial : {true, false}) {
+                        SCOPED_TRACE(axes);
+                        SCOPED_TRACE(spatial);
+                        auto forced = spatial ? spread : local;
+                        if (axes) {
+                            forced.dir_couplers.compensated_axes_hash = mapped;
+                        } else {
+                            forced.dir_couplers.hash = mapped;
+                            if (spatial) {
+                                forced.spatial_dir.recipe_hash = mapped;
+                            }
+                        }
+                        ASSERT_NO_FATAL_FAILURE(repeat(forced, {}, actual));
+                        EXPECT_EQ(actual, spatial ? spreadWords : localWords);
+                    }
+                }
+            }
+
+            const std::array shiftedAxis{-5.5F, 6.5F};
+            auto shifted = spread;
+            std::ranges::fill(shifted.dir_couplers.compensated_axes_rgb, span(shiftedAxis));
+            shifted.dir_couplers.compensated_axes_hash = 18;
+            shifted.dir_couplers.hash = shifted.spatial_dir.recipe_hash = 19;
+            Words shiftedWords{};
+            ASSERT_NO_FATAL_FAILURE(repeat(shifted, {}, shiftedWords));
+            ASSERT_NE(spreadWords, shiftedWords);
+            const auto check = [&](const FjPreparedHostData& input, const Words& expected, bool second) {
+                Bindings binding;
+                Words words{};
+                ASSERT_NO_FATAL_FAILURE(draw(input, binding, words, second));
+                EXPECT_EQ(words, expected);
+            };
+            ASSERT_NO_FATAL_FAILURE(check(spread, spreadWords, false));
+            ASSERT_NO_FATAL_FAILURE(check(off, offWords, true));
+            ASSERT_NO_FATAL_FAILURE(check(spread, spreadWords, false));
+            ASSERT_NO_FATAL_FAILURE(check(local, localWords, true));
+            ASSERT_NO_FATAL_FAILURE(check(spread, spreadWords, false));
+            ASSERT_NO_FATAL_FAILURE(check(local, localWords, true));
+            ASSERT_NO_FATAL_FAILURE(check(shifted, shiftedWords, false));
+            ASSERT_NO_FATAL_FAILURE(check(spread, spreadWords, true));
+
+            Bindings before;
+            Words words{};
+            ASSERT_NO_FATAL_FAILURE(draw(shifted, before, words, false));
+            ASSERT_EQ(words, shiftedWords);
+            const auto ledger = before.resources->deviceLedger;
+            const auto key = before.resources->ownerContextKey;
+            const auto epoch = before.resources->contextEpoch;
+            JuicerTest::calls.scannerLaunchFault = cudaErrorContextIsDestroyed;
+            const auto lost = render(shifted, ++submissionId);
+            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            ASSERT_EQ(std::exchange(JuicerTest::calls.scannerLaunchFault, cudaSuccess), cudaSuccess);
+            ASSERT_EQ(lost.status.category, FJ_STATUS_CONTEXT_LOSS) << diagnostic;
+            ASSERT_EQ(lost.flags, FJ_RENDER_ADMITTED | FJ_RENDER_CONTEXT_LOSS_PENDING);
+            ASSERT_EQ(lost.retirement.context.epoch, epoch);
+            ASSERT_EQ(lost.retirement.context.context, reinterpret_cast<std::uintptr_t>(key.contextOpaque));
+            ASSERT_EQ(lost.retirement.context.device_id, key.deviceId);
+            ASSERT_EQ(lost.retirement.instance_token, 1U);
+            ASSERT_EQ(lost.retirement.submission_id, submissionId);
+            ASSERT_EQ(fj_cuda_retire_context(owner, &lost.retirement, nullptr).category, FJ_STATUS_SUCCESS);
+            EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
+            Bindings recovered;
+            ASSERT_NO_FATAL_FAILURE(draw(shifted, recovered, words, true));
+            EXPECT_EQ(words, shiftedWords);
+            EXPECT_FALSE(recovered.reused);
+            EXPECT_EQ(recovered.resources->ownerContextKey, key);
+            EXPECT_NE(recovered.resources->contextEpoch, epoch);
+            ASSERT_NO_FATAL_FAILURE(check(spread, spreadWords, false));
+            ASSERT_NO_FATAL_FAILURE(retire(*recovered.resources));
+        }
+    }
+
+    TEST_F(DirLayouts, SourceFaultPrecedesFilteringAndStopsTheReportingRequest) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
+            for (const bool streamed : {false, true}) {
+                SCOPED_TRACE(route);
+                SCOPED_TRACE(streamed);
+                const bool print = route == FJ_ROUTE_NEGATIVE_PRINT;
+                auto reporter = backing.prepared(print ? FJ_ROUTE_NEGATIVE_DIRECT : FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir, true);
+                reporter.film_profile_key = {"reporting-film", 14};
+                reporter.film_profile_asset_version = 42;
+                reporter.dir_couplers.hash = reporter.spatial_dir.recipe_hash = 37;
+                const auto& bounds = frame.full_frame_extent;
+                reporter.spatial_dir.render_extent = reporter.spatial_dir.full_frame_extent = reporter.spatial_dir.filter_domain_extent =
+                    {bounds.x1, bounds.y1, bounds.x2 - bounds.x1, bounds.y2 - bounds.y1};
+                const auto valid = [&](Words& words) {
+                    ASSERT_NO_FATAL_FAILURE(reset());
+                    Observation observation;
+                    observation.useNonIdentityGaussian = true;
+                    JuicerTest::DirBindings binding;
+                    observation.bindings = &binding;
+                    ASSERT_EQ(observe(reporter, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                    ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                    ASSERT_EQ(cudaMemcpy(words.data(), output, sizeof(words), cudaMemcpyDeviceToHost), cudaSuccess);
+                    EXPECT_EQ(binding.combined, 1U);
+                    EXPECT_EQ(binding.initializations, 1U);
+                    EXPECT_EQ(binding.completions, 1U);
+                };
+                Words expected{};
+                ASSERT_NO_FATAL_FAILURE(new_owner());
+                ASSERT_NO_FATAL_FAILURE(valid(expected));
+                ASSERT_NO_FATAL_FAILURE(new_owner());
+                FjCudaContext context{};
+                ASSERT_EQ(fj_cuda_inspect(owner, &frame, &context, nullptr).category, FJ_STATUS_SUCCESS);
+                Observation sourceObservation;
+                JuicerTest::DirBindings producerBinding;
+                producerBinding.sampleFlag = true;
+                sourceObservation.bindings = &producerBinding;
+                sourceObservation.useNonIdentityGaussian = true;
+                auto producer = backing.prepared(route, Schedule::FusedDir, true);
+                if (streamed) {
+                    sourceObservation.unavailablePlane = "spatial DIR rawCorrectionM";
+                    producer.spatial_dir = prepared(reference, true, sourceObservation).spatial_dir;
+                } else {
+                    producer.spatial_dir.render_extent = producer.spatial_dir.full_frame_extent = producer.spatial_dir.filter_domain_extent = reporter.spatial_dir.render_extent;
+                }
+                // The green receiver sum alone is invalid in compute_dir_corrections_device.
+                producer.dir_couplers.matrix_rgb[4] = std::numeric_limits<float>::quiet_NaN();
+                const auto reads = JuicerTest::calls.scanErrorReadbacks;
+                ASSERT_EQ(observe(producer, sourceObservation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                const auto producingId = submissionId;
+                ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                EXPECT_EQ(sourceObservation.failedAllocations > 0, streamed);
+                EXPECT_EQ(producerBinding.combined, streamed ? 0U : 1U);
+                EXPECT_EQ(producerBinding.channels, streamed ? 7U : 0U);
+                EXPECT_EQ(producerBinding.initializations, 1U);
+                EXPECT_EQ(producerBinding.completions, 1U);
+                constexpr int kGreenFailure = (1 << 8) | (2 << 9);
+                EXPECT_EQ(producerBinding.sourceBits, kGreenFailure);
+                // Spectral scan can also flag the damaged density in bit zero.
+                EXPECT_EQ(producerBinding.finalBits & ~1, kGreenFailure);
+                EXPECT_EQ(JuicerTest::calls.scanErrorReadbacks, reads + 1);
+                ASSERT_GT(producerBinding.descriptor, 1U);
+                ASSERT_EQ(producerBinding.recipe, producer.dir_couplers.hash);
+                Observation detection;
+                JuicerTest::DirBindings reportingBinding;
+                detection.bindings = &reportingBinding;
+                detection.useNonIdentityGaussian = true;
+                const auto result = observe(reporter, detection);
+                EXPECT_EQ(result.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+                EXPECT_EQ(result.status.api, FJ_API_NONE);
+                EXPECT_EQ(result.status.native_code, 0);
+                EXPECT_EQ(result.flags, FJ_RENDER_ADMITTED | FJ_RENDER_DEFERRED_DIR_ERROR);
+                EXPECT_EQ(reportingBinding.finishes, 1U);
+                EXPECT_NE(reportingBinding.rawSpread, producerBinding.descriptor);
+                EXPECT_EQ(detection.builds, 0U);
+                EXPECT_EQ(reportingBinding.combined, 0U);
+                EXPECT_EQ(reportingBinding.channels, 0U);
+                EXPECT_EQ(reportingBinding.initializations, 0U);
+                EXPECT_EQ(reportingBinding.completions, 0U);
+                EXPECT_EQ(JuicerTest::calls.scanErrorReadbacks, reads + 1);
+                const std::string identity = std::string("route=") + (print ? "NegativePrintScan" : "NegativeDirectScan") +
+                                             " profile=producer-film polarity=";
+                EXPECT_NE(diagnostic.find(identity), std::string::npos) << diagnostic;
+                const auto keys = " recipe_hash=" + std::to_string(producer.dir_couplers.hash) +
+                                  " descriptor_hash=" + std::to_string(producerBinding.descriptor) +
+                                  " submission_id=" + std::to_string(producingId) +
+                                  " context_epoch=" + std::to_string(context.epoch) + " channel_mask=2 ";
+                EXPECT_NE(diagnostic.find(keys), std::string::npos) << diagnostic;
+                EXPECT_EQ(diagnostic.find("reporting-film"), std::string::npos);
+                Words recovered{};
+                ASSERT_NO_FATAL_FAILURE(valid(recovered));
+                EXPECT_EQ(recovered, expected);
+            }
+        }
     }
 
     TEST_F(DirLayouts, ReflectedYvvAcrossLayouts) {

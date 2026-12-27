@@ -389,11 +389,6 @@ fn dir_diagnostic(
             Some(sample),
         ),
         Error::Size | Error::Allocation => return write!(f, "{error}"),
-        Error::ZeroIdentity => {
-            return f.write_str(
-                "Film-Juicer could not establish the identity of the DIR coupler data.",
-            );
-        }
     };
     write!(
         f,

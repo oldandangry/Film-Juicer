@@ -239,11 +239,11 @@ namespace JuicerCuda {
             optical = bind_optical_workspace(CaptureRoute::Print, preparedFrame, focusedWorkspace, frame.stream, descriptors.effects, errors);
         }
         const auto grain = bind_capture_grain(CaptureRoute::Print, grainModel, preparedFrame, focusedWorkspace, input, errors);
+        pack_scan_stage(run.scanStage, prepared, input.outputGamut, scannerCorrection, errors);
+        bind_scan_error_readback(CaptureRoute::Print, preparedFrame, run.scanStage, frame.stream, errors);
         if (descriptors.dir.hash != 0) {
             dirBuild = build_spatial_dir(CaptureRoute::Print, run, preparedFrame, focusedWorkspace, descriptors.dir, printCameraFilmLinear, cameraFilmLinearActive, frame.stream, execution, errors);
         }
-        pack_scan_stage(run.scanStage, prepared, input.outputGamut, scannerCorrection, errors);
-        bind_scan_error_readback(CaptureRoute::Print, preparedFrame, run.scanStage, frame.stream, errors);
         const ScannerInput scannerInput = [&]() -> ScannerInput {
             if (execution == CaptureExecution::Monolithic) {
                 return MonolithicScan{printCameraFilmLinear};
