@@ -251,13 +251,30 @@ namespace {
                 for (const int debug : {0, 1}) {
                     grain.debugView = debug;
                     std::printf("prepared Legacy variant=%d time=%g debug=%d\n", variant, time, debug);
+                    // Only the independent fine scale can borrow the still-empty accumulator.
+                    const bool combined = variant == 1 && time == 0.F && debug == 0;
+                    const auto apply = [&] {
+                        return juicer_cuda_apply_legacy_grain(&grain, &prepared, width, height, memory, memory + count, memory + 2 * count, memory + 3 * count, memory + 4 * count, memory + 5 * count, memory + 6 * count, nullptr, nullptr);
+                    };
                     std::vector<Launch> full;
                     for (const auto cap : {65535U, 3U, 5U}) {
                         JuicerTest::calls.imageBlockRows = cap;
                         launches.clear();
                         ASSERT_EQ(cudaMemset(memory, 0xff, 7 * bytes), cudaSuccess);
                         ASSERT_EQ(cudaMemcpy(memory, input.data(), 3 * bytes, cudaMemcpyHostToDevice), cudaSuccess);
-                        ASSERT_EQ(juicer_cuda_apply_legacy_grain(&grain, &prepared, width, height, memory, memory + count, memory + 2 * count, memory + 3 * count, memory + 4 * count, memory + 5 * count, memory + 6 * count, nullptr, nullptr), cudaSuccess);
+                        if (combined && cap == 3) {
+                            reject = "grain_cyan_dyes_kernel";
+                            occurrence = 2;
+                            const auto status = apply();
+                            reject = {};
+                            EXPECT_EQ(std::exchange(launchError, cudaSuccess), JuicerTest::zero_grid_status());
+                            ASSERT_EQ(status, JuicerTest::zero_grid_status());
+                            ASSERT_FALSE(launches.empty());
+                            EXPECT_NE(launches.back().kernel.find("grain_cyan_dyes_kernel"), std::string::npos);
+                            EXPECT_EQ(launches.back().firstRow, cap * launches.back().block.y);
+                            launches.clear();
+                        }
+                        ASSERT_EQ(apply(), cudaSuccess);
                         ASSERT_EQ(cudaMemcpy(actual.data(), memory, 3 * bytes, cudaMemcpyDeviceToHost), cudaSuccess);
                         ASSERT_TRUE(std::ranges::all_of(actual, [](float v) {
                             return std::isfinite(v);
@@ -265,6 +282,10 @@ namespace {
                         if (cap == 65535) {
                             control = actual;
                             full = launches;
+                            EXPECT_EQ(std::ranges::count_if(full, [](const Launch& item) {
+                                          return item.kernel.find("grain_cyan_dyes_kernel") != std::string::npos;
+                                      }),
+                                      combined ? 1 : 0);
                             for (const auto& item : full) {
                                 seen.insert(item.kernel);
                             }

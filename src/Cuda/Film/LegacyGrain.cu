@@ -1720,6 +1720,16 @@ namespace {
         std::size_t tiled;
         std::size_t vertical;
     };
+
+    struct CyanDyeInput {
+        const float* layers[3];
+        const float* kernels[3];
+        const float* density;
+        float* output;
+        int width;
+        int height;
+        float densityBias;
+    };
 } // namespace
 
 template <bool Weighted>
@@ -1768,6 +1778,27 @@ static GrainBlurSharedBytes grain_blur_shared_bytes(dim3 block, int radius) noex
     };
 }
 
+template <int Radius>
+static __device__ __forceinline__ float grain_tile_row_device(const float* line, int width, const float* kernel, unsigned x) {
+    float acc = 0.0f;
+    for (int tap = 0; tap <= 2 * Radius; ++tap) {
+        const int sourceX = grain_tile_index_device<Radius>(static_cast<std::int64_t>(x) + tap - Radius, width);
+        acc += line[sourceX] * kernel[tap];
+    }
+    // Round and sanitize at the same boundary as the horizontal plane.
+    return device_sanitize_channel(acc);
+}
+
+template <int Radius>
+static __device__ __forceinline__ float grain_tile_column_device(const float* horizontal, unsigned pitch, const float* kernel) {
+    float acc = 0.0f;
+    for (int tap = 0; tap <= 2 * Radius; ++tap) {
+        const unsigned offset = (threadIdx.y + tap) * pitch + threadIdx.x;
+        acc += horizontal[offset] * kernel[tap];
+    }
+    return acc;
+}
+
 template <int Radius, bool Weighted>
 static __global__ void grain_blur_tiled_kernel(GrainBlurAccumulateInput input, JuicerCuda::FirstRow firstRow) {
     extern __shared__ float horizontal[];
@@ -1780,24 +1811,51 @@ static __global__ void grain_blur_tiled_kernel(GrainBlurAccumulateInput input, J
         for (unsigned row = threadIdx.y; row < blockDim.y + 2 * Radius; row += blockDim.y) {
             const int sourceY = grain_tile_index_device<Radius>(static_cast<std::int64_t>(top) + row - Radius, input.height);
             const float* line = input.source + static_cast<std::size_t>(sourceY) * width;
-            float acc = 0.0f;
-            for (int tap = 0; tap <= 2 * Radius; ++tap) {
-                const int sourceX = grain_tile_index_device<Radius>(static_cast<std::int64_t>(x) + tap - Radius, input.width);
-                acc += line[sourceX] * input.kernel[tap];
-            }
-            // Round and sanitize at the same boundary as the horizontal plane.
-            horizontal[row * blockDim.x + threadIdx.x] = device_isfinite(acc) ? acc : 0.0f;
+            horizontal[row * blockDim.x + threadIdx.x] = grain_tile_row_device<Radius>(line, input.width, input.kernel, x);
         }
     }
     __syncthreads();
 
     if (x < width && y < height) {
-        float acc = 0.0f;
-        for (int tap = 0; tap <= 2 * Radius; ++tap) {
-            const unsigned offset = (threadIdx.y + tap) * blockDim.x + threadIdx.x;
-            acc += horizontal[offset] * input.kernel[tap];
-        }
+        const float acc = grain_tile_column_device<Radius>(horizontal, blockDim.x, input.kernel);
         store_blurred_grain_device<Weighted>(y * width + x, input, acc);
+    }
+}
+
+static __global__ void grain_cyan_dyes_kernel(CyanDyeInput input, JuicerCuda::FirstRow firstRow) {
+    extern __shared__ float cyanHorizontal[];
+    const unsigned width = input.width;
+    const unsigned x = blockIdx.x * blockDim.x + threadIdx.x;
+    const auto top = firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y;
+    const auto y = top + threadIdx.y;
+    const auto tileSize = static_cast<std::size_t>(blockDim.x) * (blockDim.y + 2);
+    if (x < width) {
+        for (unsigned row = threadIdx.y; row < blockDim.y + 2; row += blockDim.y) {
+            const int sourceY = grain_tile_index_device<1>(static_cast<std::int64_t>(top) + row - 1, input.height);
+            const auto offset = static_cast<std::size_t>(sourceY) * width;
+            const auto tileIndex = static_cast<std::size_t>(row) * blockDim.x + threadIdx.x;
+#pragma unroll
+            for (int layer = 0; layer < 3; ++layer) {
+                cyanHorizontal[layer * tileSize + tileIndex] =
+                    grain_tile_row_device<1>(input.layers[layer] + offset, input.width, input.kernels[layer], x);
+            }
+        }
+    }
+    __syncthreads();
+
+    if (x < width && y < static_cast<unsigned>(input.height)) {
+        // Keep the finite guards at each vertical result and each former plane write.
+        float value = 0.0f;
+#pragma unroll
+        for (int layer = 0; layer < 3; ++layer) {
+            const float acc = grain_tile_column_device<1>(cyanHorizontal + layer * tileSize, blockDim.x, input.kernels[layer]);
+            value = device_sanitize_channel(value + device_sanitize_channel(acc));
+        }
+        if (input.densityBias != 0.0f) {
+            value = device_sanitize_channel(value + input.densityBias);
+        }
+        const auto index = y * width + x;
+        input.output[index] = device_sanitize_channel(value - input.density[index]);
     }
 }
 
@@ -2309,21 +2367,24 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                     if (error != cudaSuccess) {
                         return error;
                     }
-                    // The tiled radius-one dye reads leave the other raw plane intact.
-                    error = blurDye(layerWork, scaleWork, dyeKernel0, 1, true, nullptr, densityBias);
-                    if (error != cudaSuccess) {
-                        return error;
-                    }
-                    error = blurDye(filterTemp, scaleWork, dyeKernel1, 1, false, nullptr, densityBias);
-                    if (error != cudaSuccess) {
-                        return error;
-                    }
                     if (raw2) {
-                        error = blurDye(raw2, scaleWork, dyeKernel2, 1, false, density, densityBias);
+                        const CyanDyeInput dyes{{layerWork, filterTemp, raw2}, {dyeKernel0, dyeKernel1, dyeKernel2}, density, scaleWork, width, height, densityBias};
+                        const auto bytes = 3 * grain_blur_shared_bytes(threads2D, 1).tiled;
+                        error = JuicerCuda::launch_rows({blocks2D, threads2D, bytes, stream}, threads2D.y, grain_cyan_dyes_kernel, dyes);
                         if (error != cudaSuccess) {
                             return error;
                         }
                         deltaFormed = true;
+                    } else {
+                        // The tiled radius-one reads leave the other raw plane intact.
+                        error = blurDye(layerWork, scaleWork, dyeKernel0, 1, true, nullptr, densityBias);
+                        if (error != cudaSuccess) {
+                            return error;
+                        }
+                        error = blurDye(filterTemp, scaleWork, dyeKernel1, 1, false, nullptr, densityBias);
+                        if (error != cudaSuccess) {
+                            return error;
+                        }
                     }
                     firstLayer = raw2 ? 3 : 2;
                 }
