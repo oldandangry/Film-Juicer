@@ -29,6 +29,9 @@ namespace {
     constexpr int kLineThreads = 128;
     constexpr int kYvvTileSize = 32;
     constexpr int kYvvPrefetchRows = 8;
+    // Keep larger pairs serial. Their two sweep planes outgrow the 64 MiB
+    // cache on the measured RTX 4080 and the vertical passes slow down.
+    constexpr std::size_t kMaxPairedBouncePixels = (std::size_t{64} * 1024 * 1024) / (2 * sizeof(float));
     constexpr int kMaxFirTaps = static_cast<int>(ScatterHalationGaussianDescriptor{}.firWeights.size());
     constexpr int kLongHorizontalFirMinRadius = 7;
 
@@ -1273,14 +1276,14 @@ namespace JuicerCuda {
                     const bool paired = gaussianIndex == 1 && descriptor.bounceCount >= 3 && schedule.bounce[2].halfGrid;
                     const int width = view.fullFrameWidth / 2;
                     const int height = view.fullFrameHeight / 2;
-                    const bool batch = paired &&
+                    const auto area = static_cast<std::size_t>(width) * height;
+                    const bool batch = paired && area <= kMaxPairedBouncePixels &&
                                        schedule.bounce[1].kind == ScatterHalationGaussianKind::YvvReplicate &&
                                        schedule.bounce[2].kind == ScatterHalationGaussianKind::YvvReplicate &&
                                        std::max(width, height) <= JuicerCuda::ResourceOperations::halation_band_samples();
                     // Serial bounces share quarter 1 and store results in 2 and 3.
                     // Batched horizontals read 0 into 1 and 2. Only the following
                     // vertical launch on this stream may reuse 0 for the first result.
-                    const auto area = static_cast<std::size_t>(width) * height;
                     float* const reduced = view.filterTemp;
                     float* const sweep = reduced + area;
                     float* const first = batch ? reduced : sweep + area;
