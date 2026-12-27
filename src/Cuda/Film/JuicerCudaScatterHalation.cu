@@ -483,12 +483,10 @@ namespace {
         std::size_t sourceStride,
         float* temporary,
         int width,
-        int height, // NOLINT(bugprone-easily-swappable-parameters) The launch passes the image height before the leading YVV coefficient.
-        float B,
-        float B1,
-        float B2,
-        float B3,
+        int height,
+        float4 coefficients,
         SweepBand band) {
+        const auto [B, B1, B2, B3] = coefficients;
         __shared__ float tile[kYvvTileSize][kYvvTileSize + 1];
         const int lane = static_cast<int>(threadIdx.x);
         const int firstRow = static_cast<int>(blockIdx.x) * kYvvTileSize;
@@ -604,14 +602,12 @@ namespace {
         float* temporary, // NOLINT(bugprone-easily-swappable-parameters) Bind the recursion scratch before the accumulated plane.
         float* accumulation,
         int width,
-        int height, // NOLINT(bugprone-easily-swappable-parameters) The launch passes the image height before the leading YVV coefficient.
-        float B,
-        float B1,
-        float B2,
-        float B3, // NOLINT(bugprone-easily-swappable-parameters) The final YVV coefficient precedes the component's contribution weight.
+        int height,
+        float4 coefficients,
         float componentWeight,
         AccumulationMode mode,
         SweepBand band) {
+        const auto [B, B1, B2, B3] = coefficients;
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
         if (x >= width) {
             return;
@@ -701,14 +697,33 @@ namespace {
 
     template <ScatterHalationGaussianKind Kind>
     __global__ void yvv_horizontal_kernel(
-        const float* source, std::size_t sourceStride, float* temporary, int width, int height, float4 coefficients, SweepBand band) {
-        yvv_horizontal<Kind>(source, sourceStride, temporary, width, height, coefficients.x, coefficients.y, coefficients.z, coefficients.w, band);
+        const float* source,
+        std::size_t sourceStride,
+        float* temporary,
+        int width,
+        int height, // NOLINT(bugprone-easily-swappable-parameters) The launch passes the image height before the leading YVV coefficient.
+        float B,
+        float B1,
+        float B2,
+        float B3,
+        SweepBand band) {
+        yvv_horizontal<Kind>(source, sourceStride, temporary, width, height, make_float4(B, B1, B2, B3), band);
     }
 
     template <ScatterHalationGaussianKind Kind>
     __global__ void yvv_vertical_accumulate_kernel(
-        float* temporary, float* accumulation, int width, int height, float4 coefficients, float componentWeight, AccumulationMode mode, SweepBand band) {
-        yvv_vertical_accumulate<Kind>(temporary, accumulation, width, height, coefficients.x, coefficients.y, coefficients.z, coefficients.w, componentWeight, mode, band);
+        float* temporary, // NOLINT(bugprone-easily-swappable-parameters) Bind the recursion scratch before the accumulated plane.
+        float* accumulation,
+        int width,
+        int height, // NOLINT(bugprone-easily-swappable-parameters) The launch passes the image height before the leading YVV coefficient.
+        float B,
+        float B1,
+        float B2,
+        float B3, // NOLINT(bugprone-easily-swappable-parameters) The final YVV coefficient precedes the component's contribution weight.
+        float componentWeight,
+        AccumulationMode mode,
+        SweepBand band) {
+        yvv_vertical_accumulate<Kind>(temporary, accumulation, width, height, make_float4(B, B1, B2, B3), componentWeight, mode, band);
     }
 
     struct BouncePair {
@@ -720,7 +735,7 @@ namespace {
         const auto area = static_cast<std::size_t>(width) * height;
         const auto coefficients = blockIdx.y == 0 ? filters.first : filters.second;
         float* const temporary = reduced + (1 + blockIdx.y) * area;
-        yvv_horizontal<ScatterHalationGaussianKind::YvvReplicate>(reduced, width, temporary, width, height, coefficients.x, coefficients.y, coefficients.z, coefficients.w, band);
+        yvv_horizontal<ScatterHalationGaussianKind::YvvReplicate>(reduced, width, temporary, width, height, coefficients, band);
     }
 
     __global__ void bounce_vertical_pair_kernel(float* reduced, int width, int height, BouncePair filters, SweepBand band) {
@@ -728,7 +743,7 @@ namespace {
         const auto coefficients = blockIdx.y == 0 ? filters.first : filters.second;
         float* const temporary = reduced + (1 + blockIdx.y) * area;
         float* const result = blockIdx.y == 0 ? reduced : reduced + 3 * area;
-        yvv_vertical_accumulate<ScatterHalationGaussianKind::YvvReplicate>(temporary, result, width, height, coefficients.x, coefficients.y, coefficients.z, coefficients.w, 1.0f, AccumulationMode::Initialize, band);
+        yvv_vertical_accumulate<ScatterHalationGaussianKind::YvvReplicate>(temporary, result, width, height, coefficients, 1.0f, AccumulationMode::Initialize, band);
     }
 
     template <ScatterHalationGaussianKind Kind>
@@ -1018,11 +1033,11 @@ namespace {
             case ScatterHalationGaussianKind::YvvReplicateFactored:
             case ScatterHalationGaussianKind::YvvReplicateWide: {
                 const auto launch = [&]<ScatterHalationGaussianKind Kind>(const std::array<float, 4>& coefficients) {
-                    const auto horizontal = launch_sweep({width, height}, kYvvTileSize, sweep, stream, yvv_horizontal_kernel<Kind>, source, sourceStride, temporary, width, height, yvv_coefficients(coefficients));
+                    const auto horizontal = launch_sweep({width, height}, kYvvTileSize, sweep, stream, yvv_horizontal_kernel<Kind>, source, sourceStride, temporary, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3]);
                     if (horizontal != cudaSuccess) {
                         return horizontal;
                     }
-                    return launch_sweep({height, width}, kLineThreads, sweep, stream, yvv_vertical_accumulate_kernel<Kind>, temporary, accumulation, width, height, yvv_coefficients(coefficients), componentWeight, mode);
+                    return launch_sweep({height, width}, kLineThreads, sweep, stream, yvv_vertical_accumulate_kernel<Kind>, temporary, accumulation, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3], componentWeight, mode);
                 };
                 if (gaussian.kind == ScatterHalationGaussianKind::YvvReplicateWide) {
                     return launch.template operator()<ScatterHalationGaussianKind::YvvReplicateWide>(gaussian.yvv);
@@ -1067,7 +1082,7 @@ namespace {
             case ScatterHalationGaussianKind::YvvReplicateFactored:
             case ScatterHalationGaussianKind::YvvReplicateWide: {
                 const auto launch = [&]<ScatterHalationGaussianKind Kind>(const std::array<float, 4>& coefficients) {
-                    const auto horizontal = launch_sweep({width, height}, kYvvTileSize, sweep, stream, yvv_horizontal_kernel<Kind>, sourceAndDestination, sourceStride, temporary, width, height, yvv_coefficients(coefficients));
+                    const auto horizontal = launch_sweep({width, height}, kYvvTileSize, sweep, stream, yvv_horizontal_kernel<Kind>, sourceAndDestination, sourceStride, temporary, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3]);
                     if (horizontal != cudaSuccess) {
                         return horizontal;
                     }
