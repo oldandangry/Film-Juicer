@@ -84,15 +84,45 @@ namespace JuicerCuda {
         return result;
     }
 
+    template <typename Sample>
     static bool overwrite_array_locked(
         Resources& resources,
         const HostToDeviceCopyRequest& request,
-        float*& dst,
-        const float* src,
+        Sample*& dst,
+        const Sample* src,
         std::size_t bytes,
         void* cudaStreamOpaque,
         std::unique_lock<std::mutex>& resourcesLock,
         Failure& outError);
+
+    // A failed fresh candidate can already be the target of an accepted DMA.
+    // Drain only on rollback. If completion stays uncertain its tracked allocation
+    // remains with the owner until frame fencing and context retirement.
+    static bool can_discard_upload(Resources& resources, void* stream, Failure& failure) noexcept {
+        if (!resources.tableUploadPending) {
+            return true;
+        }
+        const auto status = ResourceOperations::synchronize_stream(static_cast<cudaStream_t>(stream));
+        if (status != cudaSuccess) {
+            resources.completionFailed = true;
+            record_cleanup_context_loss(failure, runtime_failure_status(status));
+            return false;
+        }
+        return true;
+    }
+
+    void discard_upload(Resources& resources, void* pointer, void* stream, Failure& failure) noexcept {
+        if (pointer && can_discard_upload(resources, stream, failure)) {
+            free_owned_device_noexcept(resources, pointer, &failure);
+        }
+    }
+
+    static void discard_curve(Resources& resources, DeviceCurve& curve, void* stream, Failure& failure) noexcept {
+        if ((curve.x || curve.y) && can_discard_upload(resources, stream, failure)) {
+            free_curve(resources, curve, &failure);
+        }
+        curve = {};
+    }
 
     static bool alloc_and_upload_array(Resources& resources, float*& dst, const float* src, int n, void* cudaStreamOpaque, const char* label, Failure& outError) {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
@@ -117,7 +147,7 @@ namespace JuicerCuda {
                 bytes,
                 cudaStreamOpaque,
                 outError)) {
-            free_owned_device_noexcept(resources, dst, &outError);
+            discard_upload(resources, dst, cudaStreamOpaque, outError);
             dst = nullptr;
             return false;
         }
@@ -177,7 +207,7 @@ namespace JuicerCuda {
                 bytes,
                 cudaStreamOpaque,
                 outError)) {
-            free_owned_device_noexcept(resources, dst, &outError);
+            discard_upload(resources, dst, cudaStreamOpaque, outError);
             dst = nullptr;
             return false;
         }
@@ -202,12 +232,24 @@ namespace JuicerCuda {
             alloc_and_upload_bytes(resources, dst, src, bytes, cudaStreamOpaque, label, outError);
         if (!relock_resources_after_offlock_upload(resources, resourcesLock, allocOk, outError)) {
             if (dst) {
-                free_owned_device_noexcept(resources, dst, &outError);
+                discard_upload(resources, dst, cudaStreamOpaque, outError);
                 dst = nullptr;
             }
             return false;
         }
         return allocOk;
+    }
+
+    bool upload_noise_locked(Resources& resources, std::uint8_t*& destination, std::span<const std::uint8_t> source, void* stream, std::unique_lock<std::mutex>& lock, const char* label, Failure& error) {
+        if (destination) {
+            return overwrite_array_locked(resources, {"noise", label}, destination, source.data(), source.size(), stream, lock, error);
+        }
+        void* candidate = nullptr;
+        if (!alloc_and_upload_bytes_locked(resources, candidate, source.data(), source.size(), stream, &lock, label, error)) {
+            return false;
+        }
+        destination = static_cast<std::uint8_t*>(candidate);
+        return true;
     }
 
     bool upload_array_locked(
@@ -237,7 +279,7 @@ namespace JuicerCuda {
             alloc_and_upload_array(resources, tmp, src, n, cudaStreamOpaque, label, outError);
         if (!relock_resources_after_offlock_upload(resources, &resourcesLock, allocOk, outError)) {
             if (tmp) {
-                free_owned_device_noexcept(resources, tmp, &outError);
+                discard_upload(resources, tmp, cudaStreamOpaque, outError);
             }
             return false;
         }
@@ -248,7 +290,7 @@ namespace JuicerCuda {
         const size_t oldBytes = static_cast<size_t>(std::max(0, currentN)) * sizeof(float);
         if (dst) {
             if (!retire_ptr_locked(resources, dst, oldBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError)) {
-                free_owned_device_noexcept(resources, tmp, &outError);
+                discard_upload(resources, tmp, cudaStreamOpaque, outError);
                 return false;
             }
         }
@@ -305,7 +347,7 @@ namespace JuicerCuda {
                 bytes,
                 cudaStreamOpaque,
                 outError)) {
-            free_curve(resources, dst, &outError);
+            discard_curve(resources, dst, cudaStreamOpaque, outError);
             outError.diagnostic = std::string("curve.x upload failed: ") + outError.diagnostic;
             return false;
         }
@@ -317,7 +359,7 @@ namespace JuicerCuda {
                 bytes,
                 cudaStreamOpaque,
                 outError)) {
-            free_curve(resources, dst, &outError);
+            discard_curve(resources, dst, cudaStreamOpaque, outError);
             outError.diagnostic = std::string("curve.y upload failed: ") + outError.diagnostic;
             return false;
         }
@@ -328,6 +370,7 @@ namespace JuicerCuda {
 
     bool upload_curve_locked(
         Resources& resources,
+        bool& setComplete,
         DeviceCurve& dst,
         const CurveUploadView& src,
         void* cudaStreamOpaque,
@@ -348,6 +391,7 @@ namespace JuicerCuda {
 
         // If the allocation matches, update in place to avoid alloc/free churn (common during slider scrubs).
         if (dst.x && dst.y && dst.n == n) {
+            setComplete = false;
             if (!overwrite_curve_locked(resources, dst, src, cudaStreamOpaque, resourcesLock, label, outError)) {
                 return false;
             }
@@ -368,7 +412,7 @@ namespace JuicerCuda {
                 cudaStreamOpaque,
                 outError);
         if (!relock_resources_after_offlock_upload(resources, &resourcesLock, allocOk, outError)) {
-            free_curve(resources, tmp, &outError);
+            discard_curve(resources, tmp, cudaStreamOpaque, outError);
             return false;
         }
         if (!allocOk) {
@@ -376,17 +420,18 @@ namespace JuicerCuda {
             return false;
         }
 
+        setComplete = false;
         const size_t oldBytes = static_cast<size_t>(std::max(0, dst.n)) * sizeof(float);
         if (dst.x) {
             if (!retire_ptr_locked(resources, dst.x, oldBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError)) {
-                free_curve(resources, tmp, &outError);
+                discard_curve(resources, tmp, cudaStreamOpaque, outError);
                 return false;
             }
             dst.x = nullptr;
         }
         if (dst.y) {
             if (!retire_ptr_locked(resources, dst.y, oldBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError)) {
-                free_curve(resources, tmp, &outError);
+                discard_curve(resources, tmp, cudaStreamOpaque, outError);
                 return false;
             }
             dst.y = nullptr;
@@ -425,7 +470,7 @@ namespace JuicerCuda {
                 bytes,
                 cudaStreamOpaque,
                 outError)) {
-            free_curve(resources, dst, &outError);
+            discard_curve(resources, dst, cudaStreamOpaque, outError);
             return false;
         }
         dst.n = n;
@@ -470,7 +515,7 @@ namespace JuicerCuda {
         const bool allocOk =
             alloc_and_upload_spectral_samples(resources, tmp, src, cudaStreamOpaque, label, outError);
         if (!relock_resources_after_offlock_upload(resources, &resourcesLock, allocOk, outError)) {
-            free_curve(resources, tmp, &outError);
+            discard_curve(resources, tmp, cudaStreamOpaque, outError);
             return false;
         }
         if (!allocOk) {
@@ -478,7 +523,7 @@ namespace JuicerCuda {
         }
 
         if (!retire_curve_locked(resources, dst, cudaStreamOpaque, label, outError)) {
-            free_curve(resources, tmp, &outError);
+            discard_curve(resources, tmp, cudaStreamOpaque, outError);
             return false;
         }
 
@@ -505,28 +550,29 @@ namespace JuicerCuda {
 
     static bool overwrite_allocations_match_locked(
         Resources& resources,
-        std::initializer_list<float*> pointers,
+        std::initializer_list<void*> pointers,
         std::size_t bytes) {
         const std::lock_guard<std::mutex> lock(resources.deviceAllocationRecordsMutex);
-        return std::all_of(pointers.begin(), pointers.end(), [&](float* pointer) {
+        return std::all_of(pointers.begin(), pointers.end(), [&](void* pointer) {
             const auto record = resources.deviceAllocationRecords.find(pointer);
             return record != resources.deviceAllocationRecords.end() && record->second.bytes() == bytes &&
                    record->second.state() == DeviceReservationState::Committed;
         });
     }
 
+    template <typename Sample>
     static bool overwrite_array_locked(
         Resources& resources,
         const HostToDeviceCopyRequest& request,
-        float*& dst,
-        const float* src,
+        Sample*& dst,
+        const Sample* src,
         std::size_t bytes,
         void* cudaStreamOpaque,
         std::unique_lock<std::mutex>& resourcesLock,
         Failure& outError) {
         const auto key = resources.ownerContextKey;
         const auto epoch = resources.contextEpoch;
-        float* const destination = dst;
+        Sample* const destination = dst;
         const PinnedUploadContextKey stagingKey{key.deviceId, key.contextOpaque, epoch};
         StagedHostUpload staged;
         Failure stagingError;

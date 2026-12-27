@@ -205,6 +205,17 @@ edits on two instances and streams with first pictures from fresh instances.
 These small cases run in each GPU selection because ordinary pixel comparisons
 cannot detect a reserved key or a fault lost before filtering.
 
+The same Routes selection exercises GPU table publication on every preset.
+`TablePublication` changes the selected exposure axis with DIR off, injects
+copy and event failures, and compares returns and retries on another stream
+with fresh controls. It checks film, output gamut, the four Print sets,
+both axes of each wide filter and the separate Legacy grain owner. It also
+checks late errors at poll and final drain. `TableStreams` holds one frame
+while other streams join its actual event or finish independent warm reads.
+These small tests need [observed operations](resource/observed_operations.cpp)
+because correct pixels alone cannot show whether a wait occurred or whether
+an untouched allocation survived. The observations stay in test targets.
+
 ### Tall frames and long halation sweeps
 
 The full GPU selection includes all 35 cases. Routine runs keep

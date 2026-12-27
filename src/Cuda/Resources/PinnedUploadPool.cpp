@@ -14,6 +14,9 @@
 #include "juicer_host_preparation.h"
 
 #include "Logging.h"
+#if defined(JUICER_TEST_SEAMS)
+#include "observed_operations.h"
+#endif
 
 #include <cuda_runtime.h>
 
@@ -916,6 +919,9 @@ namespace JuicerCuda {
         Failure& outError) noexcept try {
         const cudaStream_t stream = reinterpret_cast<cudaStream_t>(cudaStreamOpaque);
         const PinnedUploadReservation reservation = std::exchange(staged.reservation, {});
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::before_table_copy(resources, stream, request.label, dst);
+#endif
         const cudaError_t copyErr = ResourceOperations::copy_upload(dst, reservation.stagingPtr, bytes, stream);
         if (copyErr != cudaSuccess) {
             const bool returned = return_pinned_upload_reservation(reservation);
@@ -927,6 +933,8 @@ namespace JuicerCuda {
             return false;
         }
 
+        // The DMA already owns its destination even if staging cannot record completion.
+        resources.tableUploadPending = true;
         const PinnedUploadCompletionResult completion =
             complete_enqueued_pinned_upload(reservation, stream, request.stage, overwrite ? &resources : nullptr, outError);
         if (completion == PinnedUploadCompletionResult::Quarantined) {

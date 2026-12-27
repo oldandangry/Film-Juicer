@@ -41,6 +41,7 @@
 #include <utility>
 
 #if defined(JUICER_TEST_SEAMS)
+#include "observed_operations.h"
 namespace JuicerTest {
     cudaError_t spatial_dir_allocation_fault(const char* label) noexcept;
     void observe_dir_allocation(const char* label, void* pointer) noexcept;
@@ -762,6 +763,16 @@ namespace JuicerCuda {
         retain_first_failure(first, std::move(failure));
     }
 
+    Failure completion_failure(Resources& resources, cudaError_t status, const char* operation, void* stream, cudaEvent_t event) noexcept {
+        resources.invalidate_tables();
+        resources.completionFailed = true;
+        std::array<char, 512> diagnostic{};
+        std::snprintf(diagnostic.data(), diagnostic.size(), "%s owner=%p context=%p epoch=%llu stream=%p event=%p", operation, static_cast<void*>(&resources), resources.ownerContextKey.contextOpaque, static_cast<unsigned long long>(resources.contextEpoch), stream, static_cast<void*>(event));
+        Failure failure;
+        set_failure(failure, runtime_failure_status(status), diagnostic.data());
+        return failure;
+    }
+
     static bool release_retired_resource(Resources::RetireEntry& entry, Failure& failure) noexcept {
         if (entry.kind == Resources::RetireKind::DeviceFree) {
             // A failed physical free must only be retried or drained.
@@ -810,7 +821,7 @@ namespace JuicerCuda {
                 const auto status = ResourceOperations::query_event(entry.completion.get());
                 if (status != cudaSuccess) {
                     if (status != cudaErrorNotReady) {
-                        retain_event_failure(failure, status, "retired allocation completion query failed");
+                        retain_first_failure(failure, completion_failure(resources, status, "retired allocation completion query failed", nullptr, entry.completion.get()));
                     }
                     ++index;
                     continue;
@@ -966,8 +977,7 @@ namespace JuicerCuda {
             if (entry.completionRecorded || entry.requiresContextDrain) {
                 const auto result = entry.requiresContextDrain ? cudaDeviceSynchronize() : cudaEventSynchronize(entry.completion.get());
                 if (result != cudaSuccess) {
-                    set_failure(failure, runtime_failure_status(result), "retired allocation completion wait failed");
-                    retain_first_failure(outError, std::move(failure));
+                    retain_first_failure(outError, completion_failure(resources, result, "retired allocation completion wait failed", nullptr, entry.completion.get()));
                     ++index;
                     continue;
                 }
@@ -1097,15 +1107,32 @@ namespace JuicerCuda {
         return true;
     }
 
-    void reap_frame_use_events_locked(Resources& resources, Failure& failure) noexcept {
+    void Resources::invalidate_tables() noexcept {
+        filmComplete = false;
+        outputGamutComplete = false;
+        printFilmDensityComplete = false;
+        printProfileComplete = false;
+        printMainComplete = false;
+        printPreflashComplete = false;
+        noiseComplete = false;
+        for (auto& boundary : spatialDirBoundaries) {
+            boundary.complete = false;
+        }
+    }
+
+    static void reap_frame_events(Resources& resources, Failure& failure, bool uploadsOnly) noexcept {
         std::vector<Resources::PendingFrameUseEvent>& pending = resources.pendingFrameUseEvents;
         for (std::size_t i = 0; i < pending.size();) {
             Resources::PendingFrameUseEvent& entry = pending[i];
+            if (uploadsOnly && !entry.uploadedTables) {
+                ++i;
+                continue;
+            }
             if (entry.recorded) {
                 const auto status = ResourceOperations::query_event(entry.event.get());
                 if (status != cudaSuccess) {
                     if (status != cudaErrorNotReady) {
-                        retain_event_failure(failure, status, "frame use completion query failed");
+                        retain_first_failure(failure, completion_failure(resources, status, "frame use completion query failed", entry.stream, entry.event.get()));
                     }
                     ++i;
                     continue;
@@ -1130,14 +1157,19 @@ namespace JuicerCuda {
         }
     }
 
-    bool wait_for_frame_use_events_locked(
+    void reap_frame_use_events_locked(Resources& resources, Failure& failure) noexcept {
+        reap_frame_events(resources, failure, false);
+    }
+
+    static bool join_frame_events_locked(
         Resources& resources,
         void* cudaStreamOpaque,
         const char* label,
+        bool uploadsOnly,
         Failure& outError) {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         Failure eventFailure{{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
-        reap_frame_use_events_locked(resources, eventFailure);
+        reap_frame_events(resources, eventFailure, uploadsOnly);
         if (eventFailure.status.category != FJ_STATUS_SUCCESS) {
             outError = std::move(eventFailure);
             return false;
@@ -1147,7 +1179,7 @@ namespace JuicerCuda {
                                         ? reinterpret_cast<cudaStream_t>(cudaStreamOpaque)
                                         : nullptr;
         for (const Resources::PendingFrameUseEvent& entry : resources.pendingFrameUseEvents) {
-            if (!entry.recorded) {
+            if (!entry.recorded || (uploadsOnly && !entry.uploadedTables)) {
                 continue;
             }
             const cudaEvent_t ev = entry.event.get();
@@ -1159,11 +1191,27 @@ namespace JuicerCuda {
             if (waitErr != cudaSuccess) {
                 std::array<char, 320> diagnostic{};
                 std::snprintf(diagnostic.data(), diagnostic.size(), "cudaStreamWaitEvent before %s update failed", label ? label : "resource");
-                set_failure(outError, runtime_failure_status(waitErr), diagnostic.data());
+                outError = completion_failure(resources, waitErr, diagnostic.data(), stream, ev);
                 return false;
             }
         }
         return true;
+    }
+
+    bool wait_for_table_uploads(Resources& resources, void* stream, Failure& outError) {
+        const std::lock_guard lock(resources.m);
+        if (!validate_resource_owner_locked(resources, outError)) {
+            return false;
+        }
+        if (resources.tableUploadPending) {
+            outError.diagnostic = "unfenced table upload at frame admission";
+            return false;
+        }
+        return join_frame_events_locked(resources, stream, "table use", true, outError);
+    }
+
+    bool wait_for_frame_use_events_locked(Resources& resources, void* cudaStreamOpaque, const char* label, Failure& outError) {
+        return join_frame_events_locked(resources, cudaStreamOpaque, label, false, outError);
     }
 
     namespace {
@@ -1445,9 +1493,7 @@ namespace JuicerCuda {
 #endif
                 const auto result = cudaEventSynchronize(entry.event.get());
                 if (result != cudaSuccess) {
-                    Failure failure;
-                    set_failure(failure, runtime_failure_status(result), "frame-use completion wait failed");
-                    retain_first_failure(outError, std::move(failure));
+                    retain_first_failure(outError, completion_failure(resources, result, "frame-use completion wait failed", entry.stream, entry.event.get()));
                 } else {
                     entry.recorded = false;
                 }
@@ -1465,6 +1511,7 @@ namespace JuicerCuda {
             return false;
         }
 
+        resources.invalidate_tables();
         free_curve(resources, resources.densB, &outError);
         free_curve(resources, resources.densG, &outError);
         free_curve(resources, resources.densR, &outError);
@@ -1625,7 +1672,7 @@ namespace JuicerCuda {
         bool frameUseFenceQuarantined = false;
         {
             const std::lock_guard<std::mutex> resourceLock(resources.m);
-            frameUseFenceQuarantined = resources.frameUseFenceQuarantined;
+            frameUseFenceQuarantined = resources.frameUseFenceQuarantined || resources.tableUploadPending;
         }
         if (frameUseFenceQuarantined) {
             const auto syncError = ResourceOperations::synchronize_context();
@@ -1635,6 +1682,7 @@ namespace JuicerCuda {
             }
             const std::lock_guard<std::mutex> resourceLock(resources.m);
             resources.frameUseFenceQuarantined = false;
+            resources.tableUploadPending = false;
         }
         if (!resources.drain_defect_transmittance(outError)) {
             return false;
@@ -1721,6 +1769,7 @@ namespace JuicerCuda {
                 slot.leased = false;
             }
             resources.frameUseFenceQuarantined = false;
+            resources.tableUploadPending = false;
             resources.gaussianUploadUnfenced = false;
         } catch (...) {
             JuicerLogging::discard_current_exception();
@@ -2024,8 +2073,13 @@ namespace JuicerCuda {
             auto& entry = resources.pendingFrameUseEvents.emplace_back();
             if (acquire_retire_event_locked(resources, entry.event, recording)) {
                 auto* const stream = reinterpret_cast<cudaStream_t>(cudaStreamOpaque);
+#if defined(JUICER_TEST_SEAMS)
+                JuicerTest::before_frame_record(resources, stream, entry.event.get());
+#endif
                 const auto status = ResourceOperations::record_event(entry.event.get(), stream);
                 if (status == cudaSuccess) {
+                    entry.stream = stream;
+                    entry.uploadedTables = std::exchange(resources.tableUploadPending, false);
                     entry.recorded = true;
                     if (gaussianUses) {
                         entry.gaussianUses = *gaussianUses;
@@ -2037,7 +2091,7 @@ namespace JuicerCuda {
                     return result;
                 }
                 std::array<char, 320> diagnostic{};
-                std::snprintf(diagnostic.data(), diagnostic.size(), "cudaEventRecord(%s) failed", label ? label : "frame use");
+                std::snprintf(diagnostic.data(), diagnostic.size(), "cudaEventRecord(%s) failed owner=%p context=%p epoch=%llu stream=%p event=%p", label ? label : "frame use", static_cast<void*>(&resources), resources.ownerContextKey.contextOpaque, static_cast<unsigned long long>(resources.contextEpoch), static_cast<void*>(stream), static_cast<void*>(entry.event.get()));
                 set_failure(recording, runtime_failure_status(status), diagnostic.data());
             }
             const auto destroyResult = entry.event.destroy();
@@ -2057,16 +2111,56 @@ namespace JuicerCuda {
     void quarantine_unfenced_frame_use(Resources& resources) noexcept {
         try {
             const std::lock_guard<std::mutex> lock(resources.m);
+            resources.invalidate_tables();
             resources.frameUseFenceQuarantined = true;
         } catch (...) {
             JuicerLogging::discard_current_exception();
         }
     }
 
+    std::string scan_error_diagnostic(int status, const ScanErrorReadbackIdentity& producing) {
+        const auto producingRoute = static_cast<Spektrafilm::ScanRoute>(producing.scanRoute);
+        if ((status & (1 << 8)) != 0) {
+            const int channels = (status >> 9) & 0x7;
+            return "earlier CUDA DIR submission failed component=dir route=" +
+                   std::string(Spektrafilm::scan_route_key(producingRoute)) +
+                   " profile=" + producing.profileKey +
+                   " polarity=" + std::to_string(producing.capturePolarity) +
+                   " recipe_hash=" + std::to_string(producing.dirRecipeHash) +
+                   " descriptor_hash=" +
+                   std::to_string(producing.dirDescriptorHash) +
+                   " submission_id=" + std::to_string(producing.submissionId) +
+                   " context_epoch=" +
+                   std::to_string(producing.contextEpoch) +
+                   " channel_mask=" + std::to_string(channels) +
+                   " requirement=finite_defined_receiver_arithmetic";
+        } else {
+            const bool paper = Spektrafilm::scan_route_is_print(producingRoute);
+            return "earlier CUDA scan produced non-finite RGB route=" +
+                   std::string(Spektrafilm::scan_route_key(producingRoute)) +
+                   (paper ? " medium=paper profile=" : " medium=film profile=") +
+                   (paper ? producing.paperProfileKey : producing.profileKey) +
+                   " profile_asset_version=" + std::to_string(producing.scannedProfileAssetVersion) +
+                   " submission_id=" + std::to_string(producing.submissionId) +
+                   " frame_token=" + std::to_string(producing.frameToken) +
+                   " scanner_hash=" + std::to_string(producing.scannerHash) +
+                   " context_epoch=" + std::to_string(producing.contextEpoch);
+        }
+    }
+
     static bool free_scan_error_buffers(Resources& resources, Failure& outError) noexcept {
-        for (const auto& entry : resources.pendingScanErrorReadbacks) {
+        for (auto& entry : resources.pendingScanErrorReadbacks) {
             if (const auto status = cudaEventSynchronize(entry.event); status != cudaSuccess) {
-                set_failure(outError, runtime_failure_status(status), "scan error buffer completion wait failed");
+                outError = completion_failure(resources, status, "scan error buffer completion wait failed", entry.stream, entry.event);
+                return false;
+            }
+            if (entry.hasReadback && *entry.host != 0) {
+                entry.hasReadback = false;
+                try {
+                    set_failure(outError, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, scan_error_diagnostic(*entry.host, entry.identity));
+                } catch (...) {
+                    set_failure(outError, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "earlier CUDA scan failed during drain");
+                }
                 return false;
             }
         }
@@ -2214,6 +2308,7 @@ namespace JuicerCuda {
         const ScanErrorBuffer& buffer,
         ScanErrorReadbackIdentity& identity,
         bool hasReadback,
+        void* stream,
         Failure& outError) {
         outError = {};
         if (!buffer.host || !buffer.event) {
@@ -2233,6 +2328,7 @@ namespace JuicerCuda {
             entry.event = buffer.event;
             entry.identity = std::move(identity);
             entry.hasReadback = hasReadback;
+            entry.stream = stream;
         } catch (...) {
             set_failure(outError, {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, "scan error readback retention failed");
             return false;
@@ -2263,7 +2359,7 @@ namespace JuicerCuda {
                 return false;
             }
 
-            const cudaError_t pollErr = cudaEventQuery(ev);
+            const cudaError_t pollErr = ResourceOperations::query_event(ev);
             if (pollErr == cudaSuccess) {
                 if (!release_scan_error_buffer_locked(resources, entry.host, true, outError)) {
                     return false;
@@ -2283,9 +2379,7 @@ namespace JuicerCuda {
                 continue;
             }
 
-            outError.status = runtime_failure_status(pollErr);
-            outError.diagnostic = std::string("CUDA scan error event query failed: ") +
-                                  (cudaGetErrorString(pollErr) ? cudaGetErrorString(pollErr) : "(unknown)");
+            outError = completion_failure(resources, pollErr, "CUDA scan error event query failed", entry.stream, ev);
             return false;
         }
         return true;

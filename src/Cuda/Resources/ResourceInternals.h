@@ -85,6 +85,7 @@ namespace JuicerCuda {
     bool reap_transition_allocations(Resources& resources, std::size_t& reclaimedBytes, Failure& outError, HalationCarrierHandoff* handoff);
     bool reap_scratch_queue(Resources& resources, HalationCarrierHandoff* handoff, std::size_t& reclaimedBytes, Failure& outError);
     bool reap_retire_queue_checked_locked(Resources& resources, Failure& outError) noexcept;
+    Failure completion_failure(Resources& resources, cudaError_t status, const char* operation, void* stream, cudaEvent_t event) noexcept;
     void reap_frame_use_events_locked(Resources& resources, Failure& failure) noexcept;
     bool wait_for_frame_use_events_locked(
         Resources& resources,
@@ -110,6 +111,7 @@ namespace JuicerCuda {
         StagedHostUpload& staged,
         bool overwrite,
         Failure& outError) noexcept;
+    void discard_upload(Resources& resources, void* pointer, void* stream, Failure& failure) noexcept;
     bool alloc_and_upload_bytes(
         Resources& resources,
         void*& dst,
@@ -127,6 +129,7 @@ namespace JuicerCuda {
         std::unique_lock<std::mutex>* resourcesLock,
         const char* label,
         Failure& outError);
+    bool upload_noise_locked(Resources& resources, std::uint8_t*& destination, std::span<const std::uint8_t> source, void* stream, std::unique_lock<std::mutex>& lock, const char* label, Failure& error);
     bool upload_array_locked(
         Resources& resources,
         float*& dst,
@@ -139,6 +142,7 @@ namespace JuicerCuda {
         Failure& outError);
     bool upload_curve_locked(
         Resources& resources,
+        bool& setComplete,
         DeviceCurve& dst,
         const CurveUploadView& src,
         void* cudaStreamOpaque,

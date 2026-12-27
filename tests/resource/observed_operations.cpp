@@ -3,9 +3,50 @@
 
 #include <utility>
 #include "Cuda/JuicerCudaResourceOperations.h"
+#if defined(JUICER_TEST_SEAMS)
+#include "Cuda/JuicerCudaResources.h"
+#endif
 
 namespace JuicerTest {
     thread_local Calls calls;
+#if defined(JUICER_TEST_SEAMS)
+    static thread_local TableTrace* trace = nullptr;
+    TableTrace::TableTrace() {
+        trace = this;
+    }
+    TableTrace::~TableTrace() {
+        trace = nullptr;
+    }
+
+    void before_table_copy(JuicerCuda::Resources& resources, cudaStream_t stream, const char* label, void* destination) {
+        if (!trace) {
+            return;
+        }
+        trace->copies.push_back({&resources, resources.contextEpoch, stream, label, destination});
+        if (trace->faultStream == stream && trace->faultEpoch == resources.contextEpoch) {
+            if (trace->rejectCopy == trace->copies.size()) {
+                calls.nextCopy = cudaErrorInvalidValue;
+                trace->fired = true;
+            }
+            if (trace->rejectStaging == trace->copies.size()) {
+                calls.nextRecord = cudaErrorInvalidResourceHandle;
+                trace->fired = true;
+            }
+        }
+    }
+
+    void before_frame_record(JuicerCuda::Resources& resources, cudaStream_t stream, cudaEvent_t event) {
+        if (!trace) {
+            return;
+        }
+        trace->fences.push_back({&resources, resources.contextEpoch, stream, event, resources.tableUploadPending});
+        if (trace->faultStream == stream && trace->faultEpoch == resources.contextEpoch &&
+            trace->rejectFence == trace->fences.size()) {
+            calls.nextRecord = cudaErrorInvalidResourceHandle;
+            trace->fired = true;
+        }
+    }
+#endif
 
     const void* meter_source(const void* source) noexcept {
         return std::exchange(calls.rejectMeterSource, false) ? nullptr : source;
@@ -80,6 +121,11 @@ namespace JuicerCuda::ResourceOperations {
         }
         const auto result = cudaMemcpyAsync(destination, source, bytes, cudaMemcpyHostToDevice, stream);
         if (result == cudaSuccess) {
+#if defined(JUICER_TEST_SEAMS)
+            if (JuicerTest::trace) {
+                JuicerTest::trace->copies.back().accepted = true;
+            }
+#endif
             ++calls.copies;
             calls.copyBytes += bytes;
             calls.lastStaging = const_cast<void*>(source);
@@ -141,6 +187,11 @@ namespace JuicerCuda::ResourceOperations {
         }
         const auto result = cudaEventRecord(event, stream);
         if (result == cudaSuccess) {
+#if defined(JUICER_TEST_SEAMS)
+            if (JuicerTest::trace && !JuicerTest::trace->fences.empty() && JuicerTest::trace->fences.back().event == event) {
+                JuicerTest::trace->fences.back().recorded = true;
+            }
+#endif
             ++calls.eventRecords;
             calls.lastEvent = event;
         }

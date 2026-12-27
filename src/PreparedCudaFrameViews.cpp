@@ -175,7 +175,7 @@ namespace JuicerProcess {
         JuicerCuda::PreparedLegacyGrainView view{};
         if (!_state || !_state->legacyGrainPrepared ||
             !_state->legacyGrainDescriptor.has_value() ||
-            !_state->grainStaticResources ||
+            !_state->grainStaticResources || !_state->grainStaticResources->noiseComplete ||
             !_state->transaction.active ||
             _state->transaction.committed) {
             return view;
@@ -472,7 +472,7 @@ namespace JuicerProcess {
     Root::PreparedCudaFrame::FocusedPreparedView Root::PreparedCudaFrame::focused_resources() const noexcept {
         FocusedPreparedView view{};
         if (!_state || !_state->resources || !_state->transaction.active || _state->transaction.committed ||
-            !_state->focusedScannerColor) {
+            !_state->focusedScannerColor || !_state->resources->filmComplete) {
             return view;
         }
 
@@ -512,7 +512,7 @@ namespace JuicerProcess {
         const bool outputGamutExpected =
             view.scannerColor->outputGamutRecipeHash != 0;
         const bool outputGamutReady = outputGamutExpected
-                                          ? view.outputGamutTransform &&
+                                          ? resources.outputGamutComplete && view.outputGamutTransform &&
                                                 view.outputGamutCmax &&
                                                 resources.outputGamutRecipeHash ==
                                                     view.scannerColor->outputGamutRecipeHash
@@ -561,6 +561,10 @@ namespace JuicerProcess {
         }
         const JuicerCuda::Resources& resources = *_state->resources;
         const JuicerCuda::PrintResourceDescriptors& descriptors = _state->printDescriptors;
+        if (!resources.printFilmDensityComplete || !resources.printProfileComplete ||
+            !resources.printMainComplete || (descriptors.preflashActive && !resources.printPreflashComplete)) {
+            return view;
+        }
         view.filmDensityTables.epsC = resources.printFilmDensityTables.epsC;
         view.filmDensityTables.epsM = resources.printFilmDensityTables.epsM;
         view.filmDensityTables.epsY = resources.printFilmDensityTables.epsY;
@@ -706,6 +710,9 @@ namespace JuicerProcess {
                        component.referenceOperator ==
                            Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect) {
                 const auto& boundary = boundaries[static_cast<std::size_t>(slot)];
+                if (!boundary.complete) {
+                    return {};
+                }
                 auto& boundaryView = view.boundaries[static_cast<std::size_t>(slot)];
                 boundaryView.horizontalWeights = boundary.weights;
                 boundaryView.verticalWeights =

@@ -43,6 +43,8 @@ void JuicerTest::observe_first_red_bounce(const JuicerCuda::ScatterHalationPrepa
 
 namespace {
     thread_local std::function<void(FjCuda*, const FjCudaContext&, const FjSubmission&)> beforeRenderAdmission;
+    constinit thread_local FjCudaContext admittedContext{};
+    constinit thread_local FjCuda* admittedOwner = nullptr;
     thread_local std::function<void(const FjFrame&, cudaStream_t)> afterRenderWork;
     thread_local std::function<void(const FjRenderOutcome&, const FjErrorBuffer&)> renderOutcome;
 
@@ -158,6 +160,13 @@ namespace JuicerTest {
     }
 } // namespace JuicerTest
 
+std::string JuicerTest::implicit_completion_error(cudaError_t code) {
+    // Capture the callback input independently of the failing native wait.
+    std::array<char, 256> prefix{};
+    std::snprintf(prefix.data(), prefix.size(), "absent stream completion failed owner=%p context=%p epoch=%llu stream=%p: ", static_cast<void*>(admittedOwner), reinterpret_cast<void*>(admittedContext.context), static_cast<unsigned long long>(admittedContext.epoch), static_cast<void*>(nullptr));
+    return std::string(prefix.data()) + cudaGetErrorString(code);
+}
+
 void JuicerTest::after_render_work(const FjFrame& frame, void* stream) {
     if (afterRenderWork) {
         afterRenderWork(frame, reinterpret_cast<cudaStream_t>(stream));
@@ -165,8 +174,12 @@ void JuicerTest::after_render_work(const FjFrame& frame, void* stream) {
 }
 
 void JuicerTest::before_render_admission(FjCuda* owner, const FjCudaContext* context, const FjSubmission* submission) {
-    if (beforeRenderAdmission && owner && context && submission) {
-        beforeRenderAdmission(owner, *context, *submission);
+    if (owner && context && submission) {
+        admittedContext = *context;
+        admittedOwner = owner;
+        if (beforeRenderAdmission) {
+            beforeRenderAdmission(owner, *context, *submission);
+        }
     }
 }
 
@@ -1172,7 +1185,7 @@ namespace {
                     ++messages;
                     EXPECT_EQ(type, kOfxMessageError);
                     EXPECT_EQ(id, "FilmJuicerFilmRenderFailure");
-                    EXPECT_EQ(diagnostic, cudaGetErrorString(fault));
+                    EXPECT_EQ(diagnostic, JuicerTest::implicit_completion_error(fault));
                     EXPECT_EQ(host.image_release_count(effect, "Source"), sourceReleases);
                     EXPECT_EQ(host.image_release_count(effect, "Output"), outputReleases);
                     return kOfxStatOK;
@@ -1239,7 +1252,7 @@ namespace {
             ++messages;
             EXPECT_EQ(type, kOfxMessageError);
             EXPECT_EQ(id, "FilmJuicerCudaContextLoss");
-            EXPECT_EQ(diagnostic, cudaGetErrorString(cudaErrorContextIsDestroyed));
+            EXPECT_EQ(diagnostic, JuicerTest::implicit_completion_error(cudaErrorContextIsDestroyed));
             if (messages != 1) {
                 return kOfxStatOK;
             }
@@ -1357,7 +1370,7 @@ namespace {
         // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): The OFX host fixture fixes the callback argument order.
         (void)host.set_message_callback([&](std::string_view, std::string_view id, std::string_view diagnostic) {
             EXPECT_EQ(id, "FilmJuicerDeferredCudaFailure");
-            EXPECT_EQ(diagnostic, cudaGetErrorString(cudaErrorContextIsDestroyed));
+            EXPECT_EQ(diagnostic, JuicerTest::implicit_completion_error(cudaErrorContextIsDestroyed));
             if (++messages != 1) {
                 return kOfxStatOK;
             }

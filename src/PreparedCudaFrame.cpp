@@ -947,13 +947,13 @@ namespace JuicerProcess {
             const auto recordStatus = stage.readbackPending ? cudaSuccess : cudaEventRecord(event, stream);
             if (recordStatus == cudaSuccess) {
                 if (JuicerCuda::retain_scan_error_readback(
-                        *resources, stage.buffer, stage.identity, stage.readbackPending, outError)) {
+                        *resources, stage.buffer, stage.identity, stage.readbackPending, stream, outError)) {
                     stage = {};
                     return true;
                 }
                 waitResult = cudaEventSynchronize(event);
             } else {
-                JuicerCuda::set_failure(outError, JuicerCuda::runtime_failure_status(recordStatus), "record scan error buffer retirement failed");
+                outError = JuicerCuda::completion_failure(*resources, recordStatus, "record scan error buffer retirement failed", stream, event);
                 waitResult = JuicerCuda::ResourceOperations::synchronize_stream(stream);
             }
         }
@@ -963,7 +963,7 @@ namespace JuicerProcess {
                 JuicerCuda::retain_first_failure(outError, std::move(releaseError));
             }
         } else {
-            JuicerCuda::record_cleanup_context_loss(outError, JuicerCuda::runtime_failure_status(waitResult));
+            JuicerCuda::retain_first_failure(outError, JuicerCuda::completion_failure(*resources, waitResult, "scan error buffer retirement wait failed", stream, event));
             JuicerCuda::quarantine_unfenced_frame_use(*resources);
         }
         stage = {};
@@ -1071,6 +1071,9 @@ namespace JuicerProcess {
             const auto syncError = JuicerCuda::ResourceOperations::synchronize_stream(
                 reinterpret_cast<cudaStream_t>(cudaStreamOpaque));
             fenced = syncError == cudaSuccess;
+            if (fenced) {
+                target.tableUploadPending = false;
+            }
             if (fenced && !recording.retirementFailed && !JuicerCuda::context_loss(recordError)) {
 #if JUICER_DIAGNOSTICS_COMPILED
                 if (JTRACE_ENABLED(1)) {
@@ -1095,7 +1098,7 @@ namespace JuicerProcess {
         };
 
         fence(*resources, "frame use", frameResourcesFenced);
-        if (grainStaticResources && legacyGrainPrepared) {
+        if (grainStaticResources && (legacyGrainPrepared || grainStaticResources->tableUploadPending)) {
             fence(*grainStaticResources, "grain-static use", grainStaticResourcesFenced);
         }
         if (outError.status.category != FJ_STATUS_SUCCESS) {
@@ -1477,6 +1480,9 @@ namespace JuicerProcess {
                 JuicerLogging::discard_current_exception();
             }
 #endif
+            if (_state->root && _state->resources && (_state->resources->completionFailed || (_state->grainStaticResources && _state->grainStaticResources->completionFailed))) {
+                _state->root->invalidate_cuda_tables(_state->resources->ownerContextKey, _state->resources->contextEpoch);
+            }
             _state->detach_device_allocations();
             _state->resources = nullptr;
             _state->grainStaticResources = nullptr;
@@ -1954,46 +1960,19 @@ namespace JuicerProcess {
                 *_state->resources,
                 previousError,
                 outError)) {
+            _state->root->invalidate_cuda_tables(_state->resources->ownerContextKey, _state->resources->contextEpoch);
             _state->set_failure(
                 PreparedCudaFailureStage{"scan_error_pending_readback"},
                 "CUDA scan error validation failed");
             return ScanErrorStageResult::Failed;
         }
         if (previousError.status != 0) {
+            _state->root->invalidate_cuda_tables(_state->resources->ownerContextKey, _state->resources->contextEpoch);
             _state->set_failure(
                 PreparedCudaFailureStage{"scan_error_previous_readback"},
                 "CUDA scan error validation failed");
             const bool deferredDirFailure = (previousError.status & (1 << 8)) != 0;
-            const auto& producing = previousError.identity;
-            const auto producingRoute = static_cast<Spektrafilm::ScanRoute>(producing.scanRoute);
-            if (deferredDirFailure) {
-                const int channels = (previousError.status >> 9) & 0x7;
-                outError.diagnostic =
-                    "earlier CUDA DIR submission failed component=dir route=" +
-                    std::string(Spektrafilm::scan_route_key(producingRoute)) +
-                    " profile=" + producing.profileKey +
-                    " polarity=" + std::to_string(producing.capturePolarity) +
-                    " recipe_hash=" + std::to_string(producing.dirRecipeHash) +
-                    " descriptor_hash=" +
-                    std::to_string(producing.dirDescriptorHash) +
-                    " submission_id=" + std::to_string(producing.submissionId) +
-                    " context_epoch=" +
-                    std::to_string(producing.contextEpoch) +
-                    " channel_mask=" + std::to_string(channels) +
-                    " requirement=finite_defined_receiver_arithmetic";
-            } else {
-                const bool paper = Spektrafilm::scan_route_is_print(producingRoute);
-                outError.diagnostic =
-                    "earlier CUDA scan produced non-finite RGB route=" +
-                    std::string(Spektrafilm::scan_route_key(producingRoute)) +
-                    (paper ? " medium=paper profile=" : " medium=film profile=") +
-                    (paper ? producing.paperProfileKey : producing.profileKey) +
-                    " profile_asset_version=" + std::to_string(producing.scannedProfileAssetVersion) +
-                    " submission_id=" + std::to_string(producing.submissionId) +
-                    " frame_token=" + std::to_string(producing.frameToken) +
-                    " scanner_hash=" + std::to_string(producing.scannerHash) +
-                    " context_epoch=" + std::to_string(producing.contextEpoch);
-            }
+            outError.diagnostic = JuicerCuda::scan_error_diagnostic(previousError.status, previousError.identity);
             JTRACE("CUDA", std::string("FATAL: ") + outError.diagnostic);
             return deferredDirFailure ? ScanErrorStageResult::DeferredDirFailure : ScanErrorStageResult::Failed;
         }
@@ -2017,8 +1996,7 @@ namespace JuicerProcess {
             _state->set_failure(
                 PreparedCudaFailureStage{"scan_error_flag_memset"},
                 "CUDA scan error validation failed");
-            outError.status = JuicerCuda::runtime_failure_status(flagErr);
-            outError.diagnostic = "CUDA scan error flag memset failed";
+            outError = JuicerCuda::completion_failure(*_state->resources, flagErr, "CUDA scan error flag memset failed", stream, stage.buffer.event);
             return ScanErrorStageResult::Failed;
         }
 #if defined(JUICER_TEST_SEAMS)
@@ -2064,8 +2042,7 @@ namespace JuicerProcess {
                 _state->set_failure(
                     PreparedCudaFailureStage{"scan_error_flag_readback"},
                     "CUDA scan error validation failed");
-                outError.status = JuicerCuda::runtime_failure_status(flagErr);
-                outError.diagnostic = "CUDA scan error flag readback failed";
+                outError = JuicerCuda::completion_failure(*_state->resources, flagErr, "CUDA scan error flag readback failed", stream, stage.buffer.event);
                 return false;
             }
             const cudaError_t evErr = cudaEventRecord(scanEvent, stream);
@@ -2073,8 +2050,7 @@ namespace JuicerProcess {
                 _state->set_failure(
                     PreparedCudaFailureStage{"scan_error_event_record"},
                     "CUDA scan error validation failed");
-                outError.status = JuicerCuda::runtime_failure_status(evErr);
-                outError.diagnostic = "CUDA scan error event record failed";
+                outError = JuicerCuda::completion_failure(*_state->resources, evErr, "CUDA scan error event record failed", stream, stage.buffer.event);
                 return false;
             }
             stage.readbackPending = true;
@@ -2240,9 +2216,18 @@ namespace JuicerProcess {
             _state->transaction.contextEpoch};
         auto failPreparation = [&](const char* stageTag,
                                    const char* failurePrefix) {
+            if (_state->grainStaticResources->completionFailed) {
+                root.invalidate_cuda_tables(deviceContextKey, _state->transaction.contextEpoch);
+            }
             root.rollback_grain_static_membership(
                 contextKey,
                 membershipChange);
+            // The rollback may remove the last Root reference. Fence any
+            // accepted noise DMA before the checked release can drain it.
+            JuicerCuda::Failure fenceError;
+            if (!_state->submit_frame_use_event(cudaStreamOpaque, fenceError)) {
+                JuicerCuda::retain_first_failure(outError, std::move(fenceError));
+            }
             _state->grainStaticResources = nullptr;
             Root::release_cuda_resources(_state->grainStaticOwner, outError);
             _state->set_failure(PreparedCudaFailureStage{stageTag}, failurePrefix);
@@ -2251,143 +2236,151 @@ namespace JuicerProcess {
 
         const Spektrafilm::LegacyGrainFrameDescriptor& descriptor =
             *_state->legacyGrainDescriptor;
-        const bool uploaded = JuicerCuda::ensure_grain_static_assets_uploaded(*_state->grainStaticResources, *noise, cudaStreamOpaque, outError);
-        if (!uploaded) {
-            return failPreparation(
-                "ensure_grain_static_assets_uploaded",
-                "CUDA grain-static upload failed");
-        }
-
-        const JuicerCuda::Resources& staticResources =
-            *_state->grainStaticResources;
-        if (!staticResources.stbnData || !staticResources.wangTilesData ||
-            !staticResources.wangLutData ||
-            staticResources.stbnWidth <= 0 ||
-            staticResources.stbnHeight <= 0 ||
-            staticResources.stbnFrames <= 0 ||
-            staticResources.wangWidth <= 0 ||
-            staticResources.wangHeight <= 0 ||
-            staticResources.wangCount <= 0 ||
-            staticResources.wangColors <= 0) {
-            outError.diagnostic =
-                "The prepared CUDA noise tables do not match the legacy grain settings.";
-            return failPreparation(
-                "validate_grain_static_resources",
-                "CUDA grain-static identity validation failed");
-        }
-
-        const auto prepareGaussian =
-            [&](const Spektrafilm::LegacyGrainGaussian& gaussian,
-                JuicerCuda::Resources::DeviceGaussianKernel& slot,
-                JuicerCuda::LegacyGrainPreparedGaussianView& outView) {
-                if (gaussian.radius <= 0) {
-                    return gaussian.hash == 0 &&
-                           JuicerCuda::clear_gaussian_kernel_binding(*_state->resources, slot, outError);
-                }
-                if (gaussian.hash == 0) {
-                    outError.diagnostic =
-                        "The Gaussian filter descriptor does not match the legacy grain settings.";
-                    return false;
-                }
-                JuicerCuda::Resources::DeviceGaussianKernel view;
-                if (!build_gaussian_kernel_slot(
-                        slot, view, gaussian.sigmaPx, gaussian.radius, outError, hostPreparation)) {
-                    return false;
-                }
-                outView.weights = view.weights;
-                outView.radius = view.radius;
-                outView.sigma = view.sigma;
-                outView.descriptorHash = gaussian.hash;
-                outView.active = true;
-                return true;
-            };
-
-        for (std::size_t index = 0;
-             index < correlationSlots.size();
-             ++index) {
-            if (!prepareGaussian(
-                    descriptor.correlation[index],
-                    *correlationSlots[index],
-                    _state->preparedGrainCorrelation[index])) {
+        try {
+            if (!JuicerCuda::wait_for_table_uploads(*_state->grainStaticResources, cudaStreamOpaque, outError)) {
+                return failPreparation("wait_for_grain_uploads", "CUDA grain producer dependency failed");
+            }
+            const bool uploaded = JuicerCuda::ensure_grain_static_assets_uploaded(*_state->grainStaticResources, *noise, cudaStreamOpaque, outError);
+            if (!uploaded) {
                 return failPreparation(
-                    "prepare_legacy_grain_correlation",
-                    "CUDA grain correlation Gaussian preparation failed");
+                    "ensure_grain_static_assets_uploaded",
+                    "CUDA grain-static upload failed");
             }
-        }
-        for (int layer = 0; layer < 3; ++layer) {
-            for (int channel = 0; channel < 3; ++channel) {
-                if (!prepareGaussian(
-                        descriptor.dyeCloud[static_cast<std::size_t>(layer)]
-                                           [static_cast<std::size_t>(channel)],
-                        _state->resources->grainDyeKernel[layer][channel],
-                        _state->preparedGrainDyeCloud[layer][channel])) {
-                    return failPreparation(
-                        "prepare_legacy_grain_dye_cloud",
-                        "CUDA grain dye-cloud Gaussian preparation failed");
-                }
-            }
-        }
 
-        _state->preparedGrainDensityLayers =
-            JuicerCuda::LegacyGrainPreparedDensityLayersView{};
-        if (descriptor.densityCurvesLayersHash != 0) {
-            const JuicerCuda::Resources& resources = *_state->resources;
-            if (!resources.hasDensityCurvesLayers ||
-                resources.filmDensityLayersHash !=
-                    descriptor.densityCurvesLayersHash) {
+            const JuicerCuda::Resources& staticResources =
+                *_state->grainStaticResources;
+            if (!staticResources.noiseComplete || !staticResources.stbnData || !staticResources.wangTilesData ||
+                !staticResources.wangLutData ||
+                staticResources.stbnWidth <= 0 ||
+                staticResources.stbnHeight <= 0 ||
+                staticResources.stbnFrames <= 0 ||
+                staticResources.wangWidth <= 0 ||
+                staticResources.wangHeight <= 0 ||
+                staticResources.wangCount <= 0 ||
+                staticResources.wangColors <= 0) {
                 outError.diagnostic =
-                    "CUDA is missing the identity of the prepared legacy grain density layers.";
+                    "The prepared CUDA noise tables do not match the legacy grain settings.";
                 return failPreparation(
-                    "prepare_legacy_grain_density_layers",
-                    "CUDA grain density-layer preparation failed");
+                    "validate_grain_static_resources",
+                    "CUDA grain-static identity validation failed");
             }
-            const JuicerCuda::DeviceCurve* baseCurvesCmy[3] = {
-                &resources.densR,
-                &resources.densG,
-                &resources.densB};
-            for (int channel = 0; channel < 3; ++channel) {
-                const JuicerCuda::DeviceCurve& baseCurve =
-                    *baseCurvesCmy[channel];
-                if (!baseCurve.x || !baseCurve.y || baseCurve.n <= 0 ||
-                    baseCurve.domainBegin < 0 ||
-                    baseCurve.domainEnd < baseCurve.domainBegin ||
-                    baseCurve.domainEnd >= baseCurve.n ||
-                    resources.densityCurvesLayersChannelN[channel] !=
-                        baseCurve.n) {
+
+            const auto prepareGaussian =
+                [&](const Spektrafilm::LegacyGrainGaussian& gaussian,
+                    JuicerCuda::Resources::DeviceGaussianKernel& slot,
+                    JuicerCuda::LegacyGrainPreparedGaussianView& outView) {
+                    if (gaussian.radius <= 0) {
+                        return gaussian.hash == 0 &&
+                               JuicerCuda::clear_gaussian_kernel_binding(*_state->resources, slot, outError);
+                    }
+                    if (gaussian.hash == 0) {
+                        outError.diagnostic =
+                            "The Gaussian filter descriptor does not match the legacy grain settings.";
+                        return false;
+                    }
+                    JuicerCuda::Resources::DeviceGaussianKernel view;
+                    if (!build_gaussian_kernel_slot(
+                            slot, view, gaussian.sigmaPx, gaussian.radius, outError, hostPreparation)) {
+                        return false;
+                    }
+                    outView.weights = view.weights;
+                    outView.radius = view.radius;
+                    outView.sigma = view.sigma;
+                    outView.descriptorHash = gaussian.hash;
+                    outView.active = true;
+                    return true;
+                };
+
+            for (std::size_t index = 0;
+                 index < correlationSlots.size();
+                 ++index) {
+                if (!prepareGaussian(
+                        descriptor.correlation[index],
+                        *correlationSlots[index],
+                        _state->preparedGrainCorrelation[index])) {
+                    return failPreparation(
+                        "prepare_legacy_grain_correlation",
+                        "CUDA grain correlation Gaussian preparation failed");
+                }
+            }
+            for (int layer = 0; layer < 3; ++layer) {
+                for (int channel = 0; channel < 3; ++channel) {
+                    if (!prepareGaussian(
+                            descriptor.dyeCloud[static_cast<std::size_t>(layer)]
+                                               [static_cast<std::size_t>(channel)],
+                            _state->resources->grainDyeKernel[layer][channel],
+                            _state->preparedGrainDyeCloud[layer][channel])) {
+                        return failPreparation(
+                            "prepare_legacy_grain_dye_cloud",
+                            "CUDA grain dye-cloud Gaussian preparation failed");
+                    }
+                }
+            }
+
+            _state->preparedGrainDensityLayers =
+                JuicerCuda::LegacyGrainPreparedDensityLayersView{};
+            if (descriptor.densityCurvesLayersHash != 0) {
+                const JuicerCuda::Resources& resources = *_state->resources;
+                if (!resources.filmComplete || !resources.hasDensityCurvesLayers ||
+                    resources.filmDensityLayersHash !=
+                        descriptor.densityCurvesLayersHash) {
                     outError.diagnostic =
-                        "The base density curve does not match the prepared legacy grain layers.";
+                        "CUDA is missing the identity of the prepared legacy grain density layers.";
                     return failPreparation(
                         "prepare_legacy_grain_density_layers",
                         "CUDA grain density-layer preparation failed");
                 }
-                _state->preparedGrainDensityLayers
-                    .baseCurvesCmy[channel] = {
-                    baseCurve.x,
-                    baseCurve.y,
-                    baseCurve.n,
-                    baseCurve.domainBegin,
-                    baseCurve.domainEnd};
-            }
-            for (int layer = 0; layer < 3; ++layer) {
+                const JuicerCuda::DeviceCurve* baseCurvesCmy[3] = {
+                    &resources.densR,
+                    &resources.densG,
+                    &resources.densB};
                 for (int channel = 0; channel < 3; ++channel) {
-                    const float* curve =
-                        resources.densityCurvesLayers[layer][channel];
-                    if (!curve) {
+                    const JuicerCuda::DeviceCurve& baseCurve =
+                        *baseCurvesCmy[channel];
+                    if (!baseCurve.x || !baseCurve.y || baseCurve.n <= 0 ||
+                        baseCurve.domainBegin < 0 ||
+                        baseCurve.domainEnd < baseCurve.domainBegin ||
+                        baseCurve.domainEnd >= baseCurve.n ||
+                        resources.densityCurvesLayersChannelN[channel] !=
+                            baseCurve.n) {
                         outError.diagnostic =
-                            "CUDA is missing a required legacy grain density layer curve.";
+                            "The base density curve does not match the prepared legacy grain layers.";
                         return failPreparation(
                             "prepare_legacy_grain_density_layers",
                             "CUDA grain density-layer preparation failed");
                     }
                     _state->preparedGrainDensityLayers
-                        .curves[layer][channel] = curve;
+                        .baseCurvesCmy[channel] = {
+                        baseCurve.x,
+                        baseCurve.y,
+                        baseCurve.n,
+                        baseCurve.domainBegin,
+                        baseCurve.domainEnd};
                 }
+                for (int layer = 0; layer < 3; ++layer) {
+                    for (int channel = 0; channel < 3; ++channel) {
+                        const float* curve =
+                            resources.densityCurvesLayers[layer][channel];
+                        if (!curve) {
+                            outError.diagnostic =
+                                "CUDA is missing a required legacy grain density layer curve.";
+                            return failPreparation(
+                                "prepare_legacy_grain_density_layers",
+                                "CUDA grain density-layer preparation failed");
+                        }
+                        _state->preparedGrainDensityLayers
+                            .curves[layer][channel] = curve;
+                    }
+                }
+                _state->preparedGrainDensityLayers.hash =
+                    descriptor.densityCurvesLayersHash;
+                _state->preparedGrainDensityLayers.active = true;
             }
-            _state->preparedGrainDensityLayers.hash =
-                descriptor.densityCurvesLayersHash;
-            _state->preparedGrainDensityLayers.active = true;
+            _state->legacyGrainPrepared = true;
+        } catch (...) {
+            root.rollback_grain_static_membership(contextKey, membershipChange);
+            throw;
         }
-        _state->legacyGrainPrepared = true;
         return true;
     }
     void Root::PreparedCudaFrame::mark_diffusion_work_enqueued() noexcept {
@@ -2750,6 +2743,11 @@ namespace JuicerProcess {
             recordFailure(
                 "resolve_cuda_resources",
                 "CUDA frame resource acquisition failed");
+            frame.abort();
+            return frame;
+        }
+        if (!JuicerCuda::wait_for_table_uploads(*frame._state->resources, cudaStreamOpaque, outError)) {
+            recordFailure("wait_for_table_uploads", "CUDA table producer dependency failed");
             frame.abort();
             return frame;
         }
