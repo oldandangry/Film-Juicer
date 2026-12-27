@@ -327,6 +327,12 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(exercise(1, 3, filter, false, 2));
         ASSERT_NO_FATAL_FAILURE(exercise(3, 1, filter, false, 2));
         ASSERT_NO_FATAL_FAILURE(exercise(31, 33, filter, false, 32));
+        ASSERT_NO_FATAL_FAILURE(exercise(32, 8, filter, false, 31));
+        ASSERT_NO_FATAL_FAILURE(exercise(33, 8, filter, false, 31));
+        ASSERT_NO_FATAL_FAILURE(exercise(32, 9, filter, false, 31));
+        ASSERT_NO_FATAL_FAILURE(exercise(64, 40, filter, false, 39));
+        ASSERT_NO_FATAL_FAILURE(exercise(65536, 8, filter, false, 65535));
+        ASSERT_NO_FATAL_FAILURE(exercise(32, 65536, filter, false, 65535));
         ASSERT_NO_FATAL_FAILURE(exercise(65536, 3, filter, false, 65535));
         ASSERT_NO_FATAL_FAILURE(exercise(3, 65536, filter, false, 65535));
         ASSERT_NO_FATAL_FAILURE(all_forms(129, 193, false));
