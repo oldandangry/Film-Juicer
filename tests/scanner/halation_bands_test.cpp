@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -127,7 +128,15 @@ namespace {
         }
     }
 
-    void exercise(int width, int height, const ScatterHalationGaussianDescriptor& filter, bool reduced) {
+    enum class BandCase : std::uint8_t {
+        Full,
+        Reduced,
+        AtPairLimit,
+        AbovePairLimit
+    };
+
+    void exercise(int width, int height, const ScatterHalationGaussianDescriptor& filter, BandCase testCase) {
+        const bool reduced = testCase != BandCase::Full;
         const auto area = static_cast<std::size_t>(width) * height;
         const auto bytes = area * sizeof(float);
         const auto carryBytes = static_cast<std::size_t>(std::max(width, height)) * 3 * sizeof(double);
@@ -147,6 +156,9 @@ namespace {
         if (reduced) {
             red.bounce[1] = red.bounce[2] = filter;
             red.bounce[1].halfGrid = red.bounce[2].halfGrid = true;
+            if (filter.kind == Kind::YvvReplicate) {
+                red.bounce[2].yvv = {0.25F, 0.75F, 0.F, 0.F};
+            }
         }
 
         JuicerCuda::ScatterHalationPreparedView view{};
@@ -187,8 +199,16 @@ namespace {
         if (start) {
             return;
         }
-        const auto operators = sweeps.size();
-        ASSERT_EQ(operators, reduced ? 8U : 4U);
+        const bool paired = reduced && filter.kind == Kind::YvvReplicate && testCase != BandCase::AbovePairLimit;
+        const auto operators = reduced ? 8U : 4U;
+        ASSERT_EQ(sweeps.size(), paired ? 6U : operators);
+        if (testCase == BandCase::AtPairLimit || testCase == BandCase::AbovePairLimit) {
+            // Split both reduced axes to force serial bounces on the same input.
+            ASSERT_NO_FATAL_FAILURE(draw(2047, actual));
+            band = 65536;
+            ASSERT_EQ(std::memcmp(expected.data(), actual.data(), bytes), 0);
+            return;
+        }
         for (const int samples : {64, 37}) {
             capture = true;
             ASSERT_NO_FATAL_FAILURE(draw(samples, actual));
@@ -214,16 +234,16 @@ namespace {
             const auto bands = [samples](int length) {
                 return 2 * ((length + samples - 1) / samples);
             };
-            const auto reference = [&](std::vector<float>& words, int columns, int rows, std::size_t first) {
-                if (filter.kind == Kind::YvvReplicateWide) {
-                    ASSERT_NO_FATAL_FAILURE(check_state(words, columns, rows, filter, {samples, first}));
+            const auto reference = [&](std::vector<float>& words, int columns, int rows, std::size_t first, const ScatterHalationGaussianDescriptor& gaussian) {
+                if (gaussian.kind == Kind::YvvReplicateWide) {
+                    ASSERT_NO_FATAL_FAILURE(check_state(words, columns, rows, gaussian, {samples, first}));
                     return;
                 }
                 std::vector<float3> states(bands(columns) + bands(rows));
                 const auto size = words.size() * sizeof(float);
                 ASSERT_EQ(cudaMemcpy(memory, words.data(), size, cudaMemcpyHostToDevice), cudaSuccess);
                 auto* observed = reinterpret_cast<float3*>(memory + area);
-                ASSERT_EQ(JuicerTest::reference_states(memory, columns, rows, filter, samples, observed), cudaSuccess);
+                ASSERT_EQ(JuicerTest::reference_states(memory, columns, rows, gaussian, samples, observed), cudaSuccess);
                 ASSERT_EQ(cudaMemcpy(states.data(), observed, states.size() * sizeof(float3), cudaMemcpyDeviceToHost), cudaSuccess);
                 ASSERT_EQ(cudaMemcpy(words.data(), memory, size, cudaMemcpyDeviceToHost), cudaSuccess);
                 for (std::size_t i = 0; i < states.size(); ++i) {
@@ -231,7 +251,7 @@ namespace {
                 }
             };
             auto scatter = input;
-            ASSERT_NO_FATAL_FAILURE(reference(scatter, width, height, 0));
+            ASSERT_NO_FATAL_FAILURE(reference(scatter, width, height, 0, red.core));
             if (reduced) {
                 const auto quarter = area / 4;
                 std::vector<float> reducedInput(quarter), stored(quarter);
@@ -248,7 +268,7 @@ namespace {
                 std::size_t first = 2U * static_cast<std::size_t>(bands(width) + bands(height));
                 for (const int bounce : {2, 3}) {
                     auto blurred = reducedInput;
-                    ASSERT_NO_FATAL_FAILURE(reference(blurred, width / 2, height / 2, first));
+                    ASSERT_NO_FATAL_FAILURE(reference(blurred, width / 2, height / 2, first, red.bounce[bounce - 1]));
                     ASSERT_EQ(cudaMemcpy(stored.data(), view.filterTemp + bounce * quarter, bytes / 4, cudaMemcpyDeviceToHost), cudaSuccess);
                     ASSERT_EQ(std::memcmp(blurred.data(), stored.data(), bytes / 4), 0);
                     const int triples = bands(width / 2) + bands(height / 2);
@@ -272,14 +292,30 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(draw(64, actual));
         EXPECT_EQ(std::memcmp(expected.data(), actual.data(), bytes), 0);
         band = 65536;
+        if (paired) {
+            // Core and first bounce occupy submissions 1–4. Reject each paired axis.
+            for (const unsigned submission : {5U, 6U}) {
+                sweeps.clear();
+                refuse = submission;
+                const auto failure = JuicerCuda::launch_scatter_halation(view, nullptr);
+                refuse = 0;
+                EXPECT_EQ(failure.status, refusal);
+                EXPECT_EQ(failure.stage, JuicerCuda::ScatterHalationLaunchStage::BackReflectionBounce);
+                EXPECT_EQ(failure.channel, JuicerCuda::ScatterHalationLaunchChannel::Red);
+                EXPECT_EQ(failure.gaussianIndex, -1);
+                EXPECT_EQ(sweeps.size(), submission);
+                ASSERT_NO_FATAL_FAILURE(draw(65536, actual));
+                EXPECT_EQ(std::memcmp(expected.data(), actual.data(), bytes), 0);
+            }
+        }
     }
 
-    void all_forms(int width, int height, bool reduced) {
+    void all_forms(int width, int height, BandCase testCase) {
         for (auto filter : {ScatterHalationGaussianDescriptor{.kind = Kind::YvvReplicate, .yvv = {0.101F, 1.7F, -1.02F, 0.219F}},
                             ScatterHalationGaussianDescriptor{.kind = Kind::YvvReplicateFactored, .yvv = {0.14F, 0.048F, 0.72F, 0.F}},
                             JuicerTest::wide_filter(32.0)}) {
             SCOPED_TRACE(static_cast<int>(filter.kind));
-            ASSERT_NO_FATAL_FAILURE(exercise(width, height, filter, reduced));
+            ASSERT_NO_FATAL_FAILURE(exercise(width, height, filter, testCase));
         }
     }
 
@@ -312,12 +348,16 @@ namespace {
 
     TEST(HalationBands, Stop) {
         simulateStop = true;
-        ASSERT_NO_FATAL_FAILURE(exercise(129, 193, JuicerTest::wide_filter(32.0), false));
+        ASSERT_NO_FATAL_FAILURE(exercise(129, 193, JuicerTest::wide_filter(32.0), BandCase::Full));
     }
 
     TEST(HalationBands, Small) {
-        ASSERT_NO_FATAL_FAILURE(all_forms(129, 193, false));
-        ASSERT_NO_FATAL_FAILURE(all_forms(258, 386, true));
+        ASSERT_NO_FATAL_FAILURE(all_forms(129, 193, BandCase::Full));
+        ASSERT_NO_FATAL_FAILURE(all_forms(258, 386, BandCase::Reduced));
+        const ScatterHalationGaussianDescriptor filter{.kind = Kind::YvvReplicate, .yvv = {0.101F, 1.7F, -1.02F, 0.219F}};
+        // Two 4096 × 2048 float planes fill 64 MiB. Add one reduced column.
+        ASSERT_NO_FATAL_FAILURE(exercise(8192, 4096, filter, BandCase::AtPairLimit));
+        ASSERT_NO_FATAL_FAILURE(exercise(8194, 4096, filter, BandCase::AbovePairLimit));
         ASSERT_NO_FATAL_FAILURE(long_state(131073, 4));
         ASSERT_NO_FATAL_FAILURE(long_state(4, 131073));
     }
@@ -332,11 +372,11 @@ namespace {
             ASSERT_EQ(cudaMemGetInfo(&free, &total), cudaSuccess);
             std::printf("length=%d free=%zu total=%zu\n", length, free, total);
             ASSERT_GT(free, 2ULL << 30);
-            all_forms(length, 8, false);
+            all_forms(length, 8, BandCase::Full);
             if (HasFailure()) {
                 break;
             }
-            all_forms(8, length, false);
+            all_forms(8, length, BandCase::Full);
             if (HasFailure()) {
                 break;
             }
