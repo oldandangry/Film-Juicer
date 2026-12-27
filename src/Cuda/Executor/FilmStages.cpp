@@ -284,6 +284,8 @@ namespace JuicerCuda {
         }
         if (result.stage == JuicerCuda::ScatterHalationLaunchStage::ScatterTailPair) {
             outDiagnostic += " observing_gaussian_indices=0,1";
+        } else if (result.stage == JuicerCuda::ScatterHalationLaunchStage::BackReflectionBounce && result.gaussianIndex < 0) {
+            outDiagnostic += " observing_gaussian_indices=1,2";
         } else if (result.gaussianIndex >= 0) {
             outDiagnostic += " observing_gaussian_index=" +
                              std::to_string(result.gaussianIndex);
