@@ -127,7 +127,7 @@ namespace {
         }
     }
 
-    void exercise(int width, int height, const ScatterHalationGaussianDescriptor& filter, bool reduced) {
+    void exercise(int width, int height, const ScatterHalationGaussianDescriptor& filter, bool reduced, int splitAt = 0) {
         const auto area = static_cast<std::size_t>(width) * height;
         const auto bytes = area * sizeof(float);
         const auto carryBytes = static_cast<std::size_t>(std::max(width, height)) * 3 * sizeof(double);
@@ -184,6 +184,13 @@ namespace {
             std::printf("controlled sweep stop after %zu submission\n", sweeps.size());
         }
         ASSERT_NO_FATAL_FAILURE(draw(65536, expected));
+        if (splitAt > 0) {
+            // Only the longer axis needs to split to force the general pair.
+            draw(splitAt, actual);
+            band = 65536;
+            ASSERT_EQ(std::memcmp(expected.data(), actual.data(), bytes), 0);
+            return;
+        }
         if (start) {
             return;
         }
@@ -316,6 +323,12 @@ namespace {
     }
 
     TEST(HalationBands, Small) {
+        const ScatterHalationGaussianDescriptor filter{.kind = Kind::YvvReplicate, .yvv = {0.101F, 1.7F, -1.02F, 0.219F}};
+        ASSERT_NO_FATAL_FAILURE(exercise(1, 3, filter, false, 2));
+        ASSERT_NO_FATAL_FAILURE(exercise(3, 1, filter, false, 2));
+        ASSERT_NO_FATAL_FAILURE(exercise(31, 33, filter, false, 32));
+        ASSERT_NO_FATAL_FAILURE(exercise(65536, 3, filter, false, 65535));
+        ASSERT_NO_FATAL_FAILURE(exercise(3, 65536, filter, false, 65535));
         ASSERT_NO_FATAL_FAILURE(all_forms(129, 193, false));
         ASSERT_NO_FATAL_FAILURE(all_forms(258, 386, true));
         ASSERT_NO_FATAL_FAILURE(long_state(131073, 4));

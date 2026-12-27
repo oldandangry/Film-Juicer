@@ -472,7 +472,7 @@ namespace {
         return cudaSuccess;
     }
 
-    template <ScatterHalationGaussianKind Kind>
+    template <ScatterHalationGaussianKind Kind, bool SingleBand = false>
     __global__ void yvv_horizontal_kernel(
         const float* source,
         std::size_t sourceStride,
@@ -483,7 +483,8 @@ namespace {
         float B1,
         float B2,
         float B3,
-        SweepBand band) {
+        SweepBand requested) {
+        const SweepBand band = SingleBand ? SweepBand{nullptr, 0, width, false} : requested;
         __shared__ float tile[kYvvTileSize][kYvvTileSize + 1];
         const int lane = static_cast<int>(threadIdx.x);
         const int firstRow = static_cast<int>(blockIdx.x) * kYvvTileSize;
@@ -594,7 +595,7 @@ namespace {
         }
     }
 
-    template <ScatterHalationGaussianKind Kind>
+    template <ScatterHalationGaussianKind Kind, bool SingleBand>
     __global__ void yvv_vertical_accumulate_kernel(
         float* temporary, // NOLINT(bugprone-easily-swappable-parameters) Bind the recursion scratch before the accumulated plane.
         float* accumulation,
@@ -606,7 +607,8 @@ namespace {
         float B3, // NOLINT(bugprone-easily-swappable-parameters) The final YVV coefficient precedes the component's contribution weight.
         float componentWeight,
         AccumulationMode mode,
-        SweepBand band) {
+        SweepBand requested) {
+        const SweepBand band = SingleBand ? SweepBand{nullptr, 0, height, false} : requested;
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
         if (x >= width) {
             return;
@@ -976,13 +978,17 @@ namespace {
             case ScatterHalationGaussianKind::YvvReplicate:
             case ScatterHalationGaussianKind::YvvReplicateFactored:
             case ScatterHalationGaussianKind::YvvReplicateWide: {
-                const auto launch = [&]<ScatterHalationGaussianKind Kind>(const std::array<float, 4>& coefficients) {
-                    const auto horizontal = launch_sweep({width, height}, kYvvTileSize, sweep, stream, yvv_horizontal_kernel<Kind>, source, sourceStride, temporary, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3]);
+                const auto launch = [&]<ScatterHalationGaussianKind Kind, bool SingleBand = false>(const std::array<float, 4>& coefficients) {
+                    const auto horizontal = launch_sweep({width, height}, kYvvTileSize, sweep, stream, yvv_horizontal_kernel<Kind, SingleBand>, source, sourceStride, temporary, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3]);
                     if (horizontal != cudaSuccess) {
                         return horizontal;
                     }
-                    return launch_sweep({height, width}, kLineThreads, sweep, stream, yvv_vertical_accumulate_kernel<Kind>, temporary, accumulation, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3], componentWeight, mode);
+                    return launch_sweep({height, width}, kLineThreads, sweep, stream, yvv_vertical_accumulate_kernel<Kind, SingleBand>, temporary, accumulation, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3], componentWeight, mode);
                 };
+                if (gaussian.kind == ScatterHalationGaussianKind::YvvReplicate && !gaussian.halfGrid &&
+                    std::max(width, height) <= JuicerCuda::ResourceOperations::halation_band_samples()) {
+                    return launch.template operator()<ScatterHalationGaussianKind::YvvReplicate, true>(gaussian.yvv);
+                }
                 if (gaussian.kind == ScatterHalationGaussianKind::YvvReplicateWide) {
                     return launch.template operator()<ScatterHalationGaussianKind::YvvReplicateWide>(gaussian.yvv);
                 }
