@@ -596,7 +596,7 @@ namespace {
         }
     }
 
-    template <ScatterHalationGaussianKind Kind, bool FullTiles>
+    template <ScatterHalationGaussianKind Kind>
     __global__ void yvv_vertical_accumulate_kernel(
         float* temporary, // NOLINT(bugprone-easily-swappable-parameters) Bind the recursion scratch before the accumulated plane.
         float* accumulation,
@@ -608,8 +608,7 @@ namespace {
         float B3, // NOLINT(bugprone-easily-swappable-parameters) The final YVV coefficient precedes the component's contribution weight.
         float componentWeight,
         AccumulationMode mode,
-        SweepBand requested) {
-        const SweepBand band = FullTiles ? SweepBand{nullptr, 0, height, false} : requested;
+        SweepBand band) {
         const int x = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
         if (x >= width) {
             return;
@@ -636,12 +635,12 @@ namespace {
 #pragma unroll
                 for (int row = 0; row < kYvvPrefetchRows; ++row) {
                     const auto y = firstRow - row;
-                    values[row] = FullTiles || y >= height - band.end ? temporary[static_cast<std::size_t>(y) * width + x] : 0.0f;
+                    values[row] = y >= height - band.end ? temporary[static_cast<std::size_t>(y) * width + x] : 0.0f;
                 }
 #pragma unroll
                 for (int row = 0; row < kYvvPrefetchRows; ++row) {
                     const auto y = firstRow - row;
-                    if (FullTiles || y >= height - band.end) {
+                    if (y >= height - band.end) {
                         const std::size_t index = static_cast<std::size_t>(y) * width + x;
                         const float w = yvv_step<Kind>(values[row], B, B1, B2, B3, w1, w2, w3);
                         temporary[index] = w;
@@ -674,14 +673,13 @@ namespace {
             for (int row = 0; row < kYvvPrefetchRows; ++row) {
                 const auto y = firstRow + row;
                 const std::size_t index = static_cast<std::size_t>(y) * width + x;
-                const bool valid = FullTiles || y < height - band.begin;
-                values[row] = valid ? temporary[index] : 0.0f;
-                prior[row] = !initialize && valid ? accumulation[index] : 0.0f;
+                values[row] = y < height - band.begin ? temporary[index] : 0.0f;
+                prior[row] = !initialize && y < height - band.begin ? accumulation[index] : 0.0f;
             }
 #pragma unroll
             for (int row = 0; row < kYvvPrefetchRows; ++row) {
                 const auto y = firstRow + row;
-                if (FullTiles || y < height - band.begin) {
+                if (y < height - band.begin) {
                     const std::size_t index = static_cast<std::size_t>(y) * width + x;
                     const float value = yvv_step<Kind>(values[row], B, B1, B2, B3, y1, y2, y3);
                     accumulation[index] = initialize ? componentWeight * value
@@ -985,10 +983,10 @@ namespace {
                     if (horizontal != cudaSuccess) {
                         return horizontal;
                     }
-                    return launch_sweep({height, width}, kLineThreads, sweep, stream, yvv_vertical_accumulate_kernel<Kind, FullTiles>, temporary, accumulation, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3], componentWeight, mode);
+                    return launch_sweep({height, width}, kLineThreads, sweep, stream, yvv_vertical_accumulate_kernel<Kind>, temporary, accumulation, width, height, coefficients[0], coefficients[1], coefficients[2], coefficients[3], componentWeight, mode);
                 };
                 if (gaussian.kind == ScatterHalationGaussianKind::YvvReplicate && !gaussian.halfGrid &&
-                    width % kYvvTileSize == 0 && height % kYvvPrefetchRows == 0 &&
+                    width % kYvvTileSize == 0 &&
                     std::max(width, height) <= JuicerCuda::ResourceOperations::halation_band_samples()) {
                     return launch.template operator()<ScatterHalationGaussianKind::YvvReplicate, true>(gaussian.yvv);
                 }
