@@ -288,7 +288,8 @@ the production record, dependencies, exports, resources and notices. Normal vali
 requires no archive. For a distribution build, replace `bundle-stage` with
 `bundle-archive` in the producer commands and pass `--require-archive` to the
 bundle checks. An archive recorded by the producer remains mandatory regardless
-of the flag. Missing, altered and unrecorded archives fail the audit.
+of the flag. The audit checks the current platform's archive path and
+rejects a missing recorded file, altered bytes or an unrecorded file there.
 
 ```sh
 cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
@@ -351,7 +352,10 @@ developer shell) to exercise the graph on small disposable files. It checks
 missing and altered inputs, the benchmark launch guard without a benchmark
 run, branch and option changes, project-root validation, the analysis target
 in both roles, the unchanged round trip, install rule invalidation, failure
-recovery and packaging time with a fixed source epoch.
+recovery and packaging time with a fixed source epoch. It also checks that
+temporary hard links cannot redirect writes during an archive upgrade.
+On Windows it holds records and temporary files open, checks that the
+producer stops before compression and retries after the handles close.
 The fixture substitutes a small archive for Rust and omits binary export
 inspection. The actual product still needs both production probes and audits.
 

@@ -6,6 +6,7 @@ import runpy
 import subprocess
 import sys
 import unittest
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -130,6 +131,18 @@ raise SystemExit(audit.main())
     def build_target(self, target="bundle-archive", fail=False):
         return self.command("cmake", "--build", "build", "--target", target, fail=fail)
 
+    def audit_archive(self):
+        self.command(
+            sys.executable,
+            "scripts/check.py",
+            "bundle",
+            "--stage",
+            self.stage,
+            "--build-dir",
+            self.build,
+            "--require-archive",
+        )
+
     def inventory(self):
         return {
             p: (hashlib.sha256(p.read_bytes()).digest(), p.stat().st_mtime_ns)
@@ -201,6 +214,74 @@ raise SystemExit(audit.main())
         self.assertIn("Archive SHA256: none\n", self.info.read_text())
         self.configure("ON")
         self.build_target("all")
+
+    def test_archive_replaces_temporary_links_without_writing_through_them(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        sentinels = {}
+        for output in (self.archive, self.info, self.stamp):
+            sentinel = self.build / f"{output.name}.sentinel"
+            sentinel.write_bytes(b"unrelated content")
+            Path(f"{output}.tmp").hardlink_to(sentinel)
+            sentinels[output] = sentinel
+
+        self.build_target("bundle-archive")
+        self.audit_archive()
+        for output, sentinel in sentinels.items():
+            with self.subTest(output=output.name):
+                self.assertEqual(sentinel.read_bytes(), b"unrelated content")
+                self.assertFalse(output.samefile(sentinel))
+                self.assertFalse(os.path.lexists(f"{output}.tmp"))
+
+    def test_failed_publication_preserves_unrelated_files(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        sentinel = self.build / "sentinel"
+        sentinel.write_bytes(b"unrelated content")
+        Path(f"{self.archive}.tmp").hardlink_to(sentinel)
+        Path(f"{self.info}.tmp").hardlink_to(sentinel)
+        obstruction = Path(f"{self.stamp}.tmp")
+        obstruction.mkdir()
+        self.build_target("bundle-archive", fail=True)
+        self.assertEqual(sentinel.read_bytes(), b"unrelated content")
+        self.assertFalse(self.info.exists())
+        self.assertFalse(self.stamp.exists())
+        obstruction.rmdir()
+        self.build_target("bundle-archive")
+        self.audit_archive()
+        self.assertEqual(sentinel.read_bytes(), b"unrelated content")
+
+    @unittest.skipUnless(os.name == "nt", "Windows open handles prevent removal")
+    def test_locked_stage_records_stop_compression_and_allow_retry(self):
+        for index, paths in enumerate(((self.info, self.stamp), (self.stamp,), (self.info,))):
+            with self.subTest(locked=[p.name for p in paths]):
+                self.configure(rule=f"locked-{index}")
+                self.build_target("bundle-stage")
+                self.assertFalse(self.archive.exists())
+                with ExitStack() as handles:
+                    for path in paths:
+                        handles.enter_context(path.open("rb"))
+                    self.build_target("bundle-archive", fail=True)
+                    self.assertFalse(self.archive.exists())
+                    self.assertFalse(Path(f"{self.archive}.tmp").exists())
+                self.build_target("bundle-archive")
+                self.audit_archive()
+
+    @unittest.skipUnless(os.name == "nt", "Windows open handles prevent removal")
+    def test_locked_archive_temporary_link_blocks_writes(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        sentinel = self.build / "sentinel"
+        sentinel.write_bytes(b"unrelated content")
+        temporary = Path(f"{self.archive}.tmp")
+        temporary.hardlink_to(sentinel)
+        with temporary.open("rb"):
+            self.build_target("bundle-archive", fail=True)
+            self.assertFalse(self.archive.exists())
+            self.assertEqual(sentinel.read_bytes(), b"unrelated content")
+        self.build_target("bundle-archive")
+        self.audit_archive()
+        self.assertEqual(sentinel.read_bytes(), b"unrelated content")
 
     def test_debug_has_no_archive_target(self):
         self.configure(tests="ON", options=["-DCMAKE_BUILD_TYPE=Debug"])
