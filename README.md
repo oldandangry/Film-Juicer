@@ -155,7 +155,7 @@ cmake --preset windows-clang-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMAR
 cmake --build --preset windows-clang-release --target bundle-archive
 ```
 
-On Linux or WSL, substitute `linux-release` in both commands. The bundle, archive and `BUILD-INFO.txt` appear together in `out/stage/<preset>/candidate/`. See the [test guide](tests/README.md) and [contributor checks](CONTRIBUTING.md#required-checks) for validation.
+On Linux or WSL, substitute `linux-release` in both commands. Use `bundle-stage` for development and validation without compression. The bundle, `BUILD-INFO.txt` and any requested archive appear together in `out/stage/<preset>/candidate/`. See the [test guide](tests/README.md) and [contributor checks](CONTRIBUTING.md#required-checks) for validation.
 
 ## Credits and licence
 

@@ -936,11 +936,11 @@ def check_archive(archive, bundle_name, hashes, directories):
         raise ValueError(f"archive misses staged members: {sorted(remaining.keys() | remaining_dirs)}")
 
 
-def check_build_info(stage, build, platform, profile, module_hash, archive):
+def check_build_info(stage, build, platform, profile, hashes, require_archive=False):
     info = stage / "BUILD-INFO.txt"
-    stamp = build / "bundle-archive.stamp"
+    stamp = build / "bundle-stage.stamp"
     source = build / "bundle-source.txt"
-    for path in (info, stamp, source, archive):
+    for path in (info, stamp, source):
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"missing or invalid production file: {path}")
     if info.read_bytes() != stamp.read_bytes():
@@ -954,15 +954,29 @@ def check_build_info(stage, build, platform, profile, module_hash, archive):
         r"Inputs SHA256: [a-f0-9]{64}\nLibraries SHA256: [a-f0-9]{64}\n"
         r"Tracked files: (?:clean|modified|unavailable)\nPackaged UTC: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n"
         r"Purpose: [^\n]+\nBUILD_TESTING: (?:ON|OFF)\nJUICER_BUILD_BENCHMARKS: (?:ON|OFF)\n"
-        r"Module SHA256: [a-f0-9]{64}\nArchive SHA256: [a-f0-9]{64}\n",
+        r"Module SHA256: [a-f0-9]{64}\nBundle SHA256: [a-f0-9]{64}\nArchive SHA256: (?:none|[a-f0-9]{64})\n",
         text,
     ):
         raise ValueError(f"incomplete or malformed build record: {info}")
     fields = text.splitlines()
     if profile == "Release" and not {"BUILD_TESTING: OFF", "JUICER_BUILD_BENCHMARKS: OFF"} <= set(fields):
         raise ValueError("Release requires a production package with testing and benchmarks off")
-    if f"Module SHA256: {module_hash}" not in fields or f"Archive SHA256: {digest(archive)}" not in fields:
-        raise ValueError(f"module or archive differs from {info}")
+    module_hash = hashes[f"Contents/{platform}/juicer.ofx"]
+    entries = "".join(f"{hashes[name]}  {name}\n" for name in sorted(hashes))
+    bundle_hash = hashlib.sha256(entries.encode("utf-8")).hexdigest()
+    if f"Module SHA256: {module_hash}" not in fields or f"Bundle SHA256: {bundle_hash}" not in fields:
+        raise ValueError(f"module or staged bundle differs from {info}")
+
+    archive = stage / f"juicer-{platform}.tar.gz"
+    if "Archive SHA256: none" in fields:
+        if require_archive or os.path.lexists(archive):
+            raise ValueError(f"no archive recorded for {archive}")
+        return None
+    if profile != "Release" or archive.is_symlink() or not archive.is_file():
+        raise ValueError(f"missing or invalid Release archive: {archive}")
+    if f"Archive SHA256: {digest(archive)}" not in fields:
+        raise ValueError(f"archive differs from {info}")
+    return archive
 
 
 def check_bundle(args):
@@ -993,9 +1007,9 @@ def check_bundle(args):
     sources = bundle_build_inputs(build, platform) | bundle_notices(platform)
     sources.update({f"Contents/Resources/{name}": ROOT / "Resources" / name for name in resources})
     hashes, directories = check_stage(bundle, sources)
-    archive = stage / f"juicer-{platform}.tar.gz"
-    check_build_info(stage, build, platform, profile, hashes[f"Contents/{platform}/juicer.ofx"], archive)
-    check_archive(archive, bundle.name, hashes, directories)
+    archive = check_build_info(stage, build, platform, profile, hashes, args.require_archive)
+    if archive is not None:
+        check_archive(archive, bundle.name, hashes, directories)
     module = bundle / "Contents" / platform / "juicer.ofx"
     exports, dependencies = check_bundle_module(module, args.dumpbin)
     notices = sum(name.startswith("Contents/Legal/") for name in hashes)
@@ -1037,11 +1051,12 @@ def main():
     tooling.add_argument("--actionlint", default="actionlint")
     tooling.set_defaults(check=check_tooling)
 
-    bundle = commands.add_parser("bundle", help="inspect a completed native stage and archive")
+    bundle = commands.add_parser("bundle", help="inspect a native stage and any recorded archive")
     bundle.add_argument("--stage", required=True, type=Path)
     bundle.add_argument("--build-dir", required=True, type=Path)
     bundle.add_argument("--cmake", default="cmake")
     bundle.add_argument("--dumpbin", default="dumpbin")
+    bundle.add_argument("--require-archive", action="store_true", help="require a completed Release archive")
     bundle.set_defaults(check=check_bundle)
 
     args = parser.parse_args()

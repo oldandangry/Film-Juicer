@@ -64,7 +64,7 @@ For example:
 
 ```sh
 cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF
-cmake --build --preset linux-release --target bundle-archive
+cmake --build --preset linux-release --target bundle-stage
 ```
 
 Use `windows-clang-release` on Windows. The preset's build cache lives in
@@ -75,23 +75,33 @@ Use `windows-clang-release` on Windows. The preset's build cache lives in
 | `candidate/` | Release built with tests and benchmarks off. All Release module tests and benchmarks read this copy. |
 | `diagnostic/` | Debug bundle for diagnostics and tests. |
 
-Each contains `juicer.ofx.bundle`, `juicer-<arch>.tar.gz` and `BUILD-INFO.txt`.
+Each contains `juicer.ofx.bundle` and `BUILD-INFO.txt`.
 The text file records the platform, profile, branch, commit, tracked file state
 at packaging, wall-clock UTC time, purpose, build options and SHA-256 hashes
-of the inputs, static libraries, module and archive. Setting `SOURCE_DATE_EPOCH`
+of the inputs, static libraries, module and installed bundle. Setting `SOURCE_DATE_EPOCH`
 does not change the recorded packaging time.
 Git fields can be unavailable for source distributions. Detached checkouts
 show the commit. The record stays outside the bundle and its archive. The
 record identifies a build and confers no release approval.
 
-With both options off, `bundle-archive` restages a clean tree when inputs,
-membership or revision change or an output is missing. Success is recorded
-only after installation and compression finish. Unchanged inputs skip both.
+With both options off, `bundle-stage` installs a clean tree when inputs,
+membership or revision change or a stage output is missing. Restaging
+invalidates the previous archive. The record binds every installed file
+by relative path and SHA-256 and initially records `Archive SHA256: none`.
+
+For distribution, explicitly build `bundle-archive` on the Release producer
+before the production audit. This target stages any pending changes, writes
+`juicer-<arch>.tar.gz` and records its SHA-256. An unchanged, matching
+archive is reused. Pass `--require-archive` to the bundle audit when an
+archive is required. A recorded archive is always checked, including during
+testing. Debug has no archive target.
+
 With either option enabled, Release imports the existing static libraries.
 It cannot compile, relink, install or repackage the product. Its read-only
 audit uses Python 3.13 and the same binary inspection tools as the production
 audit. It checks the current source, build settings and revision against
-the original production record as well as the complete stage and archive. If production inputs change or a check fails, correct the
+the original production record as well as the complete stage and any recorded
+archive. If production inputs change or a check fails, correct the
 cause and repeat the [production checks](#testing-off-production-package)
 before using the new package. Preserve any package still under review first.
 
@@ -178,7 +188,7 @@ Kodak Vision3 50D, 200T, 250D and 500T, Fujifilm Provia 100F and Velvia 100,
 Kodak Ektachrome 100 and Kodak Kodachrome 64. It uses the
 established OFX identifier, `com.juicer.Juicer`. The grain model defaults to
 **Legacy**.
-Use the Release preset and `bundle-archive`. See the
+Use the Release preset and `bundle-stage`. See the
 [Grain v2 settings and limits](../README.md#grain-v2-beta).
 
 Archived Grain Preview projects use `com.juicer.Juicer.GrainPreview`. On a
@@ -238,11 +248,11 @@ cargo test --workspace --doc --locked --release
 Build the production package once per Release preset with testing and benchmarks off.
 Run the package build in a toolchain environment without Python. Run both
 strict C11 probes with CUDA hidden. Use Python 3.13 afterwards to inspect
-the archive, dependencies, exports, resources and notices.
+the staged files, dependencies, exports, resources and notices.
 
 ```sh
 cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
-cmake --build --preset linux-release --target bundle-archive JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
+cmake --build --preset linux-release --target bundle-stage JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
 CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionOfxProbe out/stage/linux-release/candidate/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
 CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionCudaAbiProbe
 python3.13 scripts/check.py bundle --stage out/stage/linux-release/candidate --build-dir out/build/linux-release
@@ -253,7 +263,7 @@ Keep the CUDA Toolkit available to the build. Run the bundle check from the VS x
 shell with `dumpbin` available. Supply the build directory that produced the
 stage. The audit reads its configured module, runtime and SDK license paths,
 checks the staged files against those paths and the repository inputs, then
-checks the archive against the verified stage.
+checks any recorded archive against the verified stage.
 
 When qualifying a native Linux Resolve environment, run the focused OFX
 host-compatibility probe both normally and with Resolve's `libProResRAW.so`

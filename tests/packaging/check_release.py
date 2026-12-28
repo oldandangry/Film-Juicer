@@ -3,9 +3,11 @@
 import hashlib
 import os
 import runpy
+import stat
 import subprocess
 import sys
 import unittest
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -26,7 +28,7 @@ class ReleaseBundleTests(unittest.TestCase):
         self.info = self.stage / "BUILD-INFO.txt"
         self.archive = self.stage / f"juicer-{ARCH}.tar.gz"
         self.module = self.build / "juicer.ofx"
-        self.stamp = self.build / "bundle-archive.stamp"
+        self.stamp = self.build / "bundle-stage.stamp"
         self.env = dict(os.environ, SOURCE_DATE_EPOCH="946684800")
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
             self.env.pop(key, None)
@@ -130,6 +132,18 @@ raise SystemExit(audit.main())
     def build_target(self, target="bundle-archive", fail=False):
         return self.command("cmake", "--build", "build", "--target", target, fail=fail)
 
+    def audit_archive(self):
+        self.command(
+            sys.executable,
+            "scripts/check.py",
+            "bundle",
+            "--stage",
+            self.stage,
+            "--build-dir",
+            self.build,
+            "--require-archive",
+        )
+
     def inventory(self):
         return {
             p: (hashlib.sha256(p.read_bytes()).digest(), p.stat().st_mtime_ns)
@@ -145,6 +159,162 @@ raise SystemExit(audit.main())
         self.assertNotIn("Linking CXX shared module", output)
         self.assertFalse((self.build / "launched").exists())
         self.assertEqual(before, self.inventory())
+
+    def test_stage_without_archive(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        self.assertIn("Archive SHA256: none\n", self.info.read_text())
+        self.assertFalse(self.archive.exists())
+        before = self.inventory()
+        for tests, benchmarks, target in (("ON", "OFF", "all"), ("OFF", "ON", "JuicerProductionPreparedRenderProbe")):
+            with self.subTest(target=target):
+                self.configure(tests, benchmarks)
+                self.build_target(target)
+                self.build_target("bundle-stage")
+                self.reject("bundle-archive")
+                self.assertEqual(before, self.inventory())
+                self.archive.write_bytes(b"stale distribution")
+                self.reject(target)
+                self.archive.unlink()
+                source = self.root / "Resources/example.txt"
+                member = self.contents / "Resources/example.txt"
+                data = source.read_bytes()
+                source.write_bytes(b"matching alteration")
+                member.write_bytes(source.read_bytes())
+                self.reject(target if tests == "ON" else "JuicerRenderBenchmark")
+                source.write_bytes(data)
+                member.write_bytes(data)
+                self.build_target(target)
+                before = self.inventory()
+
+    def test_archive_is_explicit(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        module = self.contents / ARCH / "juicer.ofx"
+        staged = module.stat().st_mtime_ns
+        self.build_target("bundle-archive")
+        self.assertEqual(module.stat().st_mtime_ns, staged)
+        self.assertIn(
+            f"Archive SHA256: {hashlib.sha256(self.archive.read_bytes()).hexdigest()}\n", self.info.read_text()
+        )
+        before = self.inventory()
+        self.build_target("bundle-stage")
+        self.build_target("bundle-archive")
+        self.assertEqual(before, self.inventory())
+        self.configure("ON")
+        self.archive.unlink()
+        self.reject("all")
+        self.reject("bundle-archive")
+        self.configure("ON", fail=True)
+        self.configure()
+        self.build_target("bundle-archive")
+        self.assertTrue(self.archive.is_file())
+        self.write("Resources/example.txt", "changed input\n")
+        self.build_target("bundle-stage")
+        self.assertFalse(self.archive.exists())
+        self.assertIn("Archive SHA256: none\n", self.info.read_text())
+        self.configure("ON")
+        self.build_target("all")
+
+    def test_archive_replaces_temporary_links_without_writing_through_them(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        sentinels = {}
+        for output in (self.archive, self.info, self.stamp):
+            sentinel = self.build / f"{output.name}.sentinel"
+            sentinel.write_bytes(b"unrelated content")
+            Path(f"{output}.tmp").hardlink_to(sentinel)
+            sentinels[output] = sentinel
+
+        self.build_target("bundle-archive")
+        self.audit_archive()
+        for output, sentinel in sentinels.items():
+            with self.subTest(output=output.name):
+                self.assertEqual(sentinel.read_bytes(), b"unrelated content")
+                self.assertFalse(output.samefile(sentinel))
+                self.assertFalse(os.path.lexists(f"{output}.tmp"))
+
+    def test_failed_publication_preserves_unrelated_files(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        sentinel = self.build / "sentinel"
+        sentinel.write_bytes(b"unrelated content")
+        Path(f"{self.archive}.tmp").hardlink_to(sentinel)
+        Path(f"{self.info}.tmp").hardlink_to(sentinel)
+        obstruction = Path(f"{self.stamp}.tmp")
+        obstruction.mkdir()
+        self.build_target("bundle-archive", fail=True)
+        self.assertEqual(sentinel.read_bytes(), b"unrelated content")
+        self.assertFalse(self.info.exists())
+        self.assertFalse(self.stamp.exists())
+        obstruction.rmdir()
+        self.build_target("bundle-archive")
+        self.audit_archive()
+        self.assertEqual(sentinel.read_bytes(), b"unrelated content")
+
+    @unittest.skipUnless(os.name == "nt", "Windows open handles prevent removal")
+    def test_locked_stage_records_stop_compression_and_allow_retry(self):
+        for index, paths in enumerate(((self.info, self.stamp), (self.stamp,), (self.info,))):
+            with self.subTest(locked=[p.name for p in paths]):
+                self.configure(rule=f"locked-{index}")
+                self.build_target("bundle-stage")
+                self.assertFalse(self.archive.exists())
+                with ExitStack() as handles:
+                    for path in paths:
+                        handles.enter_context(path.open("rb"))
+                    self.build_target("bundle-archive", fail=True)
+                    self.assertFalse(self.archive.exists())
+                    self.assertFalse(Path(f"{self.archive}.tmp").exists())
+                self.build_target("bundle-archive")
+                self.audit_archive()
+
+    @unittest.skipUnless(os.name == "nt", "Windows open handles prevent removal")
+    def test_locked_archive_temporary_link_blocks_writes(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        sentinel = self.build / "sentinel"
+        sentinel.write_bytes(b"unrelated content")
+        temporary = Path(f"{self.archive}.tmp")
+        temporary.hardlink_to(sentinel)
+        with temporary.open("rb"):
+            self.build_target("bundle-archive", fail=True)
+            self.assertFalse(self.archive.exists())
+            self.assertEqual(sentinel.read_bytes(), b"unrelated content")
+        self.build_target("bundle-archive")
+        self.audit_archive()
+        self.assertEqual(sentinel.read_bytes(), b"unrelated content")
+
+    @unittest.skipUnless(os.name == "nt", "Windows shares the read-only attribute across hard links")
+    def test_read_only_temporary_links_keep_their_protection_on_retry(self):
+        for output in (self.archive, self.info, self.stamp):
+            with self.subTest(output=output.name):
+                self.configure(rule=output.name)
+                self.build_target("bundle-stage")
+                sentinel = self.build / f"{output.name}.sentinel"
+                sentinel.write_bytes(b"unrelated content")
+                temporary = Path(f"{output}.tmp")
+                temporary.hardlink_to(sentinel)
+                sentinel.chmod(stat.S_IREAD)
+                # The first refusal can invalidate the stage. A retry then
+                # runs the clean install rule before it can try archiving.
+                for _ in range(2):
+                    self.build_target("bundle-archive", fail=True)
+                    self.assertTrue(sentinel.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+                    self.assertEqual(sentinel.read_bytes(), b"unrelated content")
+                    self.assertTrue(temporary.samefile(sentinel))
+                sentinel.chmod(stat.S_IWRITE)
+                temporary.unlink()
+                self.build_target("bundle-archive")
+                self.audit_archive()
+
+    def test_debug_has_no_archive_target(self):
+        self.configure(tests="ON", options=["-DCMAKE_BUILD_TYPE=Debug"])
+        self.build_target("bundle-stage")
+        stage = self.stage.parent / "diagnostic"
+        self.assertIn("Archive SHA256: none\n", (stage / "BUILD-INFO.txt").read_text())
+        self.build_target("bundle-archive", fail=True)
+        self.assertFalse((stage / self.archive.name).exists())
+        self.command(sys.executable, "scripts/check.py", "bundle", "--stage", stage, "--build-dir", self.build)
 
     def test_release_build_scope(self):
         self.configure()
@@ -246,18 +416,18 @@ raise SystemExit(audit.main())
         self.configure("ON")
         self.build_target("all")
         self.configure()
-        self.assertNotIn("Packaging Release", self.build_target())
+        self.assertNotIn("Staging Release", self.build_target())
         self.assertEqual(before, self.inventory())
         self.configure(rule="changed")
         changed = self.build_target()
         self.assertIn("rule changed", changed)
         self.assertNotIn("Linking CXX shared module", changed)
-        self.assertNotIn("Packaging Release", self.build_target())
+        self.assertNotIn("Staging Release", self.build_target())
 
     def test_packaging_failure_and_retry(self):
         self.configure()
         self.build_target()
-        for fault in ("fail-install", "fail-tar", "bundle-archive.stamp.tmp"):
+        for fault in ("fail-install", "fail-tar", "bundle-stage.stamp.tmp"):
             with self.subTest(fault):
                 path = self.build / fault
                 if fault.endswith(".tmp"):

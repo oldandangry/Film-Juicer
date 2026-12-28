@@ -72,7 +72,7 @@ if(WIN32)
     endforeach()
 endif()
 
-set(bundle_stamp "${CMAKE_CURRENT_BINARY_DIR}/bundle-archive.stamp")
+set(bundle_stamp "${CMAKE_CURRENT_BINARY_DIR}/bundle-stage.stamp")
 set(bundle_identity "${CMAKE_CURRENT_BINARY_DIR}/bundle-source.txt")
 set(bundle_info "${JUICER_STAGE_PREFIX}/BUILD-INFO.txt")
 set(bundle_archive "${JUICER_STAGE_PREFIX}/juicer-${JUICER_ARCH_DIR}.tar.gz")
@@ -94,13 +94,17 @@ ${CUDAToolkit_LIBRARY_ROOT} ${CUDAToolkit_VERSION} ${CUDAToolkit_INCLUDE_DIRS}
 ${JUICER_RUST_SOURCE_DIR} ${JUICER_CARGO_EXECUTABLE} ${JUICER_RUST_VERSION} ${JUICER_RUST_TARGET} ${JUICER_RUST_TARGET_OPTION}
 ")
 if(JUICER_RELEASE_CONSUMER)
-    foreach(path IN ITEMS "${bundle_info}" "${bundle_stamp}" "${bundle_archive}" "${JUICER_STAGED_MODULE}"
+    foreach(path IN ITEMS "${bundle_info}" "${bundle_stamp}" "${JUICER_STAGED_MODULE}"
             "${bundle_module}" "${bundle_mapping}" "${bundle_identity}")
         if(NOT EXISTS "${path}")
             message(FATAL_ERROR "Missing Release candidate input ${path}. "
-                "Build bundle-archive with testing and benchmarks OFF in this preset first.")
+                "Build bundle-stage with testing and benchmarks OFF in this preset first.")
         endif()
     endforeach()
+    file(STRINGS "${bundle_stamp}" archive_record REGEX "^Archive SHA256: ")
+    if(NOT archive_record STREQUAL "Archive SHA256: none" AND NOT EXISTS "${bundle_archive}")
+        message(FATAL_ERROR "Missing recorded Release archive ${bundle_archive}")
+    endif()
     find_package(Python3 3.13 EXACT REQUIRED COMPONENTS Interpreter)
     set(JUICER_CANDIDATE_AUDIT "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/check.py"
         bundle --stage "${JUICER_STAGE_PREFIX}" --build-dir "${CMAKE_BINARY_DIR}" --cmake "${CMAKE_COMMAND}")
@@ -111,7 +115,10 @@ if(JUICER_RELEASE_CONSUMER)
     add_custom_target(juicer_check_candidate ALL
         COMMAND ${JUICER_CANDIDATE_AUDIT}
         COMMENT "Auditing existing Release candidate" VERBATIM)
-    add_custom_target(bundle-archive DEPENDS juicer_check_candidate)
+    add_custom_target(bundle-stage DEPENDS juicer_check_candidate)
+    add_custom_target(bundle-archive
+        COMMAND ${JUICER_CANDIDATE_AUDIT} --require-archive
+        COMMENT "Auditing existing Release candidate and archive" VERBATIM)
     foreach(target IN ITEMS juicer_core juicer_cuda_resource_operations film_juicer_rust)
         add_dependencies(${target} juicer_check_candidate)
     endforeach()
@@ -227,22 +234,28 @@ add_custom_target(juicer_bundle_identity
     BYPRODUCTS "${bundle_identity}" "${bundle_install}"
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/cmake_install.cmake" VERBATIM)
 
-# A failed attempt leaves no success stamp. Start clean on retry and only
-# replace the distributable archive after tar has finished successfully.
-message(STATUS "bundle-archive stages into ${JUICER_STAGE_PREFIX}")
+# Invalidate any previous distribution before installing a new stage.
+message(STATUS "bundle-stage stages into ${JUICER_STAGE_PREFIX}")
 add_custom_command(
-    OUTPUT "${bundle_stamp}" "${bundle_archive}" "${bundle_info}" ${bundle_outputs}
-    COMMAND "${CMAKE_COMMAND}" -E rm -f "${bundle_stamp}" "${bundle_info}" "${bundle_archive}" "${bundle_archive}.tmp"
+    OUTPUT "${bundle_stamp}" "${bundle_info}" ${bundle_outputs}
+    COMMAND ${info_command} -Dmode=invalidate -P "${info_script}"
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}"
     COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --config "$<CONFIG>" --prefix "${JUICER_STAGE_PREFIX}"
-    COMMAND "${CMAKE_COMMAND}" -E chdir "${JUICER_STAGE_PREFIX}"
-        "${CMAKE_COMMAND}" -E tar czf "${bundle_archive}.tmp" "${JUICER_BUNDLE}"
-    COMMAND "${CMAKE_COMMAND}" -E rename "${bundle_archive}.tmp" "${bundle_archive}"
     COMMAND ${info_command} -Dmode=write "-Dpurpose=${bundle_purpose}"
         "-Dtesting=$<IF:$<BOOL:${BUILD_TESTING}>,ON,OFF>"
         "-Dbenchmarks=$<IF:$<BOOL:${JUICER_BUILD_BENCHMARKS}>,ON,OFF>" -P "${info_script}"
     DEPENDS ${bundle_inputs} "${bundle_mapping}" "${bundle_install}" "${bundle_identity}" "${info_script}"
         "${CMAKE_CURRENT_LIST_FILE}" "${CMAKE_CURRENT_LIST_DIR}/JuicerResources.cmake"
-    COMMENT "Packaging ${CMAKE_BUILD_TYPE} in ${JUICER_STAGE_PREFIX}"
+    COMMENT "Staging ${CMAKE_BUILD_TYPE} in ${JUICER_STAGE_PREFIX}"
     VERBATIM USES_TERMINAL)
-add_custom_target(bundle-archive DEPENDS "${bundle_stamp}")
+add_custom_target(bundle-stage DEPENDS "${bundle_stamp}")
+
+# Only an explicit Release producer request may add an archive to the record.
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_custom_target(bundle-archive
+        COMMAND ${info_command} -Dmode=archive -P "${info_script}"
+        BYPRODUCTS "${bundle_archive}"
+        DEPENDS bundle-stage
+        COMMENT "Checking Release archive in ${JUICER_STAGE_PREFIX}"
+        VERBATIM USES_TERMINAL)
+endif()

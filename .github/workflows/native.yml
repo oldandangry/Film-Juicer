@@ -205,7 +205,7 @@ jobs:
           restore-keys: |
             native-${{ matrix.runner }}-${{ env.COMPILER_SDK }}-${{ matrix.target }}-${{ matrix.profile }}-${{ matrix.suite }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'Cargo.toml', 'rust/**/Cargo.toml') }}-
 
-      - name: Build production package and C11 probes
+      - name: Stage production bundle and build C11 probes
         if: matrix.profile == 'Release'
         shell: pwsh
         run: |
@@ -223,7 +223,7 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             if ((Get-FileHash $sibling).Hash -ne (Get-FileHash $vendor).Hash) { throw "ABI probe cuFFT was not restored" }
           }
-          cmake --build --preset $env:PRESET --target bundle-archive JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
+          cmake --build --preset $env:PRESET --target bundle-stage JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $arch = if ($IsWindows) { 'Win64' } else { 'Linux-x86-64' }
           $module = (Resolve-Path "out/stage/$env:PRESET/candidate/juicer.ofx.bundle/Contents/$arch/juicer.ofx").Path
