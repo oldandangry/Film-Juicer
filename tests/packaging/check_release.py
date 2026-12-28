@@ -640,10 +640,10 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
                 with self.subTest(path=path.name, kind=kind):
                     path.unlink(missing_ok=True)
                     self.place(path, kind, outside)
-                    before = self.snapshot(outside)
+                    before = self.snapshot(path, outside)
                     for _ in range(2):
                         self.assertIn("Invalid bundle output path", self.restage(fail=True))
-                        self.assertEqual(self.snapshot(outside), before)
+                        self.assertEqual(self.snapshot(path, outside), before)
                     self.discard(path)
         # CMake writes its manifest in place, so another name of it would change.
         manifest.unlink(missing_ok=True)
@@ -671,30 +671,42 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
         self.build_target("bundle-stage")
         self.audit_stage()
 
-        # Give one old bundle every kind of damage. Files outside it must survive.
         resources = self.contents / "Resources"
         outside = self.outside()
         keep = outside / "keep.txt"
-        (outside / "large.bin").hardlink_to(resources / "noise/large.bin")
-        kept = {path: path.read_bytes() for path in outside.iterdir()}
-        self.change_unnoticed(resources / "example.txt")
-        self.change_unnoticed(self.contents / ARCH / "juicer.ofx")
-        (self.contents / "Legal/LICENSE").write_bytes(b"cut")
-        (self.contents / "Legal/NAME-AND-ARTWORK.md").unlink()
-        (self.contents / "Legal/spektrafilm/README.md").unlink()
-        (self.contents / "Legal/spektrafilm/README.md").mkdir()
-        (resources / "stale").mkdir()
-        (resources / "stale/alternate.bin").write_bytes(b"stale")
-        self.place(resources / "outside", "link", outside)
+        beside = self.stage / "beside.txt"
+        beside.write_bytes(b"unrelated content")
         names = ["extra-NOTFOUND", "0", "\u00e9t\u00e9 \u4e2d"]
         if os.name != "nt":
             names += ["semi;colon", "open[bracket", "back\\slash", "trailing ", "line\nbreak", "example.txt\n"]
-            self.place(resources / "pipe", "pipe")
-        for name in names:
-            (resources / name).hardlink_to(keep)
-        self.restage()
-        self.assertEqual({path: path.read_bytes() for path in outside.iterdir()}, kept)
-        self.assertEqual([path.stat().st_nlink for path in kept], [1, 1])
+        for request, kind in (("bundle-stage", "hard link"), ("bundle-archive", "directory")):
+            with self.subTest(request):
+                # Give the old bundle every kind of damage that Ninja cannot
+                # see. Files outside the bundle must survive.
+                (outside / "large.bin").hardlink_to(resources / "noise/large.bin")
+                kept = {path: path.read_bytes() for path in (beside, *outside.iterdir())}
+                self.change_unnoticed(resources / "example.txt")
+                self.change_unnoticed(self.contents / ARCH / "juicer.ofx")
+                (self.contents / "Legal/LICENSE").write_bytes(b"cut")
+                (self.contents / "Legal/spektrafilm/README.md").unlink()
+                (self.contents / "Legal/spektrafilm/README.md").mkdir()
+                (resources / "stale").mkdir()
+                (resources / "stale/alternate.bin").write_bytes(b"stale")
+                self.place(resources / "outside", "link", outside)
+                if os.name != "nt":
+                    self.place(resources / "pipe", "pipe")
+                    (self.contents / "Legal/NAME-AND-ARTWORK.md").unlink()
+                    self.place(self.contents / "Legal/NAME-AND-ARTWORK.md", "link", keep)
+                for name in names:
+                    self.place(resources / name, kind, keep)
+                if request == "bundle-stage":
+                    self.restage()
+                else:
+                    self.assertNotIn("Staging Release", self.build_target())
+                    self.audit_archive()
+                self.assertEqual({path: path.read_bytes() for path in (beside, *outside.iterdir())}, kept)
+                self.assertEqual({path.stat().st_nlink for path in kept}, {1})
+                (outside / "large.bin").unlink()
 
         self.change_unnoticed(self.root / "Resources/noise/large.bin")
         self.restage()
@@ -849,6 +861,21 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
                     self.assertEqual(self.snapshot(stage, self.stamp, sentinel), before)
                 sentinel.chmod(stat.S_IREAD | stat.S_IWRITE)
                 link.unlink()
+        # The check cannot list this directory, so it does not see the link in
+        # it. The removal cannot list it either and must fail.
+        closed = contents / "Resources/closed"
+        closed.mkdir()
+        (closed / "leftover.bin").hardlink_to(sentinel)
+        sentinel.chmod(stat.S_IREAD)
+        before = self.snapshot(sentinel)
+        self.command("icacls", self.contents / "Resources/closed", "/deny", "*S-1-1-0:(RD)")
+        try:
+            for _ in range(2):
+                self.assertIn("Error removing directory", self.restage(fail=True))
+                self.assertEqual(self.snapshot(sentinel), before)
+        finally:
+            self.command("icacls", self.contents / "Resources/closed", "/remove:d", "*S-1-1-0")
+        sentinel.chmod(stat.S_IREAD | stat.S_IWRITE)
         self.build_target()
         self.audit_archive()
 
