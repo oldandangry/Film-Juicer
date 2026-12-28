@@ -3,6 +3,7 @@
 import hashlib
 import os
 import runpy
+import shutil
 import stat
 import subprocess
 import sys
@@ -25,7 +26,6 @@ class ReleaseBundleTests(unittest.TestCase):
         self.build = self.root / "build"
         self.stage = self.root / "stage" / "candidate"
         self.contents = self.stage / "juicer.ofx.bundle/Contents"
-        self.held = self.stage / "juicer.ofx.bundle.held"
         self.info = self.stage / "BUILD-INFO.txt"
         self.archive = self.stage / f"juicer-{ARCH}.tar.gz"
         self.module = self.build / "juicer.ofx"
@@ -68,6 +68,26 @@ endif()
         for name in ("host", "native", "standin", "Cuda/JuicerCudaResourceOperations"):
             self.write(f"src/{name}.cpp", "static_assert(true);\n")
         self.write("native/ofx_exports.cpp", 'extern "C" int OfxGetNumberOfPlugins() { return 1; }\n')
+        self.write(
+            "lister.cpp",
+            """
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+int main() {
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    std::ifstream listing(std::getenv("FIXTURE_LISTING"), std::ios::binary);
+    if (listing.peek() != EOF) std::cout << listing.rdbuf();
+    return std::atoi(std::getenv("FIXTURE_LISTING_EXIT"));
+}
+""",
+        )
         self.write("sentinel.cpp", '#include <fstream>\nint main() { std::ofstream("launched") << "unexpected"; }\n')
         self.write("scripts/audit.py", (ROOT / "scripts/check.py").read_text(encoding="utf-8"))
         self.write(
@@ -255,6 +275,37 @@ raise SystemExit(audit.main())
         self.audit_archive()
         self.assertEqual(sentinel.read_bytes(), b"unrelated content")
 
+    def test_obstructed_archive_names_are_refused(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        outside = self.build / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("keep")
+        before = self.snapshot(outside)
+        for output in (self.archive, *(Path(f"{path}.tmp") for path in (self.archive, self.info, self.stamp))):
+            for kind in ("directory", "alias"):
+                with self.subTest(output=output.name, kind=kind):
+                    if kind == "alias":
+                        self.alias(output, outside)
+                    else:
+                        output.mkdir()
+                    stage = self.inventory() if output == self.archive else None
+                    for _ in range(2):
+                        self.assertIn("Invalid bundle output path", self.build_target(fail=True))
+                        self.assertEqual(self.snapshot(outside), before)
+                        # Only a request that has begun to write drops the records.
+                        self.assertEqual(self.info.exists(), output == self.archive)
+                        self.assertEqual(self.stamp.exists(), output == self.archive)
+                    if stage:
+                        self.assertEqual(self.inventory(), stage)
+                    if kind == "alias":
+                        self.remove_alias(output)
+                    else:
+                        output.rmdir()
+                    self.assertEqual("Staging Release" in self.build_target("bundle-stage"), output != self.archive)
+        self.build_target()
+        self.audit_archive()
+
     @unittest.skipUnless(os.name == "nt", "Windows open handles prevent removal")
     def test_locked_stage_records_stop_compression_and_allow_retry(self):
         for index, paths in enumerate(((self.info, self.stamp), (self.stamp,), (self.info,))):
@@ -379,6 +430,7 @@ raise SystemExit(audit.main())
                     self.archive,
                     self.info,
                     self.build / "bundle-inputs.tsv",
+                    self.build / "bundle-install-trace.json",
                 ):
                     print("alter", path)
                     data = path.read_bytes()
@@ -507,7 +559,6 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
         self.assertEqual(self.stamp.exists(), not fail)
         self.assertFalse(self.archive.exists())
         if not fail:
-            self.assertFalse(self.held.exists())
             self.check_ordinary_stage()
         return output
 
@@ -538,6 +589,30 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
         else:
             path.mkdir()
 
+    def alias(self, path, outside):
+        self.replace(path, "junction" if os.name == "nt" else "symlink", outside)
+
+    def remove_alias(self, path):
+        if os.name == "nt":
+            path.rmdir()
+        else:
+            path.unlink()
+
+    def snapshot(self, top):
+        """Record what an unrelated tree holds: bytes, attributes, times and file identities."""
+        found = {}
+        for path in top.rglob("*"):
+            state = path.stat()
+            data = path.read_bytes() if path.is_file() else None
+            found[path] = (data, state.st_mode, state.st_mtime_ns, state.st_ino, state.st_nlink)
+        return found
+
+    def change_unnoticed(self, path):
+        """Reverse the bytes of a file and keep its size and time."""
+        before = path.stat()
+        path.write_bytes(path.read_bytes()[::-1])
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
     def test_restaging_keeps_only_verified_members(self):
         self.configure()
         self.build_target("bundle-stage")
@@ -564,14 +639,12 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
             (self.contents / "Resources/stale").mkdir()
             (self.contents / "Resources/stale/large.bin").write_bytes(data)
 
-        def leave_interrupted_refresh():
-            held = self.held / member.relative_to(self.contents.parent)
-            held.parent.mkdir(parents=True)
-            member.rename(held)
-            held.write_bytes(data[::-1])
-            os.utime(held, ns=(original.st_atime_ns, original.st_mtime_ns))
+        def leave_interrupted_install():
+            member.write_bytes(data[:4096])
+            (self.contents / "Resources/example.txt").unlink()
+            (self.contents / "Legal/LICENSE").unlink()
 
-        for damage in (alter, truncate, replace_with_directory, add_stale_member, leave_interrupted_refresh):
+        for damage in (alter, truncate, replace_with_directory, add_stale_member, leave_interrupted_install):
             with self.subTest(damage.__name__):
                 damage()
                 self.restage()
@@ -721,7 +794,8 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
             with self.subTest(name):
                 # A fault in every attempt must leave no success record.
                 hook.write_text(fault, encoding="utf-8")
-                self.assertIn("Links, special files or empty directories", self.restage(fail=True))
+                entry = "d//Contents/Resources/extra" if name == "empty directory" else "x//Contents/Resources/"
+                self.assertIn(entry, self.restage(fail=True))
                 self.build_target(fail=True)
                 self.assertFalse(self.info.exists() or self.stamp.exists() or self.archive.exists())
                 # A fault in the first attempt only is replaced by a clean stage.
@@ -778,6 +852,154 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
                 self.build_target()
                 self.audit_archive()
 
+    def test_names_do_not_decide_what_belongs(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        resources = self.contents / "Resources"
+        outside = self.build / "outside.txt"
+        outside.write_bytes(b"unrelated content")
+        # CMake reads the first two as false and splits or joins lists at the
+        # next two. The last ones add lines to a listing.
+        names = ["extra-NOTFOUND", "0", "semi;colon", "open[bracket", "\u00e9t\u00e9 \u4e2d"]
+        if os.name != "nt":
+            names += ["back\\slash", "trailing ", "line\nbreak", "line\nf", "example.txt\n"]
+        hook = self.build / "install-hook.cmake"
+        for name in names:
+            extra = resources / name
+            with self.subTest(ascii(name), during="installation"):
+                hook.write_text(f"file(MAKE_DIRECTORY [==[{extra.as_posix()}]==])", encoding="utf-8")
+                self.assertIn("A clean stage does not match its rules", self.restage(fail=True))
+                hook.unlink()
+                self.restage()
+                self.assertFalse(extra.exists())
+            with self.subTest(ascii(name), during="an archive request"):
+                extra.mkdir()
+                self.assertIn("Release stage changed before archiving", self.build_target(fail=True))
+                self.assertFalse(self.info.exists() or self.stamp.exists() or self.archive.exists())
+                self.build_target()
+                self.assertFalse(extra.exists())
+                self.audit_archive()
+            with self.subTest(ascii(name), during="cleanup"):
+                extra.hardlink_to(outside)
+                self.restage()
+                self.assertFalse(extra.exists())
+                self.assertEqual(outside.read_bytes(), b"unrelated content")
+                self.audit_stage()
+
+    def test_unsupported_install_names_are_refused(self):
+        self.configure(rule="name")
+        self.assertIn("Unsupported install name", self.build_target("bundle-stage", fail=True))
+        self.assertFalse(self.info.exists() or self.stamp.exists())
+        self.configure()
+        self.build_target()
+        self.audit_archive()
+
+    def test_incomplete_listings_are_refused(self):
+        self.configure()
+        self.build_target()
+        self.build_target("fixture_lister")
+        bundle = self.contents.parent
+        listing = self.build / "listing.txt"
+        lines = ["d//"]
+        for path in sorted(bundle.rglob("*")):
+            lines.append(("d//" if path.is_dir() else "f//") + path.relative_to(bundle).as_posix())
+        whole = "".join(line + "\n" for line in lines).encode()
+        search = self.env["PATH"]
+
+        def substitute(content, code):
+            listing.write_bytes(content)
+            self.env["PATH"] = str(self.build / "lister") + os.pathsep + search
+            self.env["FIXTURE_LISTING"] = str(listing)
+            self.env["FIXTURE_LISTING_EXIT"] = str(code)
+
+        # This complete listing passes, so the cases below test its content.
+        substitute(whole, 0)
+        self.restage()
+        self.build_target()
+        for name, content, code in (
+            ("empty", b"", 0),
+            ("cut", whole[: len(whole) // 2], 0),
+            ("one missing", whole.replace(lines[-1].encode() + b"\n", b""), 0),
+            ("repeated", whole + lines[-1].encode() + b"\n", 0),
+            ("other text", b"access denied\n", 0),
+            ("failed", whole, 1),
+        ):
+            with self.subTest(name):
+                self.env["PATH"] = search
+                self.build_target()
+                substitute(content, code)
+                before = self.archive.read_bytes()
+                self.build_target(fail=True)
+                self.assertEqual(self.archive.read_bytes(), before)
+                # A listing that says nothing is no evidence against the stage.
+                self.assertEqual(self.info.exists(), name in ("empty", "other text", "failed"))
+                self.assertEqual(self.stamp.exists(), self.info.exists())
+                self.restage(fail=True)
+        self.env["PATH"] = search
+        self.restage()
+        self.build_target()
+        self.audit_archive()
+
+    def check_archive_requests(self, faults):
+        """Refuse each fault with and without a recorded archive, then recover."""
+        source = self.root / "Resources/example.txt"
+        for fault in faults:
+            for recorded in (False, True):
+                with self.subTest(fault.__name__, recorded=recorded):
+                    self.commit()
+                    self.build_target("bundle-archive" if recorded else "bundle-stage")
+                    before = self.archive.read_bytes() if recorded else None
+                    fault()
+                    # Nothing that Ninja compares has changed.
+                    output = self.build_target(fail=True)
+                    self.assertNotIn("Staging Release", output)
+                    self.assertIn("Release stage changed before archiving", output)
+                    self.assertFalse(self.info.exists() or self.stamp.exists())
+                    self.assertFalse(Path(f"{self.archive}.tmp").exists())
+                    self.assertEqual(self.archive.read_bytes() if self.archive.exists() else None, before)
+                    self.build_target()
+                    self.assertEqual((self.contents / "Resources/example.txt").read_bytes(), source.read_bytes())
+                    self.audit_archive()
+
+    def test_archiving_checks_the_current_inputs(self):
+        self.configure()
+
+        def change_input():
+            self.change_unnoticed(self.root / "Resources/example.txt")
+
+        def change_member():
+            self.change_unnoticed(self.contents / "Resources/example.txt")
+
+        def change_module():
+            self.change_unnoticed(self.contents / ARCH / "juicer.ofx")
+
+        self.check_archive_requests((change_input, change_member, change_module))
+        # An unchanged request rewrites nothing.
+        before = self.inventory()
+        self.assertNotIn("Staging Release", self.build_target())
+        self.assertEqual(self.inventory(), before)
+
+    def test_archiving_checks_the_install_evidence(self):
+        self.configure()
+        trace = self.build / "bundle-install-trace.json"
+
+        def remove_trace():
+            trace.unlink()
+
+        def replace_trace():
+            # The same run, with an unchanged copy in place of one input.
+            source = self.root / "Resources/example.txt"
+            copy = self.build / "example.txt"
+            copy.write_bytes(source.read_bytes())
+            text = trace.read_text(encoding="utf-8")
+            self.assertIn(source.as_posix(), text)
+            trace.write_text(text.replace(source.as_posix(), copy.as_posix()), encoding="utf-8")
+
+        def change_one_record():
+            self.info.write_text(self.info.read_text().replace("Purpose: ", "Purpose: other "))
+
+        self.check_archive_requests((remove_trace, replace_trace, change_one_record))
+
     def test_staging_protects_files_at_its_working_names(self):
         self.configure()
         self.build_target("bundle-stage")
@@ -828,29 +1050,6 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
         self.assertEqual((member.stat().st_nlink, alias.stat().st_nlink), (1, 1))
         self.audit_stage()
 
-        # An interrupted refresh left the same bytes, now linked elsewhere.
-        member.unlink()
-        leftover = self.held / member.relative_to(self.contents.parent)
-        leftover.parent.mkdir(parents=True)
-        leftover.hardlink_to(alias)
-        self.restage()
-        self.assertFalse(member.samefile(alias))
-        self.audit_stage()
-
-        # The linked directory holds exactly the expected bytes.
-        member.unlink()
-        member.parent.rmdir()
-        if os.name == "nt":
-            self.command("cmd", "/c", "mklink", "/J", member.parent, outside)
-        else:
-            member.parent.symlink_to(outside)
-        self.assertTrue(member.samefile(alias))
-        self.restage()
-        self.assertFalse(member.parent.is_symlink() or member.parent.is_junction())
-        self.assertFalse(member.samefile(alias))
-        self.assertEqual(alias.read_bytes(), data)
-        self.audit_stage()
-
         if os.name != "nt":
             member.unlink()
             member.symlink_to(alias)
@@ -859,44 +1058,96 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
             self.assertEqual(alias.read_bytes(), data)
             self.audit_stage()
 
-        # Neither the bundle nor the place where its members wait may lead
-        # elsewhere. Nothing there may move, change or appear.
-        bundle = self.contents.parent
-        elsewhere = self.build / "elsewhere"
-        bundle.rename(elsewhere)
-        before = {path: path.is_file() and path.read_bytes() for path in elsewhere.rglob("*")}
-        for link in (bundle, self.held):
-            with self.subTest(link=link.name):
-                self.replace(link, "junction" if os.name == "nt" else "symlink", elsewhere)
-                self.restage()
-                after = {path: path.is_file() and path.read_bytes() for path in elsewhere.rglob("*")}
-                self.assertEqual(after, before)
-                self.audit_stage()
+    def test_stage_directories_must_be_real(self):
+        self.configure()
+        self.build_target()
+        # Unrelated content uses the names that staging owns. Ninja itself would
+        # create the directories that are missing here.
+        outside = self.build / "outside"
+        for name in ("BUILD-INFO.txt", self.archive.name, f"{self.archive.name}.tmp", "juicer.ofx.bundle/keep.txt"):
+            path = outside / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"unrelated content")
+            path.chmod(stat.S_IREAD)
+        before = self.snapshot(outside)
+        aside = self.build / "aside"
+        for directory in (self.stage, self.contents.parent, self.contents, self.contents / "Resources/noise"):
+            for target in ("bundle-stage", "bundle-archive"):
+                with self.subTest(directory=directory.name, target=target):
+                    directory.rename(aside)
+                    self.alias(directory, outside)
+                    if target == "bundle-stage":
+                        self.commit()
+                    for _ in range(2):
+                        self.assertIn("Not an ordinary stage directory", self.build_target(target, fail=True))
+                        self.assertEqual(self.snapshot(outside), before)
+                    self.remove_alias(directory)
+                    aside.rename(directory)
+                    # Behind a stage alias the records are not ours to remove.
+                    self.assertEqual(self.info.exists(), directory == self.stage)
+                    self.assertEqual(self.stamp.exists(), directory == self.stage)
+                    self.build_target()
+                    self.audit_archive()
+
+        # These aliases lead to the real files, so nothing looks out of date.
+        for directory in (self.stage, self.contents.parent, self.contents / "Resources/noise"):
+            with self.subTest("alias of the real files", directory=directory.name):
+                directory.rename(aside)
+                self.alias(directory, aside)
+                real = {path: state for path, state in self.snapshot(aside).items() if path != aside / self.info.name}
+                self.assertIn("Not an ordinary stage directory", self.build_target(fail=True))
+                after = self.snapshot(aside)
+                self.assertEqual({path: after[path] for path in real}, real)
+                self.remove_alias(directory)
+                aside.rename(directory)
+                self.assertEqual("Staging Release" in self.build_target(), directory != self.stage)
+                self.audit_archive()
+
+        for directory in (self.stage, self.contents / "Resources"):
+            with self.subTest("file", directory=directory.name):
+                directory.rename(aside)
+                directory.write_text("unrelated content")
+                self.assertIn("Not an ordinary stage directory", self.build_target(fail=True))
+                self.assertEqual(directory.read_text(), "unrelated content")
+                directory.unlink()
+                self.build_target()
+                self.audit_archive()
+                shutil.rmtree(aside)
+        for path in before:
+            path.chmod(stat.S_IREAD | stat.S_IWRITE | stat.S_IEXEC)
 
     def test_restaging_protects_read_only_hard_links(self):
         self.configure()
         self.build_target("bundle-stage")
         sentinel = self.build / "sentinel"
         refused = os.name == "nt"  # Elsewhere removing one name leaves the mode alone.
-        for link in (self.held, self.held / "Contents/leftover.bin", self.contents / "Resources/leftover.bin"):
+        # Staging owns nothing beside the bundle, the records and the archive.
+        neighbor = self.stage / "juicer.ofx.bundle.held/Contents/leftover.bin"
+        neighbor.parent.mkdir(parents=True)
+        neighbor.write_bytes(b"unrelated content")
+        beside = self.snapshot(self.stage / "juicer.ofx.bundle.held")
+        for link in (self.contents / "Resources/leftover.bin", self.contents / "Legal/LICENSE"):
             with self.subTest(link=link.relative_to(self.stage)):
                 sentinel.write_bytes(b"unrelated content")
-                link.parent.mkdir(parents=True, exist_ok=True)
+                link.unlink(missing_ok=True)
                 link.hardlink_to(sentinel)
                 sentinel.chmod(stat.S_IREAD)
                 for _ in range(2):
                     self.restage(fail=refused)
                     self.assertEqual(sentinel.read_bytes(), b"unrelated content")
                     self.assertFalse(sentinel.stat().st_mode & stat.S_IWRITE)
-                    self.assertEqual(link.exists(), refused)
+                    self.assertEqual(link.exists() and link.samefile(sentinel), refused)
                 sentinel.chmod(stat.S_IREAD | stat.S_IWRITE)
                 link.unlink(missing_ok=True)
                 self.restage()
                 self.audit_stage()
         # A read-only file without another name is an ordinary old member.
         (self.contents / "Resources/example.txt").chmod(stat.S_IREAD)
+        self.write("Resources/example.txt", "replaced data\n")
         self.restage()
+        self.assertEqual((self.contents / "Resources/example.txt").read_text(), "replaced data\n")
         self.audit_stage()
+        self.assertEqual(self.snapshot(self.stage / "juicer.ofx.bundle.held"), beside)
 
     def test_interrupted_restaging_allows_retry(self):
         self.configure()
@@ -911,10 +1162,14 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
         self.assertEqual(member.stat().st_ino, original)
         self.audit_stage()
         if os.name == "nt":
-            # An open handle prevents removal of the old tree.
+            # A stray file calls for a clean tree. An open handle prevents
+            # removal of the old one.
+            stray = self.contents / "Resources/stray"
+            stray.touch()
             with (self.contents / "Resources/example.txt").open("rb"):
                 self.restage(fail=True)
             self.restage()
+            self.assertFalse(stray.exists())
             self.audit_stage()
 
 

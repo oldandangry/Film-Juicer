@@ -131,7 +131,7 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundle-libraries.txt" CONTENT
 foreach(resource IN LISTS JUICER_RUNTIME_RESOURCES)
     cmake_path(GET resource PARENT_PATH resource_directory)
     set(destination "Resources")
-    if(resource_directory)
+    if(NOT resource_directory STREQUAL "")
         string(APPEND destination "/${resource_directory}")
     endif()
     juicer_install_bundle_files("${destination}" "Resources/${resource}")
@@ -224,6 +224,24 @@ else()
         third_party/gcc-runtime/PROVENANCE.md)
 endif()
 
+# List the bundle files that Ninja knows as outputs and the directories that it
+# creates for them. Staging checks these directories and decides from this list
+# whether it can update an old tree. The install run decides what belongs.
+set(bundle_layout "d//")
+foreach(member IN LISTS bundle_outputs)
+    cmake_path(RELATIVE_PATH member BASE_DIRECTORY "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}")
+    list(APPEND bundle_layout "f//${member}")
+    cmake_path(GET member PARENT_PATH member)
+    while(NOT member STREQUAL "")
+        list(APPEND bundle_layout "d//${member}")
+        cmake_path(GET member PARENT_PATH member)
+    endwhile()
+endforeach()
+list(REMOVE_DUPLICATES bundle_layout)
+list(SORT bundle_layout)
+list(JOIN bundle_layout "\n" bundle_layout)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundle-layout.txt" CONTENT "@bundle_layout@\n" @ONLY)
+
 set(info_command "${CMAKE_COMMAND}" "-Dsource=${PROJECT_SOURCE_DIR}" "-Darch=${JUICER_ARCH_DIR}"
     "-Dprofile=${CMAKE_BUILD_TYPE}" "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}" "-Dstage=${JUICER_STAGE_PREFIX}")
 # Track the actual install program. Switching back from a test configuration
@@ -234,11 +252,9 @@ add_custom_target(juicer_bundle_identity
     BYPRODUCTS "${bundle_identity}" "${bundle_install}"
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/cmake_install.cmake" VERBATIM)
 
-# Invalidate any previous distribution before installing a new stage.
 message(STATUS "bundle-stage stages into ${JUICER_STAGE_PREFIX}")
 add_custom_command(
     OUTPUT "${bundle_stamp}" "${bundle_info}" ${bundle_outputs}
-    COMMAND ${info_command} -Dmode=invalidate -P "${info_script}"
     COMMAND ${info_command} -Dmode=stage "-Dpurpose=${bundle_purpose}"
         "-Dtesting=$<IF:$<BOOL:${BUILD_TESTING}>,ON,OFF>"
         "-Dbenchmarks=$<IF:$<BOOL:${JUICER_BUILD_BENCHMARKS}>,ON,OFF>" -P "${info_script}"

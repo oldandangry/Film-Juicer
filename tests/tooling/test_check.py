@@ -542,6 +542,9 @@ class BundleArchiveTests(unittest.TestCase):
             identity = f"Platform: Win64\nProfile: Release\nBranch: testing\nCommit: {'abc1' * 10}\nInputs SHA256: {'2' * 64}\n"
             source = build / "bundle-source.txt"
             source.write_text(identity, encoding="utf-8")
+            trace = build / "bundle-install-trace.json"
+            trace.write_bytes(b"production install")
+            trace_hash = hashlib.sha256(trace.read_bytes()).hexdigest()
             info = stage / "BUILD-INFO.txt"
             stamp = build / "bundle-stage.stamp"
             hashes = {"Contents/Win64/juicer.ofx": module_hash}
@@ -549,7 +552,8 @@ class BundleArchiveTests(unittest.TestCase):
             original = (
                 f"{identity}Libraries SHA256: {'3' * 64}\nTracked files: clean\n"
                 "Packaged UTC: 2026-12-26T18:53:30Z\nPurpose: Release candidate\nBUILD_TESTING: OFF\nJUICER_BUILD_BENCHMARKS: OFF\n"
-                f"Module SHA256: {module_hash}\nBundle SHA256: {bundle_hash}\nArchive SHA256: {archive_hash}\n"
+                f"Module SHA256: {module_hash}\nBundle SHA256: {bundle_hash}\n"
+                f"Install trace SHA256: {trace_hash}\nArchive SHA256: {archive_hash}\n"
             )
             info.write_text(original, encoding="utf-8")
             stamp.write_bytes(info.read_bytes())
@@ -563,6 +567,7 @@ class BundleArchiveTests(unittest.TestCase):
                 ("producer", stamp, b"abc", b"xyz"),
                 ("source", source, b"abc", b"xyz"),
                 ("repack", archive, b"production", b"other"),
+                ("trace", trace, b"production", b"other"),
             ):
                 with self.subTest(label):
                     saved = file.read_bytes()
@@ -575,6 +580,7 @@ class BundleArchiveTests(unittest.TestCase):
                 original.replace("BENCHMARKS: OFF", "BENCHMARKS: ON"),
                 original.replace(module_hash, "0" * 64),
                 original.replace(bundle_hash, "0" * 64),
+                original.replace(f"Install trace SHA256: {trace_hash}\n", ""),
                 original.replace(archive_hash, "none"),
                 original.replace(archive_hash, "missing"),
                 original.replace("Profile: Release", "Profile: Debug"),

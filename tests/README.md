@@ -472,11 +472,11 @@ loads the Release bundle, even when running only GPU cases. Leave fixture
 setup enabled and count this host check separately from GPU results.
 
 Protect controls, failure evidence, required symbols and reproduction
-inputs before any overwrite. Preserve the stage, `BUILD-INFO.txt`, stamp
-and any recorded archive through validation. For packaging changes keep
-both build graphs and commands. Compare separate hash, size and modification
-time inventories before enabling tests, after building them and after
-running them.
+inputs before any overwrite. Preserve the stage, `BUILD-INFO.txt`, stamp,
+`bundle-install-trace.json` and any recorded archive through validation.
+For packaging changes keep both build graphs and commands. Compare separate
+hash, size and modification time inventories before enabling tests, after
+building them and after running them.
 
 Run the disposable suite on both systems for packaging and its tests,
 configuration, install rules, package verification, fixture gating, CI
@@ -492,20 +492,26 @@ recovery and packaging time with a fixed source epoch. One case gives the
 real compression command a missing input. It must fail with its error and
 partial file kept, no success record and an ordinary retry. The suite also
 checks that temporary hard links cannot redirect writes during an archive
-upgrade. Restaging cases alter, truncate, replace, link and leave behind
-large members and interrupt the refresh. Only verified members may stay.
+upgrade. Restaging cases alter, truncate, replace and link members, leave
+stray ones and interrupt the installation. Only verified members may stay.
 Other cases add or alter a member during installation, leave a stale member
-list, set `CMAKE_INSTALL_MODE` or `DESTDIR`, and add rules that never run or
-that supply one member twice. Links, special files and empty directories
-appear during installation and before an archive request. The producer must
-recover or refuse without a success record before any audit.
+list, set `CMAKE_INSTALL_MODE` or `DESTDIR`, and add rules that never run,
+that supply one member twice or that install an unsupported name. Links,
+special files, empty directories and misleading names appear during
+installation and before an archive request. The stage or a directory in it
+leads to unrelated files, which must keep their bytes, attributes and
+identities. Archive requests meet inputs, members, traces and records that
+changed without a new time, and listings that fail or stop early. The
+producer must recover or refuse without a success record for a changed stage
+before any audit. Obstructed archive and temporary names lead to refusal and
+an ordinary retry.
 Each case uses its own temporary directory, so named cases can run at the
 same time, for example `check_release.py ReleaseBundleTests.test_archive_is_explicit`.
 On Windows it holds records and temporary files open, checks that the
 producer stops before compression and retries after the handles close.
 It also verifies that hard-linked files keep their read-only protection
 through a failed archive request, a retry that restages the bundle and the
-removal of an old or interrupted stage, install manifest or trace.
+removal of an old stage, install manifest or trace.
 The fixture substitutes a small archive for Rust and omits binary export
 inspection. The actual product still needs both production probes and audits.
 

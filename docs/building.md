@@ -78,31 +78,53 @@ Use `windows-clang-release` on Windows. The preset's build cache lives in
 Each contains `juicer.ofx.bundle` and `BUILD-INFO.txt`.
 The text file records the platform, profile, branch, commit, tracked file state
 at packaging, wall-clock UTC time, purpose, build options and SHA-256 hashes
-of the inputs, static libraries, module and installed bundle. Setting `SOURCE_DATE_EPOCH`
-does not change the recorded packaging time.
+of the inputs, static libraries, module, installed bundle and install trace.
+Setting `SOURCE_DATE_EPOCH` does not change the recorded packaging time.
 Git fields can be unavailable for source distributions. Detached checkouts
 show the commit. The record stays outside the bundle and its archive. The
 record identifies a build and confers no release approval.
 
-With both options off, `bundle-stage` installs a clean tree when inputs,
-membership, branch or commit change or a stage output is missing. It first
-removes the previous success records. It then tries to keep ordinary members
-of 1 MiB or more and runs the install program, ignoring `CMAKE_INSTALL_MODE`
-and `DESTDIR`. CMake's trace of that run names the members and the inputs to
-hash, so a rule that did not run has no effect. Success requires exactly those
-files with their inputs' hashes, each an ordinary file with one name, and no
-empty directory. Otherwise it deletes the tree and installs everything once
-more, and refuses if that fails too. It also refuses a member with two rules
-and any rule that is not `install(FILES)` or the module's `install(TARGETS)`.
-On Windows it stops before deleting a read-only file that has another hard
-link.
+With both options off, `bundle-stage` stages again when an input's time,
+membership, branch or commit changes or a stage output is missing. It first
+removes the previous success records. It updates the old tree if every name
+in it has the declared type and otherwise installs a clean one. It ignores
+`CMAKE_INSTALL_MODE` and `DESTDIR`. CMake's trace of that run names the
+members and the inputs to hash, so a rule that did not run has no effect.
+Success requires exactly those files with their inputs' hashes, each an
+ordinary file with one name, and only the directories that hold them. If an
+updated tree fails, it installs a clean one, and refuses if that fails too.
 
-`bundle-archive` repeats the check before it compresses or accepts an
-archive. When it refuses, it removes the records, so the next request stages
-again. Check [stage identity](../tests/README.md#stage-identity-and-reuse)
+`bundle-archive` repeats this comparison with the current inputs before it
+compresses or accepts an archive, even when staging had nothing to do. An
+up-to-date `bundle-stage` request compares only times, like any Ninja target.
+The bundle audit compares the bytes.
+
+A refusal leaves these results:
+
+| Cause | Success records | Next step |
+| --- | --- | --- |
+| The stage directory is a link or a file | Unchanged, with everything behind the link | Remove it and repeat |
+| A directory inside the bundle is a link or a file | Removed | Remove it and repeat, which stages again |
+| A link, directory or protected file at a record's name | Unchanged | Remove it and repeat |
+| The same at the archive's name | Unchanged for an archive request, removed for staging | Remove it and repeat |
+| The same at a temporary name | Removed, because the request had begun to write | Remove it and repeat, which stages again |
+| Another Windows program holds a record open | The open one stays and nothing is compressed | Close it and repeat |
+| The stage, an input, the install trace or a record differs | Removed. An older archive stays without a record | Repeat, which stages again |
+| The archive differs from its record | Removed | Repeat, which stages again and replaces it |
+| Compression or publication fails | Removed before it starts | Repeat, which stages again |
+| Listing or hashing itself fails | Unchanged for an archive request, removed for staging | Correct the cause and repeat |
+
+A protected file is a read-only file on Windows, where removing one name
+clears the attribute for all of its hard links. Staging also refuses a member
+with two rules, a name outside letters, digits, spaces and `._+-`, and any
+rule that is not `install(FILES)` or the module's `install(TARGETS)`. It
+follows links above the stage directory, which are the builder's choice.
+
+Check [stage identity](../tests/README.md#stage-identity-and-reuse)
 before the next use, including linked Release tests. Preserve required
 controls and failure evidence first. Restaging invalidates the previous
 archive.
+
 The record binds every installed file by relative path and SHA-256 and
 initially records `Archive SHA256: none`.
 
