@@ -332,18 +332,29 @@ namespace {
         if (!scan && test != L"Catalog") {
             stage_resources(staged.parent_path().parent_path() / "Resources", extended(contents / "Resources"));
         }
-        bool linkedCufft = false;
-        if (test == L"Lifecycle" || test == L"Rebind" || test == L"Suite" || test == L"Property" || test == L"Catalog") {
-            linkedCufft = link_cufft(staged.parent_path() / kCufftName, extended(dll));
+        const auto stagedCufft = staged.parent_path() / kCufftName;
+        std::vector<fs::path> links;
+        const auto share = [&](const fs::path& target) {
+            if (link_cufft(stagedCufft, target)) {
+                links.push_back(target);
+            }
+        };
+        if (test == L"Export") {
+            copy_private(staged, extended(dll));
         } else if (!scan && test != L"Missing") {
-            const auto source = test == L"Export" ? staged : staged.parent_path() / kCufftName;
-            copy_private(source, extended(dll));
+            share(extended(dll));
         }
         const auto preloadPath = root / "preload" / kCufftName;
         std::unique_ptr<Image> preload;
         if (test == L"Preload" || test == L"Missing") {
             fs::create_directory(preloadPath.parent_path());
-            copy_private(staged.parent_path() / kCufftName, preloadPath);
+            if (test == L"Preload") {
+                // The namesake and the sibling must be different files.
+                copy_private(stagedCufft, preloadPath);
+                require(!fs::equivalent(dll, preloadPath), "preloaded namesake must not be the sibling");
+            } else {
+                share(preloadPath);
+            }
             preload = std::make_unique<Image>(preloadPath);
             require_mapped(preloadPath);
         }
@@ -391,6 +402,7 @@ namespace {
         if (test == L"Preload") {
             require(fs::remove(preloadPath), "remove closed test namesake");
             fs::create_hard_link(dll, preloadPath);
+            links.push_back(preloadPath);
             require(fs::equivalent(dll, preloadPath), "preloaded alias must name the same file");
             Image alias(preloadPath);
             require_mapped(preloadPath);
@@ -402,6 +414,7 @@ namespace {
         }
         if (longOfx) {
             require(fs::remove(extended(dll)), "remove closed long-path sibling");
+            links.clear();
             rejected_load(plugin, failureHost, L"Missing");
             require(ofx_test::messages.calls.front().text.size() >= 1021, "Unicode diagnostic did not reach its payload bound");
         }
@@ -420,9 +433,8 @@ namespace {
             remapped.close();
             require(!mapped(modulePath) && !mapped(dll), "remapped image counts did not balance");
         }
-        // Never let recursive cleanup change attributes through the shared name.
-        if (linkedCufft) {
-            const auto path = extended(dll);
+        // Never let recursive cleanup change attributes through a shared name.
+        for (const auto& path : links) {
             if (!DeleteFileW(path.c_str())) {
                 const DWORD error = GetLastError();
                 throw std::system_error(static_cast<int>(error), std::system_category(), "unlink scratch cuFFT");
