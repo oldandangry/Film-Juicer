@@ -2112,6 +2112,7 @@ namespace JuicerCuda {
         try {
             const std::lock_guard<std::mutex> lock(resources.m);
             resources.invalidate_tables();
+            resources.completionFailed = true;
             resources.frameUseFenceQuarantined = true;
         } catch (...) {
             JuicerLogging::discard_current_exception();

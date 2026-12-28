@@ -2080,12 +2080,12 @@ namespace JuicerProcess {
         auto* const stream = reinterpret_cast<cudaStream_t>(cudaStreamOpaque);
         const auto copyStatus = JuicerCuda::ResourceOperations::read_scan_error(buffer.host, buffer.device, stream);
         if (copyStatus != cudaSuccess) {
-            JuicerCuda::set_failure(outError, JuicerCuda::runtime_failure_status(copyStatus), "scan error flag copy failed");
+            outError = JuicerCuda::completion_failure(*_state->resources, copyStatus, "scan error flag copy failed", stream, nullptr);
             return false;
         }
         const auto waitStatus = JuicerCuda::ResourceOperations::synchronize_stream(stream);
         if (waitStatus != cudaSuccess) {
-            JuicerCuda::set_failure(outError, JuicerCuda::runtime_failure_status(waitStatus), "scan error flag wait failed");
+            outError = JuicerCuda::completion_failure(*_state->resources, waitStatus, "scan error flag wait failed", stream, nullptr);
             return false;
         }
         flags = *buffer.host;
@@ -2216,18 +2216,16 @@ namespace JuicerProcess {
             _state->transaction.contextEpoch};
         auto failPreparation = [&](const char* stageTag,
                                    const char* failurePrefix) {
-            if (_state->grainStaticResources->completionFailed) {
-                root.invalidate_cuda_tables(deviceContextKey, _state->transaction.contextEpoch);
-            }
-            root.rollback_grain_static_membership(
-                contextKey,
-                membershipChange);
-            // The rollback may remove the last Root reference. Fence any
-            // accepted noise DMA before the checked release can drain it.
+            // Fencing can also discover a late failure while reaping older
+            // uses. Keep both owners registered until invalidation is complete.
             JuicerCuda::Failure fenceError;
             if (!_state->submit_frame_use_event(cudaStreamOpaque, fenceError)) {
                 JuicerCuda::retain_first_failure(outError, std::move(fenceError));
             }
+            if (_state->grainStaticResources->completionFailed) {
+                root.invalidate_cuda_tables(deviceContextKey, _state->transaction.contextEpoch);
+            }
+            root.rollback_grain_static_membership(contextKey, membershipChange);
             _state->grainStaticResources = nullptr;
             Root::release_cuda_resources(_state->grainStaticOwner, outError);
             _state->set_failure(PreparedCudaFailureStage{stageTag}, failurePrefix);

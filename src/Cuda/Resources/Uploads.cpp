@@ -581,6 +581,7 @@ namespace JuicerCuda {
         const bool stagedOk = stage_host_to_device_copy(stagingKey, request, src, bytes, staged, stagingError);
         resourcesLock.lock();
         if (!stagedOk) {
+            staged.report_failed_query(resources, cudaStreamOpaque, stagingError);
             outError = std::move(stagingError);
             return false;
         }
@@ -626,6 +627,7 @@ namespace JuicerCuda {
         resourcesLock.lock();
         if (!axisStaged || (!samplesStaged && !samples.capExceeded)) {
             outError = axisStaged ? std::move(sampleError) : std::move(axisError);
+            (axisStaged ? samples : axis).report_failed_query(resources, cudaStreamOpaque, outError);
             outError.diagnostic = (axisStaged ? labelY : labelX) + " upload failed: " + outError.diagnostic;
             return false;
         }
@@ -657,6 +659,7 @@ namespace JuicerCuda {
         if (!samplesStaged ||
             !enqueue_staged_host_to_device_copy(resources, sampleRequest, dst.y, bytes, cudaStreamOpaque, samples, true, outError)) {
             if (!samplesStaged) {
+                samples.report_failed_query(resources, cudaStreamOpaque, sampleError);
                 outError = std::move(sampleError);
             }
             outError.diagnostic = labelY + " upload failed: " + outError.diagnostic;

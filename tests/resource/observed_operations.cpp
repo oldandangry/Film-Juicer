@@ -24,7 +24,7 @@ namespace JuicerTest {
         }
         trace->copies.push_back({&resources, resources.contextEpoch, stream, label, destination});
         if (trace->faultStream == stream && trace->faultEpoch == resources.contextEpoch) {
-            if (trace->rejectCopy == trace->copies.size()) {
+            if (trace->rejectCopy == trace->copies.size() || (!trace->rejectLabel.empty() && trace->rejectLabel == label)) {
                 calls.nextCopy = cudaErrorInvalidValue;
                 trace->fired = true;
             }
@@ -43,6 +43,9 @@ namespace JuicerTest {
         if (trace->faultStream == stream && trace->faultEpoch == resources.contextEpoch &&
             trace->rejectFence == trace->fences.size()) {
             calls.nextRecord = cudaErrorInvalidResourceHandle;
+            if (trace->rejectDrain) {
+                calls.nextSynchronization = cudaErrorInvalidValue;
+            }
             trace->fired = true;
         }
     }
@@ -188,8 +191,17 @@ namespace JuicerCuda::ResourceOperations {
         const auto result = cudaEventRecord(event, stream);
         if (result == cudaSuccess) {
 #if defined(JUICER_TEST_SEAMS)
-            if (JuicerTest::trace && !JuicerTest::trace->fences.empty() && JuicerTest::trace->fences.back().event == event) {
-                JuicerTest::trace->fences.back().recorded = true;
+            auto* const tables = JuicerTest::trace;
+            // The first accepted table copy is immediately followed by its staging record.
+            if (tables && tables->rejectStagingQuery && !tables->stagingQuery && tables->copies.size() == 1 &&
+                tables->copies.front().accepted && tables->copies.front().epoch == tables->faultEpoch &&
+                stream == tables->faultStream && tables->copies.front().stream == stream) {
+                tables->stagingQuery = event;
+                calls.queryFaultEvent = event;
+                calls.nextQuery = cudaErrorInvalidValue;
+            }
+            if (tables && !tables->fences.empty() && tables->fences.back().event == event) {
+                tables->fences.back().recorded = true;
             }
 #endif
             ++calls.eventRecords;

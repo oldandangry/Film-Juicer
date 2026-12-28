@@ -42,6 +42,10 @@ namespace JuicerTest {
         std::size_t rejectCopy = 0;
         std::size_t rejectStaging = 0;
         std::size_t rejectFence = 0;
+        std::string_view rejectLabel;
+        bool rejectStagingQuery = false;
+        bool rejectDrain = false;
+        cudaEvent_t stagingQuery = nullptr;
         bool fired = false;
         TableTrace();
         TableTrace(const TableTrace&) = delete;

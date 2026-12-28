@@ -163,6 +163,10 @@ namespace JuicerTest {
             void (*beforeAllocate)(JuicerCuda::Resources&, void*) = nullptr;
         } trackedAllocation;
         FjDirBoundaryView boundary{};
+        FjDirBoundaryView replacement{};
+        std::array<JuicerCuda::SpatialDirFilterSpec, 4> boundFilters{};
+        bool checkInactiveTables = false;
+        bool checkedInactiveTables = false;
         std::optional<double> boundaryAccuracy;
         unsigned boundaryCalls = 0;
         bool forceSequentialHalfGrid = false;
@@ -474,7 +478,22 @@ namespace JuicerTest {
         return false;
     }
 
-    void before_capture_workspace_binding() noexcept {
+    void before_capture_workspace_binding(const JuicerProcess::Root::PreparedCudaFrame& frame) noexcept {
+        if (dirObservation && dirObservation->checkInactiveTables) {
+            const auto print = frame.print_resources();
+            const auto grain = frame.legacy_grain_resources();
+            const auto focused = frame.focused_resources();
+            EXPECT_TRUE(focused.active);
+            EXPECT_FALSE(print.active || print.preflashActive || print.mainIlluminant || print.preflashIlluminant);
+            const auto& density = print.filmDensityTables;
+            EXPECT_FALSE(density.epsC || density.epsM || density.epsY || density.baseDensityMin);
+            for (const auto& curve : {print.printSensC, print.printSensM, print.printSensY, print.printDcC, print.printDcM, print.printDcY, focused.film.dirDensB, focused.film.dirDensG, focused.film.dirDensR}) {
+                EXPECT_FALSE(curve.x || curve.y);
+            }
+            EXPECT_FALSE(grain.active || grain.staticNoise.stbn || grain.staticNoise.wangTiles || grain.staticNoise.wangLut);
+            EXPECT_FALSE(focused.outputGamutCmax || focused.outputGamutTransform);
+            dirObservation->checkedInactiveTables = true;
+        }
         if (dirObservation && dirObservation->undersizeBlur) {
             auto& capacity = dirObservation->undersizeBlur->scannerScratch.blurredCapacityElements;
             if (capacity > 0) {
@@ -641,14 +660,16 @@ namespace JuicerTest {
         }
     }
 
-    void observe_dir_build(const Spektrafilm::SpatialDirDescriptor& descriptor, std::uint64_t boundHash, const float* weights) noexcept {
+    void observe_dir_build(const Spektrafilm::SpatialDirDescriptor& descriptor, std::uint64_t boundHash, const JuicerCuda::SpatialDirBuildRequest& request) noexcept {
         if (auto* const binding = dir_bindings()) {
             binding->spreadOwner = descriptor.dirRecipeHash;
             binding->descriptor = boundHash;
-            binding->weights = weights;
+            binding->weights = request.gaussian.kernel;
         }
         if (dirObservation) {
             ++dirObservation->builds;
+            dirObservation->boundFilters[0] = request.gaussian;
+            std::ranges::copy(request.tails, dirObservation->boundFilters.begin() + 1);
         }
     }
 
@@ -823,6 +844,36 @@ namespace JuicerTest {
 namespace JuicerProcess::TestSupport {
     class RootLifetimeObserver {
     public:
+        static void check_other_epoch(FjCuda* owner, const JuicerCuda::Resources& current, auto&& detect) {
+            // Same context, different epoch. These sentinels never submit GPU work.
+            const Root::ContextCudaResourceKey key{current.ownerContextKey, current.contextEpoch + 1};
+            const auto frameOwner = std::make_shared<JuicerCuda::Resources>(current.ownerContextKey, current.contextEpoch + 1, current.deviceLedger);
+            const auto grainOwner = std::make_shared<JuicerCuda::Resources>(current.ownerContextKey, current.contextEpoch + 1, current.deviceLedger);
+            frameOwner->filmComplete = frameOwner->outputGamutComplete = true;
+            frameOwner->printFilmDensityComplete = frameOwner->printProfileComplete = true;
+            frameOwner->printMainComplete = frameOwner->printPreflashComplete = true;
+            for (auto& boundary : frameOwner->spatialDirBoundaries) {
+                boundary.complete = true;
+            }
+            grainOwner->noiseComplete = true;
+            {
+                const JuicerCuda::NativeCall call(owner);
+                auto& map = call.root()._cudaContextResources;
+                const auto [entry, inserted] = map.try_emplace(key);
+                ASSERT_TRUE(inserted);
+                entry->second.frameOwner = frameOwner;
+                entry->second.grainOwner = grainOwner;
+            }
+            detect();
+            const JuicerCuda::NativeCall call(owner);
+            EXPECT_EQ(call.root()._cudaContextResources.erase(key), 1U);
+            EXPECT_TRUE(frameOwner->filmComplete && frameOwner->outputGamutComplete && frameOwner->printFilmDensityComplete &&
+                        frameOwner->printProfileComplete && frameOwner->printMainComplete && frameOwner->printPreflashComplete && grainOwner->noiseComplete);
+            for (const auto& boundary : frameOwner->spatialDirBoundaries) {
+                EXPECT_TRUE(boundary.complete);
+            }
+        }
+
         static bool retire_context(Root& root, const JuicerCuda::ResourceManager::DeviceContextKey& key, JuicerCuda::Failure& failure) {
             return root.retire_cuda_context(key, false, failure, nullptr);
         }
@@ -1330,6 +1381,12 @@ namespace {
                     return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
                 }
             }
+        } else if (observation && input && observation->replacement.weights &&
+                   observation->replacement.identity == input->component.boundary_identity &&
+                   observation->replacement.width == input->width && observation->replacement.height == input->height) {
+            *output = observation->replacement;
+            *failure = {};
+            return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
         } else if (observation && input && observation->boundary.identity == input->component.boundary_identity &&
                    observation->boundary.width == input->width && observation->boundary.height == input->height &&
                    (!observation->boundaryAccuracy ||
@@ -3804,6 +3861,8 @@ namespace {
         std::ranges::copy(knee, color.chroma_knee);
     }
 
+    void prepare_enlarger(FjFrame& frame, FjAutoExposure& meter, FjPreparedHostData& input);
+
     class TablePublication : public DirLayouts {
     protected:
         JuicerTest::TableTrace trace;
@@ -3817,6 +3876,10 @@ namespace {
 
         void TearDown() override {
             JuicerTest::calls.queryFaultEvent = nullptr;
+            JuicerTest::calls.deferQuery = nullptr;
+            JuicerTest::calls.queryUser = nullptr;
+            JuicerTest::calls.beforeSynchronization = nullptr;
+            JuicerTest::calls.beforeSynchronizationUser = nullptr;
             JuicerTest::calls.nextQuery = cudaSuccess;
             JuicerTest::calls.nextSynchronization = cudaSuccess;
             JuicerTest::calls.nextScanDirFailure = false;
@@ -3827,10 +3890,139 @@ namespace {
             ProductionScan::TearDown();
         }
 
+        enum class Fault : std::uint8_t {
+            DeferredFlag,
+            DeferredQuery,
+            PrintWait,
+            StagingQuery,
+            FrameDrain,
+            WangCopy,
+            GrainDrain,
+            GrainReap
+        };
+
+        void check_family_recovery(Fault fault);
+
+        [[nodiscard]] std::vector<std::string> copy_labels() const {
+            std::vector<std::string> result;
+            for (const auto& copy : trace.copies) {
+                // Allocation labels use curve.x/y. In-place copies name the supplying table.
+                if (copy.label.ends_with(".x")) {
+                    result.emplace_back("curve.x");
+                } else if (copy.label.ends_with(".y")) {
+                    result.emplace_back("curve.y");
+                } else {
+                    result.push_back(copy.label);
+                }
+            }
+            return result;
+        }
+
+        void check_cuda(FjRenderOutcome result, cudaError_t code) {
+            EXPECT_EQ(result.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
+            EXPECT_EQ(result.status.api, FJ_API_CUDA_RUNTIME) << diagnostic;
+            EXPECT_EQ(result.status.native_code, code) << diagnostic;
+        }
+
+        void check_observer(JuicerCuda::Resources& resources, const char* operation, cudaEvent_t event) {
+            std::array<char, 320> identity{};
+            std::snprintf(identity.data(), identity.size(), "%s owner=%p context=%p epoch=%llu stream=%p event=%p", operation, static_cast<void*>(&resources), resources.ownerContextKey.contextOpaque, static_cast<unsigned long long>(resources.contextEpoch), static_cast<void*>(stream), static_cast<void*>(event));
+            EXPECT_NE(diagnostic.find(identity.data()), std::string::npos) << diagnostic;
+        }
+
+        void fail_print_wait(JuicerCuda::Resources& resources) {
+            auto& calls = JuicerTest::calls;
+            const auto savedFrame = frame;
+            const auto savedMeter = meter;
+            auto input = backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::Planes);
+            ASSERT_NO_FATAL_FAILURE(prepare_enlarger(frame, meter, input));
+            // A conservative finite bound requires the synchronous range check.
+            input.enlarger_exposure_abs_bound = std::numeric_limits<float>::max();
+            struct Readback {
+                cudaStream_t stream;
+                std::size_t before;
+                bool fired;
+            } readback{stream, calls.scanErrorReadbacks, false};
+            calls.beforeSynchronizationUser = &readback;
+            calls.beforeSynchronization = [](cudaStream_t selected, void* user) {
+                auto& target = *static_cast<Readback*>(user);
+                if (target.stream == selected && JuicerTest::calls.scanErrorReadbacks == target.before + 1) {
+                    target.fired = true;
+                    JuicerTest::calls.nextSynchronization = cudaErrorInvalidValue;
+                }
+            };
+            const auto result = render(input, ++submissionId);
+            frame = savedFrame;
+            meter = savedMeter;
+            ASSERT_TRUE(readback.fired) << diagnostic;
+            check_cuda(result, cudaErrorInvalidValue);
+            check_observer(resources, "enlarger diffusion input validation failed: scan error flag wait failed", nullptr);
+        }
+
+        void fail_noise_overwrite(Fault fault, const FjPreparedHostData& active, Observation& observation, JuicerCuda::Resources& grain, cudaEvent_t olderReader) {
+            auto& calls = JuicerTest::calls;
+            const auto* stbn = grain.stbnData;
+            const auto* tiles = grain.wangTilesData;
+            ASSERT_NO_FATAL_FAILURE(arm());
+            trace.rejectLabel = "Wang.tiles";
+            if (fault == Fault::GrainDrain) {
+                trace.rejectFence = 2;
+                trace.rejectDrain = true;
+            } else if (fault == Fault::GrainReap) {
+                // Leave the previous grain reader pending until the failed preparation fences STBN.
+                calls.queryFaultEvent = olderReader;
+                calls.nextQuery = cudaErrorInvalidValue;
+                calls.queryUser = &trace;
+                calls.deferQuery = [](cudaEvent_t event, void* user) noexcept {
+                    return event == JuicerTest::calls.queryFaultEvent && !static_cast<JuicerTest::TableTrace*>(user)->fired;
+                };
+            }
+            check_cuda(observe(active, observation), cudaErrorInvalidValue);
+            calls.deferQuery = nullptr;
+            calls.queryUser = nullptr;
+            calls.queryFaultEvent = nullptr;
+            EXPECT_EQ(calls.nextQuery, cudaSuccess);
+            EXPECT_EQ(calls.nextSynchronization, cudaSuccess);
+            ASSERT_TRUE(trace.fired) << diagnostic;
+            EXPECT_NE(diagnostic.find("Wang.tiles"), std::string::npos) << diagnostic;
+            ASSERT_GE(trace.copies.size(), 2U);
+            const auto& accepted = trace.copies[trace.copies.size() - 2];
+            ASSERT_EQ(accepted.label, "STBN");
+            EXPECT_TRUE(accepted.accepted);
+            EXPECT_EQ(accepted.owner, &grain);
+            EXPECT_EQ(accepted.destination, stbn);
+            EXPECT_EQ(trace.copies.back().label, "Wang.tiles");
+            EXPECT_EQ(trace.copies.back().owner, &grain);
+            EXPECT_EQ(trace.copies.back().destination, tiles);
+            EXPECT_FALSE(trace.copies.back().accepted);
+            EXPECT_FALSE(grain.noiseComplete);
+            EXPECT_EQ(grain.stbnData, stbn);
+            EXPECT_EQ(grain.wangTilesData, tiles);
+            ASSERT_EQ(trace.fences.size(), 2U);
+            const auto& fence = trace.fences.back();
+            ASSERT_EQ(fence.owner, &grain);
+            EXPECT_EQ(fence.epoch, grain.contextEpoch);
+            EXPECT_EQ(fence.stream, stream);
+            EXPECT_TRUE(fence.upload);
+            EXPECT_EQ(fence.recorded, fault != Fault::GrainDrain);
+            if (fault == Fault::GrainDrain) {
+                EXPECT_EQ(calls.failedRecordEvent, fence.event);
+                EXPECT_TRUE(grain.frameUseFenceQuarantined);
+            } else if (fault == Fault::GrainReap) {
+                EXPECT_TRUE(std::ranges::any_of(grain.pendingFrameUseEvents, [&](const auto& pending) {
+                    return pending.recorded && pending.event.get() == olderReader;
+                }));
+            }
+        }
+
         void arm() {
             trace.copies.clear();
             trace.fences.clear();
             trace.fired = false;
+            trace.rejectLabel = {};
+            trace.rejectStagingQuery = false;
+            trace.rejectDrain = false;
+            trace.stagingQuery = nullptr;
             trace.rejectCopy = trace.rejectStaging = trace.rejectFence = 0;
             FjCudaContext context{};
             ASSERT_EQ(fj_cuda_inspect(owner, &frame, &context, nullptr).category, FJ_STATUS_SUCCESS);
@@ -4221,34 +4413,68 @@ namespace {
             component = single.spatial_dir.components[0];
             component.weight = 0.25F;
         }
+        // Provider B differs in both axes while retaining the same extent and finite representation.
+        auto replacement = boundaryWeights;
+        const auto horizontal = 3U * static_cast<std::size_t>(observation.boundary.horizontal_length);
+        ASSERT_LT(horizontal, replacement.size());
+        for (auto& weight : replacement) {
+            weight = std::nextafter(weight, 1.0);
+        }
+        ASSERT_NE(replacement.front(), boundaryWeights.front());
+        ASSERT_NE(replacement[horizontal], boundaryWeights[horizontal]);
+        observation.replacement = observation.boundary;
+        ++observation.replacement.identity;
+        observation.replacement.weights = replacement.data();
+
         Words first{}, actual{};
         ASSERT_NO_FATAL_FAILURE(picture(a, first, stream, &observation));
-        auto& resources = *trace.copies.front().owner;
         for (std::size_t slot = 0; slot < 4; ++slot) {
+            SCOPED_TRACE(slot);
             auto b = a;
-            auto& key = b.spatial_dir.components[slot].boundary_identity;
-            ++key;
+            b.spatial_dir.components[slot].boundary_identity = observation.replacement.identity;
+            Words second{};
+            ASSERT_NO_FATAL_FAILURE(new_owner());
+            observation.scannerViews = 0;
+            ASSERT_NO_FATAL_FAILURE(picture(b, second, stream, &observation));
             for (const bool retry : {false, true}) {
-                SCOPED_TRACE(slot);
-                auto& boundary = resources.spatialDirBoundaries[slot];
+                SCOPED_TRACE(retry);
+                ASSERT_NO_FATAL_FAILURE(new_owner());
+                observation.scannerViews = 0;
+                ASSERT_NO_FATAL_FAILURE(picture(a, actual, stream, &observation));
+                ASSERT_EQ(actual, first);
+                auto& boundary = trace.fences.front().owner->spatialDirBoundaries[slot];
+                const auto check = [&](const std::vector<double>& expected) {
+                    ASSERT_TRUE(boundary.complete);
+                    ASSERT_NE(boundary.weights, nullptr);
+                    ASSERT_EQ(boundary.bytes, expected.size() * sizeof(double));
+                    const auto& binding = observation.boundFilters[slot];
+                    ASSERT_EQ(binding.horizontalBoundary.initialWeights, boundary.weights);
+                    ASSERT_EQ(binding.verticalBoundary.initialWeights, boundary.weights + horizontal);
+                    ASSERT_EQ(binding.horizontalBoundary.initialWeightLength, observation.boundary.horizontal_length);
+                    ASSERT_EQ(binding.verticalBoundary.initialWeightLength, observation.boundary.vertical_length);
+                    std::vector<double> words(expected.size());
+                    ASSERT_EQ(cudaMemcpy(words.data(), binding.horizontalBoundary.initialWeights, horizontal * sizeof(double), cudaMemcpyDeviceToHost), cudaSuccess);
+                    ASSERT_EQ(cudaMemcpy(words.data() + horizontal, binding.verticalBoundary.initialWeights, (words.size() - horizontal) * sizeof(double), cudaMemcpyDeviceToHost), cudaSuccess);
+                    EXPECT_EQ(std::memcmp(words.data(), expected.data(), boundary.bytes), 0);
+                };
+                ASSERT_NO_FATAL_FAILURE(check(boundaryWeights));
                 const auto* old = boundary.weights;
-                observation.boundary.identity = key;
                 ASSERT_NO_FATAL_FAILURE(fail_copy(b, 1, &observation));
                 EXPECT_EQ(trace.copies.back().label, "spatial DIR reflected boundary");
                 EXPECT_EQ(boundary.weights, old);
                 EXPECT_TRUE(boundary.complete);
+                observation.boundFilters = {};
                 ASSERT_NO_FATAL_FAILURE(picture(retry ? b : a, actual, other, &observation));
                 EXPECT_EQ(trace.copies.size(), retry ? 1U : 0U);
-                EXPECT_EQ(actual, first);
-                std::vector<double> weights(boundaryWeights.size());
-                ASSERT_EQ(boundary.bytes, weights.size() * sizeof(double));
-                ASSERT_EQ(cudaMemcpy(weights.data(), boundary.weights, boundary.bytes, cudaMemcpyDeviceToHost), cudaSuccess);
-                EXPECT_EQ(weights, boundaryWeights);
-                observation.boundary.identity = single.spatial_dir.components[0].boundary_identity;
+                EXPECT_EQ(actual, retry ? second : first);
+                ASSERT_NO_FATAL_FAILURE(check(retry ? replacement : boundaryWeights));
                 ASSERT_NO_FATAL_FAILURE(picture(a, actual, stream, &observation));
                 EXPECT_EQ(trace.copies.size(), retry ? 1U : 0U);
+                EXPECT_EQ(actual, first);
+                ASSERT_NO_FATAL_FAILURE(check(boundaryWeights));
             }
         }
+        const auto& resources = *trace.fences.front().owner;
         ASSERT_NO_FATAL_FAILURE(picture(single, actual, other, &observation));
         for (std::size_t i = 1; i < 4; ++i) {
             EXPECT_FALSE(resources.spatialDirBoundaries[i].complete);
@@ -4256,7 +4482,9 @@ namespace {
         }
     }
 
-    TEST_F(TablePublication, LateErrorInvalidatesInactiveSets) {
+    void TablePublication::check_family_recovery(Fault fault) {
+        using JuicerProcess::TestSupport::RootLifetimeObserver;
+        auto& calls = JuicerTest::calls;
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         Observation observation;
@@ -4271,50 +4499,196 @@ namespace {
         const std::vector<float> table(std::size_t{64} * 720, 1.F);
         enable_gamut(active, table);
         const auto off = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
-        Words expected{}, actual{};
+        Words expected{}, direct{}, actual{};
+        ASSERT_NO_FATAL_FAILURE(picture(off, direct, stream));
+        const auto directCopies = copy_labels();
+        ASSERT_EQ(directCopies.size(), 14U);
+        ASSERT_NO_FATAL_FAILURE(new_owner());
+        instanceToken = 1;
         ASSERT_NO_FATAL_FAILURE(picture(active, expected, stream, &observation));
+        const auto activeCopies = copy_labels();
+        ASSERT_EQ(activeCopies.size(), 20U + 13U + 1U + 3U + 4U);
         ASSERT_EQ(trace.fences.size(), 2U);
         auto& resources = *trace.fences.front().owner;
         auto& grain = *trace.fences.back().owner;
-        const auto complete = [](const auto& boundary) {
-            return boundary.complete;
-        };
-        const auto cold = trace.copies.size();
-        ASSERT_EQ(cold, 20U + 13U + 1U + 3U + 4U);
-        ASSERT_TRUE(std::ranges::all_of(resources.spatialDirBoundaries, complete));
-        for (const bool driver : {false, true}) {
-            ASSERT_NO_FATAL_FAILURE(arm());
-            JuicerTest::calls.nextScanDirFailure = !driver;
-            ASSERT_EQ(observe(active, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
-            ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
-            ASSERT_TRUE(trace.copies.empty());
-            const auto id = submissionId;
-            ASSERT_FALSE(resources.pendingScanErrorReadbacks.empty());
-            if (driver) {
-                JuicerTest::calls.queryFaultEvent = resources.pendingScanErrorReadbacks.back().event;
-                JuicerTest::calls.nextQuery = cudaErrorInvalidValue;
+        const auto key = resources.ownerContextKey;
+        const auto epoch = resources.contextEpoch;
+        const auto ledger = resources.deviceLedger;
+        const auto checkSets = [&](bool published) {
+            EXPECT_EQ(resources.filmComplete, published);
+            EXPECT_EQ(resources.outputGamutComplete, published);
+            EXPECT_EQ(resources.printFilmDensityComplete, published);
+            EXPECT_EQ(resources.printProfileComplete, published);
+            EXPECT_EQ(resources.printMainComplete, published);
+            EXPECT_EQ(resources.printPreflashComplete, published);
+            EXPECT_EQ(grain.noiseComplete, published);
+            for (const auto& boundary : resources.spatialDirBoundaries) {
+                EXPECT_EQ(boundary.complete, published);
             }
-            instanceToken = 2;
-            const auto outcome = render(off, ++submissionId);
-            EXPECT_EQ(outcome.status.category, driver ? FJ_STATUS_CUDA_FAILURE : FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
-            EXPECT_EQ(JuicerTest::calls.nextQuery, cudaSuccess);
-            EXPECT_NE(diagnostic.find(driver ? "event=" : "submission_id=" + std::to_string(id) + " "), std::string::npos) << diagnostic;
-            EXPECT_EQ(trace.copies.size(), 14U);
-            EXPECT_FALSE(resources.filmComplete || resources.outputGamutComplete ||
-                         resources.printFilmDensityComplete || resources.printProfileComplete ||
-                         resources.printMainComplete || resources.printPreflashComplete || grain.noiseComplete);
-            EXPECT_TRUE(std::ranges::none_of(resources.spatialDirBoundaries, complete));
-            ASSERT_NO_FATAL_FAILURE(picture(off, actual, other));
-            EXPECT_EQ(trace.copies.size(), 14U);
-            ASSERT_NO_FATAL_FAILURE(picture(off, actual, stream));
-            EXPECT_TRUE(trace.copies.empty());
-            instanceToken = 1;
-            ASSERT_NO_FATAL_FAILURE(picture(active, actual, other, &observation));
-            EXPECT_EQ(actual, expected);
-            EXPECT_EQ(trace.copies.size(), cold);
-            EXPECT_TRUE(grain.noiseComplete);
-            EXPECT_TRUE(std::ranges::all_of(resources.spatialDirBoundaries, complete));
+        };
+        checkSets(true);
+        const auto retire = [&] {
+            ASSERT_NO_FATAL_FAILURE(new_owner());
+            EXPECT_EQ(ledger->record_count_for_context(key, epoch), 0U);
+        };
+
+        // Member 1 keeps the original noise allocations alive throughout member 2's failure.
+        instanceToken = 2;
+        ASSERT_NO_FATAL_FAILURE(arm());
+        cudaEvent_t olderReader = nullptr;
+        const bool partial = fault == Fault::WangCopy || fault == Fault::GrainDrain || fault == Fault::GrainReap;
+        const auto detect = [&] {
+            if (fault == Fault::PrintWait) {
+                fail_print_wait(resources);
+            } else if (fault == Fault::StagingQuery || fault == Fault::FrameDrain) {
+                auto changed = off;
+                ++changed.film_exposure.sensitivity_hash;
+                if (fault == Fault::StagingQuery) {
+                    trace.rejectStagingQuery = true;
+                    check_cuda(render(changed, ++submissionId), cudaErrorInvalidValue);
+                    ASSERT_NE(trace.stagingQuery, nullptr) << diagnostic;
+                    EXPECT_EQ(calls.queryFaultEvent, trace.stagingQuery);
+                    EXPECT_EQ(calls.nextQuery, cudaSuccess);
+                    calls.queryFaultEvent = nullptr;
+                    check_observer(resources, "pinned staging completion query failed", trace.stagingQuery);
+                    // Both axes were staged before X was submitted. The next reservation polls X.
+                    ASSERT_EQ(trace.copies.size(), 2U);
+                    EXPECT_TRUE(trace.copies.front().accepted && trace.copies.back().accepted);
+                    EXPECT_TRUE(trace.copies.front().label.ends_with(".x"));
+                    EXPECT_TRUE(trace.copies.back().label.ends_with(".y"));
+                } else {
+                    trace.rejectFence = 1;
+                    trace.rejectDrain = true;
+                    check_cuda(render(changed, ++submissionId), cudaErrorInvalidResourceHandle);
+                    ASSERT_TRUE(trace.fired);
+                    ASSERT_FALSE(trace.fences.empty());
+                    EXPECT_EQ(calls.failedRecordEvent, trace.fences.front().event);
+                    EXPECT_TRUE(resources.frameUseFenceQuarantined);
+                    EXPECT_NE(diagnostic.find("cudaStreamSynchronize(frame use)"), std::string::npos) << diagnostic;
+                }
+            } else {
+                const bool driver = fault != Fault::DeferredFlag;
+                instanceToken = 1;
+                calls.nextScanDirFailure = !driver;
+                ASSERT_EQ(observe(active, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                ASSERT_TRUE(trace.copies.empty());
+                ASSERT_EQ(trace.fences.size(), 2U);
+                olderReader = trace.fences.back().event;
+                const auto id = submissionId;
+                ASSERT_FALSE(resources.pendingScanErrorReadbacks.empty());
+                if (driver) {
+                    calls.queryFaultEvent = resources.pendingScanErrorReadbacks.back().event;
+                    calls.nextQuery = cudaErrorInvalidValue;
+                }
+                instanceToken = 2;
+                const auto outcome = render(off, ++submissionId);
+                EXPECT_EQ(outcome.status.category, driver ? FJ_STATUS_CUDA_FAILURE : FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+                EXPECT_EQ(calls.nextQuery, cudaSuccess);
+                calls.queryFaultEvent = nullptr;
+                EXPECT_NE(diagnostic.find(driver ? "event=" : "submission_id=" + std::to_string(id) + " "), std::string::npos) << diagnostic;
+                EXPECT_EQ(copy_labels(), directCopies);
+            }
+        };
+        ASSERT_NO_FATAL_FAILURE(RootLifetimeObserver::check_other_epoch(owner, resources, detect));
+        EXPECT_EQ(calls.nextSynchronization, cudaSuccess);
+        checkSets(false);
+        if (fault == Fault::PrintWait || fault == Fault::StagingQuery) {
+            ASSERT_EQ(trace.fences.size(), 1U);
+            EXPECT_TRUE(trace.fences.front().recorded);
+            EXPECT_FALSE(resources.frameUseFenceQuarantined || grain.frameUseFenceQuarantined);
         }
+
+        if (partial) {
+            ASSERT_NO_FATAL_FAILURE(RootLifetimeObserver::check_other_epoch(owner, resources, [&] {
+                fail_noise_overwrite(fault, active, observation, grain, olderReader);
+            }));
+            if (fault != Fault::WangCopy) {
+                checkSets(false);
+            } else {
+                EXPECT_TRUE(resources.filmComplete);
+                const auto* stbn = grain.stbnData;
+                const auto* tiles = grain.wangTilesData;
+                ASSERT_NO_FATAL_FAILURE(picture(active, actual, other, &observation));
+                EXPECT_EQ(actual, expected);
+                std::vector<std::string> reloaded;
+                for (const auto& copy : trace.copies) {
+                    if (copy.owner == &grain) {
+                        reloaded.push_back(copy.label);
+                    }
+                }
+                EXPECT_EQ(reloaded, (std::vector<std::string>{"STBN", "Wang.tiles", "Wang.lut"}));
+                EXPECT_EQ(grain.stbnData, stbn);
+                EXPECT_EQ(grain.wangTilesData, tiles);
+                checkSets(true);
+                ASSERT_NO_FATAL_FAILURE(retire());
+                return;
+            }
+        }
+
+        const bool quarantined = fault == Fault::FrameDrain || fault == Fault::GrainDrain;
+        if (quarantined) {
+            EXPECT_GT(ledger->record_count_for_context(key, epoch), 0U);
+            ASSERT_NO_FATAL_FAILURE(retire());
+        }
+        Observation inactive;
+        inactive.checkInactiveTables = true;
+        ASSERT_NO_FATAL_FAILURE(picture(off, actual, other, &inactive));
+        EXPECT_EQ(actual, direct);
+        EXPECT_TRUE(inactive.checkedInactiveTables);
+        EXPECT_EQ(inactive.builds, 0U);
+        EXPECT_EQ(copy_labels(), directCopies);
+        ASSERT_NO_FATAL_FAILURE(picture(off, actual, stream));
+        EXPECT_EQ(actual, direct);
+        EXPECT_TRUE(trace.copies.empty());
+        instanceToken = 1;
+        // The intermediate enlarger frame may have resized scanner scratch.
+        // Compare bindings within the recovered frame, using the same provider.
+        Observation recoveredFrame;
+        recoveredFrame.boundary = observation.boundary;
+        ASSERT_NO_FATAL_FAILURE(picture(active, actual, other, &recoveredFrame));
+        EXPECT_EQ(actual, expected);
+        EXPECT_EQ(copy_labels(), activeCopies);
+        if (!quarantined) {
+            checkSets(true);
+            ASSERT_NO_FATAL_FAILURE(retire());
+        } else {
+            EXPECT_NE(trace.faultEpoch, epoch);
+            const auto& recovered = *trace.fences.front().owner;
+            const auto newLedger = recovered.deviceLedger;
+            const auto newEpoch = recovered.contextEpoch;
+            ASSERT_NO_FATAL_FAILURE(new_owner());
+            EXPECT_EQ(newLedger->record_count_for_context(key, newEpoch), 0U);
+        }
+    }
+
+    TEST_F(TablePublication, LateErrorInvalidatesInactiveSets) {
+        ASSERT_NO_FATAL_FAILURE(check_family_recovery(Fault::DeferredFlag));
+        ASSERT_NO_FATAL_FAILURE(check_family_recovery(Fault::DeferredQuery));
+    }
+
+    TEST_F(TablePublication, PrintReadbackWaitInvalidatesBothOwners) {
+        check_family_recovery(Fault::PrintWait);
+    }
+
+    TEST_F(TablePublication, RequestingStagingQueryInvalidatesBothOwners) {
+        check_family_recovery(Fault::StagingQuery);
+    }
+
+    TEST_F(TablePublication, FailedProducerDrainInvalidatesBothOwners) {
+        check_family_recovery(Fault::FrameDrain);
+    }
+
+    TEST_F(TablePublication, RetainedNoiseRetriesWholeSetAfterWangFailure) {
+        check_family_recovery(Fault::WangCopy);
+    }
+
+    TEST_F(TablePublication, FailedGrainDrainInvalidatesBeforeRollback) {
+        check_family_recovery(Fault::GrainDrain);
+    }
+
+    TEST_F(TablePublication, GrainReapInvalidatesBeforeRollback) {
+        check_family_recovery(Fault::GrainReap);
     }
 
     TEST_F(TablePublication, AbortedProducerReportsAtDrain) {
@@ -8617,7 +8991,7 @@ namespace {
         frame.pixel_size_um = static_cast<float>(fixture_double(camera.at("sample").at("pixel")));
     }
 
-    TEST_F(ProductionScan, EnlargerDiffusionRotatesPlanes) {
+    void prepare_enlarger(FjFrame& frame, FjAutoExposure& meter, FjPreparedHostData& input) {
         const auto row = diffusion_product("product/1/2/landscape");
         const auto& descriptor = row.at("frame");
         ASSERT_TRUE(descriptor.at("camera").is_null());
@@ -8631,12 +9005,6 @@ namespace {
         meter = {frame.source.bounds, frame.source.bounds, preview.previewWidth, preview.previewHeight, 0, preview.hash};
         const auto& enlarger = descriptor.at("enlarger");
         frame.pixel_size_um = static_cast<float>(fixture_double(enlarger.at("sample").at("pixel")));
-        Input backing(true);
-        for (std::size_t k = 0; k < kSpectralSamples; ++k) {
-            backing.spectralRgb[3 * k] = 0.25F;
-            backing.spectralRgb[3 * k + 1] = k % 2 == 0 ? 0.5F : 0.75F;
-        }
-        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::Planes);
         input.dir_couplers = {};
         input.spatial_dir = {};
         input.effects = {};
@@ -8644,6 +9012,18 @@ namespace {
         input.optics.full_frame = {x0, y0, width, height};
         input.optics.diffusion_hash = descriptor.at("hash").get<std::uint64_t>();
         ASSERT_NO_FATAL_FAILURE(read_diffusion_stage(input.optics.enlarger, row, "enlarger"));
+    }
+
+    TEST_F(ProductionScan, EnlargerDiffusionRotatesPlanes) {
+        Input backing(true);
+        for (std::size_t k = 0; k < kSpectralSamples; ++k) {
+            backing.spectralRgb[3 * k] = 0.25F;
+            backing.spectralRgb[3 * k + 1] = k % 2 == 0 ? 0.5F : 0.75F;
+        }
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::Planes);
+        ASSERT_NO_FATAL_FAILURE(prepare_enlarger(frame, meter, input));
+        const auto width = frame.render_window.x2;
+        const auto height = frame.render_window.y2;
         for (int y = 0; y < height; ++y) {
             for (int x = 0; x < width; ++x) {
                 const auto offset = static_cast<std::size_t>(y) * kPitch + static_cast<std::size_t>(x) * 4;

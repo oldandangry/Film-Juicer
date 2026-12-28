@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "Cuda/JuicerCudaResources.h"
 #include "Cuda/JuicerCudaHostViews.h"
 #include "Cuda/JuicerCudaResourceOperations.h"
@@ -27,6 +29,9 @@ namespace JuicerCuda {
     struct StagedHostUpload {
         PinnedUploadReservation reservation;
         bool capExceeded = false;
+        // A reservation may poll events while the requesting owner is unlocked.
+        std::optional<cudaEvent_t> failedQuery;
+        void report_failed_query(Resources& resources, void* stream, Failure& failure) const noexcept;
 
         StagedHostUpload() = default;
         StagedHostUpload(const StagedHostUpload&) = delete;
