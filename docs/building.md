@@ -85,16 +85,22 @@ show the commit. The record stays outside the bundle and its archive. The
 record identifies a build and confers no release approval.
 
 With both options off, `bundle-stage` installs a clean tree when inputs,
-membership or revision change or a stage output is missing. Restaging
-invalidates the previous archive. The record binds every installed file
-by relative path and SHA-256 and initially records `Archive SHA256: none`.
+membership, branch or commit change or a stage output is missing. Check
+[stage identity](../tests/README.md#stage-identity-and-reuse) before the
+next use, including linked Release tests. Preserve required controls and
+failure evidence first. Restaging invalidates the previous archive.
+The record binds every installed file by relative path and SHA-256 and
+initially records `Archive SHA256: none`.
 
-For distribution, explicitly build `bundle-archive` on the Release producer
+Use the loose stage for validation. Create a compressed Linux product
+only on explicit request for a Linux Release package. For a requested
+distribution, build `bundle-archive` on the Release producer
 before the production audit. This target stages any pending changes, writes
 `juicer-<arch>.tar.gz` and records its SHA-256. An unchanged, matching
 archive is reused. Pass `--require-archive` to the bundle audit when an
 archive is required. A recorded archive is always checked, including during
-testing. Debug has no archive target.
+testing. Debug has no archive target. For a correction confined to archive
+publication or cleanup, follow the [archive-only checks](../tests/README.md#archive-only-corrections).
 
 With either option enabled, Release imports the existing static libraries.
 It cannot compile, relink, install or repackage the product. Its read-only
@@ -205,11 +211,17 @@ a saved selection default to **Legacy**.
 The testing-enabled build supplies CTest's executables and fixtures.
 Release module tests use the production candidate from the same preset. Run Windows and WSL GPU checks
 one OS at a time. CTest uses a 300-second per-test timeout.
-The examples below show full selections. Use the
-[local scope and filters](../tests/README.md#routine-local-selections)
-to decide when a focused or routine run applies. Complete both local
-Release production checks before enabling tests in either Release tree,
-including when a focused consumer needs a new package.
+The examples below show full selections. Follow the
+[local scope and filters](../tests/README.md#routine-local-selections).
+For a focused check, build just the selected executables and prerequisites
+in the existing preset, including resources, staging and audits where
+required. Filtering CTest alone leaves the default build unchanged.
+
+A Windows-only Release check needs only the complete Windows
+[production and test sequence](../tests/README.md#release-package-checks).
+When both platforms are required, finish both production checks before
+enabling tests in either Release tree. Build the selected tests, re-audit
+the same stage before CTest and keep the Release setup fixture enabled.
 
 The following example uses WSL Debug. The testing-enabled build supplies the
 registered binaries, runtime resources and staged module used by the production
@@ -245,7 +257,8 @@ cargo test --workspace --doc --locked --release
 
 ## Testing-OFF production package
 
-Build the production package once per Release preset with testing and benchmarks off.
+Stage once per required Release preset and production identity with
+testing and benchmarks off.
 Run the package build in a toolchain environment without Python. Run both
 strict C11 probes with CUDA hidden. Use Python 3.13 afterwards to inspect
 the staged files, dependencies, exports, resources and notices.

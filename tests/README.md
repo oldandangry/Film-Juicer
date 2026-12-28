@@ -7,13 +7,48 @@ See the [build prerequisites](../docs/building.md).
 
 ### Validation cadence
 
-Run the nearest affected test while editing. Before review, run each applicable
-profile and platform from a fresh testing-enabled build. Use the corresponding
-Windows preset in an x64 developer shell. Run the GPU selections on Windows
-and WSL one at a time. CTest applies a 300-second limit per test and a requested
-selection with zero tests fails.
+Choose [local scope](#routine-local-selections) from the diff, the actual
+consumers and the failures they can observe. Record the reason once and
+revisit it when the change or evidence changes. Combine risks and follow
+stricter requirements. Hosted jobs keep their existing triggers and selections.
 
-The following example uses WSL Debug. The testing-enabled build supplies the
+**While editing**, start on Windows in an x64 developer shell. Exercise
+the nearest real consumer and the failure path that would expose a defect.
+Add Debug for diagnostics, assertions or a test or analysis that needs
+that configuration. Add WSL for Linux behavior, portability, another
+toolchain or required cross-platform coverage. Running a tool through WSL
+alone requires no Linux build.
+
+| Change | First check |
+| --- | --- |
+| Planning, review or unshipped prose | Inspect the relevant evidence and check wording, commands, whitespace and links. Reproduce a specific gap when needed. |
+| Tool, generator or test | Exercise the changed path, callers and negative inputs. Preserve every assertion and use the real toolchain or staged consumer where applicable. |
+| Rust | Check affected crates, features, tests and doctests, including callers across native, publication and host boundaries. |
+| Native code or headers | Compile and analyze affected translation units and transitive header consumers. Include both CUDA compilation sides and the relevant linked or staged tests. |
+| Product behavior or performance | Use the audited Windows Release product for production claims and measurements. Preserve exact controls, measurement conditions, failure cases and trial reviews. |
+| Installed data, packaging, loader or verification | Trace the producer through the actual stage and affected consumers, including failures and recovery. |
+| Shared harness, dispatch, ABI or toolchain | Trace all affected configurations and exercise the changed boundary and its failure cases early. |
+
+Map native selections through [CTest registration](CMakeLists.txt), including
+wrappers, setup, resources and staging. A test filter does not restrict
+the build. Reuse the preset and build the selected executables and
+prerequisites together in each required configuration. Refresh affected
+outputs when inputs change. Check commands with
+`ctest --preset <preset> -N -V`.
+
+**At cutover**, run the complete affected families, their callers and
+neighboring failure paths using current builds of the candidate. On
+Windows and WSL, compile and analyze affected native code and header
+consumers. On both systems run the applicable host, Rust and GPU
+checks in every profile that ships or exercises the change. Keep required
+formatting, lint and analysis. Compilation alone supplies no runtime
+coverage. The [full qualification rule](#routine-local-selections) takes
+precedence over a narrower family selection.
+
+Serialize GPU runs across Windows and WSL. CTest applies a 300-second
+limit per test. A requested selection with zero tests fails.
+
+The following full selection uses WSL Debug. The testing-enabled build supplies the
 registered binaries, runtime resources and staged module used by the production
 render probe.
 
@@ -63,38 +98,43 @@ that label. Retain the CTest and Cargo output and exit status for review.
 
 ### Routine local selections
 
-Choose local scope from the diff and the consumers it can affect. Combine
-risks and follow stricter active requirements. A new review, handoff or
-commit ID alone does not require another matrix. Reuse an unaffected pass
-under its original identity only after matching sources, generated rules,
-dependencies, flags, tools, resources, fixtures, binaries and commands.
-Recheck changed behavior and its family. If a Release consumer needs a
-current package, even a linked test can require the
-[production sequence](#release-package-checks) on both systems. Never
-edit a stamp or combine different candidates into a fresh matrix result.
+**Run a fresh full four-preset matrix** for every retained product-code
+change. This includes a leaf edit, a change to diagnostic log flushing
+or a late correction, even if compiled bytes match. Changes to execution
+behavior or shared infrastructure also require full qualification, subject
+only to the isolated exceptions below. Qualify the stable revision in
+Debug and Release on both Windows and WSL. Run all required host and GPU
+tests, setup, feature variants, workspace nextest, doctests and analysis.
+Hosted native jobs hide CUDA devices and cannot replace local GPU coverage.
 
-**Run a fresh full four-preset matrix** whenever product implementation,
-execution behavior or shared infrastructure changes. Even a change to when
-the product flushes diagnostic logs requires full qualification.
-
-Examples include changes to the shared harness, test selection,
+Full qualification covers changes to the shared harness, test selection,
 fixture infrastructure, discovery, dispatch, failure policy, assertion
 coverage, toolchains, product or package graphs, verification, ABI, exports,
-settings, features, resources, decoding, scientific or numerical behavior,
-stocks, grain, spectral or Print math, rendering, geometry, launch or sweep
-policy, seeds, OFX admission, ownership, lifetimes and CUDA. Include changed
-expectations, product failure investigations, uncertain impact and release
-qualification. Hosted jobs keep their full selections.
+settings, features, runtime files and paths, resources, decoding,
+scientific or numerical behavior, stocks, grain, spectral or Print math,
+rendering, geometry, launch or sweep policy, seeds, OFX admission,
+ownership, lifetimes and CUDA. Include changed expectations,
+product failure investigations, uncertain impact, release
+qualification and explicit mandates. No exception overrides a requirement
+for fresh evidence.
+
+For a correction, review the delta and repeat affected checks and any
+invalidated qualification. Classify a merge with a new tree by its combined
+effect since the last qualified base. Separate parent passes and matching
+patch IDs cannot qualify the combination. A review, handoff, rejected
+experiment or new commit ID alone requires no matrix. Check
+[stage identity](#stage-identity-and-reuse) before the next use.
 
 The following narrower scopes apply only in isolation. Establish that a
 test defect is confined to the test before taking a narrower path.
 
 | Change | Minimum local checks |
 | --- | --- |
-| Unshipped prose | Whitespace, links and contextual review. |
+| Unshipped prose | Whitespace, links, referenced commands and contextual review. No build. |
 | Isolated tooling or disposable test correction without changing product inputs, dispatch, coverage or verifier | Affected tests on Windows and WSL, applicable formatting and lint. For tidy, include positive and negative real inputs in memory, a direct command and both CUDA sides. For disposable tests run the whole [packaging suite](#release-package-checks) on both systems. No product build needed. |
 | Native test body only, such as cleanup in one case | Build and analyze the target, run its complete family and neighboring consumers in all four presets. Keep actual staged checks for staged or loader paths. A tall-frame test change runs all 35 in each preset. |
 | Installed, non-executable content alone with unchanged membership and no runtime reader, such as a notice correction | Both disposable suites, all four builds and package checks, all host, full Rust and doctests, all staged GPU routes and affected linked consumers. Require the equivalence checks below. |
+| Producer correction confined to archive publication or cleanup | Apply the [archive-only checks](#archive-only-corrections) on both systems. Reuse only proven unchanged downstream results. |
 
 For the installed-content exception, identify staged commands from
 `juicer_add_staged_test` and Release `audited_release` requirements. Check
@@ -106,7 +146,35 @@ dependencies, resources and commands against a known good control. Account
 for the intended content, record and archive differences. Use the full
 matrix without a control or on any unexplained difference.
 
-**Routine broad runs** apply only to unrelated, low-risk work that warrants
+#### Archive-only corrections
+
+Only publication or cleanup of the archive, temporary names and paired
+records may change, along with directly supporting disposable regressions
+and prose. A graph split or a change to product code, installed content,
+shipping flags, verification, loading, runtime dependencies, consumer
+dispatch, fixture requirements or existing expectations requires the full
+matrix. Check the actual rules and every changed graph edge. A producer
+script can change `Inputs SHA256` even with identical installed files.
+Trace the difference to the allowed operations.
+
+On **both Windows and WSL**, run the full [disposable packaging suite](#release-package-checks).
+Exercise actual compression, archive and record integrity, failed publication,
+invalidation, cleanup and retry on disposable inputs. Cover a failing
+compression command as well as an obstructed path. Check real Release
+stages, isolated probes, both audits, read-only consumption and fixture
+order. Run actual staged loader and render checks on each system, including
+every affected path. Include both profiles wherever staging or cleanup is
+shared. Retain generated rules, commands and file inventories across the switch.
+
+Match the installed files, scientific data, module, loaded dependencies,
+paths, flags, test binaries and invocations against a passing control.
+Apply the [reuse checks](#stage-identity-and-reuse) to every downstream
+result. Keep all other required checks. Mixed scope, missing proof or an
+unexplained difference restores the full matrix.
+
+#### Routine broad runs
+
+These apply only to unrelated, low-risk work that warrants
 broad validation and meets no full qualification trigger. Keep all host
 checks and workspace doctests in both broad modes. MultiDevice stays
 optional. Count automatic Release host setup separately from GPU cases.
@@ -151,6 +219,47 @@ The local trade-off is later detection of large-frame and long-sweep
 regressions, stock-specific Linux path defects,
 Debug-only render and recovery failures, or Debug-only placement and
 rounding regressions.
+
+### Stage identity and reuse
+
+Unshipped prose or review alone needs no build or restaging. A branch
+switch or new commit changes stage identity even for an identical tree.
+Before the next stage use, check branch, commit and complete build identity.
+Even linked Release tests import production libraries. Refresh stale Release
+stages through the [production sequence](#release-package-checks). Refresh
+and audit a required Debug stage in its own testing-enabled preset.
+Never edit a stamp to claim success or repair records from a consumer.
+
+For reuse after a provenance-only refresh, rule out full-run triggers. Match
+`Inputs SHA256`, module, installed names and bytes, linked libraries,
+settings and case inputs to the passing control. Verify the fresh record
+and stamp and account for every changed field. Classify any input change
+on its merits. A refresh alone cannot satisfy fresh qualification.
+
+Where reuse is allowed, keep each pass under its original revision with
+its command, transcript and exit status. Establish the following before
+relying on it.
+
+- Match actual inputs, including source, headers, generated rules,
+  toolchain, flags, features, executable and library bytes, runtime files,
+  fixtures, relevant environment, paths and loader behavior. For GPU cases
+  match the device and driver version. Trace any upstream difference to
+  where its effects end.
+- Compare full and selected discovery. Check CTest names, executables,
+  arguments, labels, filters, fixtures and setup order. Match nextest
+  binary IDs, names, profiles and features. Account for omissions and new
+  registrations. Counts alone cannot prove equivalence.
+- A changed module invalidates **every case that loads it**. A changed
+  executable, library, fixture or other case input invalidates its consumers.
+  Missing identity, an unresolved relevant failure or a requirement for a
+  fresh observation precludes reuse. Run the missing checks. Use the full
+  matrix if impact is uncertain or an exception fails.
+
+Compare ordinary runner output and exit status with the expected selection.
+Empty or incomplete selections fail. Distinguish new passes, reused passes,
+failures and outstanding checks. Identify optional, ignored, waived and
+deferred work separately. An outstanding check blocks the corresponding
+claim. Never combine partial runs into a fresh qualification.
 
 ### Wide halation
 
@@ -292,11 +401,20 @@ cargo nextest run -p film-juicer-core --locked --run-ignored ignored-only -E 'te
 
 ### Release package checks
 
-Stage the production bundle once per Release preset with testing and benchmarks off.
-Run the package build in a toolchain environment without Python. Run both
+Follow the [selected scope](#routine-local-selections). A Windows-only
+Release check runs the complete Windows sequence and may skip the WSL
+stage. When both platforms are required, finish both production checks
+before enabling tests in either Release tree. This includes every retained
+product-code qualification. If a focused check expands to both systems,
+establish that order for the combined run.
+
+Stage once per required Release preset and production identity with
+testing and benchmarks off. Use a toolchain environment without Python. Run both
 strict C11 probes with CUDA hidden. Use Python 3.13 afterwards to inspect
-the production record, dependencies, exports, resources and notices. Normal validation
-requires no archive. For a distribution build, replace `bundle-stage` with
+the production record, dependencies, exports, resources and notices.
+Validate the loose stage. Create a Linux product archive only on explicit
+request for a Linux Release package. Never create a Linux Debug archive.
+For a requested distribution build, replace `bundle-stage` with
 `bundle-archive` in the producer commands and pass `--require-archive` to the
 bundle checks. An archive recorded by the producer remains mandatory regardless
 of the flag. The audit checks the current platform's archive path and
@@ -328,10 +446,10 @@ cmake -E env CUDA_VISIBLE_DEVICES=-1 "PATH=$env:SystemRoot\System32" "$bin/Juice
 python scripts/check.py bundle --stage $stage --build-dir out/build/windows-clang-release
 ```
 
-Check each exit status before proceeding. For local two-platform qualification,
-finish both production checks before enabling tests in either Release tree.
-Keep the same checkout, build directory and toolchain. With Python available,
-build the test executables, then audit the **same** `candidate/` again.
+Check each exit status before proceeding. After all required production
+checks pass, keep the same checkout, build directory and toolchain. With
+Python available, build the selected tests and audit the **same** `candidate/`
+again before CTest. The examples build the full test suite.
 
 ```sh
 cmake --preset linux-release -U CMAKE_DISABLE_FIND_PACKAGE_Python3 -DBUILD_TESTING=ON -DJUICER_BUILD_BENCHMARKS=OFF &&
@@ -353,6 +471,13 @@ an existing recorded archive. CTest also runs the
 loads the Release bundle, even when running only GPU cases. Leave fixture
 setup enabled and count this host check separately from GPU results.
 
+Protect controls, failure evidence, required symbols and reproduction
+inputs before any overwrite. Preserve the stage, `BUILD-INFO.txt`, stamp
+and any recorded archive through validation. For packaging changes keep
+both build graphs and commands. Compare separate hash, size and modification
+time inventories before enabling tests, after building them and after
+running them.
+
 Run the disposable suite on both systems for packaging and its tests,
 configuration, install rules, package verification, fixture gating, CI
 affecting those paths and release qualification. Omit it on unrelated
@@ -372,9 +497,9 @@ through a failed archive request and a retry that restages the bundle.
 The fixture substitutes a small archive for Rust and omits binary export
 inspection. The actual product still needs both production probes and audits.
 
-Run the [host, GPU and Rust checks](#validation-cadence) for each Release
-preset after its audit passes. The second audit verifies the original
-packaging record, module and bundle hashes, all staged inputs, exports
+Run the selected [host, GPU and Rust checks](#validation-cadence) for each
+required Release preset after its audit passes. The second audit verifies
+the original packaging record, module and bundle hashes, staged inputs, exports
 and runtime dependencies. For a recorded archive it also verifies the
 archive hash, every member and the complete gzip stream. A missing or changed candidate
 blocks testing. Preserve the evidence, correct the cause and repeat the
