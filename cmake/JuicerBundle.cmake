@@ -96,8 +96,13 @@ ${JUICER_RUST_SOURCE_DIR} ${JUICER_CARGO_EXECUTABLE} ${JUICER_RUST_VERSION} ${JU
 if(JUICER_RELEASE_CONSUMER)
     foreach(path IN ITEMS "${bundle_info}" "${bundle_stamp}" "${JUICER_STAGED_MODULE}"
             "${bundle_module}" "${bundle_mapping}" "${bundle_identity}")
-        if(NOT EXISTS "${path}")
-            message(FATAL_ERROR "Missing Release candidate input ${path}. "
+        # Opening a pipe would wait for a writer. It has no size.
+        set(size 0)
+        if(EXISTS "${path}")
+            file(SIZE "${path}" size)
+        endif()
+        if(size EQUAL 0)
+            message(FATAL_ERROR "Missing or empty Release candidate input ${path}. "
                 "Build bundle-stage with testing and benchmarks OFF in this preset first.")
         endif()
     endforeach()
@@ -131,7 +136,7 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundle-libraries.txt" CONTENT
 foreach(resource IN LISTS JUICER_RUNTIME_RESOURCES)
     cmake_path(GET resource PARENT_PATH resource_directory)
     set(destination "Resources")
-    if(NOT resource_directory STREQUAL "")
+    if(resource_directory)
         string(APPEND destination "/${resource_directory}")
     endif()
     juicer_install_bundle_files("${destination}" "Resources/${resource}")
@@ -224,40 +229,45 @@ else()
         third_party/gcc-runtime/PROVENANCE.md)
 endif()
 
-# List the bundle files that Ninja knows as outputs and the directories that it
-# creates for them. Staging checks these directories and decides from this list
-# whether it can update an old tree. The install run decides what belongs.
-set(bundle_layout "d//")
+# Ninja creates the directories of missing outputs before it runs the staging
+# rule, and it follows links on the way. The identity step checks them first.
+set(bundle_directories "")
 foreach(member IN LISTS bundle_outputs)
-    cmake_path(RELATIVE_PATH member BASE_DIRECTORY "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}")
-    list(APPEND bundle_layout "f//${member}")
-    cmake_path(GET member PARENT_PATH member)
-    while(NOT member STREQUAL "")
-        list(APPEND bundle_layout "d//${member}")
-        cmake_path(GET member PARENT_PATH member)
+    cmake_path(RELATIVE_PATH member BASE_DIRECTORY "${JUICER_STAGE_PREFIX}")
+    cmake_path(GET member PARENT_PATH directory)
+    while(NOT directory STREQUAL "")
+        list(APPEND bundle_directories "${directory}")
+        cmake_path(GET directory PARENT_PATH directory)
     endwhile()
 endforeach()
-list(REMOVE_DUPLICATES bundle_layout)
-list(SORT bundle_layout)
-list(JOIN bundle_layout "\n" bundle_layout)
-file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundle-layout.txt" CONTENT "@bundle_layout@\n" @ONLY)
+list(REMOVE_DUPLICATES bundle_directories)
 
 set(info_command "${CMAKE_COMMAND}" "-Dsource=${PROJECT_SOURCE_DIR}" "-Darch=${JUICER_ARCH_DIR}"
-    "-Dprofile=${CMAKE_BUILD_TYPE}" "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}" "-Dstage=${JUICER_STAGE_PREFIX}")
+    "-Dprofile=${CMAKE_BUILD_TYPE}" "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}" "-Dstage=${JUICER_STAGE_PREFIX}"
+    "-Dpurpose=${bundle_purpose}" "-Dtesting=$<IF:$<BOOL:${BUILD_TESTING}>,ON,OFF>"
+    "-Dbenchmarks=$<IF:$<BOOL:${JUICER_BUILD_BENCHMARKS}>,ON,OFF>")
 # Track the actual install program. Switching back from a test configuration
 # regenerates cmake_install.cmake even when its production rules are identical.
 set(bundle_install "${CMAKE_CURRENT_BINARY_DIR}/bundle-install.cmake")
 add_custom_target(juicer_bundle_identity
-    COMMAND ${info_command} -Dmode=identify -P "${info_script}"
+    COMMAND ${info_command} "-Ddirectories=${bundle_directories}" -Dmode=identify -P "${info_script}"
     BYPRODUCTS "${bundle_identity}" "${bundle_install}"
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/cmake_install.cmake" VERBATIM)
 
+# Every stage and archive starts from an empty bundle. The install rules alone
+# decide what it holds, whatever install settings the caller has.
+set(bundle_clean_install
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}"
+    COMMAND "${CMAKE_COMMAND}" -E env --unset=CMAKE_INSTALL_MODE --unset=DESTDIR
+        "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --config "$<CONFIG>" --prefix "${JUICER_STAGE_PREFIX}")
+
+# Invalidate any previous distribution before installing a new stage.
 message(STATUS "bundle-stage stages into ${JUICER_STAGE_PREFIX}")
 add_custom_command(
     OUTPUT "${bundle_stamp}" "${bundle_info}" ${bundle_outputs}
-    COMMAND ${info_command} -Dmode=stage "-Dpurpose=${bundle_purpose}"
-        "-Dtesting=$<IF:$<BOOL:${BUILD_TESTING}>,ON,OFF>"
-        "-Dbenchmarks=$<IF:$<BOOL:${JUICER_BUILD_BENCHMARKS}>,ON,OFF>" -P "${info_script}"
+    COMMAND ${info_command} -Dmode=invalidate -P "${info_script}"
+    ${bundle_clean_install}
+    COMMAND ${info_command} -Dmode=write -P "${info_script}"
     DEPENDS ${bundle_inputs} "${bundle_mapping}" "${bundle_install}" "${bundle_identity}" "${info_script}"
         "${CMAKE_CURRENT_LIST_FILE}" "${CMAKE_CURRENT_LIST_DIR}/JuicerResources.cmake"
     COMMENT "Staging ${CMAKE_BUILD_TYPE} in ${JUICER_STAGE_PREFIX}"
@@ -265,8 +275,12 @@ add_custom_command(
 add_custom_target(bundle-stage DEPENDS "${bundle_stamp}")
 
 # Only an explicit Release producer request may add an archive to the record.
+# Ninja compares times, so a current stage can still hold old bytes. Install it
+# again and pack that.
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     add_custom_target(bundle-archive
+        COMMAND ${info_command} -Dkeep_archive=ON -Dmode=invalidate -P "${info_script}"
+        ${bundle_clean_install}
         COMMAND ${info_command} -Dmode=archive -P "${info_script}"
         BYPRODUCTS "${bundle_archive}"
         DEPENDS bundle-stage

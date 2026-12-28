@@ -10,15 +10,6 @@ add_library(juicer_ofx_headers INTERFACE)
 include(cmake/JuicerProduct.cmake)
 include(cmake/JuicerBundle.cmake)
 
-# Stands in for the tool that lists a stage when a test puts it first on PATH.
-add_executable(fixture_lister EXCLUDE_FROM_ALL lister.cpp)
-set_target_properties(fixture_lister PROPERTIES RUNTIME_OUTPUT_DIRECTORY lister)
-if(WIN32)
-    set_target_properties(fixture_lister PROPERTIES OUTPUT_NAME powershell)
-else()
-    set_target_properties(fixture_lister PROPERTIES OUTPUT_NAME find)
-endif()
-
 if(JUICER_RELEASE_CONSUMER)
     add_executable(JuicerProductionPreparedRenderProbe EXCLUDE_FROM_ALL sentinel.cpp)
     add_dependencies(JuicerProductionPreparedRenderProbe bundle-stage)
@@ -27,31 +18,19 @@ if(JUICER_RELEASE_CONSUMER)
     endif()
 else()
     # Change only the generated install program. A second fault interrupts
-    # installation. Later faults add or alter a member and obstruct the tar output.
-    if(RULE_TOKEN STREQUAL "excluded")
-        install(FILES Resources/noise/large.bin DESTINATION "${JUICER_CONTENTS}/Resources/stale"
-            COMPONENT excluded EXCLUDE_FROM_ALL)
-    elseif(RULE_TOKEN STREQUAL "alternate")
-        install(FILES Resources/noise/alternate.bin DESTINATION "${JUICER_CONTENTS}/Resources/noise"
-            RENAME large.bin COMPONENT excluded EXCLUDE_FROM_ALL)
-    elseif(RULE_TOKEN STREQUAL "duplicate")
-        install(FILES Resources/noise/alternate.bin DESTINATION "${JUICER_CONTENTS}/Resources/noise" RENAME large.bin)
-    elseif(RULE_TOKEN STREQUAL "name")
-        install(FILES Resources/example.txt DESTINATION "${JUICER_CONTENTS}/Resources" RENAME "example(1).txt")
-    elseif(RULE_TOKEN STREQUAL "directory")
-        install(DIRECTORY Resources/noise DESTINATION "${JUICER_CONTENTS}/Resources")
+    # installation. A third obstructs the tar output after installation.
+    if(RULE_TOKEN STREQUAL "inactive")
+        # The install run skips these rules. One competes for an installed name.
+        install(FILES alternate.bin DESTINATION "${JUICER_CONTENTS}/Resources/stale"
+            COMPONENT inactive EXCLUDE_FROM_ALL)
+        install(FILES alternate.bin DESTINATION "${JUICER_CONTENTS}/Resources/noise"
+            RENAME large.bin COMPONENT inactive EXCLUDE_FROM_ALL)
     endif()
     install(CODE "message(STATUS \"rule ${RULE_TOKEN}\")")
     install(CODE "set(fixture_archive juicer-${JUICER_ARCH_DIR}.tar.gz)")
     install(CODE [[
         if(EXISTS "fail-install")
             message(FATAL_ERROR "synthetic install failure")
-        endif()
-        if(EXISTS "add-member")
-            file(WRITE "${CMAKE_INSTALL_PREFIX}/juicer.ofx.bundle/Contents/unexpected" "extra")
-        endif()
-        if(EXISTS "alter-member")
-            file(APPEND "${CMAKE_INSTALL_PREFIX}/juicer.ofx.bundle/Contents/Resources/example.txt" "altered")
         endif()
         if(EXISTS "fail-tar")
             file(MAKE_DIRECTORY "${CMAKE_INSTALL_PREFIX}/${fixture_archive}.tmp")

@@ -78,69 +78,45 @@ Use `windows-clang-release` on Windows. The preset's build cache lives in
 Each contains `juicer.ofx.bundle` and `BUILD-INFO.txt`.
 The text file records the platform, profile, branch, commit, tracked file state
 at packaging, wall-clock UTC time, purpose, build options and SHA-256 hashes
-of the inputs, static libraries, module, installed bundle and install trace.
-Setting `SOURCE_DATE_EPOCH` does not change the recorded packaging time.
+of the inputs, static libraries, module and installed bundle. Setting `SOURCE_DATE_EPOCH`
+does not change the recorded packaging time.
 Git fields can be unavailable for source distributions. Detached checkouts
 show the commit. The record stays outside the bundle and its archive. The
 record identifies a build and confers no release approval.
 
-With both options off, `bundle-stage` stages again when an input's time,
-membership, branch or commit changes or a stage output is missing. It first
-removes the previous success records. It updates the old tree if every name
-in it has the declared type and otherwise installs a clean one. It ignores
-`CMAKE_INSTALL_MODE` and `DESTDIR`. CMake's trace of that run names the
-members and the inputs to hash, so a rule that did not run has no effect.
-Success requires exactly those files with their inputs' hashes, each an
-ordinary file with one name, and only the directories that hold them. If an
-updated tree fails, it installs a clean one, and refuses if that fails too.
-
-`bundle-archive` repeats this comparison with the current inputs before it
-compresses or accepts an archive, even when staging had nothing to do. An
-up-to-date `bundle-stage` request compares only times, like any Ninja target.
-The bundle audit compares the bytes.
-
-A refusal leaves these results:
-
-| Cause | Success records | Next step |
-| --- | --- | --- |
-| The stage directory is a link or a file | Unchanged, with everything behind the link | Remove it and repeat |
-| A directory inside the bundle is a link or a file | Removed | Remove it and repeat, which stages again |
-| A link, directory or protected file at a record's name | Unchanged | Remove it and repeat |
-| A link or directory at the archive's name | Unchanged for an archive request, removed for staging | Remove it and repeat |
-| A link, directory or protected file at a temporary name, the install manifest or the install trace | Removed | Remove it and repeat, which stages again |
-| A protected file in the old bundle | Removed. The bundle stays | Remove the file and repeat |
-| Another Windows program holds a record open | One or both stay. Nothing is staged or compressed | Close it and repeat |
-| The stage, an input, the install trace or a record differs | Removed. An older archive stays without a record | Repeat, which stages again |
-| The archive differs from its record | Removed | Repeat, which stages again and replaces it |
-| Compression or publication fails | Removed before it starts | Repeat, which stages again |
-| Listing or hashing itself fails | Unchanged for an archive request, removed for staging | Correct the cause and repeat |
-
-An archive request removes the records only when it finds a mismatch or begins
-to write a new archive. A protected file is a read-only file on Windows with
-another hard link, because removing one name clears the attribute for all of
-them. Records, temporary files and the archive are refused when read-only,
-even with a single name. At the archive's name such a file stops staging. An
-archive request compares it with the record like any other archive.
-
-Staging also refuses a member with two rules, a name outside letters, digits,
-spaces and `._+-`, and any rule that is not `install(FILES)` or the module's
-`install(TARGETS)`. It follows links above the stage directory, which are the
-builder's choice.
-
-Check [stage identity](../tests/README.md#stage-identity-and-reuse)
-before the next use, including linked Release tests. Preserve required
-controls and failure evidence first. Restaging invalidates the previous
-archive.
-
+With both options off, `bundle-stage` installs a clean tree when inputs,
+membership, branch or commit change or a stage output is missing. Like any
+Ninja target it compares times. The bundle audit compares the bytes. Check
+[stage identity](../tests/README.md#stage-identity-and-reuse) before the
+next use, including linked Release tests. Preserve required controls and
+failure evidence first. Restaging invalidates the previous archive.
 The record binds every installed file by relative path and SHA-256 and
 initially records `Archive SHA256: none`.
+
+The install rules alone decide what the bundle holds. The environment
+variables `CMAKE_INSTALL_MODE` and `DESTDIR` have no effect. Staging and
+archiving work in this order:
+
+1. Refuse anything that is unsafe to replace. This covers a link, directory,
+   pipe or empty file in place of a record or archive, and a link or file in
+   place of a directory of the stage. On Windows it also covers read-only
+   files, because removing one hard link clears the attribute for all of
+   them, and names in the old bundle that end in a dot or space.
+2. Withdraw both records, remove the old bundle and run the install rules.
+3. Write both records, with `BUILD-INFO.txt` last.
+
+A failed request leaves everything unchanged or no matching pair of records.
+Correct the reported cause and repeat it. The next request starts from an
+empty bundle. Links above the stage directory are the builder's choice.
 
 Use the loose stage for validation. Create a compressed Linux product
 only on explicit request for a Linux Release package. For a requested
 distribution, build `bundle-archive` on the Release producer
-before the production audit. This target stages any pending changes, writes
-`juicer-<arch>.tar.gz` and records its SHA-256. An unchanged, matching
-archive is reused. Pass `--require-archive` to the bundle audit when an
+before the production audit. This target stages any pending changes and
+installs the current inputs again, so changes that Ninja cannot see still
+reach the archive. It then writes `juicer-<arch>.tar.gz` and records its
+SHA-256. An unchanged, matching archive is reused. Close programs that use
+the stage first. Pass `--require-archive` to the bundle audit when an
 archive is required. A recorded archive is always checked, including during
 testing. Debug has no archive target. For a correction confined to archive
 publication or cleanup, follow the [archive-only checks](../tests/README.md#archive-only-corrections).

@@ -942,8 +942,7 @@ def check_build_info(stage, build, platform, profile, hashes, require_archive=Fa
     info = stage / "BUILD-INFO.txt"
     stamp = build / "bundle-stage.stamp"
     source = build / "bundle-source.txt"
-    trace = build / "bundle-install-trace.json"
-    for path in (info, stamp, source, trace):
+    for path in (info, stamp, source):
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"missing or invalid production file: {path}")
     if info.read_bytes() != stamp.read_bytes():
@@ -957,8 +956,7 @@ def check_build_info(stage, build, platform, profile, hashes, require_archive=Fa
         r"Inputs SHA256: [a-f0-9]{64}\nLibraries SHA256: [a-f0-9]{64}\n"
         r"Tracked files: (?:clean|modified|unavailable)\nPackaged UTC: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n"
         r"Purpose: [^\n]+\nBUILD_TESTING: (?:ON|OFF)\nJUICER_BUILD_BENCHMARKS: (?:ON|OFF)\n"
-        r"Module SHA256: [a-f0-9]{64}\nBundle SHA256: [a-f0-9]{64}\nInstall trace SHA256: [a-f0-9]{64}\n"
-        r"Archive SHA256: (?:none|[a-f0-9]{64})\n",
+        r"Module SHA256: [a-f0-9]{64}\nBundle SHA256: [a-f0-9]{64}\nArchive SHA256: (?:none|[a-f0-9]{64})\n",
         text,
     ):
         raise ValueError(f"incomplete or malformed build record: {info}")
@@ -970,8 +968,6 @@ def check_build_info(stage, build, platform, profile, hashes, require_archive=Fa
     bundle_hash = hashlib.sha256(entries.encode("utf-8")).hexdigest()
     if f"Module SHA256: {module_hash}" not in fields or f"Bundle SHA256: {bundle_hash}" not in fields:
         raise ValueError(f"module or staged bundle differs from {info}")
-    if f"Install trace SHA256: {digest(trace)}" not in fields:
-        raise ValueError(f"install trace differs from {info}")
 
     archive = stage / f"juicer-{platform}.tar.gz"
     if "Archive SHA256: none" in fields:
