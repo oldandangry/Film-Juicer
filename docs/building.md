@@ -85,7 +85,10 @@ show the commit. The record stays outside the bundle and its archive. The
 record identifies a build and confers no release approval.
 
 With both options off, `bundle-stage` installs a clean tree when inputs,
-membership, branch or commit change or a stage output is missing. Check
+membership, branch or commit change or a stage output is missing. It first
+removes the previous success records. A member of 1 MiB or more stays only
+if it still has its input's exact bytes, no other hard link and no link in
+its path. The rest of the old tree is deleted and installed again. Check
 [stage identity](../tests/README.md#stage-identity-and-reuse) before the
 next use, including linked Release tests. Preserve required controls and
 failure evidence first. Restaging invalidates the previous archive.

@@ -492,7 +492,10 @@ recovery and packaging time with a fixed source epoch. One case gives the
 real compression command a missing input. It must fail with its error and
 partial file kept, no success record and an ordinary retry. The suite also
 checks that temporary hard links cannot redirect writes during an archive
-upgrade.
+upgrade. Restaging cases alter, truncate, replace, link and leave behind
+large members and interrupt the refresh. Only verified members may stay.
+Each case uses its own temporary directory, so named cases can run at the
+same time, for example `check_release.py ReleaseBundleTests.test_archive_is_explicit`.
 On Windows it holds records and temporary files open, checks that the
 producer stops before compression and retries after the handles close.
 It also verifies that hard-linked files keep their read-only protection

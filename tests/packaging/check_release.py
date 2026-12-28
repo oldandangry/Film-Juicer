@@ -25,6 +25,7 @@ class ReleaseBundleTests(unittest.TestCase):
         self.build = self.root / "build"
         self.stage = self.root / "stage" / "candidate"
         self.contents = self.stage / "juicer.ofx.bundle/Contents"
+        self.held = self.stage / "juicer.ofx.bundle.held"
         self.info = self.stage / "BUILD-INFO.txt"
         self.archive = self.stage / f"juicer-{ARCH}.tar.gz"
         self.module = self.build / "juicer.ofx"
@@ -38,8 +39,9 @@ class ReleaseBundleTests(unittest.TestCase):
         self.write("CMakeLists.txt", Path(__file__).with_name("CMakeLists.txt").read_text(encoding="utf-8"))
         self.write("Benchmarks.cmake", (ROOT / "tests/Benchmarks.cmake").read_text(encoding="utf-8"))
         self.write("cmake/JuicerSettings.cmake", "add_library(juicer_settings INTERFACE)\n")
-        self.write("cmake/JuicerResources.cmake", "set(JUICER_RUNTIME_RESOURCES example.txt)\n")
+        self.write("cmake/JuicerResources.cmake", "set(JUICER_RUNTIME_RESOURCES example.txt noise/large.bin)\n")
         self.write("Resources/example.txt", "original data\n")
+        self.write("Resources/noise/large.bin", "0123456789abcdef" * 65536)
         for name in CHECK["bundle_notices"](ARCH).values():
             path = self.root / name.relative_to(ROOT)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -496,6 +498,111 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
         self.audit_archive()
         self.configure("ON")
         self.build_target("all")
+
+    def restage(self, fail=False):
+        # A new commit changes the recorded identity and none of the inputs.
+        self.commit()
+        output = self.build_target("bundle-stage", fail=fail)
+        self.assertIn("Staging Release", output)
+        self.assertEqual(self.info.exists(), not fail)
+        self.assertEqual(self.stamp.exists(), not fail)
+        if not fail:
+            self.assertFalse(self.held.exists())
+            self.command(sys.executable, "scripts/check.py", "bundle", "--stage", self.stage, "--build-dir", self.build)
+        return output
+
+    def test_restaging_keeps_only_verified_members(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        source = self.root / "Resources/noise/large.bin"
+        member = self.contents / "Resources/noise/large.bin"
+        data = source.read_bytes()
+        original = member.stat()
+        self.restage()
+        self.assertEqual((member.stat().st_ino, member.stat().st_mtime_ns), (original.st_ino, original.st_mtime_ns))
+
+        def alter():
+            member.write_bytes(data[:-1] + b"x")
+            os.utime(member, ns=(original.st_atime_ns, original.st_mtime_ns))
+
+        def truncate():
+            member.write_bytes(data[: len(data) // 2])
+
+        def replace_with_directory():
+            member.unlink()
+            member.mkdir()
+
+        def add_stale_member():
+            (self.contents / "Resources/stale").mkdir()
+            (self.contents / "Resources/stale/large.bin").write_bytes(data)
+
+        def leave_interrupted_refresh():
+            held = self.held / member.relative_to(self.stage)
+            held.parent.mkdir(parents=True)
+            member.rename(held)
+            held.write_bytes(data[::-1])
+            os.utime(held, ns=(original.st_atime_ns, original.st_mtime_ns))
+
+        for damage in (alter, truncate, replace_with_directory, add_stale_member, leave_interrupted_refresh):
+            with self.subTest(damage.__name__):
+                damage()
+                self.restage()
+                self.assertEqual(member.read_bytes(), data)
+                self.assertFalse((self.contents / "Resources/stale").exists())
+        source.write_bytes(data[::-1])
+        self.restage()
+        self.assertEqual(member.read_bytes(), data[::-1])
+
+    def test_restaging_never_adopts_a_linked_member(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        member = self.contents / "Resources/noise/large.bin"
+        data = member.read_bytes()
+        outside = self.build / "outside"
+        outside.mkdir()
+        alias = outside / "large.bin"
+        alias.hardlink_to(member)
+        self.restage()
+        self.assertFalse(member.samefile(alias))
+        self.assertEqual(alias.read_bytes(), data)
+        self.assertEqual((member.stat().st_nlink, alias.stat().st_nlink), (1, 1))
+
+        # The linked directory holds exactly the expected bytes.
+        member.unlink()
+        member.parent.rmdir()
+        if os.name == "nt":
+            self.command("cmd", "/c", "mklink", "/J", member.parent, outside)
+        else:
+            member.parent.symlink_to(outside)
+        self.assertTrue(member.samefile(alias))
+        self.restage()
+        self.assertFalse(member.parent.is_symlink() or member.parent.is_junction())
+        self.assertFalse(member.samefile(alias))
+        self.assertEqual(alias.read_bytes(), data)
+
+        if os.name != "nt":
+            member.unlink()
+            member.symlink_to(alias)
+            self.restage()
+            self.assertFalse(member.is_symlink())
+            self.assertEqual(alias.read_bytes(), data)
+
+    def test_interrupted_restaging_allows_retry(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        member = self.contents / "Resources/noise/large.bin"
+        original = member.stat().st_ino
+        fault = self.build / "fail-install"
+        fault.touch()
+        self.restage(fail=True)
+        fault.unlink()
+        self.restage()
+        self.assertEqual(member.stat().st_ino, original)
+        if os.name == "nt":
+            # An open handle prevents removal of the old tree.
+            with (self.contents / "Resources/example.txt").open("rb"):
+                self.restage(fail=True)
+            self.restage()
 
 
 if __name__ == "__main__":
