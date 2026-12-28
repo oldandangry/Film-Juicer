@@ -621,17 +621,16 @@ namespace {
         return fast_poisson_device(lambda, rng);
     }
 
-    __device__ __forceinline__ float layer_particle_model_device(
-        LayerParticleModelSampleDevice sample) {
-        if (!sample.grain) {
-            return 0.0f;
-        }
+    struct LayerParticleTerms {
+        float probability;
+        float saturation;
+    };
+
+    __device__ __forceinline__ LayerParticleTerms layer_particle_terms_device(
+        const LayerParticleModelSampleDevice& sample) {
         float density = sample.density;
         const float densityMax = sample.densityMaximum;
-        const float nParticles = sample.particleCount;
-        const float odParticle = sample.particleOpticalDensity;
         const float uniformity = sample.uniformity;
-        const JuicerCuda::GrainPayload& grain = *sample.grain;
         if (!device_isfinite(density) || density < 0.0f) {
             density = 0.0f;
         }
@@ -643,7 +642,11 @@ namespace {
         if (!device_isfinite(saturation) || saturation <= 0.0f) {
             saturation = 1e-6f;
         }
+        return {probability, saturation};
+    }
 
+    __device__ __forceinline__ float sample_layer_particles_device(
+        const LayerParticleModelSampleDevice& sample, LayerParticleTerms terms) {
         GrainRngInitializationDevice initialization{};
         initialization.offsets = sample.offsets;
         initialization.seed = sample.seed;
@@ -655,17 +658,25 @@ namespace {
         initialization.frameOffset = sample.frameOffset;
         initialization.wangOffsetX = sample.wangOffsetX;
         initialization.wangOffsetY = sample.wangOffsetY;
-        GrainRngDevice rng(&grain, initialization);
-        const float lambda = nParticles / saturation;
+        GrainRngDevice rng(sample.grain, initialization);
+        const float lambda = sample.particleCount / terms.saturation;
         // Poisson thinning collapses the compound particle count into its
         // single-sample marginal without a second random sampler.
         const int grainCount =
-            poisson_sample_device(lambda * probability, rng);
-        float grainValue = static_cast<float>(grainCount) * odParticle * saturation;
+            poisson_sample_device(lambda * terms.probability, rng);
+        float grainValue = static_cast<float>(grainCount) * sample.particleOpticalDensity * terms.saturation;
         if (!device_isfinite(grainValue)) {
             grainValue = 0.0f;
         }
         return grainValue;
+    }
+
+    __device__ __forceinline__ float layer_particle_model_device(
+        LayerParticleModelSampleDevice sample) {
+        if (!sample.grain) {
+            return 0.0f;
+        }
+        return sample_layer_particles_device(sample, layer_particle_terms_device(sample));
     }
 
     struct LayerDensityPosition {
@@ -1620,14 +1631,6 @@ __global__ void __maxnreg__(79) grain_layer_triplet_current_frame_kernel(
 
 namespace {
     constexpr int kSharedChromaChannel = 1;
-
-    struct GrainTripletScalePair {
-        float* fineOutput = nullptr;
-        float* coarseOutput = nullptr;
-        std::uint64_t coarseSeed = 0;
-        float coarseParticles[3]{};
-        float coarseOpticalDensities[3]{};
-    };
 } // namespace
 
 template <int Channel>
@@ -1658,7 +1661,7 @@ static __global__ void __maxnreg__(79) grain_layer_triplet_scale_pair_kernel(
     const std::size_t index = y * static_cast<std::size_t>(width) + x;
     const auto absX = static_cast<std::uint64_t>(static_cast<std::int64_t>(fine.originX) + static_cast<std::int64_t>(x));
     const auto absY = static_cast<std::uint64_t>(static_cast<std::int64_t>(fine.originY) + static_cast<std::int64_t>(y));
-    const float3 densities = grain_triplet_densities_device(fine, inDensity[index], Channel);
+    float3 densities = grain_triplet_densities_device(fine, inDensity[index], Channel);
     const int useStbn = (fine.stbn && fine.stbnWidth > 0 && fine.stbnHeight > 0 && fine.stbnFrames > 0) ? 1 : 0;
     const float clumpFactor = grain_clump_factor_device(fine, absX, absY);
     const float breathingFactor = grain_breathing_factor_device(fine, absX, absY);
@@ -1668,38 +1671,48 @@ static __global__ void __maxnreg__(79) grain_layer_triplet_scale_pair_kernel(
         wang_offsets_device(fine, absX, absY, wangOffsetX, wangOffsetY);
     }
 
-    for (int scale = 0; scale < 2; ++scale) {
-        const bool coarse = scale != 0;
-        const auto seed = coarse ? pair.coarseSeed : fine.seedBase;
-        float3 scaleDensities = densities;
-        float sum = 0.0f;
-        for (int layer = 0; layer < 3; ++layer) {
-            const float density = scaleDensities.x;
-            scaleDensities.x = scaleDensities.y;
-            scaleDensities.y = scaleDensities.z;
-
-            LayerParticleModelSampleDevice sample{};
+    float sums[2]{};
+    for (int layer = 0; layer < 3; ++layer) {
+        const float density = densities.x;
+        densities.x = densities.y;
+        densities.y = densities.z;
+        LayerParticleModelSampleDevice sample{};
+        sample.density = density;
+        sample.densityMaximum = fine.densityMaxLayers[layer][Channel];
+        sample.uniformity = fine.uniformity[Channel];
+        sample.absoluteX = absX;
+        sample.absoluteY = absY;
+        sample.grain = &fine;
+        sample.useStbn = useStbn;
+        sample.wangOffsetX = wangOffsetX;
+        sample.wangOffsetY = wangOffsetY;
+        const auto terms = layer_particle_terms_device(sample);
+        // Keep both layer sums in order and each scale's draws independent.
+#pragma unroll
+        for (int scale = 0; scale < 2; ++scale) {
+            const bool coarse = scale != 0;
+            const auto seed = coarse ? pair.coarseSeed : fine.seedBase;
             sample.offsets = &offsets[scale][layer];
-            sample.density = density;
-            sample.densityMaximum = fine.densityMaxLayers[layer][Channel];
             sample.particleCount = coarse ? pair.coarseParticles[layer] : fine.nParticlesLayers[layer][Channel];
             sample.particleOpticalDensity = coarse ? pair.coarseOpticalDensities[layer] : fine.odParticleLayers[layer][Channel];
-            sample.uniformity = fine.uniformity[Channel];
-            sample.absoluteX = absX;
-            sample.absoluteY = absY;
             sample.seed = GrainLayer{Channel, layer}.seed(seed);
-            sample.grain = &fine;
-            sample.useStbn = useStbn;
-            sample.wangOffsetX = wangOffsetX;
-            sample.wangOffsetY = wangOffsetY;
-            const float particles = layer_particle_model_device(sample);
+            const float particles = sample_layer_particles_device(sample, terms);
             const float value = density + (particles - density) * breathingFactor * clumpFactor;
-            sum += device_isfinite(value) ? value : 0.0f;
+            sums[scale] += device_isfinite(value) ? value : 0.0f;
         }
-        float* output = coarse ? pair.coarseOutput : pair.fineOutput;
-        output[index] = device_isfinite(sum) ? sum : 0.0f;
     }
+    pair.fineOutput[index] = device_isfinite(sums[0]) ? sums[0] : 0.0f;
+    pair.coarseOutput[index] = device_isfinite(sums[1]) ? sums[1] : 0.0f;
 }
+
+template <int Channel>
+cudaError_t launch_grain_triplet_scale_pair(
+    JuicerCuda::ImageLaunch launch, const JuicerCuda::GrainPayload& fine, int width, int height, const float* inDensity, const GrainTripletScalePair& pair) {
+    return JuicerCuda::launch_rows(launch, launch.block.y, grain_layer_triplet_scale_pair_kernel<Channel>, fine, width, height, inDensity, pair);
+}
+
+template cudaError_t launch_grain_triplet_scale_pair<1>(JuicerCuda::ImageLaunch, const JuicerCuda::GrainPayload&, int, int, const float*, const GrainTripletScalePair&);
+template cudaError_t launch_grain_triplet_scale_pair<2>(JuicerCuda::ImageLaunch, const JuicerCuda::GrainPayload&, int, int, const float*, const GrainTripletScalePair&);
 
 namespace {
     struct GrainBlurAccumulateInput {
@@ -1720,20 +1733,20 @@ namespace {
         std::size_t tiled;
         std::size_t vertical;
     };
+
+    struct CyanDyeInput {
+        const float* layers[3];
+        const float* kernels[3];
+        const float* density;
+        float* output;
+        int width;
+        int height;
+        float densityBias;
+    };
 } // namespace
 
-template <bool Weighted>
-static __device__ __forceinline__ void store_blurred_grain_device(
-    std::size_t index, const GrainBlurAccumulateInput& input, float acc) {
-    const float blurred =
-        (isfinite(acc) && !isnan(acc)) ? acc : 0.0f;
-    const float previous = input.initialize != 0 ? 0.0f : input.output[index];
-    float value = previous + blurred;
-    if constexpr (Weighted) {
-        const float finiteWeight = device_isfinite(input.weight) ? input.weight : 0.0f;
-        input.output[index] = scale_grain_delta_device(previous + finiteWeight * blurred, input.gain);
-        return;
-    }
+static __device__ __forceinline__ float finish_grain_dye_device(
+    std::size_t index, const GrainBlurAccumulateInput& input, float value) {
     value = device_isfinite(value) ? value : 0.0f;
     if (input.densityToSubtract) {
         // Each step replaces nonfinite results with zero before the next operation uses them.
@@ -1744,7 +1757,21 @@ static __device__ __forceinline__ void store_blurred_grain_device(
         const float delta = value - input.densityToSubtract[index];
         value = device_isfinite(delta) ? delta : 0.0f;
     }
-    input.output[index] = value;
+    return value;
+}
+
+template <bool Weighted>
+static __device__ __forceinline__ void store_blurred_grain_device(
+    std::size_t index, const GrainBlurAccumulateInput& input, float acc) {
+    const float blurred =
+        (isfinite(acc) && !isnan(acc)) ? acc : 0.0f;
+    const float previous = input.initialize != 0 ? 0.0f : input.output[index];
+    if constexpr (Weighted) {
+        const float finiteWeight = device_isfinite(input.weight) ? input.weight : 0.0f;
+        input.output[index] = scale_grain_delta_device(previous + finiteWeight * blurred, input.gain);
+    } else {
+        input.output[index] = finish_grain_dye_device(index, input, previous + blurred);
+    }
 }
 
 template <int Radius>
@@ -1768,6 +1795,27 @@ static GrainBlurSharedBytes grain_blur_shared_bytes(dim3 block, int radius) noex
     };
 }
 
+template <int Radius>
+static __device__ __forceinline__ float grain_tile_row_device(const float* line, int width, const float* kernel, unsigned x) {
+    float acc = 0.0f;
+    for (int tap = 0; tap <= 2 * Radius; ++tap) {
+        const int sourceX = grain_tile_index_device<Radius>(static_cast<std::int64_t>(x) + tap - Radius, width);
+        acc += line[sourceX] * kernel[tap];
+    }
+    // Round and sanitize at the same boundary as the horizontal plane.
+    return device_sanitize_channel(acc);
+}
+
+template <int Radius>
+static __device__ __forceinline__ float grain_tile_column_device(const float* horizontal, unsigned pitch, const float* kernel) {
+    float acc = 0.0f;
+    for (int tap = 0; tap <= 2 * Radius; ++tap) {
+        const unsigned offset = (threadIdx.y + tap) * pitch + threadIdx.x;
+        acc += horizontal[offset] * kernel[tap];
+    }
+    return acc;
+}
+
 template <int Radius, bool Weighted>
 static __global__ void grain_blur_tiled_kernel(GrainBlurAccumulateInput input, JuicerCuda::FirstRow firstRow) {
     extern __shared__ float horizontal[];
@@ -1780,24 +1828,116 @@ static __global__ void grain_blur_tiled_kernel(GrainBlurAccumulateInput input, J
         for (unsigned row = threadIdx.y; row < blockDim.y + 2 * Radius; row += blockDim.y) {
             const int sourceY = grain_tile_index_device<Radius>(static_cast<std::int64_t>(top) + row - Radius, input.height);
             const float* line = input.source + static_cast<std::size_t>(sourceY) * width;
-            float acc = 0.0f;
-            for (int tap = 0; tap <= 2 * Radius; ++tap) {
-                const int sourceX = grain_tile_index_device<Radius>(static_cast<std::int64_t>(x) + tap - Radius, input.width);
-                acc += line[sourceX] * input.kernel[tap];
-            }
-            // Round and sanitize at the same boundary as the horizontal plane.
-            horizontal[row * blockDim.x + threadIdx.x] = device_isfinite(acc) ? acc : 0.0f;
+            horizontal[row * blockDim.x + threadIdx.x] = grain_tile_row_device<Radius>(line, input.width, input.kernel, x);
         }
     }
     __syncthreads();
 
     if (x < width && y < height) {
-        float acc = 0.0f;
-        for (int tap = 0; tap <= 2 * Radius; ++tap) {
-            const unsigned offset = (threadIdx.y + tap) * blockDim.x + threadIdx.x;
-            acc += horizontal[offset] * input.kernel[tap];
-        }
+        const float acc = grain_tile_column_device<Radius>(horizontal, blockDim.x, input.kernel);
         store_blurred_grain_device<Weighted>(y * width + x, input, acc);
+    }
+}
+
+static __global__ void grain_cyan_dyes_kernel(CyanDyeInput input, JuicerCuda::FirstRow firstRow) {
+    extern __shared__ float cyanHorizontal[];
+    const unsigned width = input.width;
+    const unsigned x = blockIdx.x * blockDim.x + threadIdx.x;
+    const auto top = firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y;
+    const auto y = top + threadIdx.y;
+    const auto tileSize = static_cast<std::size_t>(blockDim.x) * (blockDim.y + 2);
+    if (x < width) {
+        for (unsigned row = threadIdx.y; row < blockDim.y + 2; row += blockDim.y) {
+            const int sourceY = grain_tile_index_device<1>(static_cast<std::int64_t>(top) + row - 1, input.height);
+            const auto offset = static_cast<std::size_t>(sourceY) * width;
+            const auto tileIndex = static_cast<std::size_t>(row) * blockDim.x + threadIdx.x;
+#pragma unroll
+            for (int layer = 0; layer < 3; ++layer) {
+                cyanHorizontal[layer * tileSize + tileIndex] =
+                    grain_tile_row_device<1>(input.layers[layer] + offset, input.width, input.kernels[layer], x);
+            }
+        }
+    }
+    __syncthreads();
+
+    if (x < width && y < static_cast<unsigned>(input.height)) {
+        // Keep the finite guards at each vertical result and each former plane write.
+        float value = 0.0f;
+#pragma unroll
+        for (int layer = 0; layer < 3; ++layer) {
+            const float acc = grain_tile_column_device<1>(cyanHorizontal + layer * tileSize, blockDim.x, input.kernels[layer]);
+            value = device_sanitize_channel(value + device_sanitize_channel(acc));
+        }
+        if (input.densityBias != 0.0f) {
+            value = device_sanitize_channel(value + input.densityBias);
+        }
+        const auto index = y * width + x;
+        input.output[index] = device_sanitize_channel(value - input.density[index]);
+    }
+}
+
+namespace {
+    constexpr unsigned kFineColumns = 32;
+    constexpr unsigned kFineRows = 16;
+} // namespace
+
+static __global__ void grain_fine_dye_correlation_kernel(
+    GrainBlurAccumulateInput input, const float* dyeKernel, JuicerCuda::FirstRow firstRow) {
+    // The correlation needs two finished dye samples on each side. The dye
+    // needs one more horizontal result above and below that rectangle.
+    constexpr unsigned pitch = kFineColumns + 4;
+    constexpr unsigned rows = kFineRows + 4;
+    constexpr unsigned threads = kFineColumns * kFineRows;
+    __shared__ float horizontal[pitch * (rows + 2)];
+    __shared__ float delta[pitch * rows];
+    const unsigned threadIndex = threadIdx.y * kFineColumns + threadIdx.x;
+    const auto left = static_cast<std::int64_t>(blockIdx.x) * kFineColumns;
+    const auto top = static_cast<std::int64_t>(firstRow.value) + static_cast<std::int64_t>(blockIdx.y) * kFineRows;
+
+    for (unsigned i = threadIndex; i < pitch * (rows + 2); i += threads) {
+        const auto x = grain_tile_index_device<2>(left + i % pitch - 2, input.width);
+        const auto y = grain_tile_index_device<1>(top + i / pitch - 3, input.height);
+        const float* line = input.source + static_cast<std::size_t>(y) * input.width;
+        horizontal[i] = grain_tile_row_device<1>(line, input.width, dyeKernel, x);
+    }
+    __syncthreads();
+
+    for (unsigned i = threadIndex; i < pitch * rows; i += threads) {
+        const auto center = top + i / pitch - 2;
+        if (center >= static_cast<std::int64_t>(input.height) + 2) {
+            continue;
+        }
+        // Reflect the center before applying even asymmetric dye taps.
+        // Valid reflected centers lie in [top - 2, top + kFineRows + 1].
+        const auto y = grain_tile_index_device<2>(center, input.height);
+        const auto x = grain_tile_index_device<2>(left + i % pitch - 2, input.width);
+        const unsigned row = static_cast<unsigned>(y - top + 2);
+        float acc = 0.0f;
+        for (unsigned tap = 0; tap < 3; ++tap) {
+            acc += horizontal[(row + tap) * pitch + i % pitch] * dyeKernel[tap];
+        }
+        const auto index = static_cast<std::size_t>(y) * input.width + x;
+        delta[i] = finish_grain_dye_device(index, input, 0.0f + device_sanitize_channel(acc));
+    }
+    __syncthreads();
+
+    // The dye no longer needs horizontal. Reuse it for the rounded correlation rows.
+    for (unsigned row = threadIdx.y; row < rows; row += kFineRows) {
+        if (top + row - 2 < static_cast<std::int64_t>(input.height) + 2) {
+            float acc = 0.0f;
+            for (unsigned tap = 0; tap < 5; ++tap) {
+                acc += delta[row * pitch + threadIdx.x + tap] * input.kernel[tap];
+            }
+            horizontal[row * kFineColumns + threadIdx.x] = device_sanitize_channel(acc);
+        }
+    }
+    __syncthreads();
+
+    const auto x = left + threadIdx.x;
+    const auto y = top + threadIdx.y;
+    if (x < input.width && y < input.height) {
+        const float acc = grain_tile_column_device<2>(horizontal, kFineColumns, input.kernel);
+        store_blurred_grain_device<true>(static_cast<std::size_t>(y) * input.width + x, input, acc);
     }
 }
 
@@ -2309,21 +2449,24 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
                     if (error != cudaSuccess) {
                         return error;
                     }
-                    // The tiled radius-one dye reads leave the other raw plane intact.
-                    error = blurDye(layerWork, scaleWork, dyeKernel0, 1, true, nullptr, densityBias);
-                    if (error != cudaSuccess) {
-                        return error;
-                    }
-                    error = blurDye(filterTemp, scaleWork, dyeKernel1, 1, false, nullptr, densityBias);
-                    if (error != cudaSuccess) {
-                        return error;
-                    }
                     if (raw2) {
-                        error = blurDye(raw2, scaleWork, dyeKernel2, 1, false, density, densityBias);
+                        const CyanDyeInput dyes{{layerWork, filterTemp, raw2}, {dyeKernel0, dyeKernel1, dyeKernel2}, density, scaleWork, width, height, densityBias};
+                        const auto bytes = 3 * grain_blur_shared_bytes(threads2D, 1).tiled;
+                        error = JuicerCuda::launch_rows({blocks2D, threads2D, bytes, stream}, threads2D.y, grain_cyan_dyes_kernel, dyes);
                         if (error != cudaSuccess) {
                             return error;
                         }
                         deltaFormed = true;
+                    } else {
+                        // The tiled radius-one reads leave the other raw plane intact.
+                        error = blurDye(layerWork, scaleWork, dyeKernel0, 1, true, nullptr, densityBias);
+                        if (error != cudaSuccess) {
+                            return error;
+                        }
+                        error = blurDye(filterTemp, scaleWork, dyeKernel1, 1, false, nullptr, densityBias);
+                        if (error != cudaSuccess) {
+                            return error;
+                        }
                     }
                     firstLayer = raw2 ? 3 : 2;
                 }
@@ -2473,19 +2616,26 @@ extern "C" cudaError_t juicer_cuda_apply_legacy_grain(
             pair.coarseParticles[layer] = coarse.nParticlesLayers[layer][Channel];
             pair.coarseOpticalDensities[layer] = coarse.odParticleLayers[layer][Channel];
         }
-        auto error = JuicerCuda::launch_rows({blocks2D, threads2D, 0, stream}, threads2D.y, grain_layer_triplet_scale_pair_kernel<Channel>, fine, width, height, input, pair);
+        auto error = launch_grain_triplet_scale_pair<Channel>({blocks2D, threads2D, 0, stream}, fine, width, height, input, pair);
         if (error != cudaSuccess) {
             return error;
         }
 
-        // Keep the coarse raw field live while fine uses the radius-one dye
-        // and radius-two correlation, neither of which needs a horizontal plane.
+        // Keep coarse in layerWork until every fine tile has consumed scaleWork.
         const float bias = -base.densityMin[Channel];
-        error = blurDye(scaleWork, filterTemp, dyeKernel, 1, true, input, bias);
-        if (error != cudaSuccess) {
-            return error;
-        }
-        error = finishScale(filterTemp, kernels->blurKernel, kernels->blurRadius, wFine, destination, true, 1.0f);
+        GrainBlurAccumulateInput fineFilter{};
+        fineFilter.source = scaleWork;
+        fineFilter.output = destination;
+        fineFilter.width = width;
+        fineFilter.height = height;
+        fineFilter.kernel = kernels->blurKernel;
+        fineFilter.weight = wFine;
+        fineFilter.initialize = 1;
+        fineFilter.densityToSubtract = input;
+        fineFilter.densityBias = bias;
+        const dim3 fineBlock{kFineColumns, kFineRows};
+        const dim3 fineGrid{JuicerCuda::block_count(width, kFineColumns), JuicerCuda::block_count(height, kFineRows)};
+        error = JuicerCuda::launch_rows({fineGrid, fineBlock, 0, stream}, kFineRows, grain_fine_dye_correlation_kernel, fineFilter, dyeKernel);
         if (error != cudaSuccess) {
             return error;
         }

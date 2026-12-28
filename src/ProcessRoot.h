@@ -432,6 +432,8 @@ namespace JuicerProcess {
             std::unique_ptr<State> _state;
         };
 
+        void invalidate_cuda_tables(const JuicerCuda::ResourceManager::DeviceContextKey& key, std::uint64_t epoch) noexcept;
+
         // Prepared-frame construction receives immutable render inputs captured before CUDA launch.
         PreparedCudaFrame prepare_cuda_frame(
             const JuicerCuda::ResourceManager::DeviceContextKey& deviceContextKey,

@@ -279,7 +279,7 @@ namespace JuicerCuda {
                 !reap_retire_queue_checked_locked(resources, outError)) {
                 return false;
             }
-            if (boundary.weights && boundary.derivation == derivation) {
+            if (boundary.complete && boundary.weights && boundary.derivation == derivation) {
                 return true;
             }
         }
@@ -307,41 +307,42 @@ namespace JuicerCuda {
             const std::lock_guard<std::mutex> lock(resources.m);
             if (validate_resource_owner_locked(resources, outError) &&
                 reap_retire_queue_checked_locked(resources, outError)) {
-                if (boundary.weights && boundary.derivation == derivation) {
+                if (boundary.complete && boundary.weights && boundary.derivation == derivation) {
                     keepCandidate = false;
                     success = true;
-                } else if (!boundary.weights ||
-                           retire_ptr_locked(
-                               resources,
-                               boundary.weights,
-                               boundary.bytes,
-                               Resources::RetireKind::DeviceFree,
-                               cudaStreamOpaque,
-                               "spatial DIR reflected boundary",
-                               outError)) {
-                    boundary.weights = static_cast<double*>(candidateRaw);
-                    boundary.bytes = bytes;
-                    boundary.horizontalLength = view.horizontal_length;
-                    boundary.verticalLength = view.vertical_length;
-                    boundary.horizontalTerminalSize = view.horizontal_terminal_size;
-                    boundary.verticalTerminalSize = view.vertical_terminal_size;
-                    std::copy_n(view.horizontal_terminal, boundary.horizontalTerminalMatrix.size(), boundary.horizontalTerminalMatrix.begin());
-                    std::copy_n(view.vertical_terminal, boundary.verticalTerminalMatrix.size(), boundary.verticalTerminalMatrix.begin());
-                    boundary.derivation = derivation;
-                    keepCandidate = true;
-                    success = true;
+                } else {
+                    boundary.complete = false;
+                    if (!boundary.weights ||
+                        retire_ptr_locked(
+                            resources,
+                            boundary.weights,
+                            boundary.bytes,
+                            Resources::RetireKind::DeviceFree,
+                            cudaStreamOpaque,
+                            "spatial DIR reflected boundary",
+                            outError)) {
+                        boundary.weights = static_cast<double*>(candidateRaw);
+                        boundary.bytes = bytes;
+                        boundary.horizontalLength = view.horizontal_length;
+                        boundary.verticalLength = view.vertical_length;
+                        boundary.horizontalTerminalSize = view.horizontal_terminal_size;
+                        boundary.verticalTerminalSize = view.vertical_terminal_size;
+                        std::copy_n(view.horizontal_terminal, boundary.horizontalTerminalMatrix.size(), boundary.horizontalTerminalMatrix.begin());
+                        std::copy_n(view.vertical_terminal, boundary.verticalTerminalMatrix.size(), boundary.verticalTerminalMatrix.begin());
+                        boundary.derivation = derivation;
+                        boundary.complete = true;
+                        keepCandidate = true;
+                        success = true;
+                    }
                 }
             }
         }
         if (!keepCandidate) {
             if (success) {
-                success = free_owned_device(resources, candidateRaw, outError);
-            } else {
-                Failure cleanup;
-                if (!free_owned_device(resources, candidateRaw, cleanup)) {
-                    retain_first_failure(outError, std::move(cleanup));
-                }
+                outError = {{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
             }
+            discard_upload(resources, candidateRaw, cudaStreamOpaque, outError);
+            return success && outError.status.category == FJ_STATUS_SUCCESS;
         }
         return success;
     }
@@ -357,6 +358,7 @@ namespace JuicerCuda {
             !reap_retire_queue_checked_locked(resources, outError)) {
             return false;
         }
+        boundary.complete = false;
         if (boundary.weights &&
             !retire_ptr_locked(
                 resources,

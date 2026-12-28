@@ -208,6 +208,8 @@ namespace JuicerCuda {
         struct PendingFrameUseEvent {
             RetiredEvent event;
             bool recorded = false;
+            bool uploadedTables = false;
+            void* stream = nullptr;
             GaussianFrameUses gaussianUses{};
         };
 
@@ -253,6 +255,7 @@ namespace JuicerCuda {
         };
 
         struct DeviceSpatialDirBoundary {
+            bool complete = false;
             double* weights = nullptr;
             std::size_t bytes = 0;
             int horizontalLength = 0;
@@ -329,6 +332,7 @@ namespace JuicerCuda {
         };
 
         struct PendingScanErrorReadback {
+            void* stream = nullptr;
             int* host = nullptr;
             cudaEvent_t event = nullptr;
             ScanErrorReadbackIdentity identity{};
@@ -359,6 +363,7 @@ namespace JuicerCuda {
         Diffusion::DiffusionContextResources diffusion;
         std::uint64_t filmFinalSensitivityHash = 0;
         std::uint64_t filmDensityCurvesHash = 0;
+        std::uint64_t filmLogExposureHash = 0;
         std::uint64_t filmDensityLayersHash = 0;
         std::uint64_t filmDirHash = 0;
         std::uint64_t outputGamutTableHash = 0;
@@ -480,6 +485,18 @@ namespace JuicerCuda {
         int densityCurvesLayersChannelN[3] = {0, 0, 0};
 
         Spektrafilm::RgbToRawMethod filmRgbToRawMethod = Spektrafilm::RgbToRawMethod::Hanatos2025;
+        // Native admission serializes preparation through the frame fence.
+        // Completeness permits use on that stream. Other calls must join its event.
+        bool tableUploadPending = false;
+        bool completionFailed = false;
+        bool filmComplete = false;
+        bool outputGamutComplete = false;
+        bool printFilmDensityComplete = false;
+        bool printProfileComplete = false;
+        bool printMainComplete = false;
+        bool printPreflashComplete = false;
+        bool noiseComplete = false;
+        void invalidate_tables() noexcept;
         bool frameUseFenceQuarantined = false;
         bool gaussianUploadUnfenced = false;
         bool contextInvalidatedByProvenLoss = false;
@@ -708,12 +725,15 @@ namespace JuicerCuda {
         const ScanErrorBuffer& buffer,
         ScanErrorReadbackIdentity& identity,
         bool hasReadback,
+        void* stream,
         Failure& outError);
     bool poll_scan_error_readbacks(
         Resources& resources,
         ScanErrorReadbackResult& outResult,
         Failure& outError);
 
+    std::string scan_error_diagnostic(int status, const ScanErrorReadbackIdentity& producing);
+    bool wait_for_table_uploads(Resources& resources, void* stream, Failure& outError);
     struct FrameUseEventResult {
         bool recorded = false;
         bool retirementFailed = false;

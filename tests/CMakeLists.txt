@@ -484,6 +484,7 @@ add_executable(JuicerScannerRouteTests
     "${JUICER_TEST_ROOT}/src/RenderValues.cpp"
     "${JUICER_TEST_ROOT}/src/PreparedCudaFrame.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Resources/RouteResources.cpp"
+    "${JUICER_TEST_ROOT}/src/Cuda/Resources/PinnedUploadPool.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/JuicerCudaFilmPayloads.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Executor/FilmStages.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Film/SpatialDir.cu"
@@ -498,7 +499,7 @@ add_executable(JuicerScannerRouteTests
     "${JUICER_TEST_ROOT}/src/PreparedCudaFrameViews.cpp"
     scanner/routes_test.cpp scanner/post_effects_test.cpp resource/allocation_fault.cpp resource/observed_operations.cpp
     ofx/cancellation_test.cpp ofx/instance_host.cpp ofx/production_images.cpp)
-target_include_directories(JuicerScannerRouteTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/scanner")
+target_include_directories(JuicerScannerRouteTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/scanner" "${CMAKE_CURRENT_SOURCE_DIR}/resource")
 target_compile_definitions(JuicerScannerRouteTests PRIVATE
     JUICER_FAILURE_TEST_SEAMS=1
     JUICER_TEST_SEAMS=1

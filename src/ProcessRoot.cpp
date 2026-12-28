@@ -530,6 +530,21 @@ namespace JuicerProcess {
         return outDeviceLedger != nullptr;
     }
 
+    void Root::invalidate_cuda_tables(const JuicerCuda::ResourceManager::DeviceContextKey& key, std::uint64_t epoch) noexcept {
+        // Native admission excludes concurrent preparation. The detecting
+        // frame need not have selected Print, spatial DIR or Legacy grain.
+        const std::lock_guard lock(_cudaResourcesMutex);
+        const auto entry = _cudaContextResources.find({key, epoch});
+        if (entry != _cudaContextResources.end()) {
+            for (auto* owner : {entry->second.frameOwner.get(), entry->second.grainOwner.get()}) {
+                if (owner) {
+                    owner->invalidate_tables();
+                    owner->completionFailed = false;
+                }
+            }
+        }
+    }
+
     bool Root::resolve_cuda_frame_resources(
         const JuicerCuda::ResourceManager::DeviceContextKey& deviceContextKey,
         std::uint64_t contextEpoch,

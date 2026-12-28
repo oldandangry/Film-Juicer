@@ -2,12 +2,59 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 #include <cuda_runtime_api.h>
 #include <cufft.h>
 
+namespace JuicerCuda {
+    struct Resources;
+}
+
 namespace JuicerTest {
+#if defined(JUICER_TEST_SEAMS)
+    std::string implicit_completion_error(cudaError_t code);
+
+    struct TableTrace {
+        struct Copy {
+            JuicerCuda::Resources* owner = nullptr;
+            std::uint64_t epoch = 0;
+            cudaStream_t stream = nullptr;
+            std::string label;
+            void* destination = nullptr;
+            bool accepted = false;
+        };
+        struct Fence {
+            JuicerCuda::Resources* owner = nullptr;
+            std::uint64_t epoch = 0;
+            cudaStream_t stream = nullptr;
+            cudaEvent_t event = nullptr;
+            bool upload = false;
+            bool recorded = false;
+        };
+        std::vector<Copy> copies;
+        std::vector<Fence> fences;
+        cudaStream_t faultStream = nullptr;
+        std::uint64_t faultEpoch = 0;
+        std::size_t rejectCopy = 0;
+        std::size_t rejectStaging = 0;
+        std::size_t rejectFence = 0;
+        std::string_view rejectLabel;
+        bool rejectStagingQuery = false;
+        bool rejectDrain = false;
+        cudaEvent_t stagingQuery = nullptr;
+        bool fired = false;
+        TableTrace();
+        TableTrace(const TableTrace&) = delete;
+        TableTrace& operator=(const TableTrace&) = delete;
+        ~TableTrace();
+    };
+    void before_table_copy(JuicerCuda::Resources& resources, cudaStream_t stream, const char* label, void* destination);
+    void before_frame_record(JuicerCuda::Resources& resources, cudaStream_t stream, cudaEvent_t event);
+#endif
     struct SynchronizationFault {
         std::size_t call;
         cudaError_t code;

@@ -370,7 +370,13 @@ namespace {
         print.input.descriptors.preflashIlluminantHash = 1;
         print.input.preflashIlluminant = lightA;
         const auto prepare = [&] {
-            return JuicerCuda::prepare_print_resources(*resources, print.input, stream, failure);
+            if (!JuicerCuda::wait_for_table_uploads(*resources, stream, failure)) {
+                return false;
+            }
+            const bool result = JuicerCuda::prepare_print_resources(*resources, print.input, stream, failure);
+            JuicerCuda::Failure fence;
+            EXPECT_TRUE(JuicerCuda::record_frame_use_event(*resources, stream, "direct table test", fence).succeeded()) << fence.diagnostic;
+            return result;
         };
         ASSERT_TRUE(prepare()) << failure.diagnostic;
         require_cuda(cudaStreamSynchronize(stream));
@@ -437,6 +443,8 @@ namespace {
         EXPECT_EQ(failure.status.api, FJ_API_CUDA_RUNTIME);
         EXPECT_EQ(failure.status.native_code, cudaErrorInvalidValue);
         EXPECT_EQ(resources->printPreflashIlluminantDescriptorHash, 0U);
+        EXPECT_FALSE(resources->printPreflashComplete);
+        EXPECT_TRUE(resources->printFilmDensityComplete && resources->printProfileComplete && resources->printMainComplete);
         EXPECT_EQ(calls.copies, 0U);
         EXPECT_EQ(calls.copyBytes, 0U);
         ASSERT_TRUE(prepare()) << failure.diagnostic;
@@ -1062,8 +1070,16 @@ namespace {
                                          *out = data.view;
                                          return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
                                      }};
+        cudaEvent_t staging = nullptr;
         const auto ensure = [&] {
-            return JuicerCuda::ensure_spatial_dir_boundary(*resources, boundary, component, 9, 6, stream, failure, &host);
+            if (!JuicerCuda::wait_for_table_uploads(*resources, stream, failure)) {
+                return false;
+            }
+            const bool result = JuicerCuda::ensure_spatial_dir_boundary(*resources, boundary, component, 9, 6, stream, failure, &host);
+            staging = calls.lastEvent;
+            JuicerCuda::Failure fence;
+            EXPECT_TRUE(JuicerCuda::record_frame_use_event(*resources, stream, "direct table test", fence).succeeded()) << fence.diagnostic;
+            return result;
         };
         EXPECT_FALSE(ensure());
         EXPECT_EQ(failure.status.category, FJ_STATUS_ALLOCATION_FAILURE);
@@ -1084,7 +1100,7 @@ namespace {
             EXPECT_EQ(std::bit_cast<std::uint64_t>(boundary.verticalTerminalMatrix[i]), vertical.at("terminal").at(i).get<std::uint64_t>());
         }
         auto* const first = boundary.weights;
-        auto* const pending = calls.lastEvent;
+        auto* const pending = staging;
         ASSERT_EQ(cudaEventQuery(pending), cudaErrorNotReady);
         EXPECT_TRUE(ensure()) << failure.diagnostic;
         EXPECT_EQ(preparation.calls, 2U);

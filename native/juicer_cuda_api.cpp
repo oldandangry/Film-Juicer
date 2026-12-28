@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <atomic>
 #include <cstring>
 #include <cmath>
@@ -610,7 +611,10 @@ FjRenderOutcome JuicerCuda::NativeCall::render(
             if (recovery.submissionAdmitted && (frame->flags & FJ_FRAME_STREAM_PRESENT) == 0) {
                 const auto code = ResourceOperations::synchronize_stream(reinterpret_cast<cudaStream_t>(frame->stream));
                 if (code != cudaSuccess) {
-                    set_failure(completion, runtime_failure_status(code), cudaGetErrorString(code));
+                    _cuda->root.invalidate_cuda_tables(key, context->epoch);
+                    std::array<char, 512> detail{};
+                    std::snprintf(detail.data(), detail.size(), "absent stream completion failed owner=%p context=%p epoch=%llu stream=%p: %s", static_cast<void*>(_cuda), key.contextOpaque, static_cast<unsigned long long>(context->epoch), reinterpret_cast<void*>(frame->stream), cudaGetErrorString(code));
+                    set_failure(completion, runtime_failure_status(code), detail.data());
                     recovery.observe("absent_stream_completion", completion);
                 }
             }

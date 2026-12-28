@@ -5,9 +5,9 @@
 
 #if defined(JUICER_TEST_SEAMS)
 namespace JuicerTest {
-    void before_capture_workspace_binding() noexcept;
+    void before_capture_workspace_binding(const JuicerProcess::Root::PreparedCudaFrame& frame) noexcept;
     const void* meter_source(const void* source) noexcept;
-    void observe_dir_build(const Spektrafilm::SpatialDirDescriptor& descriptor, std::uint64_t boundHash, const float* weights) noexcept;
+    void observe_dir_build(const Spektrafilm::SpatialDirDescriptor& descriptor, std::uint64_t boundHash, const JuicerCuda::SpatialDirBuildRequest& request) noexcept;
     void observe_camera_exposure_develop(bool cachedLogBgr) noexcept;
     bool use_dedicated_glare_blur() noexcept;
     void observe_dir_final(const JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView&,
@@ -284,6 +284,8 @@ namespace JuicerCuda {
         }
         if (result.stage == JuicerCuda::ScatterHalationLaunchStage::ScatterTailPair) {
             outDiagnostic += " observing_gaussian_indices=0,1";
+        } else if (result.stage == JuicerCuda::ScatterHalationLaunchStage::BackReflectionBounce && result.gaussianIndex < 0) {
+            outDiagnostic += " observing_gaussian_indices=1,2";
         } else if (result.gaussianIndex >= 0) {
             outDiagnostic += " observing_gaussian_index=" +
                              std::to_string(result.gaussianIndex);
@@ -444,7 +446,7 @@ namespace JuicerCuda {
             }
         }
 #if defined(JUICER_TEST_SEAMS)
-        JuicerTest::before_capture_workspace_binding();
+        JuicerTest::before_capture_workspace_binding(preparedFrame);
 #endif
         return workspace;
     }
@@ -972,7 +974,7 @@ namespace JuicerCuda {
         }
         dirBuildRequest.streamOpaque = stream;
 #if defined(JUICER_TEST_SEAMS)
-        JuicerTest::observe_dir_build(descriptor, resources.descriptorHash, dirBuildRequest.gaussian.kernel);
+        JuicerTest::observe_dir_build(descriptor, resources.descriptorHash, dirBuildRequest);
 #endif
         const cudaError_t dirError = juicer_cuda_build_spatial_dir(
             &run,

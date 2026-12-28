@@ -75,7 +75,7 @@ namespace JuicerCuda {
                 int flags = 0;
                 Failure failure;
                 if (!preparedFrame.read_scan_error_flags(stream, flags, failure)) {
-                    errors.fail_submission("print_enlarger_exposure_range", "enlarger diffusion input validation failed", failure);
+                    errors.fail_submission("print_enlarger_exposure_range", "enlarger diffusion input validation failed", failure, ExecutionErrors::SubmissionDiagnostic::OperationAndProducer);
                 }
                 if ((flags & kEnlargerExposureRangeError) != 0) {
                     errors.fail_route("enlarger diffusion exceeds the Float32 transform range");

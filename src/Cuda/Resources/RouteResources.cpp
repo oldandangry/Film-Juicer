@@ -7,6 +7,7 @@
 #include "Cuda/ResourceManager/JuicerCudaResourceCore.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
 
+#include "Hash.h"
 #include "SpectralData.h"
 #include "GamutCompression.h"
 #include "Scanner.h"
@@ -187,6 +188,7 @@ namespace JuicerCuda {
         constexpr std::size_t kTableBytes =
             Gamut::kOutputBoundaryValueCount * sizeof(float);
         if (!input.enabled) {
+            resources.outputGamutComplete = false;
             if (resources.outputGamutCmax) {
                 if (!retire_ptr_locked(
                         resources,
@@ -209,7 +211,7 @@ namespace JuicerCuda {
                 "MissingRequiredResource component=output_gamut_cmax field=boundary_table";
             return false;
         }
-        if (resources.outputGamutCmax &&
+        if (resources.outputGamutComplete && resources.outputGamutCmax &&
             resources.outputGamutTableHash == input.tableHash &&
             resources.outputGamutRecipeHash == input.recipeHash) {
             return true;
@@ -228,6 +230,7 @@ namespace JuicerCuda {
             return false;
         }
         float* candidate = static_cast<float*>(candidateRaw);
+        resources.outputGamutComplete = false;
         if (resources.outputGamutCmax) {
             if (!retire_ptr_locked(
                     resources,
@@ -237,13 +240,14 @@ namespace JuicerCuda {
                     cudaStreamOpaque,
                     "replaced output gamut Cmax",
                     outError)) {
-                free_owned_device_noexcept(resources, candidate, &outError);
+                discard_upload(resources, candidate, cudaStreamOpaque, outError);
                 return false;
             }
         }
         resources.outputGamutCmax = candidate;
         resources.outputGamutTableHash = input.tableHash;
         resources.outputGamutRecipeHash = input.recipeHash;
+        resources.outputGamutComplete = true;
         return true;
     }
 
@@ -401,133 +405,34 @@ namespace JuicerCuda {
             return false;
         }
 
-        const bool needStbnUpload = !resources.stbnData;
-        const bool needWangUpload =
-            !resources.wangTilesData || !resources.wangLutData;
-#if JUICER_DIAGNOSTICS_COMPILED
-        observation.required = needStbnUpload || needWangUpload;
-#endif
-        if (!needStbnUpload && !needWangUpload) {
-            if (resources.stbnWidth <= 0 || resources.stbnHeight <= 0 ||
-                resources.stbnFrames <= 0 || resources.wangWidth <= 0 ||
-                resources.wangHeight <= 0 || resources.wangCount <= 0 ||
-                resources.wangColors <= 0) {
+        // Static noise belongs to immutable process Assets. Never infer a
+        // complete set from the storage left by an interrupted preparation.
+        if (resources.noiseComplete) {
+            if (resources.stbnWidth != input.stbnWidth || resources.stbnHeight != input.stbnHeight ||
+                resources.stbnFrames != input.stbnFrames || resources.wangWidth != input.wangWidth ||
+                resources.wangHeight != input.wangHeight || resources.wangCount != input.wangCount ||
+                resources.wangColors != input.wangColors) {
                 outError.diagnostic = "grain static resource identity mismatch";
                 return false;
             }
             return true;
         }
-
-        bool stbnFailed = false;
-        bool wangFailed = false;
-        Failure stbnError;
-        if (!resources.stbnData) {
-            void* stbnData = nullptr;
-            if (!alloc_and_upload_bytes_locked(
-                    resources,
-                    stbnData,
-                    input.stbn.data(),
-                    input.stbn.size(),
-                    cudaStreamOpaque,
-                    &lock,
-                    "STBN",
-                    stbnError)) {
-                stbnFailed = true;
-                free_stbn(resources, stbnError);
-            } else if (!resources.stbnData) {
-                resources.stbnData =
-                    reinterpret_cast<std::uint8_t*>(stbnData);
-                resources.stbnWidth = input.stbnWidth;
-                resources.stbnHeight = input.stbnHeight;
-                resources.stbnFrames = input.stbnFrames;
-            } else if (stbnData) {
-                stbnError.status = {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
-                free_owned_device_noexcept(resources, stbnData, &stbnError);
-                stbnFailed = stbnError.status.category != FJ_STATUS_SUCCESS;
-            }
-        }
-
-        Failure wangError{{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
-        if ((!stbnFailed || !context_loss(stbnError)) &&
-            (!resources.wangTilesData || !resources.wangLutData)) {
-            if (resources.wangTilesData || resources.wangLutData) {
-                free_wang(resources, wangError);
-                wangFailed = wangError.status.category != FJ_STATUS_SUCCESS;
-            }
-            void* wangTilesData = nullptr;
-            void* wangLutData = nullptr;
-            const bool tilesOk = !wangFailed && alloc_and_upload_bytes_locked(
-                                                    resources,
-                                                    wangTilesData,
-                                                    input.wangTiles.data(),
-                                                    input.wangTiles.size(),
-                                                    cudaStreamOpaque,
-                                                    &lock,
-                                                    "Wang.tiles",
-                                                    wangError);
-            const bool lutOk = tilesOk && alloc_and_upload_bytes_locked(
-                                              resources,
-                                              wangLutData,
-                                              input.wangLut.data(),
-                                              input.wangLut.size(),
-                                              cudaStreamOpaque,
-                                              &lock,
-                                              "Wang.lut",
-                                              wangError);
-            if (!tilesOk || !lutOk) {
-                wangFailed = true;
-                if (wangTilesData) {
-                    free_owned_device_noexcept(resources, wangTilesData, &wangError);
-                }
-                if (wangLutData) {
-                    free_owned_device_noexcept(resources, wangLutData, &wangError);
-                }
-                free_wang(resources, wangError);
-            } else if (!resources.wangTilesData && !resources.wangLutData) {
-                resources.wangTilesData =
-                    reinterpret_cast<std::uint8_t*>(wangTilesData);
-                resources.wangLutData =
-                    reinterpret_cast<std::uint8_t*>(wangLutData);
-                resources.wangWidth = input.wangWidth;
-                resources.wangHeight = input.wangHeight;
-                resources.wangCount = input.wangCount;
-                resources.wangColors = input.wangColors;
-            } else {
-                wangError.status = {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
-                free_owned_device_noexcept(resources, wangTilesData, &wangError);
-                free_owned_device_noexcept(resources, wangLutData, &wangError);
-                wangFailed = wangError.status.category != FJ_STATUS_SUCCESS;
-            }
-        }
-
-        const bool ready =
-            resources.stbnData && resources.stbnWidth > 0 &&
-            resources.stbnHeight > 0 && resources.stbnFrames > 0 &&
-            resources.wangTilesData && resources.wangLutData &&
-            resources.wangWidth > 0 && resources.wangHeight > 0 &&
-            resources.wangCount > 0 && resources.wangColors > 0;
-        if (!ready || stbnFailed || wangFailed) {
-            if (stbnFailed) {
-                outError = std::move(stbnError);
-                if (wangFailed) {
-                    if (const auto loss = context_loss_status(wangError)) {
-                        record_cleanup_context_loss(outError, *loss);
-                    }
-                    if (outError.diagnostic.empty()) {
-                        outError.diagnostic = std::move(wangError.diagnostic);
-                    } else if (!wangError.diagnostic.empty()) {
-                        outError.diagnostic += " | Wang upload failed: ";
-                        outError.diagnostic += wangError.diagnostic;
-                    }
-                }
-            } else if (wangFailed) {
-                outError = std::move(wangError);
-            }
-            if (outError.diagnostic.empty()) {
-                outError.diagnostic = "grain static resource upload incomplete";
-            }
+#if JUICER_DIAGNOSTICS_COMPILED
+        observation.required = true;
+#endif
+        if (!upload_noise_locked(resources, resources.stbnData, input.stbn, cudaStreamOpaque, lock, "STBN", outError) ||
+            !upload_noise_locked(resources, resources.wangTilesData, input.wangTiles, cudaStreamOpaque, lock, "Wang.tiles", outError) ||
+            !upload_noise_locked(resources, resources.wangLutData, input.wangLut, cudaStreamOpaque, lock, "Wang.lut", outError)) {
             return false;
         }
+        resources.stbnWidth = input.stbnWidth;
+        resources.stbnHeight = input.stbnHeight;
+        resources.stbnFrames = input.stbnFrames;
+        resources.wangWidth = input.wangWidth;
+        resources.wangHeight = input.wangHeight;
+        resources.wangCount = input.wangCount;
+        resources.wangColors = input.wangColors;
+        resources.noiseComplete = true;
         return true;
     }
 
@@ -583,7 +488,9 @@ namespace JuicerCuda {
             return false;
         }
 
+        const auto axisHash = Hash::hash_bytes(filmDevelop.logExposure.data(), filmDevelop.logExposure.size_bytes());
         const bool coreAlreadyPrepared =
+            resources.filmComplete && resources.filmLogExposureHash == axisHash &&
             resources.filmFinalSensitivityHash == filmRaw.finalSensitivityHash &&
             resources.filmDensityCurvesHash == filmDevelop.normalizedDensityCurvesHash &&
             resources.filmDensityLayersHash == (wantDensityLayers ? filmDevelop.densityCurvesLayersHash : 0) &&
@@ -643,14 +550,12 @@ namespace JuicerCuda {
             densR[sample] = rgb[0];
         }
 
-        resources.filmFinalSensitivityHash = 0;
-        resources.filmDensityCurvesHash = 0;
-        if (!upload_curve_locked(resources, resources.sensB, {sensitivityWavelengthsNm, sensB}, cudaStreamOpaque, lock, "focused film finalSensB", outError) ||
-            !upload_curve_locked(resources, resources.sensG, {sensitivityWavelengthsNm, sensG}, cudaStreamOpaque, lock, "focused film finalSensG", outError) ||
-            !upload_curve_locked(resources, resources.sensR, {sensitivityWavelengthsNm, sensR}, cudaStreamOpaque, lock, "focused film finalSensR", outError) ||
-            !upload_curve_locked(resources, resources.densB, {filmLogExposure, densB}, cudaStreamOpaque, lock, "focused film normalizedDensB", outError) ||
-            !upload_curve_locked(resources, resources.densG, {filmLogExposure, densG}, cudaStreamOpaque, lock, "focused film normalizedDensG", outError) ||
-            !upload_curve_locked(resources, resources.densR, {filmLogExposure, densR}, cudaStreamOpaque, lock, "focused film normalizedDensR", outError)) {
+        if (!upload_curve_locked(resources, resources.filmComplete, resources.sensB, {sensitivityWavelengthsNm, sensB}, cudaStreamOpaque, lock, "focused film finalSensB", outError) ||
+            !upload_curve_locked(resources, resources.filmComplete, resources.sensG, {sensitivityWavelengthsNm, sensG}, cudaStreamOpaque, lock, "focused film finalSensG", outError) ||
+            !upload_curve_locked(resources, resources.filmComplete, resources.sensR, {sensitivityWavelengthsNm, sensR}, cudaStreamOpaque, lock, "focused film finalSensR", outError) ||
+            !upload_curve_locked(resources, resources.filmComplete, resources.densB, {filmLogExposure, densB}, cudaStreamOpaque, lock, "focused film normalizedDensB", outError) ||
+            !upload_curve_locked(resources, resources.filmComplete, resources.densG, {filmLogExposure, densG}, cudaStreamOpaque, lock, "focused film normalizedDensG", outError) ||
+            !upload_curve_locked(resources, resources.filmComplete, resources.densR, {filmLogExposure, densR}, cudaStreamOpaque, lock, "focused film normalizedDensR", outError)) {
             return false;
         }
 
@@ -671,33 +576,20 @@ namespace JuicerCuda {
                     }
                 }
             }
-            bool canReuse =
-                resources.hasDensityCurvesLayers &&
-                resources.filmDensityLayersHash == filmDevelop.densityCurvesLayersHash &&
-                resources.densityCurvesLayersChannelN[0] == densitySamples &&
-                resources.densityCurvesLayersChannelN[1] == densitySamples &&
-                resources.densityCurvesLayersChannelN[2] == densitySamples;
-            for (int layer = 0; layer < 3 && canReuse; ++layer) {
-                for (int ch = 0; ch < 3; ++ch) {
-                    canReuse = canReuse && resources.densityCurvesLayers[layer][ch] != nullptr;
-                }
-            }
-            resources.filmDensityLayersHash = 0;
-            if (!canReuse) {
-                if (!retire_density_layers_locked(
-                        resources,
-                        cudaStreamOpaque,
-                        "focused density_curves_layers",
-                        outError)) {
-                    return false;
-                }
+            // Sizes describe storage even when only part of the set was uploaded.
+            const auto changedSize = [densitySamples](int previous) {
+                return previous != 0 && previous != densitySamples;
+            };
+            if (std::ranges::any_of(resources.densityCurvesLayersChannelN, changedSize) &&
+                !retire_density_layers_locked(resources, cudaStreamOpaque, "focused density_curves_layers", outError)) {
+                return false;
             }
             for (int layer = 0; layer < 3; ++layer) {
                 for (int ch = 0; ch < 3; ++ch) {
                     if (!upload_array_locked(
                             resources,
                             resources.densityCurvesLayers[layer][ch],
-                            canReuse ? resources.densityCurvesLayersChannelN[ch] : 0,
+                            resources.densityCurvesLayersChannelN[ch],
                             filmDevelop.densityCurvesLayers[layer][ch].data(),
                             densitySamples,
                             cudaStreamOpaque,
@@ -706,13 +598,11 @@ namespace JuicerCuda {
                             outError)) {
                         return false;
                     }
+                    resources.densityCurvesLayersChannelN[ch] = densitySamples;
+                    resources.hasDensityCurvesLayers = 1;
                 }
             }
-            for (int ch = 0; ch < 3; ++ch) {
-                resources.densityCurvesLayersChannelN[ch] = densitySamples;
-            }
-            resources.hasDensityCurvesLayers = 1;
-        } else if (resources.hasDensityCurvesLayers || resources.filmDensityLayersHash != 0) {
+        } else if (resources.hasDensityCurvesLayers) {
             resources.filmDensityLayersHash = 0;
             if (!retire_density_layers_locked(
                     resources,
@@ -737,9 +627,9 @@ namespace JuicerCuda {
                 return false;
             }
             const auto& compensatedLogExposureRgb = dirCouplers.compensatedDensityCurveAxesRgb;
-            if (!upload_curve_locked(resources, resources.dirDensB, {compensatedLogExposureRgb[2], densB}, cudaStreamOpaque, lock, "focused film DIR densB", outError) ||
-                !upload_curve_locked(resources, resources.dirDensG, {compensatedLogExposureRgb[1], densG}, cudaStreamOpaque, lock, "focused film DIR densG", outError) ||
-                !upload_curve_locked(resources, resources.dirDensR, {compensatedLogExposureRgb[0], densR}, cudaStreamOpaque, lock, "focused film DIR densR", outError)) {
+            if (!upload_curve_locked(resources, resources.filmComplete, resources.dirDensB, {compensatedLogExposureRgb[2], densB}, cudaStreamOpaque, lock, "focused film DIR densB", outError) ||
+                !upload_curve_locked(resources, resources.filmComplete, resources.dirDensG, {compensatedLogExposureRgb[1], densG}, cudaStreamOpaque, lock, "focused film DIR densG", outError) ||
+                !upload_curve_locked(resources, resources.filmComplete, resources.dirDensR, {compensatedLogExposureRgb[0], densR}, cudaStreamOpaque, lock, "focused film DIR densR", outError)) {
                 return false;
             }
         } else {
@@ -809,11 +699,13 @@ namespace JuicerCuda {
             return false;
         }
 
+        resources.filmLogExposureHash = axisHash;
         resources.filmFinalSensitivityHash = filmRaw.finalSensitivityHash;
         resources.filmDensityCurvesHash = filmDevelop.normalizedDensityCurvesHash;
         resources.filmDensityLayersHash = wantDensityLayers ? filmDevelop.densityCurvesLayersHash : 0;
         resources.filmDirHash = dirCouplers.active ? dirCouplers.hash : 0;
         resources.filmRgbToRawMethod = filmRaw.rgbToRawMethod;
+        resources.filmComplete = true;
         JTRACE_VERBOSE("CUDA_UPLOAD", "filmCurveHash=" + std::to_string(resources.filmDensityCurvesHash));
         return prepare_output_gamut_table_locked(
             resources,
@@ -884,7 +776,7 @@ namespace JuicerCuda {
                 return false;
             }
             const bool filmDensityHit =
-                resources.printFilmDensityTablesDescriptorHash != 0 &&
+                resources.printFilmDensityComplete &&
                 resources.printFilmDensityTablesDescriptorHash == descriptors.filmDensityTablesHash &&
                 resources.printFilmDensityTables.K == Spectral::kNumSamples &&
                 resources.printFilmDensityTables.epsC &&
@@ -892,18 +784,18 @@ namespace JuicerCuda {
                 resources.printFilmDensityTables.epsY &&
                 resources.printFilmDensityTables.baseDensityMin;
             const bool profileHit =
-                resources.printProfileTablesDescriptorHash != 0 &&
+                resources.printProfileComplete &&
                 resources.printProfileTablesDescriptorHash == descriptors.profileTablesHash &&
                 resources.printDcC.x && resources.printDcC.y &&
                 resources.printDcM.y && resources.printDcY.y &&
                 resources.printSensC.y && resources.printSensM.y && resources.printSensY.y;
             const bool mainHit =
-                resources.printMainIlluminantDescriptorHash != 0 &&
+                resources.printMainComplete &&
                 resources.printMainIlluminantDescriptorHash == descriptors.mainIlluminantHash &&
                 resources.printIllumFiltered &&
                 resources.printIllumK == Spectral::kNumSamples;
             const bool preflashIlluminantHit = descriptors.preflashActive
-                                                   ? (resources.printPreflashIlluminantDescriptorHash != 0 &&
+                                                   ? (resources.printPreflashComplete &&
                                                       resources.printPreflashIlluminantDescriptorHash == descriptors.preflashIlluminantHash &&
                                                       resources.printPreflashIllumFiltered &&
                                                       resources.printPreflashIllumK == Spectral::kNumSamples)
@@ -924,6 +816,7 @@ namespace JuicerCuda {
             }
 
             if (!filmDensityHit) {
+                resources.printFilmDensityComplete = false;
                 std::array<float, Spectral::kNumSamples> epsC{};
                 std::array<float, Spectral::kNumSamples> epsM{};
                 std::array<float, Spectral::kNumSamples> epsY{};
@@ -934,7 +827,8 @@ namespace JuicerCuda {
                     epsY[sample] = cmy[2];
                 }
                 Resources::DeviceFilmDensityTables& tables = resources.printFilmDensityTables;
-                const int currentK = tables.K;
+                // Each allocated member has the fixed spectral extent, including partial sets.
+                constexpr int currentK = Spectral::kNumSamples;
                 resources.printFilmDensityTablesDescriptorHash = 0;
                 if (!upload_array_locked(resources, tables.epsC, currentK, epsC.data(), Spectral::kNumSamples, cudaStreamOpaque, lock, "phase4B print film density epsC", outError) ||
                     !upload_array_locked(resources, tables.epsM, currentK, epsM.data(), Spectral::kNumSamples, cudaStreamOpaque, lock, "phase4B print film density epsM", outError) ||
@@ -944,6 +838,7 @@ namespace JuicerCuda {
                 }
                 tables.K = Spectral::kNumSamples;
                 resources.printFilmDensityTablesDescriptorHash = descriptors.filmDensityTablesHash;
+                resources.printFilmDensityComplete = true;
             }
             if (!profileHit) {
                 const auto printLogExposure = input.printLogExposure;
@@ -966,8 +861,7 @@ namespace JuicerCuda {
                     sensM[static_cast<std::size_t>(sample)] = cmy[1];
                     sensY[static_cast<std::size_t>(sample)] = cmy[2];
                 }
-                resources.printProfileTablesDescriptorHash = 0;
-                if (!upload_curve_locked(resources, resources.printDcC, {printLogExposure, dcC}, cudaStreamOpaque, lock, "phase4B print dcC", outError) ||
+                if (!upload_curve_locked(resources, resources.printProfileComplete, resources.printDcC, {printLogExposure, dcC}, cudaStreamOpaque, lock, "phase4B print dcC", outError) ||
                     !upload_spectral_samples_locked(resources, resources.printDcM, dcM, cudaStreamOpaque, lock, "phase4B print dcM", outError) ||
                     !upload_spectral_samples_locked(resources, resources.printDcY, dcY, cudaStreamOpaque, lock, "phase4B print dcY", outError) ||
                     !upload_spectral_samples_locked(resources, resources.printSensC, sensC, cudaStreamOpaque, lock, "phase4B print sensC", outError) ||
@@ -976,8 +870,10 @@ namespace JuicerCuda {
                     return false;
                 }
                 resources.printProfileTablesDescriptorHash = descriptors.profileTablesHash;
+                resources.printProfileComplete = true;
             }
             if (!mainHit) {
+                resources.printMainComplete = false;
                 if (resources.printIllumFiltered && resources.printIllumK == Spectral::kNumSamples) {
                     resources.printMainIlluminantDescriptorHash = 0;
                 }
@@ -995,9 +891,11 @@ namespace JuicerCuda {
                 }
                 resources.printIllumK = Spectral::kNumSamples;
                 resources.printMainIlluminantDescriptorHash = descriptors.mainIlluminantHash;
+                resources.printMainComplete = true;
             }
             if (descriptors.preflashActive) {
                 if (!preflashIlluminantHit) {
+                    resources.printPreflashComplete = false;
                     if (resources.printPreflashIllumFiltered && resources.printPreflashIllumK == Spectral::kNumSamples) {
                         resources.printPreflashIlluminantDescriptorHash = 0;
                     }
@@ -1016,8 +914,10 @@ namespace JuicerCuda {
                     resources.printPreflashIllumK = Spectral::kNumSamples;
                     resources.printPreflashIlluminantDescriptorHash =
                         descriptors.preflashIlluminantHash;
+                    resources.printPreflashComplete = true;
                 }
             } else {
+                resources.printPreflashComplete = false;
                 if (resources.printPreflashIllumFiltered) {
                     const std::size_t bytes =
                         static_cast<std::size_t>(std::max(0, resources.printPreflashIllumK)) * sizeof(float);
