@@ -502,7 +502,8 @@ same time, for example `check_release.py ReleaseBundleTests.test_archive_is_expl
 On Windows it holds records and temporary files open, checks that the
 producer stops before compression and retries after the handles close.
 It also verifies that hard-linked files keep their read-only protection
-through a failed archive request and a retry that restages the bundle.
+through a failed archive request, a retry that restages the bundle and the
+removal of an old or interrupted stage.
 The fixture substitutes a small archive for Rust and omits binary export
 inspection. The actual product still needs both production probes and audits.
 

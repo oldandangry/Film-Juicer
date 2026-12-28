@@ -647,6 +647,29 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
             self.assertFalse(member.is_symlink())
             self.assertEqual(alias.read_bytes(), data)
 
+    def test_restaging_protects_read_only_hard_links(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        sentinel = self.build / "sentinel"
+        refused = os.name == "nt"  # Elsewhere removing one name leaves the mode alone.
+        for link in (self.held, self.held / "Contents/leftover.bin", self.contents / "Resources/leftover.bin"):
+            with self.subTest(link=link.relative_to(self.stage)):
+                sentinel.write_bytes(b"unrelated content")
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.hardlink_to(sentinel)
+                sentinel.chmod(stat.S_IREAD)
+                for _ in range(2):
+                    self.restage(fail=refused)
+                    self.assertEqual(sentinel.read_bytes(), b"unrelated content")
+                    self.assertFalse(sentinel.stat().st_mode & stat.S_IWRITE)
+                    self.assertEqual(link.exists(), refused)
+                sentinel.chmod(stat.S_IREAD | stat.S_IWRITE)
+                link.unlink(missing_ok=True)
+                self.restage()
+        # A read-only file without another name is an ordinary old member.
+        (self.contents / "Resources/example.txt").chmod(stat.S_IREAD)
+        self.restage()
+
     def test_interrupted_restaging_allows_retry(self):
         self.configure()
         self.build_target("bundle-stage")
