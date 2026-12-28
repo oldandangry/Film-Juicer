@@ -503,8 +503,8 @@ leads to unrelated files, which must keep their bytes, attributes and
 identities. Archive requests meet inputs, members, traces and records that
 changed without a new time, and listings that fail or stop early. The
 producer must recover or refuse without a success record for a changed stage
-before any audit. Obstructed archive and temporary names lead to refusal and
-an ordinary retry.
+before any audit. Obstructed record, archive and temporary names lead to
+refusal and an ordinary retry.
 Each case uses its own temporary directory, so named cases can run at the
 same time, for example `check_release.py ReleaseBundleTests.test_archive_is_explicit`.
 On Windows it holds records and temporary files open, checks that the

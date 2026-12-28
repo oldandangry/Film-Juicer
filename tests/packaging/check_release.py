@@ -306,6 +306,46 @@ raise SystemExit(audit.main())
         self.build_target()
         self.audit_archive()
 
+    def test_obstructed_names_stop_staging(self):
+        self.configure()
+        self.build_target()
+        outside = self.build / "outside"
+        outside.mkdir()
+        sentinel = outside / "keep.txt"
+        sentinel.write_text("keep")
+        sentinel.chmod(stat.S_IREAD)
+        records = (self.info, self.stamp)
+        outputs = [(output, "alias") for output in (*records, self.archive)]
+        outputs += [(Path(f"{output}.tmp"), "alias") for output, _ in outputs]
+        if os.name == "nt":
+            outputs += [(output, "read-only link") for output in (*records, self.archive)]
+        for output, kind in outputs:
+            with self.subTest(output=output.name, kind=kind):
+                output.unlink(missing_ok=True)
+                if kind == "alias":
+                    self.alias(output, outside)
+                else:
+                    output.hardlink_to(sentinel)
+                before = self.snapshot(outside)
+                if output in records:
+                    # An archive request leaves the other record alone too.
+                    self.build_target("bundle-archive", fail=True)
+                self.commit()
+                for _ in range(2):
+                    self.assertIn("bundle output", self.build_target("bundle-stage", fail=True))
+                    self.assertEqual(self.snapshot(outside), before)
+                    for record in set(records) - {output}:
+                        self.assertEqual(record.exists(), output in records)
+                if kind == "alias":
+                    self.remove_alias(output)
+                else:
+                    sentinel.chmod(stat.S_IREAD | stat.S_IWRITE)
+                    output.unlink()
+                    sentinel.chmod(stat.S_IREAD)
+                self.build_target()
+                self.audit_archive()
+        sentinel.chmod(stat.S_IREAD | stat.S_IWRITE)
+
     @unittest.skipUnless(os.name == "nt", "Windows open handles prevent removal")
     def test_locked_stage_records_stop_compression_and_allow_retry(self):
         for index, paths in enumerate(((self.info, self.stamp), (self.stamp,), (self.info,))):
@@ -978,6 +1018,14 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
         before = self.inventory()
         self.assertNotIn("Staging Release", self.build_target())
         self.assertEqual(self.inventory(), before)
+        if os.name != "nt" and os.geteuid() != 0:
+            # An input that cannot be read is no evidence against the stage.
+            source = self.root / "Resources/example.txt"
+            source.chmod(0)
+            self.build_target(fail=True)
+            source.chmod(stat.S_IREAD | stat.S_IWRITE)
+            self.assertEqual(self.inventory(), before)
+            self.assertNotIn("Staging Release", self.build_target())
 
     def test_archiving_checks_the_install_evidence(self):
         self.configure()
