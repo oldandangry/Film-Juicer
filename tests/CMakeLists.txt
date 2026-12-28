@@ -533,6 +533,13 @@ if(JUICER_TEST_CONFIGURATION STREQUAL "debug")
 else()
     add_test(NAME Scanner.Gpu.Routes COMMAND JuicerScannerRouteTests --gtest_filter=-DirLayouts.* --gtest_fail_if_no_test_selected)
 endif()
+if(WIN32)
+    # Generating code for the driver takes nearly all of this link. Reuse it
+    # when only product objects change. No product or probe link has a cache.
+    target_link_options(JuicerScannerRouteTests PRIVATE
+        "LINKER:/lldltocache:${CMAKE_CURRENT_BINARY_DIR}/lto-cache"
+        "LINKER:/lldltocachepolicy:cache_size_bytes=512m")
+endif()
 add_test(NAME Scanner.Gpu.DirLayouts COMMAND JuicerScannerRouteTests --gtest_filter=DirLayouts.* --gtest_fail_if_no_test_selected)
 set_tests_properties(Scanner.Gpu.Routes Scanner.Gpu.DirLayouts PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
