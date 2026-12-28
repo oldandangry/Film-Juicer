@@ -225,7 +225,6 @@ juicer_add_host_test(Ofx.Host.Render JuicerOfxRenderTests
 
 foreach(target IN ITEMS JuicerOfxModuleTests JuicerOfxContextTests JuicerOfxInstanceTests JuicerOfxActionTests JuicerOfxRenderTests)
     target_link_libraries(${target} PRIVATE juicer_ofx_test_discovery)
-    set_property(TARGET ${target} PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 endforeach()
 
 add_library(juicer_ofx_host_reference OBJECT ofx/host_reference.cpp)
@@ -253,7 +252,6 @@ endforeach()
 
 add_executable(JuicerScratchRequestTests resource/scratch_request_test.cpp)
 target_include_directories(JuicerScratchRequestTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/ffi")
-set_property(TARGET JuicerScratchRequestTests PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 target_link_libraries(JuicerScratchRequestTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_test_dependencies GTest::gtest juicer_host_gtest_main)
 set_target_properties(JuicerScratchRequestTests PROPERTIES
     LINKER_LANGUAGE CXX RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}")
@@ -267,7 +265,6 @@ else()
     target_link_libraries(JuicerProfileCudaSafetyTests PRIVATE CUDA::cudart_static)
 endif()
 set_target_properties(JuicerProfileCudaSafetyTests PROPERTIES
-    CUDA_RESOLVE_DEVICE_SYMBOLS ON
     LINKER_LANGUAGE CXX
     RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}")
 add_test(NAME Profile.Gpu.NativeSafety COMMAND JuicerProfileCudaSafetyTests --gtest_fail_if_no_test_selected)
@@ -410,7 +407,6 @@ else()
     target_link_libraries(JuicerGrainDeltaTests PRIVATE CUDA::cudart_static)
 endif()
 set_target_properties(JuicerGrainDeltaTests PROPERTIES
-    CUDA_RESOLVE_DEVICE_SYMBOLS ON
     LINKER_LANGUAGE CXX
     RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}")
 add_test(NAME Grain.Gpu.DeltaFusion COMMAND JuicerGrainDeltaTests)
@@ -436,7 +432,6 @@ juicer_add_host_test(Scanner.Host.Binding JuicerScannerBindingTests --gtest_fail
 add_executable(JuicerScannerSpectralTests scanner/spectral_xyz_test.cpp scanner/spectral_xyz.cu)
 target_link_libraries(JuicerScannerSpectralTests PRIVATE
     juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_test_dependencies GTest::gtest juicer_host_gtest_main)
-set_property(TARGET JuicerScannerSpectralTests PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 add_test(NAME Scanner.Gpu.PreGlareXyz COMMAND JuicerScannerSpectralTests --gtest_fail_if_no_test_selected)
 set_tests_properties(Scanner.Gpu.PreGlareXyz PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
@@ -460,7 +455,7 @@ target_link_libraries(JuicerTallFrameTests PRIVATE
     juicer_core film_juicer_rust juicer_test_dependencies juicer_ofx_headers CUDA::cuda_driver
     GTest::gtest juicer_host_gtest_main)
 set_target_properties(JuicerTallFrameTests PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}" CUDA_RESOLVE_DEVICE_SYMBOLS ON)
+    RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}")
 add_dependencies(JuicerTallFrameTests juicer_test_resources)
 foreach(scene IN ITEMS Quality Stock8 Stock35)
     add_test(NAME Ofx.Gpu.TallFrames.Halation.${scene} COMMAND JuicerTallFrameTests
@@ -523,7 +518,6 @@ target_link_libraries(JuicerScannerRouteTests PRIVATE
     GTest::gtest juicer_host_gtest_main)
 set_target_properties(JuicerScannerRouteTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}")
 add_dependencies(JuicerScannerRouteTests juicer_test_resources)
-set_property(TARGET JuicerScannerRouteTests PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 if(JUICER_TEST_CONFIGURATION STREQUAL "debug")
     # Keep the real sink for route tracing while the linked fixture supplies
     # the public logging entry points for direct exception injection.
@@ -550,7 +544,6 @@ target_compile_definitions(JuicerPinnedUploadTests PRIVATE
     JUICER_DIR_BOUNDARY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/dir/boundary-fixtures/${JUICER_TEST_PRESET_NAME}.json")
 target_link_libraries(JuicerPinnedUploadTests PRIVATE
     juicer_core film_juicer_rust juicer_test_dependencies CUDA::cuda_driver GTest::gtest juicer_host_gtest_main)
-set_property(TARGET JuicerPinnedUploadTests PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 add_test(NAME Resource.Gpu.PinnedUpload COMMAND JuicerPinnedUploadTests --gtest_fail_if_no_test_selected)
 set_tests_properties(Resource.Gpu.PinnedUpload PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
@@ -560,7 +553,6 @@ add_executable(JuicerDeferredDestroyTests resource/deferred_destroy_test.cpp
 target_compile_definitions(JuicerDeferredDestroyTests PRIVATE JUICER_FAILURE_TEST_SEAMS=1)
 target_link_libraries(JuicerDeferredDestroyTests PRIVATE
     juicer_core film_juicer_rust juicer_test_dependencies CUDA::cuda_driver)
-set_property(TARGET JuicerDeferredDestroyTests PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 add_test(NAME Resource.Gpu.DeferredDestroy COMMAND JuicerDeferredDestroyTests)
 set_tests_properties(Resource.Gpu.DeferredDestroy PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
@@ -611,13 +603,8 @@ target_compile_definitions(JuicerGrainOfxApertureTests PRIVATE
 target_link_libraries(JuicerGrainOfxApertureTests PRIVATE
     juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_test_dependencies
     CUDA::cuda_driver GTest::gtest juicer_host_gtest_main)
-set_property(TARGET JuicerGrainOfxApertureTests PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 add_test(NAME Grain.Gpu.V2OfxApertures COMMAND JuicerGrainOfxApertureTests --gtest_fail_if_no_test_selected)
 set_tests_properties(Grain.Gpu.V2OfxApertures PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
-
-foreach(target IN ITEMS JuicerScannerBindingTests JuicerCudaInspectTests JuicerCudaInspectGpuTests)
-    set_property(TARGET ${target} PROPERTY CUDA_RESOLVE_DEVICE_SYMBOLS ON)
-endforeach()
 
 if(WIN32)
     juicer_stage_cufft(juicer_tests_cufft "${CMAKE_BINARY_DIR}/tests")
