@@ -238,7 +238,7 @@ add_custom_target(juicer_bundle_identity
 message(STATUS "bundle-stage stages into ${JUICER_STAGE_PREFIX}")
 add_custom_command(
     OUTPUT "${bundle_stamp}" "${bundle_info}" ${bundle_outputs}
-    COMMAND "${CMAKE_COMMAND}" -E rm -f "${bundle_stamp}" "${bundle_info}" "${bundle_archive}" "${bundle_archive}.tmp"
+    COMMAND ${info_command} -Dmode=invalidate -P "${info_script}"
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}"
     COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --config "$<CONFIG>" --prefix "${JUICER_STAGE_PREFIX}"
     COMMAND ${info_command} -Dmode=write "-Dpurpose=${bundle_purpose}"

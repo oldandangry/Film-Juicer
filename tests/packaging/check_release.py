@@ -3,6 +3,7 @@
 import hashlib
 import os
 import runpy
+import stat
 import subprocess
 import sys
 import unittest
@@ -282,6 +283,29 @@ raise SystemExit(audit.main())
         self.build_target("bundle-archive")
         self.audit_archive()
         self.assertEqual(sentinel.read_bytes(), b"unrelated content")
+
+    @unittest.skipUnless(os.name == "nt", "Windows shares the read-only attribute across hard links")
+    def test_read_only_temporary_links_keep_their_protection_on_retry(self):
+        for output in (self.archive, self.info, self.stamp):
+            with self.subTest(output=output.name):
+                self.configure(rule=output.name)
+                self.build_target("bundle-stage")
+                sentinel = self.build / f"{output.name}.sentinel"
+                sentinel.write_bytes(b"unrelated content")
+                temporary = Path(f"{output}.tmp")
+                temporary.hardlink_to(sentinel)
+                sentinel.chmod(stat.S_IREAD)
+                # The first refusal can invalidate the stage. A retry then
+                # runs the clean install rule before it can try archiving.
+                for _ in range(2):
+                    self.build_target("bundle-archive", fail=True)
+                    self.assertTrue(sentinel.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+                    self.assertEqual(sentinel.read_bytes(), b"unrelated content")
+                    self.assertTrue(temporary.samefile(sentinel))
+                sentinel.chmod(stat.S_IWRITE)
+                temporary.unlink()
+                self.build_target("bundle-archive")
+                self.audit_archive()
 
     def test_debug_has_no_archive_target(self):
         self.configure(tests="ON", options=["-DCMAKE_BUILD_TYPE=Debug"])

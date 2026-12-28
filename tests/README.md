@@ -356,6 +356,8 @@ recovery and packaging time with a fixed source epoch. It also checks that
 temporary hard links cannot redirect writes during an archive upgrade.
 On Windows it holds records and temporary files open, checks that the
 producer stops before compression and retries after the handles close.
+It also verifies that hard-linked files keep their read-only protection
+through a failed archive request and a retry that restages the bundle.
 The fixture substitutes a small archive for Rust and omits binary export
 inspection. The actual product still needs both production probes and audits.
 
