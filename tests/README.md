@@ -495,15 +495,17 @@ checks that temporary hard links cannot redirect writes during an archive
 upgrade. Restaging cases alter, truncate, replace, link and leave behind
 large members and interrupt the refresh. Only verified members may stay.
 Other cases add or alter a member during installation, leave a stale member
-list and add a rule that never runs. The producer must recover or refuse
-without a success record before any audit.
+list, set `CMAKE_INSTALL_MODE` or `DESTDIR`, and add rules that never run or
+that supply one member twice. Links, special files and empty directories
+appear during installation and before an archive request. The producer must
+recover or refuse without a success record before any audit.
 Each case uses its own temporary directory, so named cases can run at the
 same time, for example `check_release.py ReleaseBundleTests.test_archive_is_explicit`.
 On Windows it holds records and temporary files open, checks that the
 producer stops before compression and retries after the handles close.
 It also verifies that hard-linked files keep their read-only protection
 through a failed archive request, a retry that restages the bundle and the
-removal of an old or interrupted stage.
+removal of an old or interrupted stage, install manifest or trace.
 The fixture substitutes a small archive for Rust and omits binary export
 inspection. The actual product still needs both production probes and audits.
 

@@ -99,67 +99,72 @@ endif()
 file(READ "${identity_file}" identity)
 set(bundle "${stage}/juicer.ofx.bundle")
 
-# List the staged members by hash. The independent audit reconstructs this
-# list from the expected members.
-function(juicer_hash_bundle output)
-    file(GLOB_RECURSE members LIST_DIRECTORIES FALSE RELATIVE "${bundle}" "${bundle}/*")
-    list(SORT members)
+# List everything in a tree except ordinary files with one name and
+# directories that hold something. Only those belong in a finished stage.
+# PowerShell gives no link type for a symlink that WSL made.
+function(juicer_list_irregular output tree)
+    set(found "")
+    if(EXISTS "${tree}" OR IS_SYMLINK "${tree}")
+        if(WIN32)
+            set(ENV{JUICER_TREE} "${tree}")
+            execute_process(COMMAND powershell -NoProfile -NonInteractive -Command [[
+                $ErrorActionPreference = 'Stop'
+                [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+                function Test-Link($item) { $item.LinkType -or $item.Attributes -match 'ReparsePoint' }
+                $top = Get-Item -LiteralPath $env:JUICER_TREE -Force
+                $all = @($top)
+                if ($top.PSIsContainer -and -not (Test-Link $top)) {
+                    $all += Get-ChildItem -LiteralPath $top.FullName -Recurse -Force
+                }
+                $all | Where-Object {
+                    (Test-Link $_) -or ($_.PSIsContainer -and -not $_.GetFileSystemInfos().Count)
+                } | ForEach-Object {
+                    $env:JUICER_TREE + $_.FullName.Substring($top.FullName.Length).Replace('\', '/')
+                }
+                ]] OUTPUT_VARIABLE found ENCODING UTF-8 COMMAND_ERROR_IS_FATAL ANY)
+        else()
+            execute_process(COMMAND find "${tree}" -type d -empty -o -not -type d -not "(" -type f -links 1 ")"
+                OUTPUT_VARIABLE found COMMAND_ERROR_IS_FATAL ANY)
+        endif()
+        string(REGEX MATCHALL "[^\r\n]+" found "${found}")
+    endif()
+    set(${output} "${found}" PARENT_SCOPE)
+endfunction()
+
+# Set entries to the staged members by hash, or irregular to what a finished
+# stage cannot hold. Hashing follows links and would wait on a pipe. The
+# independent audit reconstructs the list from the expected members.
+macro(juicer_inspect_bundle)
     set(entries "")
-    foreach(member IN LISTS members)
-        file(SHA256 "${bundle}/${member}" hash)
-        string(APPEND entries "${hash}  ${member}\n")
-    endforeach()
-    set(${output} "${entries}" PARENT_SCOPE)
-endfunction()
-
-# Set how many hard links name a file, or 0 when that is unknown.
-function(juicer_count_names output path)
-    if(WIN32)
-        execute_process(COMMAND fsutil hardlink list "${path}"
-            OUTPUT_VARIABLE names RESULT_VARIABLE result ERROR_QUIET)
-        string(REGEX MATCHALL "[^\r\n]+" names "${names}")
-        list(LENGTH names count)
-    else()
-        execute_process(COMMAND stat --format=%h "${path}"
-            OUTPUT_VARIABLE count OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE result ERROR_QUIET)
-    endif()
-    if(NOT result EQUAL 0)
-        set(count 0)
-    endif()
-    set(${output} "${count}" PARENT_SCOPE)
-endfunction()
-
-if(mode STREQUAL "stage")
-    set(held "${bundle}.held")
-    set(manifest "${build}/install_manifest.txt")
-    # Removing a read-only file on Windows clears the attribute for all of its
-    # names. Refuse before changing anything if another name would lose it.
-    if(WIN32)
-        foreach(tree IN ITEMS "${bundle}" "${held}")
-            set(files "${tree}")
-            if(IS_DIRECTORY "${tree}")
-                file(GLOB_RECURSE files LIST_DIRECTORIES FALSE "${tree}/*")
-            endif()
-            foreach(path IN LISTS files)
-                if(EXISTS "${path}" AND NOT IS_WRITABLE "${path}")
-                    juicer_count_names(count "${path}")
-                    if(NOT count EQUAL 1)
-                        message(FATAL_ERROR "Refusing to remove a read-only hard link: ${path}")
-                    endif()
-                endif()
-            endforeach()
+    juicer_list_irregular(irregular "${bundle}")
+    if(NOT irregular)
+        file(GLOB_RECURSE members LIST_DIRECTORIES FALSE RELATIVE "${bundle}" "${bundle}/*")
+        list(SORT members)
+        foreach(member IN LISTS members)
+            file(SHA256 "${bundle}/${member}" hash)
+            list(APPEND entries "${hash}  ${member}")
         endforeach()
     endif()
+endmacro()
 
-    # Take each member and its input from the program that installs them.
-    set(CMAKE_INSTALL_PREFIX "${stage}")
-    file(READ "${build}/cmake_install.cmake" program)
-    string(REGEX MATCHALL "file\\(INSTALL( [A-Z_]+|[ \r\n]+\"[^\"]*\")+[ \r\n]*\\)" rules "${program}")
-    set(large "")
-    foreach(rule IN LISTS rules)
-        string(REGEX REPLACE "^file\\(INSTALL" "set(rule" rule "${rule}")
-        cmake_language(EVAL CODE "${rule}")
-        cmake_parse_arguments(rule "" "DESTINATION;TYPE;RENAME" "FILES" ${rule})
+# List what one install run placed in the bundle, by the hash of each input.
+# CMake's trace holds the exact arguments of the commands that ran, so a rule
+# that did not run has no say. Refuse a rule this cannot describe.
+function(juicer_hash_install output trace)
+    file(STRINGS "${trace}" calls REGEX "\"args\":\\[\"INSTALL\",.*\"cmd\":\"file\"" ENCODING UTF-8)
+    set(members "")
+    foreach(call IN LISTS calls)
+        string(JSON count LENGTH "${call}" args)
+        math(EXPR last "${count} - 1")
+        set(arguments "")
+        foreach(index RANGE 1 ${last})
+            string(JSON argument GET "${call}" args ${index})
+            list(APPEND arguments "${argument}")
+        endforeach()
+        cmake_parse_arguments(rule "" "DESTINATION;TYPE;RENAME" "FILES" ${arguments})
+        if(DEFINED rule_UNPARSED_ARGUMENTS OR NOT rule_TYPE MATCHES "^(FILE|MODULE)$")
+            message(FATAL_ERROR "Unsupported install rule: ${arguments}")
+        endif()
         cmake_path(RELATIVE_PATH rule_DESTINATION BASE_DIRECTORY "${bundle}" OUTPUT_VARIABLE directory)
         foreach(input IN LISTS rule_FILES)
             cmake_path(GET input FILENAME name)
@@ -167,84 +172,122 @@ if(mode STREQUAL "stage")
                 set(name "${rule_RENAME}")
             endif()
             set(member "${directory}/${name}")
-            file(SHA256 "${input}" hash)
-            set(hash_${member} "${hash}")
-            file(SIZE "${input}" size)
-            if(NOT size LESS 1048576)
-                list(APPEND large "${member}")
-                set(input_${member} "${input}")
-                set(size_${member} "${size}")
+            if(member IN_LIST members)
+                message(FATAL_ERROR "Two install rules supply ${member}")
             endif()
+            file(SHA256 "${input}" hash_${member})
+            list(APPEND members "${member}")
         endforeach()
     endforeach()
+    set(entries "")
+    list(SORT members)
+    foreach(member IN LISTS members)
+        list(APPEND entries "${hash_${member}}  ${member}")
+    endforeach()
+    set(${output} "${entries}" PARENT_SCOPE)
+endfunction()
 
-    # Try first without rewriting large members. One may stay if it has its
-    # input's size, no link in its path and no other name, so nothing outside
-    # the stage can alter it later. It waits beside the bundle while the old
-    # tree goes. The hashes below decide. If they differ, install a clean tree.
+if(mode STREQUAL "stage")
+    set(held "${bundle}.held")
+    set(trace "${build}/bundle-install-trace.json")
+    # These would install links or write outside the stage.
+    unset(ENV{CMAKE_INSTALL_MODE})
+    unset(ENV{DESTDIR})
+    # Try first without rewriting large members. An ordinary one may stay for
+    # now, unless the bundle itself is a link. It waits beside the bundle while
+    # the old tree goes, and the install program replaces it if its time
+    # differs. Only the comparison below makes it valid. If that fails, install
+    # a clean tree.
     file(MAKE_DIRECTORY "${stage}")
-    file(REAL_PATH "${stage}" root)
-    foreach(members IN ITEMS "${large}" "")
-        execute_process(COMMAND "${CMAKE_COMMAND}" -E rm -rf "${held}" "${manifest}" COMMAND_ERROR_IS_FATAL ANY)
-        foreach(member IN LISTS members)
-            set(path "${bundle}/${member}")
-            if(NOT EXISTS "${path}" OR IS_DIRECTORY "${path}")
-                continue()
-            endif()
-            file(REAL_PATH "${path}" actual)
-            file(SIZE "${path}" size)
-            juicer_count_names(count "${path}")
-            if(actual STREQUAL "${root}/juicer.ofx.bundle/${member}" AND
-               size EQUAL size_${member} AND count EQUAL 1)
-                cmake_path(GET member PARENT_PATH directory)
-                file(MAKE_DIRECTORY "${held}/${directory}")
-                file(RENAME "${path}" "${held}/${member}")
-            endif()
-        endforeach()
+    juicer_list_irregular(irregular "${bundle}")
+    foreach(attempt IN ITEMS keep clean)
+        # Removing a read-only file on Windows clears the attribute for all of
+        # its names. Refuse before changing either tree if another name would
+        # lose it.
+        if(WIN32)
+            juicer_list_irregular(leftover "${held}")
+            foreach(path IN LISTS irregular leftover)
+                if(NOT IS_SYMLINK "${path}" AND NOT IS_DIRECTORY "${path}" AND NOT IS_WRITABLE "${path}")
+                    message(FATAL_ERROR "Refusing to remove a read-only hard link: ${path}")
+                endif()
+            endforeach()
+        endif()
+        # The install program writes its manifest in place, through any link.
+        juicer_remove_bundle_files("${build}/install_manifest.txt" "${trace}")
+        execute_process(COMMAND "${CMAKE_COMMAND}" -E rm -rf "${held}" COMMAND_ERROR_IS_FATAL ANY)
+        set(kept "")
+        if(attempt STREQUAL "keep" AND NOT bundle IN_LIST irregular)
+            file(GLOB_RECURSE members LIST_DIRECTORIES FALSE RELATIVE "${bundle}" "${bundle}/*")
+            foreach(member IN LISTS members)
+                set(path "${bundle}/${member}")
+                if(path IN_LIST irregular)
+                    continue()
+                endif()
+                file(SIZE "${path}" size)
+                if(NOT size LESS 1048576)
+                    cmake_path(GET member PARENT_PATH directory)
+                    file(MAKE_DIRECTORY "${held}/${directory}")
+                    file(RENAME "${path}" "${held}/${member}")
+                    list(APPEND kept "${member}")
+                endif()
+            endforeach()
+        endif()
         execute_process(COMMAND "${CMAKE_COMMAND}" -E rm -rf "${bundle}" COMMAND_ERROR_IS_FATAL ANY)
-        foreach(member IN LISTS members)
+        foreach(member IN LISTS kept)
             cmake_path(GET member PARENT_PATH directory)
-            if(EXISTS "${held}/${member}")
-                file(MAKE_DIRECTORY "${bundle}/${directory}")
-                file(RENAME "${held}/${member}" "${bundle}/${member}")
-            elseif(NOT WIN32)
-                # CMake copies in small blocks, about seven times slower than cp
-                # on a WSL drive mount. The install rule skips a matching time.
-                file(MAKE_DIRECTORY "${bundle}/${directory}")
-                execute_process(COMMAND cp --preserve=timestamps "${input_${member}}" "${bundle}/${member}"
-                    COMMAND_ERROR_IS_FATAL ANY)
-            endif()
+            file(MAKE_DIRECTORY "${bundle}/${directory}")
+            file(RENAME "${held}/${member}" "${bundle}/${member}")
         endforeach()
         execute_process(COMMAND "${CMAKE_COMMAND}" -E rm -rf "${held}" COMMAND_ERROR_IS_FATAL ANY)
-        execute_process(COMMAND "${CMAKE_COMMAND}" --install "${build}" --config "${profile}" --prefix "${stage}"
+        if(attempt STREQUAL "keep" AND NOT WIN32)
+            # CMake copies in small blocks, about seven times slower than cp on
+            # a WSL drive mount. The module is the large member that changes.
+            # CMake keeps whole seconds and leaves a file alone within one.
+            set(module "${bundle}/Contents/${arch}/juicer.ofx")
+            file(TIMESTAMP "${build}/juicer.ofx" built "%s")
+            file(TIMESTAMP "${module}" staged "%s")
+            if(NOT staged STREQUAL built)
+                file(MAKE_DIRECTORY "${bundle}/Contents/${arch}")
+                execute_process(COMMAND cp --preserve=timestamps "${build}/juicer.ofx" "${module}"
+                    COMMAND_ERROR_IS_FATAL ANY)
+            endif()
+        endif()
+        # This is what cmake --install runs. Only this form can be traced.
+        execute_process(COMMAND "${CMAKE_COMMAND}" "-DCMAKE_INSTALL_PREFIX=${stage}" "-DCMAKE_INSTALL_CONFIG_NAME=${profile}"
+            --trace-expand --trace-format=json-v1 "--trace-redirect=${trace}" -P "${build}/cmake_install.cmake"
             COMMAND_ERROR_IS_FATAL ANY)
 
-        # Expect exactly what that run installed, with the bytes of its inputs.
-        file(STRINGS "${manifest}" installed ENCODING UTF-8)
-        list(TRANSFORM installed REPLACE "^.*/juicer[.]ofx[.]bundle/" "")
-        list(SORT installed)
-        set(expected "")
-        foreach(member IN LISTS installed)
-            string(APPEND expected "${hash_${member}}  ${member}\n")
-        endforeach()
-        juicer_hash_bundle(entries)
+        juicer_hash_install(expected "${trace}")
+        juicer_inspect_bundle()
         if(entries STREQUAL expected)
             break()
         endif()
         message(STATUS "Staged members differ from the install rules")
     endforeach()
     if(NOT entries STREQUAL expected)
-        message(FATAL_ERROR "A clean stage does not match its rules.\nStaged:\n${entries}\nExpected:\n${expected}")
+        if(irregular)
+            set(problem "Links, special files or empty directories:" ${irregular})
+        else()
+            set(unexpected ${entries})
+            list(REMOVE_ITEM unexpected ${expected})
+            list(REMOVE_ITEM expected ${entries})
+            set(problem "Unexpected:" ${unexpected} "Missing:" ${expected})
+        endif()
+        list(JOIN problem "\n" problem)
+        message(FATAL_ERROR "A clean stage does not match its rules.\n${problem}")
     endif()
 else()
-    juicer_hash_bundle(entries)
+    juicer_inspect_bundle()
 endif()
 
 # Bind the installed bytes even if an input and its loose copy both change.
-if(NOT entries MATCHES "([a-f0-9]+)  Contents/${arch}/juicer[.]ofx\n")
+list(JOIN entries "\n" entries)
+string(APPEND entries "\n")
+if(entries MATCHES "([a-f0-9]+)  Contents/${arch}/juicer[.]ofx\n")
+    set(module_hash "${CMAKE_MATCH_1}")
+elseif(mode STREQUAL "stage")
     message(FATAL_ERROR "Missing staged module for ${arch}")
 endif()
-set(module_hash "${CMAKE_MATCH_1}")
 string(SHA256 bundle_hash "${entries}")
 
 # Publish the visible record last. Both outputs are required for success.
@@ -265,9 +308,12 @@ if(mode STREQUAL "archive")
     file(READ "${stamp}" record)
     file(READ "${info}" visible)
     string(FIND "${record}" "${identity}Libraries SHA256: ${libraries_hash}\n" prefix)
-    if(NOT record STREQUAL visible OR NOT prefix EQUAL 0 OR
+    # A stage that no longer matches its record must not keep it. Removing the
+    # record also makes the next build stage again.
+    if(irregular OR NOT record STREQUAL visible OR NOT prefix EQUAL 0 OR
        NOT record MATCHES "${hashes}Archive SHA256: (none|[a-f0-9]+)\n$")
-        message(FATAL_ERROR "Release stage changed before archiving. Repeat the production build.")
+        juicer_remove_bundle_files("${stamp}" "${info}")
+        message(FATAL_ERROR "Release stage changed before archiving. Repeat the production build. ${irregular}")
     endif()
     if(IS_SYMLINK "${archive}" OR IS_SYMLINK "${archive}.tmp")
         message(FATAL_ERROR "Refusing an archive symlink.")
@@ -275,6 +321,7 @@ if(mode STREQUAL "archive")
     if(EXISTS "${archive}")
         file(SHA256 "${archive}" archive_hash)
         if(NOT record MATCHES "Archive SHA256: ${archive_hash}\n$")
+            juicer_remove_bundle_files("${stamp}" "${info}")
             message(FATAL_ERROR "Archive differs from the production record.")
         endif()
         return()

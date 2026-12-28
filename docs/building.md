@@ -86,15 +86,23 @@ record identifies a build and confers no release approval.
 
 With both options off, `bundle-stage` installs a clean tree when inputs,
 membership, branch or commit change or a stage output is missing. It first
-removes the previous success records. It then tries to keep members of 1 MiB
-or more that have their input's size, no other hard link and no link in their
-path, and installs the rest. Success requires exactly the files that run
-installed, each with its input's hash. If they differ, it deletes the tree and
-installs everything once more, and refuses if that differs too. On Windows it
-stops before deleting a read-only file that has another hard link. Check
-[stage identity](../tests/README.md#stage-identity-and-reuse) before the
-next use, including linked Release tests. Preserve required controls and
-failure evidence first. Restaging invalidates the previous archive.
+removes the previous success records. It then tries to keep ordinary members
+of 1 MiB or more and runs the install program, ignoring `CMAKE_INSTALL_MODE`
+and `DESTDIR`. CMake's trace of that run names the members and the inputs to
+hash, so a rule that did not run has no effect. Success requires exactly those
+files with their inputs' hashes, each an ordinary file with one name, and no
+empty directory. Otherwise it deletes the tree and installs everything once
+more, and refuses if that fails too. It also refuses a member with two rules
+and any rule that is not `install(FILES)` or the module's `install(TARGETS)`.
+On Windows it stops before deleting a read-only file that has another hard
+link.
+
+`bundle-archive` repeats the check before it compresses or accepts an
+archive. When it refuses, it removes the records, so the next request stages
+again. Check [stage identity](../tests/README.md#stage-identity-and-reuse)
+before the next use, including linked Release tests. Preserve required
+controls and failure evidence first. Restaging invalidates the previous
+archive.
 The record binds every installed file by relative path and SHA-256 and
 initially records `Archive SHA256: none`.
 

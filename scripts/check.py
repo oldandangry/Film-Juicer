@@ -892,6 +892,8 @@ def check_stage(bundle, sources):
         if path.is_dir():
             if member not in directories:
                 raise ValueError(f"unexpected staged directory: {member}")
+        elif path.stat().st_nlink != 1:
+            raise ValueError(f"staged member has another hard link: {member}")
         elif member in sources:
             files[member] = path
         else:
