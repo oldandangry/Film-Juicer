@@ -12,7 +12,7 @@ include(cmake/JuicerBundle.cmake)
 
 if(JUICER_RELEASE_CONSUMER)
     add_executable(JuicerProductionPreparedRenderProbe EXCLUDE_FROM_ALL sentinel.cpp)
-    add_dependencies(JuicerProductionPreparedRenderProbe bundle-archive)
+    add_dependencies(JuicerProductionPreparedRenderProbe bundle-stage)
     if(JUICER_BUILD_BENCHMARKS)
         include(Benchmarks.cmake)
     endif()

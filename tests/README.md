@@ -281,14 +281,18 @@ cargo nextest run -p film-juicer-core --locked --run-ignored ignored-only -E 'te
 
 ### Release package checks
 
-Build the production package once per Release preset with testing and benchmarks off.
+Stage the production bundle once per Release preset with testing and benchmarks off.
 Run the package build in a toolchain environment without Python. Run both
 strict C11 probes with CUDA hidden. Use Python 3.13 afterwards to inspect
-the archive, dependencies, exports, resources and notices.
+the production record, dependencies, exports, resources and notices. Normal validation
+requires no archive. For a distribution build, replace `bundle-stage` with
+`bundle-archive` in the producer commands and pass `--require-archive` to the
+bundle checks. An archive recorded by the producer remains mandatory regardless
+of the flag. Missing, altered and unrecorded archives fail the audit.
 
 ```sh
 cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
-cmake --build --preset linux-release --target bundle-archive JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
+cmake --build --preset linux-release --target bundle-stage JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
 CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionOfxProbe out/stage/linux-release/candidate/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
 CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionCudaAbiProbe
 python3.13 scripts/check.py bundle --stage out/stage/linux-release/candidate --build-dir out/build/linux-release
@@ -301,7 +305,7 @@ System32-only PATH.
 ```powershell
 cmake --preset windows-clang-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
 cmake --build --preset windows-clang-release --target JuicerProductionCudaAbiProbe
-cmake --build --preset windows-clang-release --target bundle-archive JuicerProductionOfxProbe
+cmake --build --preset windows-clang-release --target bundle-stage JuicerProductionOfxProbe
 $bin = "out/build/windows-clang-release/tests/bin"
 $stage = "out/stage/windows-clang-release/candidate"
 $module = (Resolve-Path "$stage/juicer.ofx.bundle/Contents/Win64/juicer.ofx").Path
@@ -330,8 +334,9 @@ python scripts/check.py bundle --stage out/stage/windows-clang-release/candidate
 ```
 
 The Release test build imports the production libraries. It has no rules
-to rebuild or install the product. The `bundle-archive` target in a Release
-consumer requests a full read-only audit. CTest also runs the
+to rebuild or install the product. In a Release consumer `bundle-stage`
+requests a full read-only audit and `bundle-archive` additionally requires
+an existing recorded archive. CTest also runs the
 `Ffi.Host.ReleaseCandidate` setup fixture once before a selection that
 loads the Release bundle, even when running only GPU cases. Leave fixture
 setup enabled and count this host check separately from GPU results.
@@ -352,11 +357,12 @@ inspection. The actual product still needs both production probes and audits.
 
 Run the [host, GPU and Rust checks](#validation-cadence) for each Release
 preset after its audit passes. The second audit verifies the original
-packaging record, module and archive hashes, all staged inputs, archive
-members, exports and runtime dependencies. A missing or changed candidate
+packaging record, module and bundle hashes, all staged inputs, exports
+and runtime dependencies. For a recorded archive it also verifies the
+archive hash, every member and the complete gzip stream. A missing or changed candidate
 blocks testing. Preserve the evidence, correct the cause and repeat the
 production and test checks. For a damaged output that Ninja sees as
-up to date, invalidate the producer's `bundle-archive.stamp` after preserving
+up to date, invalidate the producer's `bundle-stage.stamp` after preserving
 it and rebuild with both options off. Never substitute a build-cache module. Linked
 unit tests retain their own executables and test fixtures.
 

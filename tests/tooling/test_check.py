@@ -543,19 +543,21 @@ class BundleArchiveTests(unittest.TestCase):
             source = build / "bundle-source.txt"
             source.write_text(identity, encoding="utf-8")
             info = stage / "BUILD-INFO.txt"
-            stamp = build / "bundle-archive.stamp"
+            stamp = build / "bundle-stage.stamp"
+            hashes = {"Contents/Win64/juicer.ofx": module_hash}
+            bundle_hash = hashlib.sha256(f"{module_hash}  Contents/Win64/juicer.ofx\n".encode()).hexdigest()
             original = (
                 f"{identity}Libraries SHA256: {'3' * 64}\nTracked files: clean\n"
                 "Packaged UTC: 2026-12-26T18:53:30Z\nPurpose: Release candidate\nBUILD_TESTING: OFF\nJUICER_BUILD_BENCHMARKS: OFF\n"
-                f"Module SHA256: {module_hash}\nArchive SHA256: {archive_hash}\n"
+                f"Module SHA256: {module_hash}\nBundle SHA256: {bundle_hash}\nArchive SHA256: {archive_hash}\n"
             )
             info.write_text(original, encoding="utf-8")
             stamp.write_bytes(info.read_bytes())
 
             def audit():
-                CHECK["check_build_info"](stage, build, "Win64", "Release", module_hash, archive)
+                return CHECK["check_build_info"](stage, build, "Win64", "Release", hashes)
 
-            audit()
+            self.assertEqual(audit(), archive)
             for label, file, before, after in (
                 ("record", info, b"abc", b"xyz"),
                 ("producer", stamp, b"abc", b"xyz"),
@@ -572,6 +574,9 @@ class BundleArchiveTests(unittest.TestCase):
                 original.replace("BUILD_TESTING: OFF", "BUILD_TESTING: ON"),
                 original.replace("BENCHMARKS: OFF", "BENCHMARKS: ON"),
                 original.replace(module_hash, "0" * 64),
+                original.replace(bundle_hash, "0" * 64),
+                original.replace(archive_hash, "none"),
+                original.replace(archive_hash, "missing"),
                 original.replace("Profile: Release", "Profile: Debug"),
                 original.replace("Purpose: Release candidate\n", ""),
                 original.replace("Tracked files: clean\n", ""),
@@ -582,6 +587,17 @@ class BundleArchiveTests(unittest.TestCase):
                     stamp.write_bytes(info.read_bytes())
                     with self.assertRaises(ValueError):
                         audit()
+
+            archive.unlink()
+            info.write_text(original, encoding="utf-8")
+            stamp.write_bytes(info.read_bytes())
+            with self.assertRaises(ValueError):
+                audit()
+            info.write_text(original.replace(archive_hash, "none"), encoding="utf-8")
+            stamp.write_bytes(info.read_bytes())
+            self.assertIsNone(audit())
+            with self.assertRaises(ValueError):
+                CHECK["check_build_info"](stage, build, "Win64", "Release", hashes, require_archive=True)
 
     def test_requires_complete_gzip_stream(self):
         bundle = "juicer.ofx.bundle"

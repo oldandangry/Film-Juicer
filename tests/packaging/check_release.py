@@ -26,7 +26,7 @@ class ReleaseBundleTests(unittest.TestCase):
         self.info = self.stage / "BUILD-INFO.txt"
         self.archive = self.stage / f"juicer-{ARCH}.tar.gz"
         self.module = self.build / "juicer.ofx"
-        self.stamp = self.build / "bundle-archive.stamp"
+        self.stamp = self.build / "bundle-stage.stamp"
         self.env = dict(os.environ, SOURCE_DATE_EPOCH="946684800")
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
             self.env.pop(key, None)
@@ -146,6 +146,71 @@ raise SystemExit(audit.main())
         self.assertFalse((self.build / "launched").exists())
         self.assertEqual(before, self.inventory())
 
+    def test_stage_without_archive(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        self.assertIn("Archive SHA256: none\n", self.info.read_text())
+        self.assertFalse(self.archive.exists())
+        before = self.inventory()
+        for tests, benchmarks, target in (("ON", "OFF", "all"), ("OFF", "ON", "JuicerProductionPreparedRenderProbe")):
+            with self.subTest(target=target):
+                self.configure(tests, benchmarks)
+                self.build_target(target)
+                self.build_target("bundle-stage")
+                self.reject("bundle-archive")
+                self.assertEqual(before, self.inventory())
+                self.archive.write_bytes(b"stale distribution")
+                self.reject(target)
+                self.archive.unlink()
+                source = self.root / "Resources/example.txt"
+                member = self.contents / "Resources/example.txt"
+                data = source.read_bytes()
+                source.write_bytes(b"matching alteration")
+                member.write_bytes(source.read_bytes())
+                self.reject(target if tests == "ON" else "JuicerRenderBenchmark")
+                source.write_bytes(data)
+                member.write_bytes(data)
+                self.build_target(target)
+                before = self.inventory()
+
+    def test_archive_is_explicit(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        module = self.contents / ARCH / "juicer.ofx"
+        staged = module.stat().st_mtime_ns
+        self.build_target("bundle-archive")
+        self.assertEqual(module.stat().st_mtime_ns, staged)
+        self.assertIn(
+            f"Archive SHA256: {hashlib.sha256(self.archive.read_bytes()).hexdigest()}\n", self.info.read_text()
+        )
+        before = self.inventory()
+        self.build_target("bundle-stage")
+        self.build_target("bundle-archive")
+        self.assertEqual(before, self.inventory())
+        self.configure("ON")
+        self.archive.unlink()
+        self.reject("all")
+        self.reject("bundle-archive")
+        self.configure("ON", fail=True)
+        self.configure()
+        self.build_target("bundle-archive")
+        self.assertTrue(self.archive.is_file())
+        self.write("Resources/example.txt", "changed input\n")
+        self.build_target("bundle-stage")
+        self.assertFalse(self.archive.exists())
+        self.assertIn("Archive SHA256: none\n", self.info.read_text())
+        self.configure("ON")
+        self.build_target("all")
+
+    def test_debug_has_no_archive_target(self):
+        self.configure(tests="ON", options=["-DCMAKE_BUILD_TYPE=Debug"])
+        self.build_target("bundle-stage")
+        stage = self.stage.parent / "diagnostic"
+        self.assertIn("Archive SHA256: none\n", (stage / "BUILD-INFO.txt").read_text())
+        self.build_target("bundle-archive", fail=True)
+        self.assertFalse((stage / self.archive.name).exists())
+        self.command(sys.executable, "scripts/check.py", "bundle", "--stage", stage, "--build-dir", self.build)
+
     def test_release_build_scope(self):
         self.configure()
         self.build_target("juicer_analysis_inputs")
@@ -246,18 +311,18 @@ raise SystemExit(audit.main())
         self.configure("ON")
         self.build_target("all")
         self.configure()
-        self.assertNotIn("Packaging Release", self.build_target())
+        self.assertNotIn("Staging Release", self.build_target())
         self.assertEqual(before, self.inventory())
         self.configure(rule="changed")
         changed = self.build_target()
         self.assertIn("rule changed", changed)
         self.assertNotIn("Linking CXX shared module", changed)
-        self.assertNotIn("Packaging Release", self.build_target())
+        self.assertNotIn("Staging Release", self.build_target())
 
     def test_packaging_failure_and_retry(self):
         self.configure()
         self.build_target()
-        for fault in ("fail-install", "fail-tar", "bundle-archive.stamp.tmp"):
+        for fault in ("fail-install", "fail-tar", "bundle-stage.stamp.tmp"):
             with self.subTest(fault):
                 path = self.build / fault
                 if fault.endswith(".tmp"):

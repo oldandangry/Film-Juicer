@@ -62,7 +62,7 @@ if(WIN32)
     target_link_libraries(JuicerWindowsOfxLoadTests PRIVATE juicer_ofx_headers)
     set_target_properties(JuicerWindowsOfxLoadTests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/windows-load")
-    add_dependencies(JuicerWindowsOfxLoadTests bundle-archive)
+    add_dependencies(JuicerWindowsOfxLoadTests bundle-stage)
     juicer_add_host_test(Ofx.Host.WindowsLoad.Vendor JuicerWindowsOfxLoadTests Vendor "${JUICER_cufft64_12.dll}")
     set_tests_properties(Ofx.Host.WindowsLoad.Vendor PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:JuicerWindowsOfxLoadTests>")
     foreach(case IN ITEMS CountFirst IndexFirst Concurrent Lifecycle Unicode Preload Missing Export Rebind Suite Property Catalog)
@@ -407,7 +407,7 @@ set_tests_properties(Grain.Gpu.DeltaFusion PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
 # The C11 probe exercises discovery only. Loader scenarios cover sibling lookup.
-add_dependencies(JuicerProductionOfxProbe bundle-archive)
+add_dependencies(JuicerProductionOfxProbe bundle-stage)
 juicer_add_staged_test(Ffi.Host.ProductionOfx COMMAND JuicerProductionOfxProbe
     "${JUICER_STAGED_MODULE}")
 add_test(NAME Ffi.Host.ProductionCudaAbi COMMAND JuicerProductionCudaAbiProbe)

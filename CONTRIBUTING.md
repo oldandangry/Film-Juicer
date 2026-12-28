@@ -152,8 +152,9 @@ independent review and land the reviewed commit on `testing`.
 
 Use CMake presets for the native build, shipping Rust archive and staged
 bundle. Run native cases with CTest and Rust cases directly with locked
-workspace nextest and Cargo doctests in Debug and Release. Package Release
-once per platform with testing and benchmarks off. Run the isolated probes
+workspace nextest and Cargo doctests in Debug and Release. Stage Release
+once per platform with testing and benchmarks off. Use `bundle-stage` for
+validation and request `bundle-archive` explicitly for distribution. Run the isolated probes
 and audit on both platforms before enabling tests in either local Release
 tree. Build the test executables
 and audit the same candidate again before CTest. Keep the Release package

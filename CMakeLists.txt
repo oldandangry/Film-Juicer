@@ -112,7 +112,7 @@ if(WIN32)
     juicer_stage_cufft(juicer_bin_cufft "${CMAKE_BINARY_DIR}/tests/bin")
     add_dependencies(JuicerProductionCudaAbiProbe juicer_bin_cufft)
 endif()
-add_dependencies(JuicerProductionPreparedRenderProbe bundle-archive)
+add_dependencies(JuicerProductionPreparedRenderProbe bundle-stage)
 
 if(BUILD_TESTING)
     set_property(TARGET JuicerProductionPreparedRenderProbe JuicerProductionOfxProbe
