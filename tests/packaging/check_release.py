@@ -132,7 +132,7 @@ raise SystemExit(audit.main())
     def build_target(self, target="bundle-archive", fail=False):
         return self.command("cmake", "--build", "build", "--target", target, fail=fail)
 
-    def audit_archive(self):
+    def audit_archive(self, fail=False):
         self.command(
             sys.executable,
             "scripts/check.py",
@@ -142,6 +142,7 @@ raise SystemExit(audit.main())
             "--build-dir",
             self.build,
             "--require-archive",
+            fail=fail,
         )
 
     def inventory(self):
@@ -449,6 +450,52 @@ raise SystemExit(audit.main())
                 self.configure("ON")
                 self.build_target()
                 self.configure()
+
+    def test_failed_compression_keeps_evidence_and_allows_retry(self):
+        # Python accepts -E too. While the stage holds this tar script, the
+        # real rule runs it, and it gives CMake's own tar one missing input.
+        rule = self.root / "cmake/JuicerBuildInfo.cmake"
+        rule.rename(rule.with_name("BuildInfo.cmake"))
+        self.write(
+            "cmake/JuicerBuildInfo.cmake",
+            f"""
+if(mode STREQUAL "archive" AND EXISTS "${{stage}}/tar")
+    set(CMAKE_COMMAND "{Path(sys.executable).as_posix()}")
+endif()
+include("${{CMAKE_CURRENT_LIST_DIR}}/BuildInfo.cmake")
+""",
+        )
+        partial = Path(f"{self.archive}.tmp")
+        outputs = [str(path) for path in (self.info, self.stamp, self.archive, partial)]
+        self.configure()
+        self.build_target("bundle-stage")
+        fault = self.stage / "tar"
+        fault.write_text(
+            f"""
+import os, subprocess, sys
+survivors = [path for path in {outputs} if os.path.lexists(path)]
+if survivors:
+    sys.exit(f"present before compression: {{survivors}}")
+sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
+""",
+            encoding="utf-8",
+        )
+        output = self.build_target(fail=True)
+        print(output, flush=True)
+        self.assertNotIn("present before compression", output)
+        self.assertIn("missing-input", output)
+        self.assertIn("Problem creating tar", output)
+        self.assertEqual(partial.read_bytes()[:2], b"\x1f\x8b")
+        for path in (self.info, self.stamp, self.archive):
+            self.assertFalse(path.exists(), path)
+        self.audit_archive(fail=True)
+        fault.unlink()
+        self.build_target()
+        self.assertFalse(partial.exists())
+        self.assertEqual(self.info.read_bytes(), self.stamp.read_bytes())
+        self.audit_archive()
+        self.configure("ON")
+        self.build_target("all")
 
 
 if __name__ == "__main__":

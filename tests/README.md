@@ -488,8 +488,11 @@ developer shell) to exercise the graph on small disposable files. It checks
 missing and altered inputs, the benchmark launch guard without a benchmark
 run, branch and option changes, project-root validation, the analysis target
 in both roles, the unchanged round trip, install rule invalidation, failure
-recovery and packaging time with a fixed source epoch. It also checks that
-temporary hard links cannot redirect writes during an archive upgrade.
+recovery and packaging time with a fixed source epoch. One case gives the
+real compression command a missing input. It must fail with its error and
+partial file kept, no success record and an ordinary retry. The suite also
+checks that temporary hard links cannot redirect writes during an archive
+upgrade.
 On Windows it holds records and temporary files open, checks that the
 producer stops before compression and retries after the handles close.
 It also verifies that hard-linked files keep their read-only protection
