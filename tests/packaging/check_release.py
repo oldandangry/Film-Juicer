@@ -537,7 +537,7 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
             (self.contents / "Resources/stale/large.bin").write_bytes(data)
 
         def leave_interrupted_refresh():
-            held = self.held / member.relative_to(self.stage)
+            held = self.held / member.relative_to(self.contents.parent)
             held.parent.mkdir(parents=True)
             member.rename(held)
             held.write_bytes(data[::-1])
@@ -553,6 +553,58 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
         self.restage()
         self.assertEqual(member.read_bytes(), data[::-1])
 
+    def test_staging_accepts_only_what_the_install_rules_supply(self):
+        self.configure()
+        self.build_target("bundle-stage")
+        source = self.root / "Resources/noise/large.bin"
+        member = self.contents / "Resources/noise/large.bin"
+        stale = self.contents / "Resources/stale/large.bin"
+        data = source.read_bytes()
+        times = (source.stat().st_atime_ns, source.stat().st_mtime_ns)
+
+        # The first version of the refresh trusted this separate list. Trees
+        # it built still hold one, here with an extra row and a wrong input.
+        altered = self.build / "altered.bin"
+        altered.write_bytes(data[::-1])
+        os.utime(altered, ns=times)
+        rows = {stale: source, member: altered}
+        self.write(
+            "build/bundle-members.tsv",
+            "".join(f"{path.relative_to(self.stage).as_posix()}\t{rows[path].as_posix()}\n" for path in rows),
+        )
+        for seeded in (False, True):
+            with self.subTest("leftover list", seeded=seeded):
+                if seeded:
+                    stale.parent.mkdir()
+                    stale.write_bytes(data)
+                    member.write_bytes(data[::-1])
+                    os.utime(member, ns=times)
+                self.restage()
+                self.assertFalse(stale.parent.exists())
+                self.assertEqual(member.read_bytes(), data)
+
+        for fault in ("add-member", "alter-member"):
+            with self.subTest(fault):
+                (self.build / fault).touch()
+                self.assertIn("A clean stage does not match its rules", self.restage(fail=True))
+                self.build_target(fail=True)
+                self.assertFalse(self.info.exists() or self.stamp.exists() or self.archive.exists())
+                (self.build / fault).unlink()
+                self.restage()
+
+        # This rule is in the install program, which never runs it.
+        self.configure(rule="excluded")
+        for seeded in (False, True):
+            with self.subTest("excluded rule", seeded=seeded):
+                if seeded:
+                    stale.parent.mkdir()
+                    stale.write_bytes(data)
+                self.restage()
+                self.assertFalse(stale.parent.exists())
+        self.configure()
+        self.build_target()
+        self.audit_archive()
+
     def test_restaging_never_adopts_a_linked_member(self):
         self.configure()
         self.build_target("bundle-stage")
@@ -566,6 +618,14 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
         self.assertFalse(member.samefile(alias))
         self.assertEqual(alias.read_bytes(), data)
         self.assertEqual((member.stat().st_nlink, alias.stat().st_nlink), (1, 1))
+
+        # An interrupted refresh left the same bytes, now linked elsewhere.
+        member.unlink()
+        leftover = self.held / member.relative_to(self.contents.parent)
+        leftover.parent.mkdir(parents=True)
+        leftover.hardlink_to(alias)
+        self.restage()
+        self.assertFalse(member.samefile(alias))
 
         # The linked directory holds exactly the expected bytes.
         member.unlink()

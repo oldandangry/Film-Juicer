@@ -494,6 +494,9 @@ partial file kept, no success record and an ordinary retry. The suite also
 checks that temporary hard links cannot redirect writes during an archive
 upgrade. Restaging cases alter, truncate, replace, link and leave behind
 large members and interrupt the refresh. Only verified members may stay.
+Other cases add or alter a member during installation, leave a stale member
+list and add a rule that never runs. The producer must recover or refuse
+without a success record before any audit.
 Each case uses its own temporary directory, so named cases can run at the
 same time, for example `check_release.py ReleaseBundleTests.test_archive_is_explicit`.
 On Windows it holds records and temporary files open, checks that the

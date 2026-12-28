@@ -18,12 +18,22 @@ if(JUICER_RELEASE_CONSUMER)
     endif()
 else()
     # Change only the generated install program. A second fault interrupts
-    # installation. A third obstructs the tar output after installation.
+    # installation. Later faults add or alter a member and obstruct the tar output.
+    if(RULE_TOKEN STREQUAL "excluded")
+        install(FILES Resources/noise/large.bin DESTINATION "${JUICER_CONTENTS}/Resources/stale"
+            COMPONENT excluded EXCLUDE_FROM_ALL)
+    endif()
     install(CODE "message(STATUS \"rule ${RULE_TOKEN}\")")
     install(CODE "set(fixture_archive juicer-${JUICER_ARCH_DIR}.tar.gz)")
     install(CODE [[
         if(EXISTS "fail-install")
             message(FATAL_ERROR "synthetic install failure")
+        endif()
+        if(EXISTS "add-member")
+            file(WRITE "${CMAKE_INSTALL_PREFIX}/juicer.ofx.bundle/Contents/unexpected" "extra")
+        endif()
+        if(EXISTS "alter-member")
+            file(APPEND "${CMAKE_INSTALL_PREFIX}/juicer.ofx.bundle/Contents/Resources/example.txt" "altered")
         endif()
         if(EXISTS "fail-tar")
             file(MAKE_DIRECTORY "${CMAKE_INSTALL_PREFIX}/${fixture_archive}.tmp")

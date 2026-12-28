@@ -224,8 +224,6 @@ else()
         third_party/gcc-runtime/PROVENANCE.md)
 endif()
 
-# List every installed member with its input for the stage refresh.
-file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundle-members.tsv" CONTENT "${bundle_input_map}")
 set(info_command "${CMAKE_COMMAND}" "-Dsource=${PROJECT_SOURCE_DIR}" "-Darch=${JUICER_ARCH_DIR}"
     "-Dprofile=${CMAKE_BUILD_TYPE}" "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}" "-Dstage=${JUICER_STAGE_PREFIX}")
 # Track the actual install program. Switching back from a test configuration
@@ -241,13 +239,10 @@ message(STATUS "bundle-stage stages into ${JUICER_STAGE_PREFIX}")
 add_custom_command(
     OUTPUT "${bundle_stamp}" "${bundle_info}" ${bundle_outputs}
     COMMAND ${info_command} -Dmode=invalidate -P "${info_script}"
-    COMMAND ${info_command} -Dmode=refresh -P "${info_script}"
-    COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --config "$<CONFIG>" --prefix "${JUICER_STAGE_PREFIX}"
-    COMMAND ${info_command} -Dmode=write "-Dpurpose=${bundle_purpose}"
+    COMMAND ${info_command} -Dmode=stage "-Dpurpose=${bundle_purpose}"
         "-Dtesting=$<IF:$<BOOL:${BUILD_TESTING}>,ON,OFF>"
         "-Dbenchmarks=$<IF:$<BOOL:${JUICER_BUILD_BENCHMARKS}>,ON,OFF>" -P "${info_script}"
-    DEPENDS ${bundle_inputs} "${bundle_mapping}" "${CMAKE_CURRENT_BINARY_DIR}/bundle-members.tsv"
-        "${bundle_install}" "${bundle_identity}" "${info_script}"
+    DEPENDS ${bundle_inputs} "${bundle_mapping}" "${bundle_install}" "${bundle_identity}" "${info_script}"
         "${CMAKE_CURRENT_LIST_FILE}" "${CMAKE_CURRENT_LIST_DIR}/JuicerResources.cmake"
     COMMENT "Staging ${CMAKE_BUILD_TYPE} in ${JUICER_STAGE_PREFIX}"
     VERBATIM USES_TERMINAL)
