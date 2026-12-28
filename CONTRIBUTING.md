@@ -143,6 +143,15 @@ Within the required response format, briefly state whether contextual review was
 completed for the requested scope and identify any limits, even when no findings
 were found. Do not invent findings to demonstrate coverage.
 
+Keep every required independent review tied to the exact revision and
+decision, including intermediate steps, rejected trials and corrections.
+Check the validation scope, omissions, evidence for reuse and failures.
+Source review may start early where allowed. Complete the required checks
+before requesting a verdict that depends on their results. Do not advance
+past a review gate without the required pass. A hold remains until independent
+re-review clears it. Keep final review, approval, installation, publication
+and merge separate.
+
 ## Required checks
 
 ### Workflow
@@ -150,33 +159,33 @@ were found. Do not invent findings to demonstrate coverage.
 Base each PR on the current `testing` tip. Qualify one candidate commit for
 independent review and land the reviewed commit on `testing`.
 
-Use CMake presets for the native build, shipping Rust archive and staged
-bundle. Run native cases with CTest and Rust cases directly with locked
-workspace nextest and Cargo doctests in Debug and Release. Stage Release
-once per platform with testing and benchmarks off. Use `bundle-stage` for
-validation and request `bundle-archive` explicitly for distribution. Run the isolated probes
-and audit on both platforms before enabling tests in either local Release
-tree. Build the test executables
-and audit the same candidate again before CTest. Keep the Release package
-setup fixture enabled. Benchmarks also require the original production
-package and a successful full audit. Only Debug stages its own
+Start with the [nearest consumer](tests/README.md#validation-cadence)
+on Windows. Record the scope and reason once from the diff and its
+consumers. Revisit them when the change or evidence changes. Follow the
+[local selection rules](tests/README.md#routine-local-selections) for full
+qualification, isolated exceptions and routine broad checks. Every retained
+product-code change requires fresh qualification on Windows and WSL in
+Debug and Release. Keep all host checks and workspace doctests in both
+broad modes. Hosted checks keep their full selections.
+
+Use [CMake presets](docs/building.md) for native builds, the shipping Rust
+archive and staging. Run native cases with CTest and Rust cases directly
+with locked workspace nextest and Cargo doctests. CTest enforces a
+300-second per-test timeout. Use `bundle-stage` for validation. Reserve
+`bundle-archive` for an explicitly requested distribution.
+
+Run the [Release sequence](tests/README.md#release-package-checks) on
+Windows alone for a Windows-only check. When both systems are required,
+finish both production builds with tests and benchmarks off, isolated
+probes and audits before enabling tests in either Release tree. Build the
+selected tests, audit the same candidate again before CTest and keep
+the Release setup fixture enabled. Benchmarks also require the original
+production package and a successful full audit. Only Debug stages its own
 diagnostic bundle during a test build.
-CTest enforces a 300-second per-test timeout. See the executable commands in
-the [build](docs/building.md) and [test](tests/README.md) guides.
 
-For unrelated, low-risk changes that already warrant broad local validation,
-the [routine local selections](tests/README.md#routine-local-selections)
-retain 124 single-GPU cases and 44 Rust placement proof executions across
-the four presets. Changes to product implementation, execution behavior or
-shared infrastructure require fresh full qualification. Follow the test
-guide for all triggers and isolated exceptions. Run the focused consumers,
-all host checks and workspace doctests in either cadence. Hosted checks
-keep their full selections.
-
-Choose the scope once from the diff and its consumers. Record the reason
-in the existing work record. For any new recurring case, identify what
-existing tests cover, what they miss and why the proposed frequency is
-necessary. Include measured time and disk writes when available.
+For any new recurring case, identify what existing tests cover, what they
+miss and why the proposed frequency is necessary. Include measured time
+and disk writes when available.
 
 Nextest runs each Rust test in its own process, with as many at once as the
 machine has processors. Include the process ID in the name of every file or
@@ -253,7 +262,9 @@ migration baseline and its
   time. `host` needs no GPU at runtime. `gpu` requires one. Multi-device
   coverage is optional on the single-GPU system.
 - For ABI, ownership or package changes, check both native Release packages
-  with testing off and the applicable testing-on consumers. Compare bindings,
+  with testing and benchmarks off and the applicable testing-on consumers.
+  Even [archive-only corrections](tests/README.md#archive-only-corrections)
+  keep both production checks. Compare bindings,
   linked shipping inputs, exports, resources, lifetimes and typed failures at
   the boundary that changed. Test features must stay isolated from shipping.
 - Preserve pinned rustfmt, Clippy, clang-format, clang-tidy, Ruff and compiler
@@ -261,7 +272,9 @@ migration baseline and its
   units and configurations. Review changes to binding inputs against generated
   output on both platforms. See [binding maintenance](docs/ffi.md#binding-maintenance).
 - Keep scientific expectations independent and checked-in fixtures immutable
-  during tests. Report actual selections, outcomes and material limits.
+  during tests. Obtain project owner approval before storing new or changed
+  expectations. Never widen tolerances to pass. Report actual selections,
+  outcomes and material limits.
   Automated results cover their exercised behavior. Resolve installation,
   visual acceptance and live hardware evidence retain their own scopes.
 - For documentation-only changes, check whitespace, links, referenced
