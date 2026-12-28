@@ -106,19 +106,26 @@ A refusal leaves these results:
 | The stage directory is a link or a file | Unchanged, with everything behind the link | Remove it and repeat |
 | A directory inside the bundle is a link or a file | Removed | Remove it and repeat, which stages again |
 | A link, directory or protected file at a record's name | Unchanged | Remove it and repeat |
-| The same at the archive's name | Unchanged for an archive request, removed for staging | Remove it and repeat |
-| The same at a temporary name | Removed, because the request had begun to write | Remove it and repeat, which stages again |
-| Another Windows program holds a record open | The open one stays and nothing is compressed | Close it and repeat |
+| A link or directory at the archive's name | Unchanged for an archive request, removed for staging | Remove it and repeat |
+| A link, directory or protected file at a temporary name, the install manifest or the install trace | Removed | Remove it and repeat, which stages again |
+| A protected file in the old bundle | Removed. The bundle stays | Remove the file and repeat |
+| Another Windows program holds a record open | One or both stay. Nothing is staged or compressed | Close it and repeat |
 | The stage, an input, the install trace or a record differs | Removed. An older archive stays without a record | Repeat, which stages again |
 | The archive differs from its record | Removed | Repeat, which stages again and replaces it |
 | Compression or publication fails | Removed before it starts | Repeat, which stages again |
 | Listing or hashing itself fails | Unchanged for an archive request, removed for staging | Correct the cause and repeat |
 
-A protected file is a read-only file on Windows, where removing one name
-clears the attribute for all of its hard links. Staging also refuses a member
-with two rules, a name outside letters, digits, spaces and `._+-`, and any
-rule that is not `install(FILES)` or the module's `install(TARGETS)`. It
-follows links above the stage directory, which are the builder's choice.
+An archive request removes the records only when it finds a mismatch or begins
+to write a new archive. A protected file is a read-only file on Windows with
+another hard link, because removing one name clears the attribute for all of
+them. Records, temporary files and the archive are refused when read-only,
+even with a single name. At the archive's name such a file stops staging. An
+archive request compares it with the record like any other archive.
+
+Staging also refuses a member with two rules, a name outside letters, digits,
+spaces and `._+-`, and any rule that is not `install(FILES)` or the module's
+`install(TARGETS)`. It follows links above the stage directory, which are the
+builder's choice.
 
 Check [stage identity](../tests/README.md#stage-identity-and-reuse)
 before the next use, including linked Release tests. Preserve required
