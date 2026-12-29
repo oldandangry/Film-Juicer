@@ -576,6 +576,95 @@ mod tests {
     }
 
     #[test]
+    fn dir_reference_development() {
+        use super::{Development, Params, Processing};
+        use crate::assets::Assets;
+        use crate::profile::Polarity;
+        use crate::route::ScanRoute;
+        use std::collections::BTreeSet;
+
+        #[derive(serde::Deserialize)]
+        struct Curve {
+            stock: String,
+            stops: String,
+            positive: bool,
+            strengths: [[f64; 3]; 3],
+            axis: Vec<String>,
+            normalized: Vec<String>,
+        }
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let path = root.join("tests/dir/reference/curves.json");
+        let curves: Vec<Curve> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let assets = Assets::new(root.join("Resources"));
+        let catalog = assets.catalog().unwrap();
+        assert_eq!(catalog.films().len(), 20);
+        let mut remaining = BTreeSet::new();
+        for entry in catalog.films() {
+            remaining.insert((entry.key(), 0.0_f64.to_bits()));
+        }
+        for (stock, _) in PROCESSING_DIGESTS {
+            for stops in [-2.0_f64, -1.0, 1.0, 2.0] {
+                remaining.insert((stock, stops.to_bits()));
+            }
+        }
+        assert_eq!(remaining.len(), 88);
+        for curve in &curves {
+            let stock = curve.stock.as_str();
+            let bits = u64::from_str_radix(&curve.stops, 16).unwrap();
+            let stops = f64::from_bits(bits);
+            assert!(
+                remaining.remove(&(stock, bits)),
+                "repeated or unexpected DIR input {stock} {bits:016x}"
+            );
+            let profile = assets.film(stock).unwrap();
+            assert_eq!(profile.info().stock(), stock);
+            let positive = profile.info().polarity() == Polarity::Positive;
+            assert_eq!(positive, curve.positive, "{stock} {stops}");
+
+            // Compare donor rows to today's rounded defaults. The reference keeps
+            // the decimal strengths in binary64 for its own arithmetic.
+            let defaults = profile.processing_defaults();
+            let [[rr, rg, rb], [gr, gg, gb], [br, bg, bb]] =
+                curve.strengths.map(|row| row.map(|v| v as f32));
+            assert_eq!(defaults.gamma_samelayer_rgb, [rr, gg, bb], "{stock}");
+            assert_eq!(defaults.gamma_interlayer_r_to_gb, [rg, rb], "{stock}");
+            assert_eq!(defaults.gamma_interlayer_g_to_rb, [gr, gb], "{stock}");
+            assert_eq!(defaults.gamma_interlayer_b_to_rg, [br, bg], "{stock}");
+
+            let params = Params {
+                gamma_factor: 1.0,
+                layers_required: true,
+                requested_route: if positive {
+                    ScanRoute::PositiveDirect
+                } else {
+                    ScanRoute::NegativeDirect
+                },
+            };
+            let film =
+                Development::with_processing(profile, params, Processing::new(stops).unwrap())
+                    .unwrap();
+            let check = |field: &str, values: &[f32], words: &[String]| {
+                assert_eq!(values.len(), words.len(), "{stock} {stops} {field}");
+                for (i, (value, word)) in values.iter().zip(words).enumerate() {
+                    assert_eq!(
+                        format!("{:08x}", value.to_bits()),
+                        *word,
+                        "{stock} {stops} {field}[{i}]"
+                    );
+                }
+            };
+            check("axis", film.log_exposure(), &curve.axis);
+            check(
+                "normalized CMY",
+                film.normalized_curves_cmy().as_flattened(),
+                &curve.normalized,
+            );
+        }
+        assert!(remaining.is_empty(), "missing DIR inputs {remaining:?}");
+    }
+
+    #[test]
     fn processing_response_across_stocks_and_joins() {
         use super::{Development, Params, Processing};
         use crate::profile::{FilmProfile, load_film_source};
