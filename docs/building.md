@@ -84,22 +84,61 @@ Git fields can be unavailable for source distributions. Detached checkouts
 show the commit. The record stays outside the bundle and its archive. The
 record identifies a build and confers no release approval.
 
-With both options off, `bundle-stage` installs a clean tree when inputs,
-membership, branch or commit change or a stage output is missing. Check
+With both options off, `bundle-stage` installs a clean tree when Ninja
+detects changed inputs, membership, branch or commit, or a declared stage
+output is missing. A current stage can skip installation. Ninja compares
+timestamps. The mandatory bundle audit compares the bytes. Check
 [stage identity](../tests/README.md#stage-identity-and-reuse) before the
 next use, including linked Release tests. Preserve required controls and
 failure evidence first. Restaging invalidates the previous archive.
 The record binds every installed file by relative path and SHA-256 and
 initially records `Archive SHA256: none`.
 
+The install rules alone decide what the bundle holds. The environment
+variables `CMAKE_INSTALL_MODE` and `DESTDIR` have no effect. Staging and
+archiving follow this order.
+
+1. The producer checks the input mapping and library list against the
+   configured paths before recording identity. The module must be
+   `juicer.ofx` at the root of the originating build directory.
+   The producer checks declared stage directories even on
+   a current stage, before Ninja can create missing directories. It refuses
+   redirected stage directories and links, directories, pipes or empty
+   files in place of records or an archive.
+   Use a prefix without `[` because the bundle checks use glob patterns.
+   Links above the stage directory are the builder's choice.
+2. Before replacing a bundle, the producer checks the built module and
+   looks for obstructions. On Windows these include read-only files in
+   the old bundle, read-only outputs and names ending in a dot or space.
+   Clearing a read-only attribute would affect every hard link to that file.
+3. The producer withdraws both records before recursive removal or
+   installation. Each install starts with an empty bundle. Both record
+   destinations must still be vacant. The producer publishes the stamp
+   first and `BUILD-INFO.txt` last.
+
+An early refusal can leave both old records intact even if Ninja recreated
+a directory or the producer changed scratch files or metadata. An interrupted
+replacement cannot leave a matching pair endorsing partial output. Correct
+the cause, repeat the request and audit before use. Missing stage outputs
+force another install. An early refusal alone need not force one.
+
 Use the loose stage for validation. Create a compressed Linux product
 only on explicit request for a Linux Release package. For a requested
 distribution, build `bundle-archive` on the Release producer
-before the production audit. This target stages any pending changes, writes
-`juicer-<arch>.tar.gz` and records its SHA-256. An unchanged, matching
-archive is reused. Pass `--require-archive` to the bundle audit when an
-archive is required. A recorded archive is always checked, including during
-testing. Debug has no archive target. For a correction confined to archive
+before the production audit. This target stages any pending changes and
+reinstalls the loose inputs and the built module even when the stage is
+current. This picks up loose file edits with unchanged timestamps. Neither
+reinstallation nor the audit proves that a backdated source file was
+recompiled. The producer writes `juicer-<arch>.tar.gz` and records its
+SHA-256. After installation the producer clears the temporary archive name
+and checks the archive and saved records before reuse. Both records must
+match the complete expected bytes, including the original packaging event
+and platform line endings. On Windows the saved records must also be
+writable because they become the published files. Close programs that
+use the stage first.
+Pass `--require-archive` to the bundle audit when an archive is required.
+A recorded archive is always checked, including during testing.
+Debug has no archive target. For a correction confined to archive
 publication or cleanup, follow the [archive-only checks](../tests/README.md#archive-only-corrections).
 
 With either option enabled, Release imports the existing static libraries.

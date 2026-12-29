@@ -728,8 +728,9 @@ def bundle_build_inputs(build, platform):
         inputs[name] = Path(source)
     if missing := required - inputs.keys():
         raise ValueError(f"missing bundle input mappings in {mapping}: {sorted(missing)}")
-    if not inputs[module].resolve().is_relative_to(build):
-        raise ValueError(f"built module for {module} is outside originating build directory {build}: {inputs[module]}")
+    expected_module = build / "juicer.ofx"
+    if inputs[module] != expected_module or expected_module.is_symlink():
+        raise ValueError(f"unexpected built module path in {mapping}: {inputs[module]}, expected {expected_module}")
     return inputs
 
 
@@ -892,6 +893,8 @@ def check_stage(bundle, sources):
         if path.is_dir():
             if member not in directories:
                 raise ValueError(f"unexpected staged directory: {member}")
+        elif path.stat().st_nlink != 1:
+            raise ValueError(f"staged member has another hard link: {member}")
         elif member in sources:
             files[member] = path
         else:
@@ -902,6 +905,8 @@ def check_stage(bundle, sources):
     hashes = {}
     for member, path in files.items():
         source = sources[member]
+        if not source.is_file():
+            raise ValueError(f"missing or invalid bundle input: {source}")
         hashes[member] = digest(path)
         if hashes[member] != digest(source):
             raise ValueError(f"staged bytes differ for {member} from input {source}")

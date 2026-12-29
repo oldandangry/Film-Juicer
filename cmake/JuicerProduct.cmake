@@ -34,6 +34,9 @@ if(JUICER_RELEASE_CONSUMER)
             IMPORTED_LOCATION "${CMAKE_BINARY_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}${library}${CMAKE_STATIC_LIBRARY_SUFFIX}")
     endforeach()
     target_link_libraries(juicer_core INTERFACE juicer_settings juicer_ofx_headers)
+    # The archive holds CUDA objects. Naming both languages gives its consumers
+    # the producer's link line, so a role switch does not relink the ABI probe.
+    set_property(TARGET juicer_core PROPERTY IMPORTED_LINK_INTERFACE_LANGUAGES CXX CUDA)
 else()
     add_library(juicer_native OBJECT ${JUICER_NATIVE_SOURCES})
     target_link_libraries(juicer_native PRIVATE juicer_settings)
