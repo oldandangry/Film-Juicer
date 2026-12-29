@@ -214,9 +214,9 @@ const sleepWidth = 137, eclipseRadius = 185;
     if (stopped || resizeTimer || !screenPaper.matches) return;
     const now = performance.now(), moving = now < quietAt;
     const top = scrollY, bottom = top + innerHeight;
-    // At reading speed draw visible plates promptly. During a sweep of
-    // more than one viewport per second, coalesce brief crossings. A
-    // pause or a plate remaining in view ends that wait independently.
+    // At reading speed prioritize visible plates. During a sweep of more
+    // than one viewport per second, hold back requests for brief crossings.
+    // A pause or a plate remaining in view ends that wait independently.
     const elapsed = now - sampleTime;
     if (!moving || elapsed >= 50) {
       if (moving && Math.abs(top - sampleTop) * 1000 > innerHeight * elapsed) sweepingUntil = quietAt;
@@ -235,9 +235,10 @@ const sleepWidth = 137, eclipseRadius = 185;
       return !area || (area.entered != null && (now >= sweepingUntil || now - area.entered >= 900));
     };
     if (remaining.size) {
+      const margin = home && moving ? Math.max(600, innerHeight) : 600;
       for (const name of remaining) {
         const area = regions[name];
-        if (area.top < bottom + 600 && area.bottom > top - 600) nearby.add(name);
+        if (area.top < bottom + margin && area.bottom > top - margin) nearby.add(name);
         if (wanted(name) || (!loading && area.entered != null)) request(name, "auto");
       }
       if (!loading && nearby.size) {
@@ -260,10 +261,14 @@ const sleepWidth = 137, eclipseRadius = 185;
         return;
       }
     }
-    // A changed layout bypasses plate batching. Let adjacent offscreen
-    // arrivals share a frame, but cap the wait for a pause in scrolling.
-    if (!needsLayout && !Object.keys(pending).some(wanted)) {
-      const due = Math.min(Math.max(quietAt, pendingSince + 80), pendingSince + 3000);
+    // Keep fast crossings from competing for bandwidth. Once decoded,
+    // visible Home art need not wait for scrolling to stop on the worker.
+    // The synchronous fallback still needs a quiet window on the UI thread.
+    const progressive = home && !!worker;
+    const ready = progressive ? (name) => regions[name].entered != null : wanted;
+    if (!needsLayout && !Object.keys(pending).some(ready)) {
+      const batch = pendingSince + 80;
+      const due = progressive ? batch : Math.min(Math.max(quietAt, batch), pendingSince + 3000);
       if (now < due) {
         clearTimeout(idleTimer);
         idleTimer = setTimeout(schedule, due - now);
@@ -433,7 +438,10 @@ function drawPage(canvas, layout, plates) {
   const contentLeft = box(".site-head").x;
   const contentRight = pageWidth - contentLeft;
   const small = pageWidth < 641;
-  const context = canvas.getContext("2d");
+  // Home has thousands of strokes. Rasterize that layer in the worker
+  // before submitting the full-size image and final passes to the GPU.
+  const separate = home && typeof document === "undefined";
+  const raster = separate ? {willReadFrequently: true} : undefined;
   const surface = () => typeof document === "undefined" ? new OffscreenCanvas(1, 1) : document.createElement("canvas");
   let seed = 779;
   const paper = "#f4f3ef", pearl = "#fbf7ea", ink = "#343e36", green = "#526458";
@@ -1149,6 +1157,12 @@ function drawPage(canvas, layout, plates) {
     }
   }
 
+  // A lost 2D context can silently drop draws. Check after the last use,
+  // before resizing a temporary surface or handing off the finished frame.
+  function checkContext(ctx) {
+    if (ctx.isContextLost?.()) throw new Error("Page illustration lost its drawing context.");
+  }
+
   // Text clearance follows the actual glyph lines even if a fallback font wraps.
   // Photographs and card interiors should read like solid sheets of paper.
   function reserve() {
@@ -1156,7 +1170,7 @@ function drawPage(canvas, layout, plates) {
     const mask = surface();
     mask.width = Math.ceil(pageWidth * scale);
     mask.height = Math.ceil(pageHeight * scale);
-    const g = mask.getContext("2d");
+    const g = mask.getContext("2d", raster);
     g.scale(scale, scale);
     const protect = (x, y, w, h, r = 0) => {
       g.beginPath();
@@ -1165,6 +1179,9 @@ function drawPage(canvas, layout, plates) {
     };
     context.save();
     context.globalCompositeOperation = "destination-out";
+    // These are alpha masks at 0.65 scale or smaller. Use the cheaper
+    // enlargement here only. restore() keeps plates and grain at high.
+    if (separate) context.imageSmoothingQuality = "medium";
     for (const {x, y, w, h, fade} of layout.blocks) {
       if (fade) {
         g.fillStyle = linear(0, y - 54, 0, y, [0, "#0000"], [1, "#000"]);
@@ -1192,7 +1209,7 @@ function drawPage(canvas, layout, plates) {
     const blur = surface();
     blur.width = mask.width;
     blur.height = mask.height;
-    const soft = blur.getContext("2d");
+    const soft = blur.getContext("2d", raster);
     for (const [radius, amount] of [[small ? 17 : 47, 0.78], [small ? 7 : 19, 0.96], [small ? 2 : 6, 0.96]]) {
       soft.filter = "blur(" + (radius * scale) + "px)";
       soft.globalAlpha = amount;
@@ -1200,6 +1217,8 @@ function drawPage(canvas, layout, plates) {
     }
     context.drawImage(blur, 0, 0, pageWidth, pageHeight);
     context.restore();
+    checkContext(g);
+    checkContext(soft);
   }
 
   function grain() {
@@ -1213,6 +1232,30 @@ function drawPage(canvas, layout, plates) {
     }
     ctx.putImageData(data, 0, 0);
     square(0, 0, pageWidth, pageHeight, context.createPattern(tile, "repeat"));
+    checkContext(ctx);
+  }
+
+  // Cropping drawImage's source rectangle can still upload the whole
+  // surface in one GPU task. Bound each source to four megapixels. Copy
+  // replaces transparent pixels too, so no earlier strip can show through.
+  function upload(layer) {
+    const rows = floor(4 * 1024 * 1024 / layer.width);
+    if (rows >= layer.height) {
+      context.drawImage(layer, 0, 0);
+      return;
+    }
+    const strip = new OffscreenCanvas(layer.width, rows);
+    const buffer = strip.getContext("2d", raster);
+    buffer.globalCompositeOperation = "copy";
+    try {
+      for (let y = 0; y < layer.height; y += rows) {
+        buffer.drawImage(layer, 0, -y);
+        context.drawImage(strip, 0, y);
+      }
+      checkContext(buffer);
+    } finally {
+      strip.width = 0;
+    }
   }
 
   // Keep the original sampling density, scaling and deterministic grain.
@@ -1220,13 +1263,30 @@ function drawPage(canvas, layout, plates) {
                       15200 / pageHeight, 15200 / pageWidth);
   canvas.width = round(pageWidth * density);
   canvas.height = round(pageHeight * density);
-  context.scale(canvas.width / pageWidth, canvas.height / pageHeight);
-  context.lineJoin = "round";
-  context.imageSmoothingQuality = "high";
+  const layer = separate ? new OffscreenCanvas(canvas.width, canvas.height) : canvas;
+  function prepare(ctx) {
+    ctx.scale(canvas.width / pageWidth, canvas.height / pageHeight);
+    ctx.lineJoin = "round";
+    ctx.imageSmoothingQuality = "high";
+  }
+  let context = layer.getContext("2d", raster);
+  prepare(context);
   if (home) {
     landing();
   } else {
     inside();
+  }
+  if (separate) {
+    const linework = context;
+    context = canvas.getContext("2d");
+    try {
+      upload(layer);
+      checkContext(linework);
+    } finally {
+      // The worker can sit idle for a long time before garbage collection.
+      layer.width = 0;
+    }
+    prepare(context);
   }
   reserve();
   grain();
@@ -1234,4 +1294,5 @@ function drawPage(canvas, layout, plates) {
   if ((home || layout.manual) && !plates.breath) {
     context.clearRect(0, 0, pageWidth, home ? box(".comparison").y : box(".manual-index").y);
   }
+  checkContext(context);
 }
