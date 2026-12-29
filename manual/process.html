@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The photographic process · Manual · Film-Juicer</title>
+<meta name="description" content="What Film-Juicer does to an image, in order: exposure, development, printing and scanning.">
+<link rel="icon" href="../assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="page">
+<header class="site-head">
+<a class="site-home" href="../index.html" aria-label="Film-Juicer home">
+<span class="site-mark" aria-hidden="true">FJ</span>
+<span class="site-word" aria-hidden="true">Film-Juicer</span>
+</a>
+<nav class="site-nav" aria-label="Primary navigation">
+<a class="site-nav-link" href="../manual/index.html" aria-current="true">Manual</a>
+<a class="site-nav-link" href="../stocks/index.html">Stocks</a>
+<a class="site-nav-link" href="../releases/index.html">Releases</a>
+<a class="site-source" href="https://github.com/oldandangry/Film-Juicer/tree/16daf75c355cb47e6715b21b66e92f81f88ad259" aria-label="Source code on GitHub"><svg width="20" height="14" viewBox="0 0 20 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M6 1 1 7l5 6M14 1l5 6-5 6M11.5 1 8.5 13"/></svg></a>
+</nav>
+<a class="site-download" href="../index.html#download" aria-label="Download"><span class="site-download-text">Download</span><svg width="14" height="16" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a>
+</header>
+<main id="main">
+<header class="chapter-head chapter-head-inner">
+<p class="kicker"><span class="marker" aria-hidden="true"></span>Manual / Chapter 02</p>
+<h1 class="chapter-title" id="page-title">The photographic process</h1>
+<p class="chapter-lede">What Film-Juicer does to an image, in order: exposure, development, printing and scanning.</p>
+</header>
+<div class="chapter-layout">
+<nav class="chapter-index" aria-labelledby="chapter-index-title" data-chapter-index>
+<p class="chapter-index-title" id="chapter-index-title">In this chapter</p>
+<ol><li><a href="#spectral-exposure"><b>01</b> Spectral exposure</a></li><li><a href="#profiles-and-development"><b>02</b> Profiles and development</a></li><li><a href="#scatter-halation-and-diffusion"><b>03</b> Scatter, halation and diffusion</a></li><li><a href="#grain-format-and-physical-artifacts"><b>04</b> Grain, format and physical artifacts</a></li><li><a href="#printing"><b>05</b> Printing</a></li><li><a href="#scanning-and-finishing"><b>06</b> Scanning and finishing</a></li></ol>
+</nav>
+<article class="chapter-body" aria-labelledby="page-title">
+<p>Film-Juicer works with the spectrum of light, at 81 wavelengths from 380 to 780 nm. It exposes the film using the stock's own sensitivity, develops that exposure into dye, and calculates how light passes through the result.</p>
+<p>Each stage acts on the one before, so similar controls can look different depending on where they work. Camera diffusion softens the light before the film is developed. Scanner blur softens the finished image. Grain is part of the film, so it is printed and scanned along with the picture.</p>
+<h2 id="spectral-exposure">Spectral exposure</h2>
+<p>An RGB image has three values for each pixel, but film responds to the whole spectrum. Film-Juicer therefore has to estimate a spectrum for each colour before it can expose the film. <strong>Spectral upsampling</strong> sets how.</p>
+<p><strong>Hanatos</strong> is the default and a good starting point, especially for wide-gamut footage. <strong>Arctic</strong> and <strong>Athanor</strong> are alternatives that work in a similar way with different data. <strong>Mallett</strong> is built on the sRGB primaries, so it is less suited to wide-gamut colours. <strong>Input gamut compression</strong> is on by default and applies to every method except Mallett.</p>
+<aside class="note" aria-labelledby="note-02-1">
+<p class="note-label" id="note-02-1">Note / Reconstruction</p>
+<p class="note-text">Many different spectra give the same RGB values, so the original one cannot be recovered. Each method makes a different estimate, which is why they give slightly different colours.</p>
+</aside>
+<figure class="exhibit" id="exhibit-02-1" data-exhibit>
+<div class="exhibit-switch" role="group" aria-label="Spectral upsampling" data-exhibit-switch hidden><button type="button" class="facet-option" data-variant-button="exhibit-02-1-hanatos" aria-pressed="true">Hanatos</button><button type="button" class="facet-option" data-variant-button="exhibit-02-1-arctic" aria-pressed="false">Arctic</button><button type="button" class="facet-option" data-variant-button="exhibit-02-1-athanor" aria-pressed="false">Athanor</button><button type="button" class="facet-option" data-variant-button="exhibit-02-1-mallett" aria-pressed="false">Mallett</button></div>
+<div class="exhibit-surround"><div class="exhibit-panel" id="exhibit-02-1-hanatos" data-variant="exhibit-02-1-hanatos"><p class="exhibit-tag">Hanatos</p><img class="exhibit-frame" src="../renders/exhibits/spectral-upsampling/hanatos-frame.jpg" width="1320" height="879" alt="" loading="lazy" decoding="async"><img class="exhibit-crop" src="../renders/exhibits/spectral-upsampling/hanatos-crop.jpg" width="1320" height="880" alt="" loading="lazy" decoding="async"></div><div class="exhibit-panel" id="exhibit-02-1-arctic" data-variant="exhibit-02-1-arctic"><p class="exhibit-tag">Arctic</p><img class="exhibit-frame" src="../renders/exhibits/spectral-upsampling/arctic-frame.jpg" width="1320" height="879" alt="" loading="lazy" decoding="async"><img class="exhibit-crop" src="../renders/exhibits/spectral-upsampling/arctic-crop.jpg" width="1320" height="880" alt="" loading="lazy" decoding="async"></div><div class="exhibit-panel" id="exhibit-02-1-athanor" data-variant="exhibit-02-1-athanor"><p class="exhibit-tag">Athanor</p><img class="exhibit-frame" src="../renders/exhibits/spectral-upsampling/athanor-frame.jpg" width="1320" height="879" alt="" loading="lazy" decoding="async"><img class="exhibit-crop" src="../renders/exhibits/spectral-upsampling/athanor-crop.jpg" width="1320" height="880" alt="" loading="lazy" decoding="async"></div><div class="exhibit-panel" id="exhibit-02-1-mallett" data-variant="exhibit-02-1-mallett"><p class="exhibit-tag">Mallett</p><img class="exhibit-frame" src="../renders/exhibits/spectral-upsampling/mallett-frame.jpg" width="1320" height="879" alt="" loading="lazy" decoding="async"><img class="exhibit-crop" src="../renders/exhibits/spectral-upsampling/mallett-crop.jpg" width="1320" height="880" alt="" loading="lazy" decoding="async"></div></div>
+<figcaption><b>Exhibit 02-1</b> · The same frame with each spectral upsampling method, and a 100% crop. Kodak Portra 400 printed onto Kodak Ektacolor Edge in Film-Juicer 2.0.0, with all other settings at their defaults.</figcaption>
+</figure>
+<p><strong>Exposure Compensation Ev</strong> and <strong>Camera auto exposure</strong> set how much light reaches the film.</p>
+<h2 id="profiles-and-development">Profiles and development</h2>
+<p>A stock profile describes several stages of photographic behaviour. Each <a href="../stocks/index.html">specimen sheet</a> plots one profile in three charts:</p>
+<ul>
+<li><strong>Spectral sensitivity</strong> describes how each layer responds across the wavelength range.</li>
+<li><strong>Characteristic curves</strong> relate exposure to developed density, including the toe, contrast and shoulder.</li>
+<li><strong>Spectral dye density</strong> describes how the developed material absorbs light at different wavelengths.</li>
+</ul>
+<p>The dye density chart shows the cyan, magenta and yellow dyes (<strong>C</strong>, <strong>M</strong>, <strong>Y</strong>), the unexposed film after processing (<strong>Min</strong>) and a neutral mid-tone (<strong>Mid</strong>).</p>
+<p>During development, exposure becomes dye density. As one layer of the film develops, it also holds back development in itself and in the other layers. The chemicals responsible are called <strong>DIR</strong> couplers (developer-inhibitor-releasing). The effect spreads slightly into neighbouring areas of the image, and it changes colour separation, local contrast and apparent sharpness.</p>
+<p>An exposure change therefore alters more than brightness. It moves the image along the stock's curves, so contrast and colour change too.</p>
+<h3 id="development-tuning">Development tuning</h3>
+<p>The <strong>Tuning</strong> group, after <strong>Print</strong>, adjusts the contrast of development:</p>
+<div class="table-scroll" tabindex="0" role="region" aria-labelledby="development-tuning">
+<table>
+<thead>
+<tr>
+<th scope="col">Control</th>
+<th scope="col">What it changes</th>
+<th scope="col">Range</th>
+<th scope="col">Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">Film gamma factor</th>
+<td data-label="What it changes">Contrast of the film</td>
+<td data-label="Range">0.05 to 4.0</td>
+<td data-label="Default">1.0</td>
+</tr>
+<tr>
+<th scope="row">Print gamma factor</th>
+<td data-label="What it changes">Contrast of the print</td>
+<td data-label="Range">0.5 to 2.0</td>
+<td data-label="Default">1.0</td>
+</tr>
+<tr>
+<th scope="row">Shadow comp</th>
+<td data-label="What it changes">Opens the print's shadows (right) or deepens them (left)</td>
+<td data-label="Range">−1.0 to 1.0</td>
+<td data-label="Default">0</td>
+</tr>
+<tr>
+<th scope="row">Highlight comp</th>
+<td data-label="What it changes">Darkens the print's highlights (right) or brightens them (left)</td>
+<td data-label="Range">−1.0 to 1.0</td>
+<td data-label="Default">0</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Gamma values below 1 reduce contrast, and values above 1 increase it. The film slider stops at 0.5 and 2.0, but you can type a value outside that range. Shadow comp and Highlight comp leave the mid-tones where they are. None of these controls can be animated.</p>
+<p>The <strong>Advanced</strong> group under <strong>DIR couplers</strong> sets how the effect levels off and how far it spreads. <strong>Langmuir donor K</strong> applies to negative films and <strong>Langmuir receiver K</strong> to reversal (slide) films. <strong>Diffusion tail</strong> and <strong>Diffusion tail weight</strong> control the wider part of the spread. Some extreme combinations do not give a usable density curve. Juicer then shows an error instead of rendering.</p>
+<h2 id="scatter-halation-and-diffusion">Scatter, halation and diffusion</h2>
+<p>Emulsion scatter spreads light within the film. Halation models light returning through the emulsion after reflection, which adds the coloured spread around bright features. Both act on film-layer exposure before development.</p>
+<p><strong>Add halation</strong> enables the scatter and halation stage and is on by default. Separate amount and spatial-scale controls adjust scatter and halation, with the film profile supplying the halation response. The scale controls change the spread; the amount controls change its contribution.</p>
+<p><strong>Advanced Halation</strong> exposes RGB scatter core widths, tail scales and tail weights. With <strong>Reflection Source</strong> set to <strong>Profile</strong>, reflection follows the selected film stock; <strong>Custom</strong> uses your saved RGB reflection strengths and first-bounce widths. Custom starts from fixed defaults, so switching from Profile can change the image immediately. Switching stocks or returning to Profile keeps the saved Custom values. Widths are in micrometres and scale with the camera film format. <strong>Bounces</strong> and <strong>Bounce Decay</strong> control the reflection spread; <strong>Renormalize</strong> preserves uniform exposure, while turning it off makes the reflection additive.</p>
+<p><strong>Highlight Reconstruction</strong> boosts the brightest parts of the image before diffusion and halation. It works even when <strong>Add halation</strong> is off. <strong>Highlight Boost (EV)</strong> sets the largest boost in stops, and zero turns it off. <strong>Highlight Protection (EV)</strong> sets how many stops above mid-grey the boost begins. With <strong>Highlight Boost Range</strong> at 0, the boost stays close to the brightest point. At 1, it reaches further down. The boost is measured from the brightest pixel in the frame, so a low-resolution preview can differ slightly from the final render.</p>
+<p>Camera and print diffusion are separate stages, each with Glimmerglass, Black Pro-Mist, Pro-Mist and CineBloom families. Camera diffusion acts before film development; print diffusion acts on the enlarger exposure before print development. Core, halo, bloom, warmth and scale controls adjust the selected family's response.</p>
+<p>Decide first whether the diffusion belongs on the camera or on the print. That choice usually matters more than small changes to its size.</p>
+<h2 id="grain-format-and-physical-artifacts">Grain, format and physical artifacts</h2>
+<p>Grain is part of the film's density, so it varies with exposure and is printed and scanned with the picture. It is off by default. Turn on <strong>Add grain</strong> to use it.</p>
+<p>The default model is <strong>Legacy</strong>. Start from a <strong>Grain Preset</strong> (Fine, Medium or Coarse), then adjust <strong>Grain Amount (EV)</strong>, <strong>Grain Size (px)</strong>, <strong>Grain Sharpness</strong>, <strong>Grain Chroma</strong> and <strong>Grain Texture</strong>. The <strong>Advanced</strong> group has finer control over particle size, uniformity and clumping.</p>
+<p><strong>Camera film format preset</strong> offers common sizes such as Super 16, 35 mm and 6x7. You can also type the longest side of the image area into <strong>Camera film format (mm)</strong>, from 8 to 120 mm. The size affects grain, DIR, diffusion and halation, so set it before you adjust them.</p>
+<p>Film dust and film scratches move with the film. Gate dust and gate scratches stay still while the picture moves behind them. <strong>Gate weave</strong> adds that movement, and is off by default. Dust and scratches are still being improved.</p>
+<h3 id="grain-v2-beta">Grain v2 (beta)</h3>
+<p>Grain v2 is a newer grain model with its own data for all 20 films. In <strong>Grain</strong>, turn on <strong>Add grain</strong> and change <strong>Model</strong> from <strong>Legacy</strong> to <strong>Grain v2 (beta)</strong>. It has three controls:</p>
+<div class="table-scroll" tabindex="0" role="region" aria-labelledby="grain-v2-beta">
+<table>
+<thead>
+<tr>
+<th scope="col">Control</th>
+<th scope="col">Range</th>
+<th scope="col">Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">Amount (EV)</th>
+<td data-label="Range">−3 to +3</td>
+<td data-label="Default">0</td>
+</tr>
+<tr>
+<th scope="row">Size (µm)</th>
+<td data-label="Range">0.5 to 4</td>
+<td data-label="Default">1</td>
+</tr>
+<tr>
+<th scope="row">Colour</th>
+<td data-label="Range">0 to 1</td>
+<td data-label="Default">1</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>With a small film format, a high <strong>Amount (EV)</strong> and a small <strong>Size (µm)</strong>, the grain can go beyond what the model can represent. Juicer then shows a range error instead of rendering. Lower <strong>Amount (EV)</strong> by up to one stop, or use a larger film format.</p>
+<p>Resolve's thumbnails can appear without Grain v2. The timeline always shows it.</p>
+<p>Each film's page in <a href="../stocks/index.html">Stocks</a> links to the sources for its grain data.</p>
+<h2 id="printing">Printing</h2>
+<p><strong>Print paper</strong> lists photographic papers and motion-picture print films. It stays the same when you change the film, so check the film's page in <a href="../stocks/index.html">Stocks</a> for a suggested print.</p>
+<p><strong>Enlarger Y offset</strong>, <strong>Enlarger M offset</strong> and <strong>Enlarger C offset</strong> adjust the colour of the enlarger's light in Kodak CC units. Zero is a neutral balance calibrated for the film and paper you chose, so you only add your own correction. Expect to rebalance when you change either one.</p>
+<p><strong>Print exposure</strong> is a multiplier: 1.0 is the baseline and 2.0 doubles the exposure. It differs from the camera's exposure compensation, which is in stops. <strong>Print preflash</strong> adds a uniform exposure before print development, changing the response most where the image contributes little exposure. <strong>Print exposure compensation</strong> uses a simulated mid-grey reference to compensate for the camera exposure adjustment when calculating print exposure.</p>
+<p><strong>Preflash Y offset</strong>, <strong>Preflash M offset</strong> and <strong>Preflash C offset</strong> adjust the colour of the preflash only.</p>
+<p>You do not need to set <strong>Scan route</strong>. It follows the film: negative films are printed, and reversal (slide) films are scanned directly. You can change it to experiment, for example to scan a negative without printing it.</p>
+<h2 id="scanning-and-finishing">Scanning and finishing</h2>
+<p>The scanner calculates the colour of the developed film or print under its viewing light, and converts it to the output colour space.</p>
+<p><strong>Scanner black correction</strong> and <strong>Scanner white correction</strong> set the black and white points, and are off by default. <strong>Glare</strong> adds a little stray light to prints, and is on by default. <strong>Scanner lens blur</strong> and <strong>Scanner unsharp mask</strong> set the final softness and sharpness. Some sharpening is on by default.</p>
+<p>Use these controls to finish the scan. To change how the film was exposed or how the print was balanced, go back to those stages.</p>
+<nav class="chapter-foot" aria-label="Chapters"><a class="chapter-step" href="index.html">← Return to the manual</a><a class="chapter-step" href="colour.html" rel="next">Next: Colour management →</a></nav>
+</article>
+</div>
+<script src="../assets/js/site.js" defer></script>
+</main>
+<footer class="site-foot">
+<nav class="site-foot-nav" aria-label="Footer navigation">
+<a class="site-nav-link" href="../manual/index.html" aria-current="true">Manual</a>
+<a class="site-nav-link" href="../stocks/index.html">Stocks</a>
+<a class="site-nav-link" href="../releases/index.html">Releases</a>
+<a class="site-nav-link" href="https://github.com/oldandangry/Film-Juicer/tree/16daf75c355cb47e6715b21b66e92f81f88ad259">Source code</a>
+<a class="site-nav-link" href="../index.html#download">Download</a>
+</nav>
+<div class="site-licences">
+<p>Website © 2026 oldandangry&nbsp;· All rights reserved&nbsp;· <a href="../manual/status.html#copyright-and-licences">Copyright and licences</a></p>
+<p>Plug-in GPL-3.0-only&nbsp;· Profile data and charts <span class="license-name">CC BY-SA 4.0</span></p>
+</div>
+</footer>
+</div>
+<script src="../assets/js/illustrations.js" defer></script>
+</body>
+</html>
