@@ -112,14 +112,21 @@ namespace {
         double sigma;
     };
 
+    struct BlurReferences {
+        ScatterHalationGaussianDescriptor filter;
+        std::vector<float> exact;
+        std::vector<double> quality;
+    };
+
     // Reference sweeps start at the stored terminal. The quality calculation keeps
     // double stores and full feedback, independently of the exact float-store check.
-    void check_raster(Raster raster, const std::vector<float>& input, std::vector<float>* checked = nullptr, bool requireQuality = true) {
+    void prepare_references(Raster raster, const std::vector<float>& input, BlurReferences& references) {
         const auto [width, height, sigma] = raster;
-        const auto filter = wide_filter(sigma);
+        auto& [filter, exact, quality] = references;
+        filter = wide_filter(sigma);
         const auto reference = reference_factors(sigma);
-        auto exact = input;
-        std::vector<double> quality(input.begin(), input.end());
+        exact = input;
+        quality.assign(input.begin(), input.end());
         struct Line {
             int start;
             int stride;
@@ -141,18 +148,24 @@ namespace {
                 quality[i] = place;
                 if (!std::isfinite(exact[i]) || !std::isfinite(place) || !std::isfinite(state.speed) ||
                     !std::isfinite(state.average) || !std::isfinite(average) || !std::isfinite(speed)) {
-                    FAIL() << "nonfinite sweep at " << i;
+                    return ::testing::AssertionFailure() << "nonfinite sweep at " << i;
                 }
             }
+            return ::testing::AssertionSuccess();
         };
         for (int y = 0; y < height; ++y) {
-            sweep({y * width, 1, width});
-            sweep({y * width + width - 1, -1, width});
+            ASSERT_TRUE(sweep({y * width, 1, width}));
+            ASSERT_TRUE(sweep({y * width + width - 1, -1, width}));
         }
         for (int x = 0; x < width; ++x) {
-            sweep({(height - 1) * width + x, -width, height});
-            sweep({x, width, height});
+            ASSERT_TRUE(sweep({(height - 1) * width + x, -width, height}));
+            ASSERT_TRUE(sweep({x, width, height}));
         }
+    }
+
+    void check_device(Raster raster, const std::vector<float>& input, const BlurReferences& references, bool requireQuality = true) {
+        const auto [width, height, sigma] = raster;
+        const auto& [filter, exact, quality] = references;
         const auto area = input.size();
         const auto bytes = area * sizeof(float);
         float* memory = nullptr;
@@ -186,9 +199,6 @@ namespace {
         const auto [low, high] = std::ranges::minmax(quality);
         const double peak = std::max(std::abs(low), std::abs(high));
         const double bound = peak * 1.0e-6;
-        if (checked) {
-            *checked = exact;
-        }
         if (requireQuality) {
             EXPECT_LE(error, bound);
             const auto [minimum, maximum] = std::ranges::minmax(actual);
@@ -215,6 +225,12 @@ namespace {
         for (std::size_t i = 0; i < area; ++i) {
             ASSERT_EQ(std::bit_cast<std::uint32_t>(actual[i]), std::bit_cast<std::uint32_t>(exact[i])) << i;
         }
+    }
+
+    void check_raster(Raster raster, const std::vector<float>& input, bool requireQuality = true) {
+        BlurReferences references;
+        ASSERT_NO_FATAL_FAILURE(prepare_references(raster, input, references));
+        check_device(raster, input, references, requireQuality);
     }
 
     void check_signals(Raster raster) {
@@ -259,14 +275,14 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(check_raster({1, 5592406, 979999.9944192704}, step));
         // Execution and finiteness only at the maximum custom tail.
         const double pitch = static_cast<float>(8000.0 / 5592406);
-        ASSERT_NO_FATAL_FAILURE(check_raster({1, 5592406, 1000000.0 * 2.7684 * 2.0 / pitch}, step, nullptr, false));
+        ASSERT_NO_FATAL_FAILURE(check_raster({1, 5592406, 1000000.0 * 2.7684 * 2.0 / pitch}, step, false));
     }
 
     void legacy_column(int height, double format) {
         constexpr int width = 4;
         const auto count = static_cast<std::size_t>(height) * width;
         const auto bytes = count * sizeof(float);
-        std::vector<float> input(count, 1.F), blur, actual(count);
+        std::vector<float> input(count, 1.F), actual(count);
         std::array<std::vector<float>, 3> sums;
         std::fill_n(input.end() - width, width, 0.F);
         ScatterHalationFrameDescriptor schedule{};
@@ -282,17 +298,20 @@ namespace {
         for (unsigned i = 0; i < 3; ++i) {
             const double sigma = 65.0 * std::sqrt(1.0 + i) / pitch;
             std::printf("stock format=%.0f pitch=%.17g bounce=%u full %dx%d sigma=%.17g\n", format, pitch, i + 1, width, height, sigma);
+            const Raster raster{width, height, sigma};
+            BlurReferences references;
+            ASSERT_NO_FATAL_FAILURE(prepare_references(raster, input, references));
             for (auto& channel : schedule.channels) {
-                channel.bounce[i] = wide_filter(sigma);
+                channel.bounce[i] = references.filter;
             }
             for (const int band : {65536, 32749}) {
                 JuicerTest::calls.halationBandSamples = band;
-                ASSERT_NO_FATAL_FAILURE(check_raster({width, height, sigma}, input, &blur));
+                ASSERT_NO_FATAL_FAILURE(check_device(raster, input, references));
                 std::printf("band=%d isolated=%u exact=%zu\n", band, i + 1, count);
             }
             sums[i].resize(count);
             for (std::size_t j = 0; j < count; ++j) {
-                sums[i][j] = std::fma(schedule.bounceWeights[i], blur[j], i == 0 ? 0.F : sums[i - 1][j]);
+                sums[i][j] = std::fma(schedule.bounceWeights[i], references.exact[j], i == 0 ? 0.F : sums[i - 1][j]);
             }
         }
         float* memory = nullptr;
