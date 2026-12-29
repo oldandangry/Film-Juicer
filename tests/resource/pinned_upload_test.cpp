@@ -614,7 +614,9 @@ namespace {
             ASSERT_EQ(cudaEventQuery(event), cudaErrorNotReady);
         }
 
-        ASSERT_FALSE(upload_without_trim(stbn, 0));
+        StagedHostUpload busy;
+        ASSERT_FALSE(stage(busy, stbn));
+        EXPECT_TRUE(busy.capExceeded);
         EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
         EXPECT_FALSE(JuicerCuda::allocation_capacity_exhausted(failure));
         EXPECT_EQ(calls.copies, copies + 2);
@@ -825,7 +827,9 @@ namespace {
                 calls.observedDestroyEvent = calls.lastUploadEvent;
             }
             // Only the unpublished event now prevents whole-block reuse or trim.
-            EXPECT_FALSE(upload_without_trim(stbn, 0));
+            StagedHostUpload busy;
+            EXPECT_FALSE(stage(busy, stbn));
+            EXPECT_TRUE(busy.capExceeded);
             EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
             EXPECT_FALSE(JuicerCuda::allocation_capacity_exhausted(failure));
             EXPECT_EQ(calls.copies, 0U);
@@ -858,7 +862,9 @@ namespace {
         calls.nextQuery = cudaErrorContextIsDestroyed;
         EXPECT_FALSE(upload_without_trim(stbn, 0));
         EXPECT_TRUE(JuicerCuda::context_loss(failure));
-        EXPECT_FALSE(upload_without_trim(stbn, 0));
+        StagedHostUpload busy;
+        EXPECT_FALSE(stage(busy, stbn));
+        EXPECT_TRUE(busy.capExceeded);
         EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
         EXPECT_EQ(calls.copies, 1U);
     }
@@ -883,7 +889,9 @@ namespace {
             EXPECT_EQ(calls.failedRecordEvent, previous);
             EXPECT_EQ(cudaEventQuery(previous), cudaSuccess);
         }
-        EXPECT_FALSE(upload_without_trim(stbn, 0));
+        StagedHostUpload busy;
+        EXPECT_FALSE(stage(busy, stbn));
+        EXPECT_TRUE(busy.capExceeded);
         EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
         EXPECT_EQ(calls.copies, 2U);
         gate->release();
@@ -892,12 +900,15 @@ namespace {
     }
 
     TEST_F(PinnedUpload, ExpiredSourceAndBusyPool) {
-        const std::uint8_t byte = 0;
-        ASSERT_FALSE(upload(&byte, kCap + 1));
+        std::vector<std::uint8_t> source(kCap + 1, 0x31);
+        StagedHostUpload oversized;
+        ASSERT_FALSE(stage(oversized, source));
+        EXPECT_FALSE(oversized.reservation.staged);
+        EXPECT_TRUE(oversized.capExceeded);
         EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
         EXPECT_FALSE(JuicerCuda::allocation_capacity_exhausted(failure));
         EXPECT_EQ(calls.copies, 0U);
-        std::vector<std::uint8_t> source(kCap, 0x31);
+        source.resize(kCap);
         ASSERT_TRUE(upload(source.data(), source.size())) << failure.diagnostic;
         require_cuda(cudaStreamSynchronize(stream));
         const auto* warmed = calls.lastStaging;
@@ -906,7 +917,9 @@ namespace {
         ASSERT_TRUE(upload(source.data(), source.size())) << failure.diagnostic;
         ASSERT_EQ(calls.lastStaging, warmed);
         auto* const event = calls.lastEvent;
-        ASSERT_FALSE(upload(&byte, 1));
+        StagedHostUpload busy;
+        ASSERT_FALSE(stage(busy, {0x52}));
+        EXPECT_TRUE(busy.capExceeded);
         EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
         EXPECT_FALSE(JuicerCuda::allocation_capacity_exhausted(failure));
         EXPECT_EQ(calls.copies, 2U);
