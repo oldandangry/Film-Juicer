@@ -60,7 +60,10 @@ const sleepWidth = 137, eclipseRadius = 185;
     } else if (releases) {
       ends.h1 = endOfText("h1");
     }
-    if (manual) anchors.push(".manual-index");
+    if (manual) {
+      anchors.push(".manual-index", ".chapter-lede");
+      for (const q of ["h1", ".kicker", ".chapter-lede"]) ends[q] = endOfText(q);
+    }
     for (const q of anchors) {
       boxes[q] = box($(q));
     }
@@ -306,7 +309,8 @@ const sleepWidth = 137, eclipseRadius = 185;
     loading++;
     const image = new Image();
     image.fetchPriority = priority;
-    image.src = new URL("../plates/" + name + ".png" + script.search, script);
+    const file = name === "owl" ? "owl.webp" : name + ".png";
+    image.src = new URL("../plates/" + file + script.search, script);
     try {
       await image.decode();
       if (stopped) return;
@@ -332,7 +336,7 @@ const sleepWidth = 137, eclipseRadius = 185;
       stop();
       return;
     }
-    const first = home || manual ? "breath" : stocks ? "imago" : releases ? "descent" : "witness";
+    const first = manual ? "owl" : home ? "breath" : stocks ? "imago" : releases ? "descent" : "witness";
     if (!sheet) request(first);
     if (window.Worker && window.OffscreenCanvas && window.createImageBitmap &&
         window.ImageBitmapRenderingContext) {
@@ -365,7 +369,7 @@ function plateRegions(layout) {
   const box = (selector) => layout.boxes[selector];
   if (layout.manual) {
     const y = box(".site-foot").y - 148;
-    return {breath: {top: 0, bottom: box(".manual-index").y}, sleep: {top: y - 41, bottom: y + 41}};
+    return {owl: {top: 0, bottom: box(".manual-index").y}, sleep: {top: y - 41, bottom: y + 41}};
   }
   if (!layout.home) return {};
   const photo = box(".comparison");
@@ -562,251 +566,663 @@ function drawPage(canvas, layout, plates) {
     endTransform();
   }
 
-  // The eyespot recurs at four different orders of magnification.
-  function sun(x, y, r, detail = true) {
-    beginTransform(x, y, r / 25);
-    wash(0, 0, 86, 86, straw, 0.57);
-    disc(0, 0, 33, paper, alpha(gold, 0.64), 0.8);
-    for (const n of [26, 28, 30]) {
-      disc(0, 0, n, null, n === 28 ? gold : ink, n === 28 ? 1.5 : 0.65);
+  // One grain passes through seven divisions of light. Its two facets recur
+  // in the selvage, the lens, the ocelli and the plumb line below the eye.
+  const contour = alpha(ink, 0.91), etch = alpha(line, 0.74), brass = alpha(gold, 0.94);
+  const thread = alpha(green, 0.58), shade = alpha(warm, 0.49);
+  const stroke = (p, color = etch, weight = 0.65) => drawPath(p, null, color, weight);
+
+  function lozenge(x, y, w, h, color = gold) {
+    pane([[x, y - h], [x + w, y], [x, y + h], [x - w, y]], color, ink, 0.85);
+    pane([[x, y - h], [x + w, y], [x, y + h]], alpha(pearl, 0.7), null);
+  }
+
+  // A pierced rivet, drawn over the intersecting rules.
+  function pin(x, y, r = 3.3, color = ink) {
+    disc(x, y, r + 1.15, paper);
+    disc(x, y, r, pearl, color, 0.9);
+    disc(x, y, r * 0.51, color);
+  }
+
+  // Group engraved lines of the same cut. Keep all joints on the same
+  // polar divisions, even when only a short part of the limb is visible.
+  function divisions(x, y, radius, from, to, count, length, color, weight) {
+    const marks = new Path2D(), end = radius + length;
+    for (let n = 0; n < count; n++) {
+      const t = from + (to - from) * n / count;
+      const u = cos(t), v = sin(t);
+      marks.moveTo(x + radius * u, y + radius * v);
+      marks.lineTo(x + end * u, y + end * v);
     }
-    const g = linear(-22, -17, 16, 24, [0, "#25382f"], [0.58, ink], [1, "#685638"]);
-    disc(0, 0, 24, g);
-    for (let i = -22; i < 24; i += 1.55) {
-      const l = sqrt(24 * 24 - i * i);
-      rule(-l, i, l, i, alpha(straw, 0.28), 0.45);
+    stroke(marks, color, weight);
+  }
+
+  function orbits(x, y, r, from = -PI, to = PI, spikes = true) {
+    beginTransform(x, y);
+    const span = to - from;
+    const steps = span === tau ? 28 : max(3, round(r * span / 42));
+    const pitch = span / steps;
+    const unit = clamp(r / 148, 0.54, 1.25);
+    for (const [d, color, width] of [[0, contour, 1.1], [3, gold, 0.8], [12, etch, 0.68],
+                                     [16, thread, 0.56], [23, shade, 0.55]]) {
+      arc(0, 0, r + d * unit, from, to, color, width);
     }
-    arc(0, 0, 22.7, 0.1, 2.77, straw, 1.35);
-    arc(0, 0, 20.8, 0.37, 2.58, gold, 0.69);
-    glint(0, 0, 8, pearl);
-    if (detail) {
-      for (let i = 0; i < 96; i++) {
-        beginTransform(0, 0, 1, i * tau / 96);
-        rule(
-            0, -32, 0,
-            -(i % 12 === 0    ? 44 :
-                  i % 3 === 0 ? 39 :
-                                35),
-            i % 3 === 0 ? gold : line, i % 3 === 0 ? 0.85 : 0.57);
+    divisions(0, 0, r + 12 * unit, from, to, steps * 14, -3 * unit, thread, 0.57);
+    divisions(0, 0, r + 12 * unit, from, to, steps * 2, -6.5 * unit, warm, 0.97);
+    divisions(0, 0, r, from, to, steps, 16 * unit, green, 0.98);
+    for (let n = 0; n < steps; n++) {
+      const a = from + n * pitch;
+      if (n % 3 === 0) {
+        arc(0, 0, r + 1.5 * unit, a, a + pitch, n % 2 ? green : gold, 2.45 * unit);
+        arc(0, 0, r + 16 * unit, a, a + pitch * 0.5, contour, 1.52);
+      }
+      if (spikes && n % 4 === 1) {
+        beginTransform(r * cos(a), r * sin(a), unit, a + PI / 2);
+        stroke("M-12 -16L0 -28L12 -16 M0 -5V-39", green, 0.89);
+        lozenge(0, -17, 3.8, 10, n % 8 === 1 ? green : gold);
+        disc(0, -39, 1.72, rust);
         endTransform();
       }
-      arc(0, 0, 41, PI, PI * 1.7, green);
-      arc(0, 0, 41, -0.5, 1.4, warm);
-      for (const s of [-1, 1]) {
-        rule(0, s * 30, 0, s * 78, alpha(warm, 0.85));
-        pane([[-2, s * 49], [0, s * 42], [2, s * 49], [0, s * 56]], gold, warm, 0.6);
-        disc(0, s * 72, 1.5, rust);
-      }
+    }
+    for (const a of span < tau ? [from, to] : [from]) {
+      beginTransform(r * cos(a), r * sin(a), unit, a + PI / 2);
+      stroke("M0 5V-29", contour, 1.14);
+      pin(0, -7, 3.6);
+      endTransform();
     }
     endTransform();
   }
 
-  // Alternating pairs of scales. The central strut splits into chevrons,
-  // clear panes, long veins and finally the teeth of a feathered antenna.
-  function comb(x, y, length, scale, angle, opacity = 1) {
-    beginTransform(x, y, scale, angle, opacity);
-    const h = length / scale;
-    const count = clamp(floor(h / 26), 4, 13);
-    const step = min(22, h / (count + 2));
-    const fade =
-        linear(0, -24, 0, h + 55, [0, alpha(green, 0)], [0.18, green], [0.84, warm], [1, alpha(warm, 0)]);
-    for (const i of [-1, 1]) {
-      beginTransform(0, 0, 1, 0, 1, i);
-      rule(2, -24, 2, h + 55, fade, 0.86);
-      rule(6, -80, 6, h + 19, alpha(warm, 0.52), 0.55);
-      for (let n = 0; n < count; n++) {
-        const t = n / (count - 1), w = 9 + 25 * sin(PI * (0.03 + 0.86 * t));
-        const v = n * step + 12, e = v + w * 0.85;
-        const k = n === 1 || n === count - 3 ? gold : n % 4 === 2 ? green : n % 3 === 0 ? mist : pearl;
-        trace([[3, v - 8], [w + 7, e - 8], [w + 7, e + step * 1.85]], alpha(line, 0.72), 0.58);
-        pane([[3, v], [w, e - 3], [w, e + step * 0.6], [3, v + step * 0.62]], alpha(k, 0.65), line, 0.82);
-        pane(
-            [[w, e - 3], [w + 4, e - 7], [w + 4, e + step * 0.46], [w, e + step * 0.6]],
-            alpha(n % 2 ? moss : straw, 0.64), line, 0.6);
-        for (let j = 1; j < 4; j++) {
-          rule(3, v + j * 2, w, e - 3 + j * 2, alpha(warm, 0.56), 0.48);
+  function sun(x, y, r, detail = true) {
+    beginTransform(x, y, r / 25);
+    wash(0, 0, 74, 74, straw, 0.56);
+    disc(0, 0, 33, paper, warm, 0.82);
+    disc(0, 0, 30, straw, ink, 1.07);
+    disc(0, 0, 27, gold, pearl, 1.18);
+    disc(0, 0, 24.7, linear(-13, -23, 12, 24, [0, "#25382f"], [0.61, ink], [1, "#685638"]), ink, 1.2);
+    const lines = new Path2D();
+    for (let i = -22; i <= 22; i += 1.6) {
+      const l = sqrt(23 * 23 - i * i);
+      lines.moveTo(-l, i);
+      lines.lineTo(l, i);
+    }
+    stroke(lines, alpha(straw, 0.35), 0.52);
+    drawPath("M-22 4A22.4 22.4 0 0 0 22 4Q0 32 -22 4", straw);
+    arc(0, 0, 19.8, 0.35, 2.79, gold, 0.89);
+    stroke("M-14 0H14 M0 -17V14", alpha(straw, 0.76), 0.7);
+    glint(0, 0, 10.4, pearl);
+    if (detail) {
+      divisions(0, 0, 33, 0, tau, 112, 3.4, warm, 0.66);
+      divisions(0, 0, 33, 0, tau, 28, 8, ink, 0.88);
+      for (let i = 0; i < 7; i++) {
+        const a = i * tau / 7 - PI / 2;
+        arc(0, 0, 39, a + 0.04, a + tau / 7 - 0.04, i % 2 ? green : gold, 1.52);
+        beginTransform(0, 0, 1, a + PI / 2);
+        pane([[-2.8, -39], [0, -51], [2.8, -39], [0, -35]], i ? straw : green, warm, 0.82);
+        endTransform();
+      }
+      stroke("M0 34V78 M0 -51V-65", warm, 0.76);
+      lozenge(0, 55, 2.9, 10.4);
+      disc(0, 78, 1.8, rust);
+    }
+    endTransform();
+  }
+
+  // The straight part of each border is also the stem of the next plant.
+  // Three cuts of glass share a 56-unit light. Mobile gets fewer divisions
+  // so an uncoloured pane still has some open paper between its leads.
+  function sheaf(compact) {
+    for (const side of [-1, 1]) {
+      beginTransform(0, 0, 1, 0, 1, side);
+      drawPath("M2 28L12 18H22V159L13 168V56L2 67Z", alpha(pearl, 0.76), green, 1.07);
+      drawPath("M13 18H22V62L13 71Z", straw, line, 1);
+      drawPath("M15 22H20V58L15 63Z", gold);
+      drawPath("M2 28L12 18V51L2 61Z", mist, ink, 0.88);
+      stroke("M2 28V222L0 224 M26 0V164L8 182V241 M13 168L2 179", contour, 1.28);
+      stroke("M2 33L17 18 M2 40L12 30 M22 36H26 M22 148H26 M21 169V194L12 203V237", etch, 0.8);
+      const n = compact ? 4 : 7, step = 97 / n;
+      for (let j = 0; j < n; j++) {
+        const y = 81 + j * step;
+        const color = j === n - 1 ? green : j === 1 ? gold : j % 3 ? paper : mist;
+        pane([[2, y], [22, y - 20], [22, y - 20 + step], [2, y + step]], paper, green, 1.16);
+        pane([[13, y - 11], [22, y - 20], [22, y - 11]], color, ink, 0.84);
+        rule(13, y - 11, 13, y + step - 11, etch, 0.95);
+        if (!compact) {
+          pane([[2, y], [13, y - 11], [13, y - 8], [2, y + 3]], alpha(color, 0.82), warm, 0.68);
         }
-        if (n % 3 === 2) {
-          rule(w + 9, e - 18, w + 9, e + 42, alpha(ink, 0.52), 0.55);
-          square(w + 7, e - 12, 4, 7, n === 2 ? gold : green, line, 0.46);
+      }
+      square(21.3, 39, 5.4, 17, green, ink, 0.77);
+      square(21.3, 60, 5.4, 5, gold, ink, 0.77);
+      endTransform();
+    }
+    stroke("M0 4V36 M0 189V260", gold, 1.3);
+    lozenge(0, 16, 5, 14, green);
+    lozenge(0, 210, 4.5, 21);
+    pin(0, 242, 4.8);
+  }
+
+  function spindle(compact) {
+    // The same pointed oval is successively a husk, a lens and an eye.
+    for (const side of [-1, 1]) {
+      beginTransform(0, 0, 1, 0, 1, side);
+      drawPath("M0 18C0 67 27 68 27 123C27 168 5 184 0 222Z", paper, contour, 1.38);
+      drawPath("M0 43Q47 125 0 199Q30 125 0 43Z", side < 0 ? straw : mist, green, 0.93);
+      stroke("M7 0V39L26 58V93 M17 18V44L29 56V116 M9 237V196L24 181V153", etch, 0.92);
+      drawPath("M7 39V13L17 23V49Z", side === 1 ? straw : green, line, 0.9);
+      stroke("M0 124H32 M0 119H27 M0 129H27", green, 1.06);
+      if (!compact) {
+        stroke("M0 58Q34 126 0 189 M0 66Q26 126 0 180 M0 76Q17 126 0 169", warm, 0.8);
+        for (let j = 0; j < 5; j++) {
+          const y = 53 + j * 7;
+          rule(20, y, 26, y + 6, line, 0.74);
         }
       }
       endTransform();
     }
-    pane([[0, h + 21], [-5, h - 3], [0, h - 19], [5, h - 3]], straw, warm);
-    pane([[0, h + 21], [0, h - 19], [5, h - 3]], green, ink, 0.5);
-    rule(0, h + 21, 0, h + 56, gold, 0.65);
-    disc(0, h + 56, 1.7, rust);
-    endTransform();
+    stroke("M0 0V241", gold, 1.4);
+    lozenge(0, 73, 4, 20, green);
+    disc(0, 124, 19.4, paper, ink, 1.4);
+    sun(0, 124, 11.6, false);
+    lozenge(0, 179, 3.8, 19);
+    pin(0, 222, 4.7);
   }
 
-  // Rays through a section of a compound objective. Distances run backwards
-  // from the focal point so the same assembly can be suspended on any axis.
+  function lantern() {
+    // Stepped returns borrow the square shoulders of the lens barrel.
+    drawPath("M-14 11H14V141H-14Z", paper, green, 1.2);
+    for (const side of [-1, 1]) {
+      beginTransform(0, 0, 1, 0, 1, side);
+      const v = side < 0 ? 21 : 47;
+      drawPath("M4 0V149L0 153H-1 M10 0V169L0 179", null, ink, 0.96);
+      square(15, v, 10, 78, side < 0 ? mist : straw, ink, 1.15);
+      square(15, v, 10, 10, side < 0 ? green : gold, ink, 0.9);
+      rule(20, v + 10, 20, v + 122, etch, 0.85);
+      square(15, v + 54, 10, 7, green, ink, 0.9);
+      for (let j = 0; j < 4; j++) {
+        square(16, v + 82 + 9 * j, 8, 8, j === 1 ? gold : paper, line, 0.76);
+      }
+      endTransform();
+    }
+    square(-16, 41, 32, 32, paper, ink, 1.62);
+    square(-12, 45, 24, 24, straw, gold, 1.45);
+    square(-9, 48, 18, 18, green, ink, 1.07);
+    glint(0, 57, 8.3, pearl);
+    square(-14, 111, 28, 28, pearl, green, 1.3);
+    lozenge(0, 125, 10, 10);
+    stroke("M0 139V202", gold, 1.34);
+    pin(0, 179, 4);
+    disc(0, 202, 2.36, rust);
+  }
+
+  function margins(start, bottom) {
+    const compact = contentLeft < 36;
+    const scale = clamp(contentLeft / 79, 0.27, 1.49);
+    const x = min(contentLeft * 0.49, 102);
+    for (const side of [-1, 1]) {
+      // Reserve a narrow bed of paper below the rails. Rays can run
+      // beneath a border, but cannot leave a stub on the opposite side.
+      beginTransform(side === 1 ? x : pageWidth - x, start, scale, 0, 1, side);
+      const veil = linear(12, 0, 36, 0, [0, alpha(paper, 0.98)], [0.48, alpha(paper, 0.9)], [1, alpha(paper, 0)]);
+      const edge = x / scale;
+      square(-edge, -start / scale, edge + 36, bottom / scale, veil);
+      context.globalAlpha *= compact ? 0.82 : 0.92;
+      const h = (bottom - start) / scale;
+      const fade = linear(0, 0, 0, h, [0, alpha(green, 0)], [0.047, thread], [0.92, etch], [1, alpha(ink, 0)]);
+      const rails = new Path2D();
+      for (const d of compact ? [-10, 0, 10] : [-18, -10, -5, 5, 10, 18]) {
+        rails.moveTo(d, 0);
+        rails.lineTo(d, h);
+      }
+      stroke(rails, fade, compact ? 1.48 : 0.79);
+      const pitch = max(470, min(h / 2.6, 596), 264 / scale);
+      const rows = floor(h / pitch);
+      for (let n = 0; n < rows; n++) {
+        const y = (n + (side === 1 ? 0.57 : 0.43)) * h / rows;
+        const kind = (n + (side === 1 ? 0 : 1)) % 3;
+        const up = n % 2 !== 0;
+        beginTransform(0, y, 1, up ? PI : 0);
+        const length = kind === 2 ? 202 : 248;
+        const half = length / 2;
+        square(-19, -half, 38, length, alpha(paper, 0.97));
+        stroke(`M-18 ${-half}L-10 ${-half - 8}H10L18 ${-half} M-18 ${half}L-10 ${half + 8}H10L18 ${half}`, etch, 0.85);
+        stroke("M-10 -172V-145L0 -135L10 -145V-172 M-5 116V144L0 149L5 144V116", green, 1.15);
+        stroke("M0 -187V-108 M0 103V187", gold, 1.18);
+        pin(0, -187, 3.7, warm);
+        disc(0, 187, 2.32, rust);
+        beginTransform(0, -half);
+        if (kind === 0) sheaf(compact);
+        if (kind === 1) spindle(compact);
+        if (kind === 2) lantern();
+        endTransform();
+        endTransform();
+        if (n + 1 < rows) {
+          const mid = y + h / (2 * rows);
+          square(-11, mid - 12, 22, 24, paper, ink, 1);
+          square(-7, mid - 8, 14, 16, n % 2 ? green : straw, warm, 0.9);
+          lozenge(0, mid, 4, 7, n % 2 ? gold : green);
+          rule(-18, mid, -11, mid, green, 1.2);
+          rule(11, mid, 18, mid, green, 1.2);
+        }
+      }
+      endTransform();
+    }
+  }
+
+  // Section through a six-element objective. The stop is a real break in
+  // the mount, with the marginal ray just inside its knife edge.
   function objective(x, y, s, angle) {
     beginTransform(x, y, s, angle);
-    rule(-830, 0, 72, 0, alpha(warm, 0.7), 0.64);
+    const axis = linear(-740, 0, 0, 0, [0, alpha(ink, 0)], [0.41, etch], [1, green]);
+    rule(-740, 0, 27, 0, axis, 0.79);
     for (const sign of [-1, 1]) {
       beginTransform(0, 0);
       context.scale(1, sign);
-      for (let j = 0; j < 6; j++) {
-        const o = 51 + j * 7.3;
-        trace(
-            [
-              [-770, o + 125 + j * 11], [-511, o + 125 + j * 11], [-386, o], [-204, o], [-140, o - 22],
-              [-47, 5 + j]
-            ],
-            alpha(j % 2 ? warm : green, 0.34), 0.6);
+      const mount = new Path2D("M-439 69H-406V65H-385V58H-354V54H-341V48H-317V43H-281V49H-256V44H-220V35H-196V31H-163V41H-182V52H-207V57H-227V64H-303V60H-321V68H-349V76H-395V80H-439Z");
+      drawPath(mount, pearl, null);
+      const cuts = new Path2D();
+      for (let j = -449; j < -88; j += 3.25) {
+        cuts.moveTo(j, 30);
+        cuts.lineTo(j - 55, 85);
       }
-      const mount = [
-        [-428, 81], [-387, 81], [-387, 71], [-375, 71], [-375, 66], [-350, 66], [-350, 56],
-        [-309, 56], [-309, 51], [-288, 51], [-288, 57], [-246, 57], [-246, 51], [-234, 51],
-        [-234, 45], [-207, 45], [-207, 38], [-165, 38], [-165, 54], [-190, 54], [-190, 61],
-        [-218, 61], [-218, 67], [-239, 67], [-239, 77], [-285, 77], [-285, 70], [-310, 70],
-        [-310, 77], [-326, 77], [-326, 83], [-385, 83], [-385, 93], [-428, 93]
-      ];
-      pane(mount, paper, ink, 0.96);
       context.save();
-      context.clip(path(mount));
-      for (let i = -464; i < -131; i += 3.8) {
-        rule(i, 37, i - 60, 99, alpha(ink, 0.55), 0.66);
-      }
+      context.clip(mount);
+      stroke(cuts, green, 0.75);
       context.restore();
-      for (const [a, b, w, h, k] of [
-               [-443, 78, 38, 7, moss], [-410, 89, 44, 6, straw], [-364, 67, 17, 14, green],
-               [-338, 62, 47, 5, straw], [-316, 51, 9, 21, paper], [-269, 57, 13, 16, gold],
-               [-247, 59, 39, 4, green], [-201, 44, 42, 6, moss]]) {
-        square(a, b, w, h, k, ink, 0.8);
-        rule(a, b + 2, a + w, b + 2, pearl, 0.8);
+      stroke(mount, ink, 1.53);
+      drawPath("M-289 43H-284L-285 15H-286.5L-289 19Z", green, ink, 1.11);
+      stroke("M-281 17V54H-256 M-293 37V69 M-320 43V58H-305V47", contour, 0.87);
+      for (const [a, b, w, h, color] of [
+        [-448, 65, 16, 18, green], [-429, 76, 19, 4, straw], [-407, 65, 6, 18, gold],
+        [-379, 58, 12, 16, moss], [-356, 51, 8, 23, green], [-344, 65, 24, 6, straw],
+        [-322, 44, 5, 23, gold], [-307, 52, 16, 9, green], [-274, 49, 12, 13, straw],
+        [-254, 44, 5, 23, green], [-232, 46, 9, 15, gold], [-213, 35, 7, 24, green],
+        [-197, 33, 5, 16, moss], [-184, 37, 32, 6, straw], [-167, 30, 11, 6, ink]
+      ]) {
+        square(a, b, w, h, color, ink, 1.06);
+        rule(a + 1.3, b + 1.8, a + w - 1.3, b + 1.8, pearl, 0.93);
       }
-      pane([[-281, 61], [-279, 17], [-276, 17], [-274, 61]], green, ink);
-      square(-281, 67, 21, 5, straw, line);
-      rule(-473, 97, -236, 97, alpha(warm, 0.76), 0.63);
-      for (let j = -426; j < -348; j += 3.4) {
-        rule(j, 97, j, 101 + (round((j + 426) / 3.4) % 5 ? 0 : 4), warm, 0.7);
+      for (const [a, b] of [[-388, 69], [-268, 55], [-190, 43]]) {
+        pin(a, b, 3.32, ink);
       }
+      // Eighty intervals echo the 380–780 nm ruler on Home. The reverse
+      // face of the scale carries the half-density division.
+      const rail = new Path2D();
+      const count = sign === 1 ? 80 : 40;
+      const pitch = 182 / count;
+      for (let i = 0; i <= count; i++) {
+        const a = -439 + pitch * i;
+        rail.moveTo(a, 87);
+        rail.lineTo(a, 87 + (i % 10 === 0 ? 9 : i % 5 === 0 ? 6 : 3.5));
+      }
+      stroke(rail, line, 0.78);
+      stroke("M-466 87H-245 M-439 99H-393.5 M-439 102V96 M-393.5 102V96 M-257 77H-156V48", etch, 0.76);
+      drawPath("M-393.5 87l-4 -5h8Z M-257 87l-4 -5h8Z", rust);
+      stroke("M-586 65H-448 M-584 62H-448 M-632 87H-490L-472 69H-448 M-287 70H-207L-186 49H-143L-114 20H-31", shade);
       for (let i = 0; i < 5; i++) {
-        const a = -455 - i * 14;
-        pane([[a, 81], [a + 20, 81], [a + 33, 67], [a + 33, 58]], i % 2 ? mist : straw, line);
-        rule(a, 81, a - 90, 81, alpha(warm, 0.4), 0.84);
+        const a = -448 - i * 10;
+        pane([[a, 65], [a, 53], [a - 3, 53], [a - 10, 65]], i % 2 ? mist : straw, ink, 0.83);
       }
       endTransform();
     }
-    for (const [x0, h, b, d, k] of [
-             [-385, 73, 53, 4, moss], [-350, 65, -3, 31, straw], [-320, 55, 17, -6, green],
-             [-256, 56, 22, 18, moss], [-229, 49, -6, 24, straw], [-187, 38, 20, 7, green]]) {
-      const glass = linear(
-          0, -h, 0, h, [0, alpha(k, 0.82)], [0.35, alpha(pearl, 0.33)], [0.6, alpha(paper, 0.53)],
-          [1, alpha(k, 0.75)]);
-      drawPath(
-          "M" + x0 + " " + (-h) + " Q" + (x0 - b) + " 0 " + x0 + " " + h + " Q" + (x0 + d) + " 0 " + x0 +
-              " " + (-h),
-          glass, ink, 0.88);
-      rule(x0, -h - 24, x0, h + 24, alpha(line, 0.54), 0.46);
+    for (const [a, h, left, right, color] of [
+      [-402, 65, 52, 6, moss], [-379, 58, -3, 37, straw], [-338, 48, 20, -7, green],
+      [-269, 49, 23, 16, moss], [-239, 44, -15, 41, straw], [-190, 31, 27, 4, green]
+    ]) {
+      const glass = linear(0, -h, 0, h, [0, alpha(color, 0.85)], [0.32, alpha(pearl, 0.52)],
+                           [0.58, alpha(paper, 0.55)], [1, alpha(color, 0.86)]);
+      const element = new Path2D();
+      element.moveTo(a, -h);
+      element.quadraticCurveTo(a - left, 0, a, h);
+      element.quadraticCurveTo(a + right, 0, a, -h);
+      drawPath(element, glass, contour, 1.23);
+      const bevel = new Path2D();
+      bevel.moveTo(a, -h + 3);
+      bevel.quadraticCurveTo(a - left + 4, 0, a, h - 3);
+      stroke(bevel, pearl, 1.48);
+      rule(a, -h - 12, a, h + 12, shade, 0.63);
     }
-    for (let j = -6; j <= 6; j++) {
-      const ray = [
-        [-745, j * 9.6], [-389, j * 9.6], [-333, j * 6.4], [-278, j * 2.7], [-247, j * 5], [-198, j * 4.8],
-        [0, 0]
-      ];
-      trace(ray, alpha(j === 0 ? rust : abs(j) % 3 ? gold : ink, 0.8), abs(j) % 3 ? 0.59 : 0.88);
+    drawPath("M-584 -48H-416L-345 -34L-286 -13L-268 -19L-229 -27L-194 -24L0 0L-194 24L-229 27L-268 19L-286 13L-345 34L-416 48H-584Z", alpha(straw, 0.15));
+    for (let j = -7; j <= 7; j++) {
+      const k = j / 7;
+      const color = j === 0 ? rust : abs(j) === 7 ? ink : j % 3 ? gold : green;
+      const ray = linear(-667, 0, -113, 0, [0, alpha(color, 0)], [0.42, alpha(color, 0.86)], [1, color]);
+      trace([[-667, 48 * k], [-416, 48 * k], [-345, 34 * k], [-286, 13 * k], [-268, 19 * k],
+             [-229, 27 * k], [-194, 24 * k], [0, 0]], ray, j % 7 ? 0.67 : 1.13);
+      if (j % 3 === 0) pane([[-521, 48 * k - 2], [-514, 48 * k], [-521, 48 * k + 2]], color, null);
     }
-    pane([[-185, -25], [0, 0], [-185, 25]], alpha(straw, 0.28), null);
+    // A witness mark on the focal plane, with light continuing through it.
+    stroke("M-117 -38V38 M-123 33H-111 M-123 -33H-111 M-81 -26V26", warm, 0.78);
+    pin(-117, 0, 2.92, gold);
     endTransform();
   }
 
-  // A wing is a sheaf of curved rays. Interval by interval its membrane
-  // becomes stepped architectural glass, then dissolves into needle lines.
-  function wing(x, y, length, angle, spread, flip = 1, opacity = 1) {
-    beginTransform(x, y, length / 540, angle, opacity);
-    context.scale(1, flip);
-    const count = 21;
-    function spot(t, d) {
-      const a = spread * (t - 0.46) * (0.58 + d * 0.42);
-      const r = (530 - 68 * t + 27 * cos(t * PI * 3)) * d;
-      return [r * cos(a), r * sin(a) - sin(d * PI) * (71 - 21 * t)];
-    }
-    function section(t, u, lo, hi) {
-      const pts = [];
-      for (let i = 0; i <= 12; i++) {
-        pts.push(spot(t, mix(lo, hi, i / 12)));
-      }
-      for (let i = 12; i >= 0; i--) {
-        pts.push(spot(u, mix(lo, hi, i / 12)));
-      }
-      return pts;
-    }
-    const fade =
-        linear(12, 0, 448, -35, [0, alpha(ink, 0.1)], [0.65, alpha(ink, 0.7)], [1, alpha(line, 0.49)]);
-    for (let n = 0; n < count; n++) {
-      const t = n / count, u = (n + 1) / count;
-      const a = 0.56 - 0.07 * cos(t * 6 * PI) + 0.028 * (n % 3);
-      const b = 1 - 0.032 * (n % 4);
-      if (n % 4 === 1 || n % 5 === 3) {
-        pane(section(t, u, 0.08, b), alpha(n % 2 ? mist : straw, 0.28), null);
-      }
-      if (n % 3 !== 0) {
-        pane(
-            section(t + 0.003, u - 0.004, a, b - 0.09),
-            alpha([pearl, straw, moss, mist, pearl, green][n % 6], n % 6 === 5 ? 0.42 : 0.58), line, 0.76);
-        pane(section(t, u, b - 0.071, b), alpha([green, straw, paper, gold][n % 4], 0.61), ink, 0.89);
-        pane(section(t, u, a - 0.09, a - 0.048), n % 3 === 2 ? straw : mist, line, 0.85);
-      }
-      for (let j = 0; j < (n % 3 === 0 ? 7 : 2); j++) {
-        const v = t + j / (count * 9);
-        const points = [];
-        for (let d = 0; d < 1.17 + 0.12 * sin(11 * t); d += 0.022) {
-          points.push(spot(v, d));
-        }
-        trace(points, j === 0 ? fade : alpha(n % 2 ? warm : green, 0.54), j === 0 ? 1.06 : 0.58);
-      }
-      if (n % 3 === 1) {
-        const [a1, b1] = spot(t, b + 0.066);
-        const [a2, b2] = spot(t, b - 0.042);
-        rule(a1, b1, a2, b2, ink, 0.95);
-        disc(a1, b1, 3.8, straw, ink, 0.82);
-        disc(a1, b1, 1.64, ink);
-      }
-    }
-    for (const d of [0.45, 0.467, 0.773, 0.784, 1, 1.016, 1.11]) {
-      const points = [];
-      for (let t = -0.1; t < 1.08; t += 0.008) {
-        points.push(spot(t, d));
-      }
-      trace(points, alpha(warm, d === 1 ? 0.9 : 0.46), d === 1 ? 1.3 : 0.68);
-    }
-    endTransform();
-  }
-
-  function orbits(x, y, r, from = -PI, to = PI) {
-    for (let i = 0; i < 7; i++) {
-      const a = from + 0.075 * i, b = to - 0.14 * i;
-      if (b > a) {
-        arc(x, y, r * (1 + 0.024 * i), a, b, alpha(i === 2 ? gold : line, i % 3 ? 0.45 : 0.76),
-            i === 2 ? 1.6 : 0.62);
-      }
-    }
-    for (let n = 0; n <= 200; n++) {
-      const t = mix(from, to, n / 200);
-      const extent = n % 10 === 0 ? 0.080 : n % 5 === 0 ? 0.043 : 0.017;
-      const a = r * 1.07, b = a + extent * r;
-      rule(
-          x + a * cos(t), y + a * sin(t), x + b * cos(t), y + b * sin(t),
-          alpha(n % 5 === 0 ? warm : green, 0.72), 0.7);
-    }
-  }
-
-  // Refracted bundles. Parallelism is broken only in the glass at the waist.
+  // Two cubic fans share a tangent and one exact crossing. The pupil
+  // covers the knot. The rising and falling envelopes have different widths.
   function bundle(x1, y1, x2, y2, width, bow, opacity) {
     const d = hypot(x2 - x1, y2 - y1);
     beginTransform(x1, y1, 1, atan2(y2 - y1, x2 - x1), opacity);
-    for (let n = -12; n <= 12; n++) {
-      const v = n * width / 24;
+    const mid = 0.54 * d, waist = bow * 0.39;
+    const branch = (v, second) => second ?
+        [[mid, waist], [mid + d * 0.15, waist - bow * 0.45 - v], [d * 0.89, -bow * 0.28 - v * 0.38], [d, 0]] :
+        [[0, 0], [d * 0.16, bow + v * 1.65], [mid - d * 0.15, waist + bow * 0.45 + v], [mid, waist]];
+    const fan = (v) => {
       const p = new Path2D();
-      p.moveTo(0, v * 0.08);
-      p.bezierCurveTo(0.22 * d, bow + v * 1.4, 0.31 * d, bow + v, 0.53 * d, bow * 0.38 + v * 0.11);
-      p.bezierCurveTo(0.76 * d, -0.39 * bow - v * 0.83, 0.93 * d, -bow * 0.23 - v * 0.34, d, 0);
-      drawPath(p, null, n % 6 === 0 ? green : n % 3 === 0 ? gold : warm, n % 6 === 0 ? 0.95 : 0.53);
+      p.moveTo(0, 0);
+      for (const second of [false, true]) {
+        const [, b, c, e] = branch(v, second);
+        p.bezierCurveTo(...b, ...c, ...e);
+      }
+      return p;
+    };
+    // A cut edge follows an exact subinterval of the ray. Its first and
+    // last controls are taken on the respective tangents by subdivision.
+    const blend = (a, b, t) => [mix(a[0], b[0], t), mix(a[1], b[1], t)];
+    function cut(p, v, second, from, to, start) {
+      const [a, b, c, e] = branch(width * v, second);
+      const tangent = t => {
+        const left = blend(a, b, t), middle = blend(b, c, t), right = blend(c, e, t);
+        return [blend(left, middle, t), blend(middle, right, t)];
+      };
+      const [a1, a2] = tangent(from), [b1, b2] = tangent(to);
+      const origin = blend(a1, a2, from);
+      if (start) p.moveTo(...origin);
+      else p.lineTo(...origin);
+      p.bezierCurveTo(...blend(a1, a2, to), ...blend(b1, b2, from), ...blend(b1, b2, to));
     }
+    const sign = bow < 0 ? -1 : 1;
+    const foil = new Path2D();
+    cut(foil, -0.41 * sign, false, 0, 1, true);
+    cut(foil, -0.285 * sign, false, 1, 0, false);
+    cut(foil, 0.41 * sign, true, 0, 1, true);
+    cut(foil, 0.285 * sign, true, 1, 0, false);
+    drawPath(foil, alpha(straw, 0.47));
+    if (d > 320) {
+      const second = d > 750;
+      const colors = [pearl, mist, moss, gold, green, straw, pearl];
+      const pitch = min(0.055, 22 / d);
+      for (let j = 0; j < 7; j++) {
+        const t = (second ? 0.48 : 0.58) + pitch * (j - 3);
+        const leaf = new Path2D();
+        const end = (0.32 - sin(PI * (j + 0.5) / 7) * 0.21) * sign;
+        cut(leaf, sign * 0.41, second, t, t + pitch * 0.86, true);
+        cut(leaf, end, second, t - pitch * 0.6, t - pitch * 1.46, false);
+        leaf.closePath();
+        drawPath(leaf, alpha(colors[j], 0.86), green, 0.89);
+      }
+      const scallop = new Path2D();
+      cut(scallop, -sign * 0.10, !second, 0.16, 0.8, true);
+      cut(scallop, -sign * 0.21, !second, 0.76, 0.22, false);
+      scallop.closePath();
+      drawPath(scallop, alpha(moss, 0.31), warm, 0.87);
+    }
+    const hairlines = new Path2D();
+    for (const side of [-1, 1]) {
+      for (const offset of [0.1, 0.14, 0.21, 0.32, 0.35, 0.375]) {
+        hairlines.addPath(fan(width * offset * side));
+      }
+      stroke(fan(width * 0.285 * side), brass, 1.06);
+      stroke(fan(width * 0.41 * side), green, 1.21);
+    }
+    stroke(hairlines, line, 0.58);
+    stroke(fan(0), warm, 0.8);
+    beginTransform(mid, waist, clamp(width / 125, 0.56, 1.1), atan2(-bow * 0.45, d * 0.15));
+    drawPath("M-35 0Q0 -22 35 0Q0 22 -35 0Z", paper, green, 1.07);
+    pane([[-28, 0], [0, -8], [28, 0], [0, 8]], straw, warm, 0.84);
+    stroke("M-36 0H36 M0 -21V21", ink, 0.85);
+    lozenge(0, 0, 4, 15, green);
+    pin(0, 0, 4.65, ink);
+    disc(0, -21, 1.42, rust);
+    disc(0, 21, 1.42, rust);
+    endTransform();
+    endTransform();
+  }
+
+  // An engraved ocellus. The pale crescent is cut from the same two
+  // circles as the small phases on either side of Witness.
+  function ocellus(x, y, r) {
+    beginTransform(x, y, r / 23);
+    disc(0, 0, 27, paper, ink, 1.18);
+    disc(0, 0, 24.7, straw, gold, 1.06);
+    divisions(0, 0, 24.6, 0, tau, 70, -5.2, warm, 0.79);
+    disc(0, 0, 19.2, pearl, green, 1.59);
+    disc(0, 0, 16.3, green, ink, 1.33);
+    drawPath("M-15 0A15 15 0 0 0 15 0Q0 21 -15 0", straw);
+    disc(0, 0, 10.1, ink, gold, 1.05);
+    glint(0, 0, 7.5, pearl);
+    arc(0, 0, 29.6, 0.06, 2.92, gold, 1.6);
+    arc(0, 0, 29.6, 3.2, 5.94, green, 0.93);
+    endTransform();
+  }
+
+  // One forewing. The first two curves follow the leading edge and the
+  // eyespot of the engraving. Beyond the costa, each vein changes to
+  // a straight lead. Its return is a measured flight of seven stairs.
+  function forewing() {
+    drawPath("M0 -19C78 -27 115 -89 246 -96Q299 -100 332 -88L390 -88L449 -29H382C344 9 228 -9 169 4Q68 23 0 -19Z",
+             alpha(pearl, 0.89), contour, 1.52);
+    drawPath("M42 -34C125 -95 248 -129 332 -88Q209 -115 42 -34Z", alpha(straw, 0.65), green, 1.06);
+    stroke("M73 -51Q199 -133 332 -88L370 -50H427 M82 -51Q202 -129 321 -90 M94 -55Q220 -125 310 -91", etch, 0.72);
+    stroke("M146 -81Q237 -117 312 -97L401 -97L460 -38H512 M172 -93Q241 -116 310 -102H424L461 -65H475", thread, 0.72);
+    drawPath("M261 -96H390L450 -36H420L380 -76H307Z", alpha(mist, 0.6), ink, 1.23);
+    drawPath("M267 -96H319L339 -76H307Z", straw, green, 0.98);
+    drawPath("M327 -96H345L365 -76H347Z", green, ink, 0.94);
+    drawPath("M338 -96H342L362 -76H358Z M386 -96H391L451 -36H446Z", gold, line, 0.62);
+    stroke("M268 -92H391 M288 -85H397 M353 -96L373 -76 M359 -96L379 -76 M380 -76V-105 M390 -96V-112", contour, 0.86);
+    square(375.5, -94, 9, 9, pearl, ink, 1.18);
+    square(378, -91.5, 4, 4, rust);
+    stroke("M190 -77C249 -101 310 -77 344 -50L361 -33H475 M223 -83C261 -88 306 -75 343 -47L360 -30H485",
+           green, 1.11);
+    drawPath("M101 -32C159 -63 183 -85 254 -84C197 -77 176 -37 101 -32Z", alpha(mist, 0.72), green, 1.14);
+    drawPath("M162 -26Q206 -89 273 -72Q222 -70 196 -26Z", straw, warm, 0.77);
+    // The thin shaded edge of each louvre is also the first line of the next.
+    for (let j = 0; j < 7; j++) {
+      const px = 306 + j * 13.25, top = -73 + j * 1.25, low = -40 + j;
+      const color = [pearl, straw, moss, paper, gold, mist, green][j];
+      pane([[px, top], [px + 12, top], [px + 45, low], [px + 33, low]],
+           alpha(color, 0.88), contour, 1);
+      rule(px + 3.4, top, px + 36.4, low, j === 6 ? pearl : line, 0.68);
+      rule(px + 8.6, top, px + 41.6, low, j === 6 ? pearl : warm, 0.52);
+      rule(px + 8.6, top, px + 8.6, -76, etch, 0.72);
+    }
+    drawPath("M57 -21C180 -20 237 -114 353 -33C281 12 219 -31 133 -19L69 -9Z",
+             paper, ink, 1.52);
+    drawPath("M180 -32Q252 -72 287 -67Q246 -60 206 -31Z", alpha(moss, 0.48), green, 0.89);
+    drawPath("M193 -28Q256 -28 285 -8Q225 -17 193 -12Z", straw, warm, 0.84);
+    const veins = new Path2D();
+    for (let i = 0; i < 7; i++) {
+      const d = 2.65 * i;
+      veins.moveTo(96, -29);
+      veins.bezierCurveTo(199, -20 + d * 0.51, 231, -60 + d, 269, -58 + d);
+      veins.moveTo(157, -12);
+      veins.bezierCurveTo(199, -24 + d, 237, -26 + d * 1.11, 280, -13 + d * 0.4);
+      veins.moveTo(296, -63 + d * 1.6);
+      veins.quadraticCurveTo(319, -61 + d * 1.62, 353, -33);
+      veins.moveTo(298, -11 - d * 0.88);
+      veins.quadraticCurveTo(321, -10 - d, 353, -33);
+    }
+    stroke(veins, etch, 0.61);
+    // The subcostal scale breaks at the keystone and nowhere else.
+    const notches = new Path2D();
+    for (let i = 0; i <= 42; i++) {
+      const px = 281 + i * 2.25;
+      notches.moveTo(px, -97);
+      notches.lineTo(px, i % 7 === 0 ? -103 : -99.5);
+    }
+    stroke(notches, green, 0.63);
+    stroke("M97 -33H512 M279 -115V15 M284 -102V-5 M254 -68V-10 M313 -75V-9", shade, 0.7);
+    ocellus(282, -37, 22.8);
+    pin(249, -33, 2.85, gold);
+    pin(316, -33, 2.85, gold);
+    drawPath("M170 0Q291 14 353 -29H411L370 -11H343Q266 22 170 0Z", mist, green, 1.06);
+    stroke("M171 4Q259 27 345 -8H392L410 -26H472 M204 12Q272 27 342 -4H411L427 -20H472", etch, 0.76);
+    drawPath("M344 -11L362 -29H377L359 -11Z M381 -11L399 -29H405L387 -11Z", gold, ink, 0.96);
+    stroke("M360 -25H455 M358 -21H452 M392 -11V6 M363 -34V-11 M316 7V-7", contour, 0.84);
+    // An arrow that resolves into the optical axis, with no free square ends.
+    stroke("M451 -36L461 -26L451 -16 M459 -36L469 -26L459 -16 M466 -36L476 -26L466 -16 M469 -26H521", ink, 1.06);
+    lozenge(487, -26, 13, 3.6, green);
+    pin(518, -26, 3.18, gold);
+    pin(380, -105, 2.4, warm);
+    disc(279, -115, 1.7, rust);
+    rule(480, -33, 655, -33, linear(482, 0, 655, 0, [0, green], [1, alpha(ink, 0)]), 0.83);
+  }
+
+  // Lower cells turn the other way. Their scallop is made from the ends of
+  // the veins themselves, so the narrow inlays cannot cross the outline.
+  function hindwing() {
+    drawPath("M0 -12Q140 -26 254 26C312 47 324 85 384 113Q302 88 250 98C123 117 64 37 0 -12Z",
+             alpha(pearl, 0.76), green, 1.2);
+    drawPath("M33 8Q157 -31 254 26Q148 -12 33 8Z", mist, ink, 1.06);
+    const end = [[384,113],[337,102],[288,101],[248,107],[217,116],[188,120],[162,115],[139,103]];
+    const branch = (p, n, reverse) => {
+      const [x, y] = end[n];
+      const lead = [141 - 10 * n, -31 + n * 10];
+      const bend = [x - 81 + 9 * n, y - 59 - 4.5 * n];
+      if (reverse) p.bezierCurveTo(...bend, ...lead, 44, -3);
+      else p.bezierCurveTo(...lead, ...bend, x, y);
+    };
+    for (let i = 0; i < end.length - 1; i++) {
+      const [x, y] = end[i], [u, v] = end[i + 1];
+      const p = new Path2D();
+      p.moveTo(44, -3);
+      branch(p, i, false);
+      p.quadraticCurveTo((x + u) / 2, min(y, v) - 13 + i * 1.6, u, v);
+      branch(p, i + 1, true);
+      const color = [straw, mist, pearl, straw, paper, moss, pearl][i];
+      drawPath(p, alpha(color, 0.58), green, 1.12);
+      context.save();
+      context.clip(p);
+      const tier = 63 - i * 1.5;
+      const start = x - 117 + i * 5;
+      const roof = start + 67;
+      pane([[start, -6], [roof, tier], [roof + 32, tier], [roof + 32, tier + 9],
+            [roof - 5, tier + 9], [start, 7]], i % 2 ? green : straw, ink, 0.91);
+      stroke(`M${start} 1L${roof - 3} ${tier + 5}H${roof + 32}`, i % 2 ? pearl : line, 0.85);
+
+      const cuts = new Path2D();
+      for (let j = 1; j <= 6; j++) {
+        const yy = v - 21 + j * 3;
+        cuts.moveTo(x - 100 + j * 3.1, tier - 33 + 3.15 * j);
+        cuts.bezierCurveTo(x - 54, yy - 14, x - 35, yy - 7, x, y);
+      }
+      stroke(cuts, warm, 0.71);
+      square(roof - 16, tier + 9, 8, 8, i % 2 ? straw : mist, ink, 0.89);
+      square(roof - 14, tier + 11, 4, 4, i % 2 ? gold : green);
+      rule(roof - 12, tier + 17, roof - 12, v, warm, 0.84);
+      context.restore();
+      if (i > 0) {
+        rule(x, y, x + 7, y + 12, warm, 0.8);
+        disc(x + 7, y + 12, 1.66, i % 2 ? green : gold);
+      }
+    }
+    drawPath("M61 27C111 14 184 25 218 91C148 90 104 73 61 27Z", paper, ink, 1.42);
+    drawPath("M74 32Q158 35 218 91Q134 70 74 32Z", mist, green, 0.8);
+    stroke("M74 32L218 91L244 109 M105 62Q160 92 218 91 M197 64Q134 16 73 27", line, 0.93);
+    ocellus(165, 59, 14.5);
+    stroke("M156 13C299 12 313 98 403 119 M185 11C303 15 321 95 407 115 M210 11C329 23 333 101 433 117",
+           thread, 0.72);
+    // Project the stepped joint back onto the tip of the longest cell.
+    stroke("M315 22L358 65H390L416 91 M323 22L359 58H405 M368 81V-11 M363 74V-11", shade, 0.78);
+    drawPath("M333 40L348 55H358L343 40Z", straw, green, 0.83);
+    stroke("M335 40L350 55 M339 40L354 55 M363 74L384 95V113", line, 0.63);
+    disc(416, 91, 1.65, rust);
+    pin(368, 58, 3.48, green);
+    lozenge(392, 109, 8, 2.86, gold);
+    disc(433, 117, 1.87, rust);
+  }
+
+  function imago(x, y, s, angle) {
+    beginTransform(x, y, s, angle);
+    wash(0, 0, 426, 175, mist, 0.53);
+    orbits(0, -6, 142, -PI, PI, false);
+    disc(0, -6, 136, alpha(paper, 0.55), warm, 0.76);
+    stroke("M0 -198V192 M-182 -6H182 M-71 41L93 -27 M71 41L-93 -27", green, 0.84);
+    for (const side of [-1, 1]) {
+      beginTransform(0, 0, 1, 0, 1, side);
+      stroke("M0 -146L72 -74V87L28 131H0 M0 -136L68 -68V80L20 128H0", warm, 0.79);
+      drawPath("M0 -9C14 -91 51 -120 117 -124C71 -91 66 -55 0 -9Z", alpha(straw, 0.57), green, 1.17);
+      stroke("M0 -9Q85 -109 117 -124 M0 -9Q40 -98 117 -124 M0 -9Q68 -63 117 -124", line, 0.73);
+      pin(72, -74, 3.2);
+      hindwing();
+      forewing();
+      // Close the basal cells around the two inner eyes. The pivot is
+      // shared with the horizontal light ray of the outer cell.
+      drawPath("M3 -18C56 -48 102 -79 173 -44Q116 -2 3 -18Z", paper, ink, 1.12);
+      drawPath("M5 -17Q70 -25 134 72Q41 66 5 -17Z", alpha(mist, 0.94), green, 1.16);
+      stroke("M0 -18Q83 -64 173 -44 M0 -18Q87 -17 173 -44 M13 -16Q64 -7 134 72 M13 -16Q39 35 134 72 M15 -18L173 -44", warm, 0.85);
+      for (let j = 0; j < 5; j++) {
+        const d = 2.85 * j;
+        rule(104, -44 + d, 173, -44, etch, 0.68);
+        rule(66, 29 + d, 134, 72, etch, 0.68);
+      }
+      // Keep all five centres even when the engraving is absent.
+      ocellus(96.8, -31.4, 20.3);
+      ocellus(64.2, 32.8, 13.6);
+      stroke("M0 -18Q29 68 0 108 M0 -18Q54 66 0 108 M0 -18Q87 98 0 108", green, 1.06);
+      dust(303, -25, 197, 138, 34);
+      endTransform();
+    }
+    lozenge(0, -102, 5.4, 27, green);
+    lozenge(0, 117, 5.4, 27);
+    pin(0, 170, 3.8, gold);
+    lozenge(0, -165, 3.8, 14, green);
+    disc(0, -198, 1.65, rust);
+    disc(0, 192, 1.65, rust);
+    sun(0, -18, 19.42);
+    plate("imago", 0, 0, 404, 0.94);
+    endTransform();
+  }
+
+  // A fan of seven reeds springs from the eye in the hair. Each quill
+  // ends on the upright of its window, tangent to the central half-round.
+  function plume(x, y, s, angle) {
+    beginTransform(x, y, s, angle);
+    const colors = [green, mist, straw, pearl, moss, gold, straw];
+    for (let i = 0; i < 7; i++) {
+      const px = 119 + i * 32;
+      const shoulder = -139 + i * 21;
+      const height = [70, 112, 80, 146, 115, 68, 51][i];
+      const cap = shoulder - height;
+      const curve = (d, p) => {
+        p.moveTo(0, 0);
+        p.bezierCurveTo(64, -66 + 13.6 * i, px + d, shoulder + 94, px + d, shoulder);
+        p.lineTo(px + d, cap);
+      };
+      const leaf = new Path2D();
+      curve(0, leaf);
+      leaf.lineTo(px + 21, cap);
+      leaf.lineTo(px + 21, shoulder);
+      leaf.bezierCurveTo(px + 21, shoulder + 94, 64, -58 + 13.6 * i, 0, 0);
+      drawPath(leaf, alpha(colors[i], i % 2 ? 0.41 : 0.27), contour, 1.14);
+      const veins = new Path2D();
+      for (const d of [4, 7, 17]) curve(d, veins);
+      stroke(veins, etch, 0.7);
+      const crown = new Path2D();
+      crown.moveTo(px - 4, shoulder - 4);
+      crown.lineTo(px - 4, cap);
+      crown.arc(px + 10.5, cap, 14.5, PI, tau);
+      crown.lineTo(px + 25, shoulder + 18);
+      stroke(crown, green, 0.96);
+      square(px, cap, 21, 21, paper, ink, 1.3);
+      square(px + 3.5, cap + 3.5, 14, 14, colors[i], line, 0.84);
+      if (i % 3 === 0) lozenge(px + 10.5, cap + 10.5, 4, 6);
+      if (i % 2) {
+        rule(px + 10.5, cap - 43, px + 10.5, cap, warm, 0.76);
+        pin(px + 10.5, cap - 43, 3.2);
+        for (let j = 0; j < 5; j++) {
+          square(px + 16, cap + 28 + j * 9, 9, 9, j === 3 ? gold : j ? paper : green, line, 0.87);
+        }
+      }
+      pane([[px, shoulder], [px + 21, shoulder - 21], [px + 21, shoulder - 8], [px, shoulder + 13]],
+           colors[6 - i], ink, 1.03);
+      rule(px, shoulder + 5, px + 21, shoulder - 16, warm, 0.66);
+    }
+    // Long down-curled barbs leave an open interval below the fan.
+    drawPath("M0 0C173 -36 195 104 348 32Q290 88 209 66C124 38 108 -1 0 0Z", alpha(straw, 0.49), green, 1.19);
+    drawPath("M0 0C148 -3 149 108 290 107C131 137 129 12 0 0Z", alpha(mist, 0.69), warm, 1.07);
+    stroke("M0 0C165 -28 202 108 348 32 M0 0C143 -22 207 113 348 32 M0 0C122 2 153 126 290 107 M0 0C118 1 152 134 290 107", etch, 0.77);
+    stroke("M103 8L212 117V191L250 229V296 M113 11L218 116V187L255 224V282 M156 48H414 M169 54H399 M185 70H381 M317 -34V94", thread, 0.8);
+    pin(317, 54, 4.1);
+    pin(250, 229, 3, warm);
     endTransform();
   }
 
@@ -814,240 +1230,312 @@ function drawPage(canvas, layout, plates) {
     beginTransform(x, y, s);
     wash(180, 108, 360, 290, straw, 0.31);
     wash(324, 168, 195, 264, mist, 0.43);
-    wing(211, 138, 495, -0.16, 1.43, 1, 0.95);
-    // Meridian and the upper vanes of the darkroom.
-    orbits(162, 122, 188, -3.39, 1.8);
-    for (let i = 0; i < 5; i++) {
-      const d = i * 5;
-      arc(161, 120, 213 + d, -3.67, -0.85, alpha(green, 0.35), 0.6);
-      rule(320 + d, -225, 320 + d, 549, alpha(line, 0.54), 0.59);
-      rule(329, 5 + d, 790, 5 + d, alpha(warm, 0.39), 0.72);
+    plume(214, 141, 1, 0);
+    // The light traverses the brass ring a breath away from the mouth.
+    orbits(162, 122, 182, -3.83, 1.53);
+    for (let i = 0; i < 4; i++) {
+      arc(162, 122, 214 + 4.5 * i, -3.37 - i * 0.04, -1.16 + i * 0.07, thread, 0.65);
     }
-    comb(342, -168, 390, 0.92, 0, 0.98);
-    comb(410, 341, 293, 0.76, PI, 0.87);
-    comb(658, 51, 193, 0.8, PI / 2, 0.84);
-    objective(-64, 34, 0.97, 0.318);
+    divisions(162, 122, 214, -3.12, -2.04, 89, 13, shade, 0.64);
+    arc(162, 122, 208, -3.28, -2.8, gold, 1.98);
+    arc(162, 122, 208, -2.63, -2.16, green, 1.6);
+    stroke("M162 -167V-39 M171 -144V-60 M257 -90V23L306 72H516 M263 -94V21L308 66H531", etch, 0.75);
+    pin(257, -41, 4.5, warm);
+    lozenge(162, -94, 5, 14);
+    // A slip of gold follows the limb, leaving daylight below her chin.
+    arc(162, 122, 176, 2.19, 3.14, warm, 0.94);
+    arc(162, 122, 173, 2.38, 2.98, gold, 1.85);
+    divisions(162, 122, 176, 2.23, 2.75, 35, -7, shade, 0.59);
+    objective(-64, 34, 0.93, 0.16);
     for (let i = -3; i <= 3; i++) {
-      const dx = i * 5.2;
-      trace(
-          [[-64 + dx, -266], [-64 + dx, -15 + dx * 0.32], [-64, 34]], alpha(i % 2 ? warm : gold, 0.64), 0.8);
-      rule(-54, 34, 13, 76 + dx, alpha(i % 2 ? warm : gold, 0.32), 0.58);
+      const d = i * 6;
+      trace([[-64 + d, -226], [-64 + d, -18], [-64, 34], [9, 72 + d * 0.63]],
+            i === 0 ? warm : alpha(i % 2 ? green : gold, 0.71), i === 0 ? 1.1 : 0.73);
     }
+    stroke("M-82 -86H-46V-60L-64 -42L-82 -60Z M-82 -72H-46 M-82 -68H-46", green, 1.1);
+    lozenge(-64, -67, 6, 14, green);
+    pin(-64, -18, 3.8, gold);
     wash(-3, 67, 48, 29, straw, 0.69);
-    dust(-6, 66, 34, 24, 44);
-    glint(-5, 66, 8, gold);
-    disc(6, 72, 1.45, rust);
-    rule(-279, 34, -23, 34, alpha(warm, 0.58), 0.56);
-    dust(-49, 31, 110, 93, 154);
+    dust(-6, 66, 34, 24, 35);
+    dust(-49, 31, 110, 93, 86);
     sun(-64, 34, 21);
+    glint(-5, 66, 8, gold);
+    disc(6, 72, 1.65, rust);
+    // The missing plate still leaves the profile of an optical chamber.
+    stroke("M214 -38V284L162 336V433 M224 -44V290L169 345V407 M214 141H358L413 196V306", thread, 0.9);
+    ocellus(214, 141, 23);
     plate("breath", 157, 196, 314, 0.90);
-    // The axis of the wing runs directly through the eyespot in her hair.
     arc(214, 141, 33, -1.28, 1.33, alpha(straw, 0.88), 0.68);
-    arc(214, 141, 39, -1.18, 1.35, alpha(gold, 0.95), 0.89);
-    for (let i = -2; i <= 2; i++) {
-      const u = i * 8;
-      trace(
-          [[253, 141 + u], [309 + u, 141 + u], [410 + u, 242 + u], [410 + u, 510]],
-          alpha(i % 2 ? warm : green, 0.75), 0.7);
+    arc(214, 141, 39, -1.18, 1.35, alpha(gold, 0.95), 1.16);
+    for (const [i, color] of [[-2, warm], [-1, gold], [0, ink], [2, green]]) {
+      const d = i * 5;
+      trace([[253, 141 + d], [309 - d * 0.42, 141 + d], [398 - d, 230 + d * 0.42], [398 - d, 424]],
+            alpha(color, 0.78), i ? 0.8 : 1.26);
     }
+    pin(309, 141, 4, green);
+    stroke("M388 424L398 434L408 424 M393 424L398 429L403 424 M398 434V459", green, 0.86);
+    lozenge(398, 437, 3.65, 12, green);
+    pin(398, 459, 3.48, gold);
     endTransform();
   }
 
+  // The inverted figure hangs between two plummets. The two filaments
+  // under the palms share a horizontal tangent where they meet the sun.
   function descent(x, y, s) {
     beginTransform(x, y, s);
     wash(0, 149, 371, 201, straw, 0.43);
-    orbits(0, 166, 123, -PI * 1.23, 0.33);
-    orbits(0, 164, 101, 0.15, PI - 0.15);
-    for (const sign of [-1, 1]) {
-      beginTransform(0, 0, 1, 0, 1, sign);
-      for (let i = 0; i < 5; i++) {
-        const d = i * 4;
-        trace(
-            [[77 + d, -192], [77 + d, 24], [165 + d, 99 + d], [377 + d * 4, 99 + d]], alpha(green, 0.64),
-            0.7);
-        trace([[0, 268 + d], [155, 268 + d], [234 + d, 189], [234 + d, 110]], alpha(warm, 0.69), 0.65);
-      }
-      for (let i = 0; i < 8; i++) {
-        const a = i * 13 + 86;
-        const k = [mist, straw, green, paper][i % 4];
-        const b = 57 + 12 * cos(i * 0.64);
-        const h = i % 3 === 1 ? 52 : 34;
-        rule(a, -299, a, 182, alpha(ink, 0.55), 0.66);
-        pane([[a, -60], [a + 9, -60], [a + 9, b], [a, b + 13]], alpha(k, 0.43), line, 0.68);
-        pane([[a, b + 17], [a + 9, b + 4], [a + 9, b + h], [a, b + h + 11]], alpha(k, 0.72), line, 0.7);
-      }
-      comb(61, -61, 195, 0.84, 0, 0.89);
-      comb(301, -146, 231, 0.66, 0, 0.94);
-      for (let i = 0; i < 7; i++) {
-        const d = i * 4.5;
-        trace(
-            [[321 + d, -47], [321 + d, 126 + d], [261, 186], [261, 334]], alpha(i === 4 ? gold : ink, 0.55),
-            0.72);
-      }
-      rule(0, 252, 498, 252, linear(0, 0, 498, 0, [0, alpha(warm, 0.76)], [1, alpha(warm, 0)]), 0.72);
-      disc(261, 208, 10, pearl, line, 0.7);
-      disc(261, 208, 7, green, ink);
-      glint(261, 208, 4, pearl);
-      dust(251, 218, 58, 33, 49);
+    disc(0, 134, 118, alpha(paper, 0.79), green, 1.16);
+    orbits(0, 134, 117, -1.31, PI + 1.31);
+    disc(0, 134, 112, null, gold, 1.58);
+    disc(0, 134, 104, null, etch, 0.73);
+    divisions(0, 134, 104, 0, tau, 168, 8, shade, 0.74);
+    // A sevenfold rose under the crown, with a sharp inner cusp to
+    // distinguish the two interlocking sets of petals.
+    for (let j = 0; j < 7; j++) {
+      beginTransform(0, 134, 1, (j + 0.5) * tau / 7);
+      drawPath("M0 0Q-47 -58 0 -104Q47 -58 0 0Z", alpha(straw, 0.27), warm, 0.96);
+      stroke("M0 -8Q-29 -59 0 -101Q29 -59 0 -8 M0 -5V-104", etch, 0.71);
+      lozenge(0, -89, 3.8, 11, j % 3 ? straw : moss);
+      pin(0, -72, 2.71, green);
       endTransform();
     }
     for (const sign of [-1, 1]) {
       beginTransform(0, 0, 1, 0, 1, sign);
-      for (let j = 0; j < 14; j++) {
-        const t = j / 14;
-        const k = [mist, pearl, straw, moss, pearl][j % 5];
-        const a = 85 * t, b = 85 * (t + 1 / 14);
-        const u = 22 * t + 6 * t * t, v = 22 * (t + 1 / 14) + 6 * (t + 1 / 14) ** 2;
-        pane(
-            [[a, 2], [b, 2], [v, -95], [v, -145 - 66 * t], [u, -144 - 66 * t], [u, -94]], alpha(k, 0.8), line,
-            0.67);
-        rule(a, -1, u, -125, alpha(warm, 0.59), 0.61);
+      // The glass above the shoulders borrows the descending pleat of
+      // the drapery. It breaks into open steps before reaching the hands.
+      stroke("M78 -189V6L153 81H309L348 42V-97 M86 -174V5L158 77H306L341 42V-76", thread, 0.75);
+      for (let j = 0; j < 7; j++) {
+        const a = 91 + j * 15, top = -113 + j * 9;
+        const h = [49, 37, 19, 34, 65, 50, 25][j];
+        const k = [green, mist, gold, pearl, straw, moss, paper][j];
+        pane([[a, top], [a + 11, top + 11], [a + 11, h - 11], [a, h]], alpha(k, 0.69), green, 0.97);
+        pane([[a, h + 5], [a + 11, h - 6], [a + 11, h + 5], [a, h + 16]],
+             j % 3 ? pearl : gold, contour, 0.97);
+        rule(a + 4, top - 8, a + 4, h - 4, etch, 0.74);
+        rule(a, h + 16, a, h + 71, line, 0.7);
+        if (j % 2 === 0) lozenge(a, h + 68, 3, 10, j ? green : straw);
+      }
+      stroke("M176 93H334L382 45H435 M176 98H339L387 50H428 M176 109H413 M176 112H376 M176 115H361", thread, 0.77);
+      stroke("M243 96V-133 M258 64V-149 M278 86V-68 M304 158V-99 M293 128V-62", shade, 0.91);
+      beginTransform(291, -59, 0.68);
+      lantern();
+      endTransform();
+      stroke("M0 280H167L292 155V95 M0 284H170L296 158V95 M0 290H172L302 160V106", thread, 0.81);
+      stroke("M0 260C116 260 155 259 261 205 M0 264C126 264 174 259 261 205 M0 271C154 271 189 257 261 205", green, 1.02);
+      drawPath("M143 263Q222 253 261 205L214 247Z", alpha(straw, 0.69), warm, 0.85);
+      stroke("M261 155V314 M252 205H270 M229 260H308", warm, 0.85);
+      pin(261, 205, 14, green);
+      sun(261, 205, 9.3, false);
+      lozenge(261, 260, 3.6, 14);
+      pin(261, 296, 3.1, gold);
+      disc(261, 314, 1.7, rust);
+      pin(292, 109, 3.5);
+      dust(264, 203, 47, 42, 37);
+      for (let j = 0; j < 7; j++) {
+        const a = j * 12.5;
+        const u = j * 5, h = -140 - j * 8;
+        pane([[a, 2], [a + 12.5, 2], [u + 5, -81], [u + 5, h - 8], [u, h], [u, -81]],
+             [pearl, straw, mist, moss, pearl, gold, mist][j], line, 0.93);
+        rule(a + 5, -1, u + 2, -81, warm, 0.7);
       }
       endTransform();
     }
-    // The supplied plate is upright. Give it a half-turn in the drawing.
+    stroke("M-35 -196L0 -224L35 -196 M-35 -183L0 -211L35 -183 M0 -224V-81", green, 1.05);
+    lozenge(0, -210, 4.6, 14, green);
+    pin(0, -140, 6.2, warm);
     plate("descent", 0, 114.55, 550, 0.95, PI);
-    // A retaining band continues the pleats into the suspended mount.
-    for (const sign of [-1, 1]) {
-      beginTransform(0, 0, 1, 0, 1, sign);
-      square(0, -4, 88, 7, straw, ink, 0.86);
-      rule(0, -2, 89, -2, pearl, 1.35);
-      for (let j = 0; j < 12; j++) {
-        const px = j * 7.2;
-        pane([[px - 3, 0], [px, -3], [px + 3, 0], [px, 3]], j % 3 === 0 ? green : pearl, warm, 0.59);
-        if (j % 3 === 1) {
-          rule(px, -18, px, 10, alpha(ink, 0.55), 0.71);
-        }
-      }
-      endTransform();
+    square(-88, -5, 176, 9, straw, ink, 1.15);
+    rule(-88, -3, 88, -3, pearl, 1.22);
+    for (let j = -7; j <= 7; j++) {
+      lozenge(j * 11.6, -0.5, 4.1, j % 3 ? 3.8 : 7.3, j % 3 ? green : gold);
     }
-    dust(0, 251, 84, 46, 87);
+    dust(0, 251, 85, 44, 49);
     sun(0, 260, 14);
     endTransform();
   }
 
-  function imago(x, y, s, angle) {
-    beginTransform(x, y, s, angle);
-    wash(0, 0, 379, 145, mist, 0.56);
-    orbits(0, -6, 161);
-    for (const side of [-1, 1]) {
-      beginTransform(0, 0, 1, 0, 1, side);
-      wing(26, -1, 371, 0.11, 0.73, 1, 0.8);
-      comb(210, -32, 276, 0.85, -PI / 2, 0.92);
-      for (let i = 0; i < 7; i++) {
-        const d = i * 3;
-        trace(
-            [[0, d - 35], [347, d - 35], [391, d + 9], [1090, d + 9]],
-            alpha(i % 2 === 0 ? green : gold, 0.46), 0.74);
+  // Fourteen seed chambers alternating long and short, one pair for
+  // each leaf of the diaphragm. The blades clear the sleeper by 8 units.
+  function eclipse(x, y, r) {
+    beginTransform(x, y, r / eclipseRadius);
+    wash(0, 0, 386, 402, mist, 0.53);
+    disc(0, 0, 174, pearl, ink, 1.33);
+    orbits(0, 0, 175, -PI, PI, false);
+    disc(0, 0, 168, null, gold, 1.83);
+    divisions(0, 0, 169, 0, tau, 280, 5, warm, 0.69);
+    for (let j = 0; j < 14; j++) {
+      beginTransform(0, 0, 1, j * tau / 14);
+      const color = j % 2 ? mist : straw;
+      drawPath("M0 -88C-58 -126 -23 -149 0 -168C23 -149 58 -126 0 -88Z", color, green, 1.35);
+      drawPath("M0 -94Q-41 -125 0 -166Q41 -125 0 -94Z", paper, warm, 0.89);
+      drawPath("M0 -108Q-23 -131 0 -165Q23 -131 0 -108Z", j % 2 ? straw : moss, ink, 1.03);
+      stroke("M0 -108Q-15 -131 0 -165Q15 -131 0 -108Z M0 -107V-183", line, 0.66);
+      for (const sign of [-1, 1]) {
+        beginTransform(0, 0, 1, 0, 1, sign);
+        stroke("M7 -109L27 -129V-157L10 -174V-191L0 -201 M7 -103L31 -127V-159L14 -176V-189", green, 0.74);
+        drawPath("M19 -156L30 -145V-135L19 -146Z", j % 2 ? gold : mist, ink, 0.84);
+        disc(23, -137, 1.57, green);
+        endTransform();
       }
-      rule(288, -162, 288, 96, alpha(line, 0.64), 0.82);
-      dust(231, -1, 139, 92, 76);
+      pin(0, -138, 5.2, green);
+      if (j % 2 === 0) {
+        stroke("M0 -169V-256 M-6 -192V-218L0 -230L6 -218V-192", green, 0.86);
+        lozenge(0, -207, 4, 17, gold);
+        pin(0, -236, 3.9);
+        disc(0, -256, 1.89, rust);
+      } else {
+        lozenge(0, -189, 4.7, 14, green);
+      }
       endTransform();
     }
-    plate("imago", 0, 0, 404, 0.94);
+    disc(0, 0, 119, green, ink, 1.27);
+    disc(0, 0, 115, null, pearl, 1.46);
+    for (let j = 0; j < 7; j++) {
+      beginTransform(0, 0, 1, j * tau / 7);
+      drawPath("M0 -113A113 113 0 0 1 88.35 -70.46Q68 -3 25 78Q59 -45 0 -113Z",
+               j % 3 === 1 ? straw : mist, ink, 1.2);
+      stroke("M8 -110Q55 -47 31 65 M14 -110Q56 -51 34 58 M20 -108Q57 -48 37 55", etch, 0.72);
+      pin(39, -94, 4.5);
+      endTransform();
+    }
+    disc(0, 0, 84, ink, straw, 1.85);
+    disc(0, 0, 80, null, gold, 1.56);
+    // A closed guilloché leaves an open centre for the sleeping figure.
+    const tracery = new Path2D();
+    for (let j = 0; j < 56; j++) {
+      tracery.moveTo(77 * cos(j * PI / 56), 77 * sin(j * PI / 56));
+      tracery.ellipse(0, 0, 77, 42, j * PI / 56, 0, tau);
+    }
+    stroke(tracery, alpha(straw, 0.69), 0.45);
+    disc(0, 0, 39.5, null, warm, 0.9);
+    glint(0, 0, 14, pearl);
+    dust(0, 0, 68, 61, 43);
+    plate("sleep", 0, 0, sleepWidth);
+    glint(-63, -46, 10, pearl);
+    disc(0, 0, 72, null, straw, 0.65);
+    endTransform();
+  }
+
+  // One transit from dark to light. The terminator is the projected
+  // meridian of a sphere, opening from a fine crescent to a full disk.
+  function phase(x, y, radius, turn) {
+    beginTransform(x, y, radius / 10);
+    disc(0, 0, 11.6, paper, warm, 0.9);
+    disc(0, 0, 10, green, ink, 0.86);
+    const limb = new Path2D();
+    limb.arc(0, 0, 9.5, -PI / 2, PI / 2);
+    const w = cos(turn * PI);
+    limb.ellipse(0, 0, 9.5 * abs(w), 9.5, 0, PI / 2, 1.5 * PI, w >= 0);
+    drawPath(limb, straw, gold, 0.72);
+    endTransform();
+  }
+
+  // Inside the stock register the light passes through its own negative.
+  // Two opposed cones use the same pair of chords. The seven phases are
+  // read back, much smaller, at the sides of Witness.
+  function transit(x, y, r) {
+    beginTransform(x, y, r / 145);
+    orbits(0, 0, 145, -0.5, 5, false);
+    const chord = sqrt(145 * 145 - 120 * 120);
+    const ribs = new Path2D();
+    for (const sign of [-1, 1]) {
+      const h = 120 * sign;
+      pane([[-chord, h], [0, -h], [chord, h]], alpha(sign > 0 ? moss : straw, 0.21), green, 0.94);
+      for (let j = 0; j < 16; j++) {
+        const a = sign * (chord - j * 2.45);
+        ribs.moveTo(a, h);
+        ribs.lineTo(0, -h);
+      }
+    }
+    stroke(ribs, alpha(warm, 0.52), 0.56);
+    stroke("M0 -196V196 M-134 0H147 M-156 -5H-102 M-156 5H-102 M102 5H156 M102 -5H156", line, 0.82);
+    lozenge(0, -168, 4.5, 14, green);
+    lozenge(0, 168, 4.5, 14);
+    for (const a of [-chord, chord]) {
+      pin(a, -120, 4, green);
+      pin(a, 120, 4, gold);
+    }
+    disc(0, 0, 97, null, warm, 0.8);
+    arc(0, 0, 104, PI / 2, 1.5 * PI, gold, 1.68);
+    divisions(0, 0, 104, PI / 2, 1.5 * PI, 84, -7, etch, 0.66);
+    for (let j = 0; j < 7; j++) {
+      const a = PI * (j + 0.5) / 7 + PI / 2;
+      phase(100.5 * cos(a), 100.5 * sin(a), 8.6, j / 6);
+    }
+    pin(0, 196, 3.2);
+    pin(0, -196, 3.2);
+    sun(0, 0, 35);
     endTransform();
   }
 
   function witness(x, y, s) {
     beginTransform(x, y, s);
-    wash(0, 0, 273, 102, straw, 0.42);
-    orbits(0, 0, 65);
+    wash(0, 0, 274, 114, straw, 0.42);
+    orbits(0, 0, 62, -PI, PI, false);
+    drawPath("M-128 0Q0 -102 128 0Q0 102 -128 0Z", paper, ink, 1.37);
+    stroke("M-121 0Q0 -84 121 0Q0 84 -121 0Z M-95 0H95 M0 -120V120", warm, 0.83);
+    ocellus(0, 0, 31);
     for (const side of [-1, 1]) {
       beginTransform(0, 0, 1, 0, 1, side);
-      for (let i = 0; i < 14; i++) {
-        const h = (i - 6) * 3;
-        const p = new Path2D();
-        p.moveTo(46, h * 2);
-        p.quadraticCurveTo(127, 10, 165, h * 0.65);
-        p.bezierCurveTo(264, -17 + h, 350, -4 + h * 0.25, 764, 0);
-        drawPath(p, null, alpha(i % 4 ? line : gold, 0.72), 0.6);
+      // The caustic at the corner of the eye opens into a second,
+      // much smaller, set of refracted rays.
+      drawPath("M122 0Q176 -11 227 -32L321 0L227 32Q176 11 122 0Z", alpha(straw, 0.26));
+      const fine = new Path2D();
+      for (let j = -7; j <= 7; j++) {
+        const h = j * 4.7;
+        const beam = new Path2D();
+        beam.moveTo(32, h * 1.58);
+        beam.bezierCurveTo(89, h * 1.24, 95, h * 0.21, 122, 0);
+        beam.bezierCurveTo(149, -h * 0.21, 186, -h * 0.5, 227, -h);
+        beam.lineTo(321, 0);
+        beam.lineTo(386, h * 0.34);
+        beam.lineTo(476, 0);
+        if (j % 7 === 0) stroke(beam, j ? green : warm, 1.13);
+        else if (j % 3 === 0) stroke(beam, gold, 0.91);
+        else fine.addPath(beam);
       }
-      comb(136, 3, 200, 0.58, -PI / 2, 0.91);
-      sun(371, 2, 7, false);
-      dust(100, 0, 128, 63, 59);
+      stroke(fine, etch, 0.61);
+      for (const flip of [-1, 1]) {
+        beginTransform(0, 0);
+        context.scale(1, flip);
+        drawPath("M140 7Q206 24 226 44L247 44L311 12L257 30H220Q204 21 140 7Z",
+                 flip > 0 ? straw : mist, green, 0.94);
+        stroke("M138 10Q173 22 205 44H187L162 19 M189 38H264L312 14 M196 41H268L322 14 M259 46L308 22H360L378 13H453",
+               etch, 0.7);
+        drawPath("M290 36L306 28H361L345 36Z", green, ink, 0.85);
+        drawPath("M330 36L346 28H354L338 36Z", gold, warm, 0.62);
+        stroke("M380 18H448L460 6H484L490 0 M371 22H451L469 4H502", thread, 0.78);
+        endTransform();
+      }
+      // A section through a stepped annular lens.
+      drawPath("M227 -35V35L218 26H223L216 17H221Q211 0 221 -17H216L223 -26H218Z",
+               alpha(moss, 0.56), ink, 1.28);
+      drawPath("M230 -34Q258 0 230 34Z", alpha(straw, 0.45), green, 1.1);
+      stroke("M230 -27Q252 0 230 27 M227 -53V53 M215 -44H242 M215 44H242", etch, 0.69);
+      pin(227, -44, 3.2);
+      pin(227, 44, 3.2);
+      rule(321, -46, 321, 46, line, 0.82);
+      pin(321, 0, 5, gold);
       for (let i = 0; i < 7; i++) {
-        const u = i * 7;
-        trace([[18 + u, -458], [18 + u, -98], [94 + u, -22], [128 + u, -22]], alpha(warm, 0.56));
+        const px = 350 + i * 18;
+        const r = 4.22 + 3.3 * sin(i * PI / 6);
+        phase(px, 0, r, (i + 0.25) / 6.5);
       }
+      lozenge(484, 0, 15, 3.62);
+      stroke("M497 0H558 M487 4H548L558 0L548 -4H487", green, 0.85);
+      pin(558, 0, 3.8, green);
+      rule(564, 0, 823, 0, linear(564, 0, 823, 0, [0, warm], [1, alpha(ink, 0)]), 0.93);
+      dust(120, 0, 101, 57, 34);
       endTransform();
     }
     plate("witness", 0, 0, 262, 0.92);
     endTransform();
   }
 
-  function eclipse(x, y, r) {
-    beginTransform(x, y, r / eclipseRadius);
-    wash(0, 0, 416, 423, mist, 0.54);
-    orbits(0, 0, 175);
-    disc(0, 0, 164, pearl, ink);
-    for (let n = 0; n < 72; n++) {
-      beginTransform(0, 0, 1, n * tau / 72);
-      const v = n % 6;
-      const k = [gold, straw, pearl, moss, green, mist][v];
-      pane([[3, -91], [5, -126], [0, -160], [-5, -126], [-3, -91]], alpha(k, 0.73), ink, 0.65);
-      rule(0, -158, 0, -103, warm, 0.6);
-      trace([[0, -162], [0, -199], [9, -208], [9, v === 1 ? -250 : -213]], alpha(green, 0.68), 0.85);
-      if (v === 1) {
-        disc(9, -249, 2.4, gold, ink);
-      }
-      endTransform();
-    }
-    disc(0, 0, 116, green, ink);
-    for (let i = 0; i < 12; i++) {
-      beginTransform(0, 0, 1, i * tau / 12);
-      drawPath("M0 -115 Q75 -93 83 11 L68 39 Q55 -74 0 -115", i % 3 === 0 ? straw : mist, ink, 1);
-      disc(25, -96, 4, green, ink);
-      rule(22, -97, 28, -95, pearl);
-      endTransform();
-    }
-    disc(0, 0, 81, ink, warm);
-    arc(0, 0, 84, 0, tau, gold, 2);
-    // One uninterrupted line thickens into crescents within the pupil.
-    for (let j = 0; j < 1250; j++) {
-      const a = j * 0.115, r = 4 + j * 0.059;
-      const u = a + 0.119, d = r + 0.063;
-      rule(
-          r * cos(a), r * sin(a), d * cos(u), d * sin(u), alpha(straw, 0.64),
-          0.38 + 1.79 * (0.5 + 0.5 * cos(a - r * 0.055)) ** 2);
-    }
-    dust(0, 0, 71, 68, 85);
-    plate("sleep", 0, 0, sleepWidth, 1);
-    glint(-63, -46, 10, pearl);
-    disc(0, 0, 72, null, straw, 0.55);
-    endTransform();
-  }
-
-  function margins(start, bottom) {
-    const scale = clamp(contentLeft / 78, 0.42, 1.24);
-    for (const sign of [-1, 1]) {
-      const a = sign === 1 ? contentLeft * 0.37 : pageWidth - contentLeft * 0.37;
-      beginTransform(a, start, scale, 0, sign === 1 ? 0.71 : 0.92, sign);
-      const h = (bottom - start) / scale;
-      for (const d of [-17, -11, -7, 7, 11, 17]) {
-        const k = linear(
-            0, 0, 0, h, [0, alpha(warm, 0)], [0.12, alpha(warm, 0.68)], [0.6, alpha(ink, 0.4)],
-            [1, alpha(line, 0)]);
-        rule(d, 0, d, h, k, 0.81);
-      }
-      for (let y = sign === 1 ? 222 : 91, i = 0; y < h - 50; y += i % 2 ? 978 : 789, i++) {
-        const extent = min(372, h - y);
-        if (extent < 96) {
-          break;
-        }
-        const s = i % 2 ? 1 : -1;
-        comb(0, s === 1 ? y : y + extent, extent, 1, s === 1 ? 0 : PI, 0.94);
-        if (s === 1) {
-          sun(0, y - 68, 9, false);
-        }
-      }
-      endTransform();
-    }
-  }
-
   function landing() {
     const photo = box(".comparison"), modules = box(".landing-modules");
     const stages = box(".chain-card"), stocks = box(".stock-pictures");
-    const releases = box(".release-cards"), foot = box(".site-foot");
+    const foot = box(".site-foot");
     const {columns, ceiling, cx, cy, er, dx, dy, descentSize, mx, my, mothSize, ex, ey, eyeSize} =
         homeGeometry(layout);
     let size, x, y;
@@ -1065,55 +1553,277 @@ function drawPage(canvas, layout, plates) {
       x = contentRight - 288 * size;
       y = box(".site-head").b + 6;
     }
-    margins(22, foot.y);
-    bundle(x + 210 * size, y + 142 * size, cx, cy, er * 0.78, -min(pageWidth, 1680) * 0.09, 0.62);
-    bundle(cx, cy, dx, dy + 153 * descentSize, er * 1.22, pageWidth * 0.12, 0.7);
-    bundle(cx, cy, -92, photo.y + 104, 106, 76, 0.56);
-    bundle(
-        dx, dy + 260 * descentSize, mx, my, min(180, pageWidth * 0.22), -pageWidth * 0.18,
-        small ? 0.38 : 0.66);
-    bundle(mx, my, ex, ey, min(221, pageWidth * 0.22), pageWidth * 0.23, small ? 0.41 : 0.66);
-    wing(cx, cy, min(pageWidth * 0.57, er * 3.18), -2.62, 1.28, -1, 0.52);
-    wing(cx, cy, min(pageWidth * 0.54, er * 2.7), 0.24, 1.12, 1, 0.57);
+
+    const hx = contentLeft + (contentRight - contentLeft) * 0.42, hy = stages.y + stages.h * 0.52;
+    const axis = stocks.y + stocks.h * 0.55;
+    const endY = foot.y - (small ? 58 : 66);
+    // Each exposure passes into the next at one identifiable focus.
+    // The long bundles are drawn first so every aperture sits over its rays.
+    bundle(x + 214 * size, y + 141 * size, cx, cy, er * 0.61, -min(pageWidth, 1680) * 0.1, 0.67);
+    bundle(cx, cy, dx, dy - 140 * descentSize, er * 0.76, -min(pageWidth, 1680) * 0.081, 0.75);
+    bundle(dx, dy + 260 * descentSize, hx, hy, min(144, pageWidth * 0.21), -36, 0.68);
+    bundle(hx, hy, mx, my - 18 * mothSize, min(148, pageWidth * 0.21), 114, small ? 0.52 : 0.71);
+    bundle(mx, my + 53 * mothSize, ex, ey, min(214, pageWidth * 0.2), pageWidth * 0.13, small ? 0.46 : 0.67);
     if (columns) {
-      comb(modules.x - 12, photo.y + 38, 401, 0.64, 0, 0.8);
-      comb(modules.x - 12, ceiling - 12, 288, 0.68, PI, 0.75);
+      // A single pendant, registered to the gap between the two panels.
+      const rail = (photo.r + modules.x) / 2;
+      const span = ceiling - photo.y;
+      const top = photo.y + 0.19 * span, end = ceiling - 0.28 * span;
+      rule(rail, top, rail, end, warm, 0.82);
+      for (const d of [-7, -4, 4, 7]) {
+        trace([[rail, top], [rail + d, top + 18], [rail + d, end - 18], [rail, end]], thread, 0.68);
+      }
+      pin(rail, top, 2.7, gold);
+      pin(rail, end, 2.7, gold);
+      for (let j = 0; j < 2; j++) {
+        const pos = mix(top, end, j === 0 ? 0.26 : 0.74);
+        beginTransform(rail, pos, 0.365, j ? PI : 0);
+        square(-19, -117, 38, 234, paper);
+        beginTransform(0, -124);
+        if (j) sheaf(true);
+        else spindle(true);
+        endTransform();
+        endTransform();
+      }
     }
     eclipse(cx, cy, er);
     breath(x, y, size);
-    const hx = contentLeft + (contentRight - contentLeft) * 0.42, hy = stages.y + stages.h * 0.52;
-    objective(hx, hy, min(0.84, pageWidth / 1440), PI + 0.12);
-    orbits(hx, hy, min(pageWidth * 0.19, 163));
+    objective(hx, hy, min(0.94, pageWidth / 1380), PI + 0.12);
+    orbits(hx, hy, min(pageWidth * 0.19, 163), 0.34, tau - 0.34);
     sun(hx, hy, 32);
-    bundle(hx, hy, dx, dy + 260 * descentSize, 120, 67, 0.62);
-    bundle(hx, hy, mx, my, 128, 124, 0.63);
     descent(dx, dy, descentSize);
-    const axis = stocks.y + stocks.h * 0.55;
-    const depth = ey - stocks.y;
-    wing(ex, ey, min(pageWidth * 0.66, depth * 1.14), -2.17, 1.14, 1, 0.7);
-    wing(ex, ey, min(pageWidth * 0.59, depth * 1.08), -0.97, 1.14, -1, 0.68);
     const moonX = pageWidth * 0.34, moonR = min(149, pageWidth * 0.16);
-    orbits(moonX, axis, moonR, -0.5, 5);
-    rule(moonX, axis - moonR * 1.3, moonX, axis + moonR * 1.3, alpha(green, 0.42));
-    sun(moonX, axis, moonR * 0.28);
-    dust(moonX, axis, moonR * 0.81, moonR * 0.81, 81);
+    bundle(moonX, axis, ex, ey, moonR * 0.62, -69, 0.58);
+    transit(moonX, axis, moonR);
     imago(mx, my, mothSize, columns ? -0.153 : -0.1);
-    const endY = foot.y - (small ? 22 : 14);
-    for (const s of [-1, 1]) {
-      const width = min(1, (contentRight - contentLeft) / 930);
-      for (let i = 0; i < 8; i++) {
-        const px = ex + s * (65 + i * 11) * width;
-        const t = ey + 100 - i * 5;
-        const k = i === 0 || i === 7 ? green : i % 2 ? gold : warm;
-        trace(
-            [[ex, ey], [px, t], [px, endY - 120 - i * 8], [ex + s * (12 + i * 2), endY - 68 - i * 7]],
-            alpha(k, 0.65), 0.74);
+    // The final weight hangs from the optical centre of Witness.
+    const scale = clamp((endY - ey) / 302, 0.48, 1.05);
+    for (const side of [-1, 1]) {
+      beginTransform(ex, ey, scale, 0, 0.86, side);
+      const h = (endY - ey) / scale;
+      for (const d of [0, 4, 11, 14]) {
+        const a = 38 + d;
+        trace([[0, 0], [a, a + 8], [a, h - 24 - d], [0, h - 4.5]],
+              d === 4 ? gold : green, d === 4 ? 1.02 : 0.76);
       }
-      comb(ex + s * 41 * width, releases.y + 28, max(111, endY - releases.y - 101), 0.58 * width, 0, 0.86);
+      lozenge(42, h - 48, 4.2, 17, green);
+      pin(42, h - 28, 3.75);
+      endTransform();
     }
     witness(ex, ey, eyeSize);
-    sun(ex, endY - 44, 10);
-    dust(ex, endY - 43, 103, 34, 73);
+    sun(ex, endY, 10.7);
+    dust(ex, endY, 81, 31, 43);
+    margins(22, foot.y);
+  }
+
+  // Noctua. The spindle, the sight line and the two pupils are registered
+  // to the engraving. One drawing unit is 3.95 pixels of the master plate.
+  const perchY = (1137.5 - 315) / 3.95;
+
+  function nightDial() {
+    beginTransform(0, -69);
+    disc(0, 0, 13, paper, warm, 0.75);
+    disc(0, 0, 11, ink, gold, 1.65);
+    drawPath("M2.6 -8.4A8.8 8.8 0 1 0 7.6 4.5A8.4 8.4 0 0 1 2.6 -8.4Z", straw);
+    glint(3.2, -2.4, 3.9, pearl);
+    rule(0, -22, 0, -12, green, 0.96);
+    pin(0, -22, 2.3, rust);
+    endTransform();
+  }
+
+  // A cut through the diaphragm at either end of the perch. The inner
+  // polygon changes size with the corresponding aperture in the portrait.
+  function irisWheel(x, y, opening) {
+    beginTransform(x, y);
+    disc(0, 0, 16, paper, ink, 1.1);
+    disc(0, 0, 14.2, straw, gold, 1.9);
+    disc(0, 0, 11.6, ink);
+    const pitch = tau / 7, a = pitch - PI / 2;
+    // The trailing edge is the next blade's leading edge, reversed.
+    const cx = (opening + 3) * sin(pitch) - 3 * cos(pitch);
+    const cy = -(opening + 3) * cos(pitch) - 3 * sin(pitch);
+    for (let i = 0; i < 7; i++) {
+      beginTransform(0, 0, 1, i * pitch);
+      const p = new Path2D();
+      p.moveTo(0, -opening);
+      p.quadraticCurveTo(-3, -opening - 3, 0, -11.2);
+      p.arc(0, 0, 11.2, -PI / 2, a);
+      p.quadraticCurveTo(cx, cy, cos(a) * opening, sin(a) * opening);
+      p.closePath();
+      drawPath(p, i % 2 ? moss : green, pearl, 0.54);
+      pin(0, -13.1, 0.78, warm);
+      endTransform();
+    }
+    glint(0, 0, opening * 0.86, pearl);
+    endTransform();
+  }
+
+  // The lens section starts at the optical axis of the corresponding eye.
+  // The engraved rims hide the inner ends of the rays.
+  function owlObjective(eyeX, reach, compact) {
+    const r = compact ? 61 : 69;
+    for (const [d, color, weight] of [[0, ink, 1.18], [3, gold, 0.94], [10, green, 0.73], [14, shade, 0.58]]) {
+      arc(eyeX, 0, r + d, -1.05, 1.31, color, weight);
+    }
+    divisions(eyeX, 0, r + 10, -1.02, 1.22, compact ? 28 : 70, -3.1, etch, compact ? 1 : 0.63);
+    divisions(eyeX, 0, r + 10, -1.02, 1.22, 14, -6.9, warm, 1);
+    if (compact) {
+      rule(eyeX, 0, 113, 0, green, 1.5);
+      pin(eyeX + r + 4, 0, 4.2, gold);
+      return;
+    }
+    const stop = min(241, reach - 6);
+    const focus = max(174, stop - 25);
+    for (let j = -3; j <= 3; j++) {
+      const h = 5 * j;
+      trace([[eyeX, 0], [126, h * 0.84], [149, h], [focus, 0], [stop, -h * 0.36]],
+            j === 0 ? rust : j % 2 ? brass : thread, j === 0 ? 1.06 : 0.72);
+    }
+    drawPath("M126 -15Q115 0 126 15Q135 0 126 -15Z", alpha(mist, 0.49), green, 0.95);
+    drawPath("M149 -18H154Q150 0 154 18H149Q138 0 149 -18Z", alpha(straw, 0.33), ink, 1);
+    for (const side of [-1, 1]) {
+      const p = d => d * side;
+      trace([[114, p(17)], [136, p(17)], [140, p(21)], [158, p(21)], [161, p(18)], [174, p(18)]], green, 0.88);
+      rule(122, p(22), 141, p(22), etch, 0.65);
+      rule(126, p(15), 126, p(26), green, 0.79);
+      square(123, p(13), 6, p(4), green, ink);
+      square(147, p(17), 9, p(4), gold, ink);
+      rule(149, p(21), 149, p(30), etch, 0.78);
+      pin(149, p(30), 2.6, green);
+    }
+    pin(focus, 0, 3.2, gold);
+    rule(stop, -8.5, stop, 8.5, etch, 0.85);
+    lozenge(stop, 0, 2.9, 6, green);
+    if (reach > stop + 24) {
+      rule(stop + 3, 0, reach, 0, thread, 0.8);
+      rule(stop + 12, 3, reach - 12, 3, shade, 0.56);
+      pin(reach, 0, 2.1, rust);
+    }
+  }
+
+  // Each vane returns from the upright to the next feather joint. Keep
+  // the stepped heads on the same pitch as the graduations on the perch.
+  function owlFan() {
+    stroke("M124 205V184L159 149V98 M128 205V186L166 148V122", contour, 0.96);
+    stroke("M180 144L144 180V195 M184 140V163L155 192V195", thread, 0.76);
+    lozenge(124, 188, 3.6, 8.4);
+    pin(184, 140, 2.35);
+    for (let i = 0; i < 4; i++) {
+      const x = 138 + i * 18, y = 42 + i * i * 5;
+      const heel = 89 + i * 24;
+      const glass = [green, straw, mist, gold][i];
+      const p = new Path2D();
+      p.moveTo(81, heel);
+      p.bezierCurveTo(x - 21, heel, x - 6, heel - 18, x - 6, y + 23);
+      p.lineTo(x - 6, y + 6);
+      p.lineTo(x, y);
+      p.lineTo(x + 6, y + 6);
+      p.lineTo(x + 6, y + 23);
+      p.bezierCurveTo(x + 6, heel - 12, x - 14, heel + 14, 81, heel + 14);
+      p.closePath();
+      drawPath(p, paper, green, 1.1);
+      const mid = new Path2D();
+      mid.moveTo(81, heel + 7);
+      mid.bezierCurveTo(x - 18, heel + 7, x, heel - 15, x, y + 23);
+      mid.lineTo(x, y);
+      stroke(mid, warm, 0.73);
+      pane([[x - 6, y + 6], [x, y], [x + 6, y + 6], [x + 6, y + 27],
+            [x - 6, y + 39]], glass, ink, 0.85);
+      pane([[x, y], [x + 6, y + 6], [x + 6, y + 27], [x, y + 33]], alpha(pearl, 0.54), line, 0.64);
+      rule(x - 6, y + 13, x + 6, y + 13, contour, 0.82);
+      rule(x, y, x, y - 10, green, 0.85);
+      pin(x, y - 11.3, 1.85, i === 3 ? rust : warm);
+      const filament = new Path2D();
+      filament.moveTo(x + 9.5, y + 10);
+      filament.bezierCurveTo(x + 9.5, heel, x - 12, heel + 18, 83, heel + 18);
+      stroke(filament, etch, 0.69);
+    }
+  }
+
+  function owlRail() {
+    stroke("M108 40V48L118 58V172L110 180V208 M116 40V46L123 53V175L115 183V196", green, 1.14);
+    drawPath("M108 48L118 58V111L113 106V79L108 74Z", mist, ink, 0.92);
+    drawPath("M108 48L118 58V75L108 65Z", straw, green, 1);
+    rule(113, 53, 113, 70, warm, 0.94);
+    lozenge(118, 144, 5, 14, green);
+    pin(113, 190, 2.6, gold);
+  }
+
+  function noctua(x, y, s, compact, leftReach, rightReach) {
+    beginTransform(x, y, s);
+    wash(0, 58, 210, 216, straw, 0.32);
+    if (compact) {
+      orbits(0, 40, 108, -PI, 0, false);
+    } else {
+      // Stop at the ends of the sight rather than crossing the lens seats.
+      orbits(0, 79, 147, -PI + 0.81, -0.81, false);
+    }
+    nightDial();
+    for (const side of [-1, 1]) {
+      beginTransform(0, 0, 1, 0, 1, side);
+      const eyeX = side < 0 ? 34.55 : 35.1;
+      const reach = side < 0 ? leftReach : rightReach;
+      owlObjective(eyeX, reach, compact);
+      if (compact) {
+        owlRail();
+      } else {
+        owlFan();
+        dust(185, 33, 39, 43, 26);
+      }
+      beginTransform(0, perchY);
+      const end = compact ? 121 : 190, hub = compact ? 110 : 150;
+      rule(78, 0, end, 0, warm, compact ? 3.25 : 2);
+      if (compact) {
+        pin(hub, 0, 4.6, green);
+      } else {
+        square(82, -3.5, 52, 7, straw, ink, 0.84);
+        rule(81, -1.6, 134, -1.6, pearl, 1.13);
+        for (let n = 0; n < 20; n++) {
+          const v = 93 + n * 2;
+          rule(v, 3.5, v, n % 5 ? 7 : 10, green, n % 5 ? 0.67 : 1);
+        }
+        stroke("M100 18H124L136 6H173L180 0 M111 22H133L146 9 M165 -5H179L188 0", etch, 0.81);
+        irisWheel(hub, 0, side < 0 ? 5.3 : 2.55);
+        rule(hub, 16, hub, 31, green, 1.05);
+        lozenge(hub, 26, 3.1, 7.9);
+        pin(hub, 37, 2, rust);
+        pin(end, 0, 2.5);
+      }
+      endTransform();
+      endTransform();
+    }
+    plate("owl", 0, (1343 / 2 - 315) / 3.95, 1171 / 3.95);
+    endTransform();
+  }
+
+  function manualOwl(foot) {
+    const span = contentRight - contentLeft;
+    const lede = box(".chapter-lede");
+    const title = endOfText("h1"), label = endOfText(".kicker"), text = endOfText(".chapter-lede");
+    const beside = contentRight - text >= 318;
+    const top = box(".site-head").b + 13;
+    const bottom = (beside ? box(".manual-index").y : lede.y) - 13;
+    // At small sizes the narrow tuft can sit just beside the kicker, then
+    // the broader wing opens into the space beside the shorter title.
+    const available = max(0, min(1.09, (bottom - top) / 340, (contentRight - title - 12) / 240,
+                                 (contentRight - label - 12) / 209));
+    const bottomX = contentLeft + span * 0.4;
+    const x = beside ? max(contentLeft + span * 0.724, (text + contentRight) / 2) :
+                       min(contentRight - 126 * available,
+                           max(contentLeft + span * 0.715, (max(label, title) + contentRight) / 2));
+    const s = beside ? min(available, (contentRight - x) / 207, (x - text - 15) / 200) : available;
+    const y = (top + bottom) / 2 - s * 90.3;
+    if (s > 0) {
+      const left = min(430, (x - max(label, title) - 24) / s);
+      const right = (contentRight - x - 10) / s;
+      const compact = min(left, right) < 195;
+      // The short setting closes at the perch so the lede has clear paper.
+      if (beside) {
+        bundle(x - (compact ? 110 : 150) * s, y + perchY * s, bottomX, foot.y - 148, 88 * s, -64, 0.55);
+      }
+      noctua(x, y, s, compact, left, right);
+    }
+    eclipse(bottomX, foot.y - 148, 110 * clamp(span / 1300, 0.37, 1));
   }
 
   function inside() {
@@ -1124,16 +1834,13 @@ function drawPage(canvas, layout, plates) {
     const s = clamp((contentRight - contentLeft) / 1300, 0.3, 1);
     const x = narrow ? contentRight - 62 : contentLeft + (contentRight - contentLeft) * 0.745;
     const clear = box(".site-head").b + 11;
-    margins(y - 50, foot.y);
+
     if (sheet) {
       objective(pageWidth * 0.54, 18, max(0.42, s * 0.6), 0.21);
       sun(pageWidth * 0.54, 18, 11);
-      wing(pageWidth * 0.54, 18, pageWidth * 0.52, -0.1, 0.78, -1, 0.75);
+      plume(pageWidth * 0.54, 18, s, 0.35);
     } else if (layout.manual) {
-      const z = narrow ? 0.37 : s;
-      bundle(x + 105 * z, y + z * 94, contentLeft + 49, foot.y, 100, -77, 0.57);
-      eclipse(contentLeft + (contentRight - contentLeft) * 0.4, foot.y - 148, 110 * z);
-      breath(x - 99 * z, clear, z);
+      manualOwl(foot);
     } else if (layout.stocks) {
       const mid = narrow ? x : pageWidth <= 920 ? contentRight - 151 * s : pageWidth * 0.55;
       const z = narrow ? 0.32 : s * 0.83;
@@ -1148,14 +1855,21 @@ function drawPage(canvas, layout, plates) {
       descent(mid, top, z);
     } else {
       const z = narrow ? 0.43 : s;
-      wing(x, y + 65 * z, 452 * z, -0.17, 1.32, -1, 0.69);
-      witness(x, y + 65 * z, z);
-      objective(x - 131 * z, y + 65 * z, z * 0.56, 0.25);
+      const eyeY = y + 65 * z;
+      witness(x, eyeY, z);
+      lozenge(x, eyeY + 105 * z, 3.5 * z, 10 * z, green);
+      pin(x, eyeY + 120 * z, 2.44 * z, warm);
     }
     if (!sheet) {
-      comb(pageWidth * 0.55, foot.y - 264, 208, s * 0.76, 0, 0.88);
+      const px = pageWidth * 0.55;
+      const scale = clamp(s * 0.79, 0.41, 0.76);
+      beginTransform(px, foot.y - 215 * scale - 11, scale);
+      lantern();
+      endTransform();
     }
+    margins(y - 50, foot.y);
   }
+
 
   // A lost 2D context can silently drop draws. Check after the last use,
   // before resizing a temporary surface or handing off the finished frame.
@@ -1290,8 +2004,8 @@ function drawPage(canvas, layout, plates) {
   }
   reserve();
   grain();
-  // Returning to the heading before Breath arrives should still show plain paper.
-  if ((home || layout.manual) && !plates.breath) {
+  // Keep the heading clear while the first plate is still in flight.
+  if ((home && !plates.breath) || (layout.manual && !plates.owl)) {
     context.clearRect(0, 0, pageWidth, home ? box(".comparison").y : box(".manual-index").y);
   }
   checkContext(context);
