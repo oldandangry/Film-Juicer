@@ -6,8 +6,8 @@ set(install_program "${build}/bundle-install.cmake")
 set(info "${stage}/BUILD-INFO.txt")
 set(archive "${stage}/juicer-${arch}.tar.gz")
 
-# Opening a pipe would wait for a writer. A pipe has no size, so it counts as
-# an empty file here.
+# Sources can be empty. Avoid opening a zero-size pipe for hashing.
+# Required build inputs are checked separately before hashing.
 function(juicer_hash_file output path)
     file(SIZE "${path}" size)
     if(size EQUAL 0)
@@ -30,31 +30,35 @@ function(juicer_hash_files output)
     set(${output} "${result}" PARENT_SCOPE)
 endfunction()
 
-# Bundle records and archives are never empty. Refuse a link, directory, pipe or
-# empty file at one of their names before anything reads or replaces it. On
-# Windows, replacing a read-only file clears the attribute that all its hard
-# links share, so a stage or archive request refuses that too.
-function(juicer_check_bundle_files)
+# Required inputs and existing outputs must be readable and nonempty. On
+# Windows replacing a read-only output clears the attribute on all its links.
+function(juicer_check_bundle_files role)
     foreach(path IN LISTS ARGN)
-        set(size 1)
-        if(EXISTS "${path}" AND NOT IS_DIRECTORY "${path}")
+        if(role STREQUAL "output" AND NOT EXISTS "${path}" AND NOT IS_SYMLINK "${path}")
+            continue()
+        endif()
+        set(size 0)
+        if(IS_READABLE "${path}" AND NOT IS_DIRECTORY "${path}" AND NOT IS_SYMLINK "${path}")
             file(SIZE "${path}" size)
         endif()
-        if(size EQUAL 0 OR IS_SYMLINK "${path}" OR IS_DIRECTORY "${path}")
+        if(size EQUAL 0)
             message(FATAL_ERROR "Not an ordinary bundle file: ${path}")
-        elseif(WIN32 AND mode STREQUAL "identify" AND EXISTS "${path}" AND NOT IS_WRITABLE "${path}")
+        elseif(WIN32 AND role STREQUAL "output" AND NOT IS_WRITABLE "${path}")
             message(FATAL_ERROR "Refusing to replace a read-only bundle file: ${path}")
         endif()
     endforeach()
 endfunction()
 
 if(mode STREQUAL "identify" OR mode STREQUAL "verify")
-    juicer_check_bundle_files("${stamp}" "${identity_file}" "${install_program}"
+    juicer_check_bundle_files(input "${build}/bundle-settings.txt"
         "${build}/bundle-inputs.tsv" "${build}/bundle-libraries.txt")
     if(mode STREQUAL "identify")
-        # Every stage and archive request starts here. Refuse protected files
-        # and a stage that leads elsewhere while nothing has changed.
-        juicer_check_bundle_files("${info}" "${archive}")
+        # Both bundle walks use the stage path as part of a glob pattern.
+        if(stage MATCHES "\\[")
+            message(FATAL_ERROR "Unsupported stage path containing '[': ${stage}")
+        endif()
+        juicer_check_bundle_files(output "${stamp}" "${identity_file}" "${install_program}" "${info}" "${archive}")
+        juicer_check_bundle_files(input "${build}/cmake_install.cmake")
         list(TRANSFORM directories PREPEND "${stage}/")
         foreach(directory IN ITEMS "${stage}" ${directories})
             if(IS_SYMLINK "${directory}" OR (EXISTS "${directory}" AND NOT IS_DIRECTORY "${directory}"))
@@ -62,6 +66,8 @@ if(mode STREQUAL "identify" OR mode STREQUAL "verify")
             endif()
         endforeach()
         file(COPY_FILE "${build}/cmake_install.cmake" "${install_program}" ONLY_IF_DIFFERENT)
+    else()
+        juicer_check_bundle_files(input "${stamp}" "${identity_file}" "${install_program}")
     endif()
     file(GLOB_RECURSE sources LIST_DIRECTORIES FALSE
         "${source}/native/*" "${source}/src/*" "${source}/cmake/*" "${source}/.cargo/*"
@@ -123,7 +129,7 @@ if(mode STREQUAL "invalidate")
         # Removing a read-only file clears the attribute that Windows shares
         # between its hard links. Staging never makes such a file. Windows also
         # changes names that end in a dot or space, and a list splits at a
-        # semicolon. Refuse them all while nothing has changed.
+        # semicolon. Check before withdrawing the records.
         file(GLOB_RECURSE members LIST_DIRECTORIES TRUE "${stage}/juicer.ofx.bundle/*")
         foreach(member IN LISTS members)
             if(NOT IS_ABSOLUTE "${member}" OR NOT IS_WRITABLE "${member}" OR
@@ -147,6 +153,7 @@ if(mode STREQUAL "invalidate")
 endif()
 
 file(STRINGS "${build}/bundle-libraries.txt" libraries ENCODING UTF-8)
+juicer_check_bundle_files(input ${libraries})
 juicer_hash_files(libraries_hash ${libraries})
 if(mode STREQUAL "verify")
     file(READ "${stamp}" record)
@@ -169,10 +176,14 @@ list(SORT members)
 set(entries "")
 foreach(member IN LISTS members)
     set(path "${bundle}/${member}")
-    file(GLOB content "${path}/*")
-    if(IS_SYMLINK "${path}" OR (IS_DIRECTORY "${path}" AND content STREQUAL ""))
-        message(FATAL_ERROR "The build record cannot show this link or empty directory: ${path}")
-    elseif(NOT IS_DIRECTORY "${path}")
+    if(IS_SYMLINK "${path}")
+        message(FATAL_ERROR "The build record cannot show this link: ${path}")
+    elseif(IS_DIRECTORY "${path}")
+        file(GLOB content "${path}/*")
+        if(content STREQUAL "")
+            message(FATAL_ERROR "The build record cannot show this empty directory: ${path}")
+        endif()
+    else()
         juicer_hash_file(hash "${path}")
         string(APPEND entries "${hash}  ${member}\n")
         if(member STREQUAL "Contents/${arch}/juicer.ofx")
@@ -210,12 +221,15 @@ if(mode STREQUAL "archive")
         set(dd "[0-9][0-9]")
         string(REGEX MATCH "Tracked files: (clean|modified|unavailable)\nPackaged UTC: ${dd}${dd}-${dd}-${dd}T${dd}:${dd}:${dd}Z\n"
             event "${last}")
-        if(stamp_hash STREQUAL info_hash AND last STREQUAL "${record_start}${event}${record_end}${archive_hash}\n")
+        if(NOT event STREQUAL "" AND stamp_hash STREQUAL info_hash AND
+           last STREQUAL "${record_start}${event}${record_end}${archive_hash}\n")
             juicer_publish_records()
             return()
         endif()
         juicer_remove_bundle_files("${archive}")
     endif()
+    # Installation can recreate this name after invalidation.
+    juicer_remove_bundle_files("${archive}.tmp")
     execute_process(COMMAND "${CMAKE_COMMAND}" -E tar czf "${archive}.tmp" juicer.ofx.bundle
         WORKING_DIRECTORY "${stage}" COMMAND_ERROR_IS_FATAL ANY)
     file(RENAME "${archive}.tmp" "${archive}")

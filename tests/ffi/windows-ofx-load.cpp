@@ -402,7 +402,9 @@ namespace {
         if (test == L"Preload") {
             require(fs::remove(preloadPath), "remove closed test namesake");
             fs::create_hard_link(dll, preloadPath);
-            links.push_back(preloadPath);
+            if (std::ranges::find(links, extended(dll)) != links.end()) {
+                links.push_back(preloadPath);
+            }
             require(fs::equivalent(dll, preloadPath), "preloaded alias must name the same file");
             Image alias(preloadPath);
             require_mapped(preloadPath);

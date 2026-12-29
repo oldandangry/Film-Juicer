@@ -84,9 +84,10 @@ Git fields can be unavailable for source distributions. Detached checkouts
 show the commit. The record stays outside the bundle and its archive. The
 record identifies a build and confers no release approval.
 
-With both options off, `bundle-stage` installs a clean tree when inputs,
-membership, branch or commit change or a stage output is missing. Like any
-Ninja target it compares times. The bundle audit compares the bytes. Check
+With both options off, `bundle-stage` installs a clean tree when Ninja
+detects changed inputs, membership, branch or commit, or a declared stage
+output is missing. A current stage can skip installation. Ninja compares
+timestamps. The mandatory bundle audit compares the bytes. Check
 [stage identity](../tests/README.md#stage-identity-and-reuse) before the
 next use, including linked Release tests. Preserve required controls and
 failure evidence first. Restaging invalidates the previous archive.
@@ -95,26 +96,36 @@ initially records `Archive SHA256: none`.
 
 The install rules alone decide what the bundle holds. The environment
 variables `CMAKE_INSTALL_MODE` and `DESTDIR` have no effect. Staging and
-archiving work in this order:
+archiving follow this order.
 
-1. Refuse anything that is unsafe to replace. This covers a link, directory,
-   pipe or empty file in place of a record or archive, and a link or file in
-   place of a directory of the stage. On Windows it also covers read-only
-   files, because removing one hard link clears the attribute for all of
-   them, and names in the old bundle that end in a dot or space.
-2. Withdraw both records, remove the old bundle and run the install rules.
-3. Write both records, with `BUILD-INFO.txt` last.
+1. The producer checks identity and declared stage directories even on a
+   current stage, before Ninja can create missing directories. It refuses
+   redirected stage directories and links, directories, pipes or empty
+   files in place of records or an archive.
+   Use a prefix without `[` because the bundle checks use glob patterns.
+   Links above the stage directory are the builder's choice.
+2. Before replacing a bundle, the producer checks for obstructions. On
+   Windows these include read-only files in the old bundle, read-only
+   outputs and names ending in a dot or space. Clearing a read-only
+   attribute would affect every hard link to that file.
+3. The producer withdraws both records before recursive removal or
+   installation. Each install starts with an empty bundle. The producer
+   publishes the stamp first and `BUILD-INFO.txt` last.
 
-A failed request leaves everything unchanged or no matching pair of records.
-Correct the reported cause and repeat it. The next request starts from an
-empty bundle. Links above the stage directory are the builder's choice.
+An early refusal can leave both old records intact even if Ninja recreated
+a directory or the producer changed scratch files or metadata. An interrupted
+replacement cannot leave a matching pair endorsing partial output. Correct
+the cause, repeat the request and audit before use. Missing stage outputs
+force another install. An early refusal alone need not force one.
 
 Use the loose stage for validation. Create a compressed Linux product
 only on explicit request for a Linux Release package. For a requested
 distribution, build `bundle-archive` on the Release producer
 before the production audit. This target stages any pending changes and
-installs the current inputs again, so changes that Ninja cannot see still
-reach the archive. It then writes `juicer-<arch>.tar.gz` and records its
+reinstalls the loose inputs and the built module even when the stage is
+current. This picks up loose file edits with unchanged timestamps. Neither
+reinstallation nor the audit proves that a backdated source file was
+recompiled. The producer writes `juicer-<arch>.tar.gz` and records its
 SHA-256. An unchanged, matching archive is reused. Close programs that use
 the stage first. Pass `--require-archive` to the bundle audit when an
 archive is required. A recorded archive is always checked, including during

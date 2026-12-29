@@ -490,23 +490,38 @@ run, branch and option changes, project-root validation, the analysis target
 in both roles, the unchanged round trip, install rule invalidation, failure
 recovery and packaging time with a fixed source epoch. One case gives the
 real compression command a missing input. It must fail with its error and
-partial file kept, no success record and an ordinary retry. The suite also
-checks that temporary hard links cannot redirect writes during an archive
-upgrade.
+partial file kept, no success record and an ordinary retry. The suite checks
+that a temporary hard link present before the request or created by the
+last install cannot redirect compression.
 
 Staging cases damage the old bundle, add links and unusual names to it and
 expect a clean one. Other cases obstruct the records, the archive, their
 temporary names and the stage directories, set `CMAKE_INSTALL_MODE` and
 `DESTDIR`, change inputs or evidence without a new time and stop a request
-partway. An ordinary retry must succeed and files outside the stage must
-stay unchanged. The audit must reject what a defective install rule adds,
-alters or removes. On Linux a pipe in place of a record or a hashed file
-must not block a request, an audit or a consumer.
+partway. After the fault is cleared, an ordinary retry and audit must pass.
+The audit must reject what a defective install rule adds, alters or removes.
+On Linux the suite bounds requests with writerless pipes, including ones
+in place of settings, a linked library or the generated install program.
+The Release audit uses the saved production install program.
+
+Identity checks the declared parents before Ninja creates stage directories.
+A current `bundle-stage` can skip installation. An early failure can leave
+both records intact while directories, metadata or producer scratch change.
+The producer must withdraw both records before recursive deletion or
+installation. An interrupted replacement must leave no matching pair for
+partial output. Missing declared stage outputs force a new install. An
+early refusal alone need not do so. Always audit before use.
+
+Every `bundle-archive` producer request reinstalls the loose inputs and
+the built module into an empty bundle. The suite checks loose input edits
+with restored timestamps after both loose and archived stages. Reinstalling
+and auditing cannot establish that a backdated source was recompiled.
 
 On Windows the suite holds records and temporary files open, checks that
 the producer stops before compression and retries after the handles close.
-It also verifies that hard-linked files keep their read-only protection
-through a failed archive request and a retry that restages the bundle.
+It checks surviving records and outside files before recovery, including
+hard-link identity and read-only protection. The producer refuses a prefix
+containing `[` before changing the stage.
 Each case uses its own temporary directory, so named cases can run at the
 same time, for example `check_release.py ReleaseBundleTests.test_archive_is_explicit`.
 The fixture substitutes a small archive for Rust and omits binary export
@@ -532,8 +547,9 @@ They use a private copy if the DLL has the Windows read-only attribute so
 cleanup cannot clear it on the staged file. They also copy across volumes
 or on filesystems without hard links. Each copy reports the reason and byte
 count. Other link errors fail setup. Preload keeps a private namesake because
-it must be a different file from the sibling. Export uses a separate OFX copy
-as the invalid sibling.
+it must be a different file from the sibling. Its later alias shares the
+sibling. Both names use ordinary scratch cleanup when the sibling is private.
+Export uses a separate OFX copy as the invalid sibling.
 For clean-machine acceptance run the host from
 `tests/windows-load/` with `Vendor <absolute-dll>` and with
 `Lifecycle <absolute-ofx> <scratch-root>` and `Missing <absolute-ofx> <scratch-root>`.

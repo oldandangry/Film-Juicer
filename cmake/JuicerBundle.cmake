@@ -136,7 +136,7 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundle-libraries.txt" CONTENT
 foreach(resource IN LISTS JUICER_RUNTIME_RESOURCES)
     cmake_path(GET resource PARENT_PATH resource_directory)
     set(destination "Resources")
-    if(resource_directory)
+    if(NOT resource_directory STREQUAL "")
         string(APPEND destination "/${resource_directory}")
     endif()
     juicer_install_bundle_files("${destination}" "Resources/${resource}")
@@ -254,7 +254,7 @@ add_custom_target(juicer_bundle_identity
     BYPRODUCTS "${bundle_identity}" "${bundle_install}"
     DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/cmake_install.cmake" VERBATIM)
 
-# Every stage and archive starts from an empty bundle. The install rules alone
+# Every install starts from an empty bundle. The install rules alone
 # decide what it holds, whatever install settings the caller has.
 set(bundle_clean_install
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "${JUICER_STAGE_PREFIX}/${JUICER_BUNDLE}"
