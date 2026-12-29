@@ -26,6 +26,8 @@ namespace JuicerTest {
             std::string label;
             void* destination = nullptr;
             bool accepted = false;
+            cudaEvent_t staging = nullptr;
+            std::size_t record = 0;
         };
         struct Fence {
             JuicerCuda::Resources* owner = nullptr;
@@ -46,6 +48,7 @@ namespace JuicerTest {
         bool rejectStagingQuery = false;
         bool rejectDrain = false;
         cudaEvent_t stagingQuery = nullptr;
+        std::size_t queriedRecord = 0;
         bool fired = false;
         TableTrace();
         TableTrace(const TableTrace&) = delete;
@@ -58,6 +61,24 @@ namespace JuicerTest {
     struct SynchronizationFault {
         std::size_t call;
         cudaError_t code;
+    };
+
+    struct UploadTrace {
+        struct Copy {
+            void* destination = nullptr;
+            const void* staging = nullptr;
+            std::size_t bytes = 0;
+            cudaStream_t stream = nullptr;
+            cudaEvent_t event = nullptr;
+            std::size_t record = 0;
+        };
+        std::array<Copy, 64> copies{};
+        std::size_t count = 0;
+        std::size_t rejectCopy = 0;
+        std::size_t rejectRecord = 0;
+        bool recording = false;
+        cudaError_t drainFault = cudaSuccess;
+        bool fired = false;
     };
 
     struct Calls {
@@ -77,6 +98,13 @@ namespace JuicerTest {
         std::size_t cachedLogDevelops = 0;
         std::size_t copies = 0;
         std::size_t copyBytes = 0;
+        UploadTrace* uploads = nullptr;
+        std::size_t uploadWaits = 0;
+        cudaEvent_t firstWait = nullptr;
+        cudaEvent_t lastWait = nullptr;
+        cudaError_t nextWait = cudaSuccess;
+        void (*beforeUploadWait)(cudaEvent_t, void*) noexcept = nullptr;
+        void* waitUser = nullptr;
         void (*afterGaussianCopy)(void*, std::size_t, void*) = nullptr;
         void* gaussianCopyUser = nullptr;
         cudaError_t nextCreateUploadEvent = cudaSuccess;

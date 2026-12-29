@@ -46,6 +46,10 @@ namespace JuicerCuda::ResourceOperations {
         return cudaEventQuery(event);
     }
 
+    cudaError_t wait_for_upload(cudaEvent_t event) noexcept {
+        return cudaEventSynchronize(event);
+    }
+
     cudaError_t record_event(cudaEvent_t event, cudaStream_t stream) {
         return cudaEventRecord(event, stream);
     }

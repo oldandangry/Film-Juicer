@@ -288,6 +288,8 @@ namespace JuicerCuda {
         if (!JuicerDirBoundary::prepare(hostPreparation, input, view, outError)) {
             return false;
         }
+        // prepare admitted both lengths, their combined count and the entire
+        // double span. Keep one allocation and one publication for both axes.
         const std::size_t bytes = view.count * sizeof(double);
         void* candidateRaw = nullptr;
         if (!alloc_and_upload_bytes(
@@ -296,7 +298,7 @@ namespace JuicerCuda {
                 view.weights,
                 bytes,
                 cudaStreamOpaque,
-                "spatial DIR reflected boundary",
+                {"alloc_and_upload_bytes", "spatial DIR reflected boundary"},
                 outError)) {
             return false;
         }

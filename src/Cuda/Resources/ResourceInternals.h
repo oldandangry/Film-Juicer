@@ -8,6 +8,8 @@
 
 namespace JuicerCuda {
 
+    inline constexpr std::size_t kStbnStagingBytes = 64ull * 1024ull * 1024ull;
+
     struct PinnedUploadContextKey {
         int deviceId = -1;
         void* contextOpaque = nullptr;
@@ -27,11 +29,17 @@ namespace JuicerCuda {
     };
 
     struct StagedHostUpload {
+        enum class Refusal : std::uint8_t {
+            None,
+            Oversize,
+            Pressure
+        };
         PinnedUploadReservation reservation;
-        bool capExceeded = false;
+        Refusal refusal = Refusal::None;
         // A reservation may poll events while the requesting owner is unlocked.
-        std::optional<cudaEvent_t> failedQuery;
-        void report_failed_query(Resources& resources, void* stream, Failure& failure) const noexcept;
+        const char* failedOperation = nullptr;
+        cudaEvent_t failedEvent = nullptr;
+        void report_failure(Resources& resources, void* stream, Failure& failure) const noexcept;
 
         StagedHostUpload() = default;
         StagedHostUpload(const StagedHostUpload&) = delete;
@@ -107,6 +115,13 @@ namespace JuicerCuda {
         std::size_t bytes,
         StagedHostUpload& staged,
         Failure& outError) noexcept;
+    bool stage_upload_piece(
+        const PinnedUploadContextKey& key,
+        const HostToDeviceCopyRequest& request,
+        const void* src,
+        std::size_t bytes,
+        StagedHostUpload& staged,
+        Failure& outError) noexcept;
     bool enqueue_staged_host_to_device_copy(
         Resources& resources,
         const HostToDeviceCopyRequest& request,
@@ -123,7 +138,7 @@ namespace JuicerCuda {
         const void* src,
         std::size_t bytes,
         void* cudaStreamOpaque,
-        const char* label,
+        const HostToDeviceCopyRequest& request,
         Failure& outError);
     bool alloc_and_upload_bytes_locked(
         Resources& resources,
@@ -132,9 +147,9 @@ namespace JuicerCuda {
         std::size_t bytes,
         void* cudaStreamOpaque,
         std::unique_lock<std::mutex>* resourcesLock,
-        const char* label,
+        const HostToDeviceCopyRequest& request,
         Failure& outError);
-    bool upload_noise_locked(Resources& resources, std::uint8_t*& destination, std::span<const std::uint8_t> source, void* stream, std::unique_lock<std::mutex>& lock, const char* label, Failure& error);
+    bool upload_noise_locked(Resources& resources, std::uint8_t*& destination, std::span<const std::uint8_t> source, void* stream, std::unique_lock<std::mutex>& lock, const HostToDeviceCopyRequest& request, Failure& error);
     bool upload_array_locked(
         Resources& resources,
         float*& dst,

@@ -225,7 +225,7 @@ namespace JuicerCuda {
                 kTableBytes,
                 cudaStreamOpaque,
                 &resourcesLock,
-                "output gamut Cmax",
+                {"alloc_and_upload_bytes", "output gamut Cmax"},
                 outError)) {
             return false;
         }
@@ -420,9 +420,9 @@ namespace JuicerCuda {
 #if JUICER_DIAGNOSTICS_COMPILED
         observation.required = true;
 #endif
-        if (!upload_noise_locked(resources, resources.stbnData, input.stbn, cudaStreamOpaque, lock, "STBN", outError) ||
-            !upload_noise_locked(resources, resources.wangTilesData, input.wangTiles, cudaStreamOpaque, lock, "Wang.tiles", outError) ||
-            !upload_noise_locked(resources, resources.wangLutData, input.wangLut, cudaStreamOpaque, lock, "Wang.lut", outError)) {
+        if (!upload_noise_locked(resources, resources.stbnData, input.stbn, cudaStreamOpaque, lock, {"noise", "STBN", UploadKind::Stbn}, outError) ||
+            !upload_noise_locked(resources, resources.wangTilesData, input.wangTiles, cudaStreamOpaque, lock, {"noise", "Wang.tiles"}, outError) ||
+            !upload_noise_locked(resources, resources.wangLutData, input.wangLut, cudaStreamOpaque, lock, {"noise", "Wang.lut"}, outError)) {
             return false;
         }
         resources.stbnWidth = input.stbnWidth;
