@@ -151,7 +151,7 @@
 
 @font-face {
   font-family: "Jost";
-  src: url("../fonts/Jost-Variable.ttf") format("truetype");
+  src: url("../fonts/Jost-Variable.ttf?v=6343b70971000b04") format("truetype");
   font-style: normal;
   font-weight: 100 900;
   font-display: swap;
@@ -190,16 +190,8 @@
   --text-body: 1.0625rem;
   --max: 1600px;
   --gutter: clamp(1.25rem, 4vw, 4.5rem);
-  /* The drafting paper adds these spaces to the height of the header rows. */
   --head-top: clamp(1.5rem, 3vw, 2.5rem);
-  --head-rows: 3.5rem;
   --main-top: clamp(2.25rem, 4vw, 3.5rem);
-  /* The drafting paper. A cell is a multiple of 4 px, so its lines are even
-     at 125, 150, 175 and 200 % display scaling. The tones are solid, so two
-     lines crossing are no darker, and small text over them keeps 4.5:1. */
-  --grid-unit: 48px;
-  --grid-line: #edece8;
-  --grid-datum: #e8e7e3;
   /* The reference scenes' grid: its gap, which is also its padding, and the
      narrowest column before the grid drops to one. */
   --scene-gap: 0.75rem;
@@ -282,82 +274,31 @@ a:hover {
   display: none;
 }
 
-/* Drafting paper, after atq-graphics.com. The grid hangs from the top right
-   of the content, with a heavier vertical line every nine cells. */
+/* Keep the text clear of the final canvas from first paint. Empty
+   spacers reserve the same line breaks while only warm paper is visible. */
 @media screen and (forced-colors: none) {
-  body::before,
-  body::after {
-    content: "";
-    position: absolute;
-    z-index: -1;
-    inset: 0 0 auto;
-    height: 48rem;
-    padding: round(var(--head-top) + var(--head-rows) + var(--main-top), 1px)
-      round(max(var(--gutter), (100% - var(--max)) / 2 + var(--gutter)), 1px) 0;
-    pointer-events: none;
-  }
-
-  body::before {
-    background:
-      linear-gradient(90deg, var(--grid-datum) 1px, transparent 0) right top / calc(9 * var(--grid-unit)) 100%,
-      linear-gradient(var(--grid-datum) 1px, transparent 0) right top / 100% 100%,
-      linear-gradient(90deg, var(--grid-line) 1px, transparent 0) right top / var(--grid-unit) 100%,
-      linear-gradient(var(--grid-line) 1px, transparent 0) right top / 100% var(--grid-unit);
-    background-origin: content-box;
-    mask:
-      radial-gradient(farthest-side at 100% 0, #000 35%, transparent) right /
-        min(100%, 50% + var(--max) / 2) 100% no-repeat,
-      var(--grid-fade, linear-gradient(#000 124px, transparent 214px));
-    mask-composite: intersect;
-  }
-
-  /* The full drawing can extend behind the cards. Its clearances assume a
-     16 px root and a 336 px Download card. Smaller versions flow with the type. */
-  body::after {
-    background: var(--wide-drawing, none) no-repeat;
-    background-origin: content-box;
-    mask-image: var(--drawing-fade, none);
-    opacity: calc(0.86 * (1 - sign(abs(1rem - 16px))));
-  }
-
   body:has(.landing-hero) {
-    --drawing: url("../paper-landing.svg");
     --drawing-ratio: 2;
     --drawing-width: clamp(6rem, 100% - max(26rem, 46vw), 23rem);
   }
 
   body:has(.register-hero) {
-    --drawing: url("../paper-stocks.svg");
     --drawing-ratio: 529 / 289;
   }
 
   body:has(.manual-index) {
-    --drawing: url("../paper-manual.svg");
     --drawing-ratio: 769 / 481;
     --drawing-width: 43vw;
   }
 
   body:has([data-release-index]) {
-    --drawing: url("../paper-releases.svg");
     --drawing-ratio: 673 / 385;
     --drawing-width: 39vw;
   }
 
   body:has(.chapter-head-inner) {
-    --drawing: url("../paper-chapter.svg");
     --drawing-ratio: 2;
     --drawing-width: clamp(8.5rem, 100% - 34rem, 22vw);
-  }
-
-  @media (width <= 920px) {
-    body {
-      --head-rows: calc(3.5rem + 1rem + 44px);
-      --grid-unit: 28px;
-    }
-
-    body:has(.kicker) {
-      --grid-fade: linear-gradient(#000 186px, transparent 313px);
-    }
   }
 
   @media (width > 920px) {
@@ -384,9 +325,6 @@ a:hover {
       max-width: 42%;
       margin: -1rem 0 0 auto;
       aspect-ratio: var(--drawing-ratio);
-      background: var(--drawing) center / 110% auto no-repeat;
-      /* Reinforce the hairlines at a fraction of their original size. */
-      filter: drop-shadow(0 0 0 rgb(117 76 43 / 45%));
       pointer-events: none;
     }
 
@@ -398,16 +336,10 @@ a:hover {
     .register-hero .kicker::after {
       flex-basis: clamp(7rem, 100% - 12rem, 11rem);
       aspect-ratio: 1.85;
-      background-size: 122% auto;
     }
 
     main:has([data-release-index]) .kicker::after {
       flex-basis: min(38vw, 9rem);
-    }
-
-    main:has(.manual-index) .kicker::after {
-      background-size: 122% auto;
-      background-position: 34% 26%;
     }
   }
 
@@ -422,7 +354,6 @@ a:hover {
     .chapter-head::before,
     .register-hero::before {
       aspect-ratio: var(--drawing-ratio);
-      background: var(--drawing) center / contain no-repeat;
       pointer-events: none;
     }
 
@@ -455,8 +386,6 @@ a:hover {
 
     .landing-lead::before {
       margin-bottom: -1.25rem;
-      background-size: 115% auto;
-      background-position: center top;
     }
 
     /* The register has a flex row. Put the drawing between the title and
@@ -497,19 +426,13 @@ a:hover {
     }
   }
 
-  /* Frame the first assembly and its annotation in a narrow strip. */
   @media (width <= 640px), (1100px < width < 1360px) {
     .landing-lead .kicker::after,
     .landing-lead::before {
       aspect-ratio: 1.38;
-      background-size: 210% auto;
-      background-position: 25% 0;
-      mask-image: linear-gradient(to right, transparent, #000 15% 80%, transparent);
     }
   }
 
-  /* Keep the drafting paper until the full illustration is ready. The
-     space reserved for the smaller drawings still shapes the text. */
   body.illustrated {
     position: relative;
   }
@@ -523,83 +446,12 @@ a:hover {
     height: 100%;
     pointer-events: none;
   }
-
-  .illustrated::before,
-  .illustrated::after {
-    display: none;
-  }
-
-  .illustrated .kicker::after,
-  .illustrated .landing-lead::before,
-  .illustrated .chapter-head::before,
-  .illustrated .register-hero::before {
-    background-image: none;
-    filter: none;
-  }
 }
 
-/* End the grid above the first controls, cards or reading text. */
-@media (920px < width < 1360px) {
-  body:has(.landing-hero) {
-    --grid-fade: linear-gradient(#000 202px, transparent 305px);
-  }
-
-  body:has(.register-hero) {
-    --grid-fade: linear-gradient(#000 180px, transparent 275px);
-  }
-
-  body:has(.chapter-head) {
-    --grid-fade: linear-gradient(#000 245px, transparent 375px);
-  }
-
-  body:has(.chapter-head-inner) {
-    --grid-fade: linear-gradient(#000 185px, transparent 300px);
-  }
-}
-
-/* Each offset cancels the pixel that an SVG needs for its last line.
-   The landing drawing also sits half a cell to the right. */
 @media (width >= 1360px) {
-  body:has(.landing-hero) {
-    --wide-drawing: var(--drawing) right -25px top -48px;
-    --drawing-fade: linear-gradient(#000 360px, transparent 451px);
-    --grid-fade: linear-gradient(#000 297px, transparent 379px);
-  }
-
-  body:has(.register-hero) {
-    --wide-drawing: var(--drawing) right 383px top -48px;
-    --drawing-fade: linear-gradient(#000 289px, transparent 351px);
-    --grid-fade: linear-gradient(#000 292px, transparent 347px);
-  }
-
-  body:has(.manual-index) {
-    --wide-drawing: var(--drawing) right -145px top -48px;
-    --drawing-fade: linear-gradient(#000 493px, transparent 566px);
-    --grid-fade: linear-gradient(#000 380px, transparent 452px);
-  }
-
-  body:has([data-release-index]) {
-    --wide-drawing: var(--drawing) right -97px top -48px;
-    --drawing-fade: linear-gradient(#000 366px, transparent 461px);
-    --grid-fade: linear-gradient(#000 370px, transparent 448px);
-  }
-
-  body:has(.chapter-head-inner) {
-    --grid-fade: linear-gradient(#000 248px, transparent 337px);
-  }
-
-  /* Hide the lines behind the cards, including their text. */
   #download.module,
   .manual-chapters .manual-chapter {
     background-color: #f9f8f4;
-  }
-}
-
-/* Leave the longest chapter title room before the drawing reaches full size. */
-@media (width >= 1440px) {
-  body:has(.chapter-head-inner) {
-    --wide-drawing: var(--drawing) right -49px top -48px;
-    --drawing-fade: linear-gradient(#000 248px, transparent 342px);
   }
 }
 
@@ -633,6 +485,13 @@ a:hover {
   font-weight: 600;
   letter-spacing: -0.05em;
   line-height: 1;
+}
+
+/* Home embeds a small Jost subset so the text before the portrait keeps
+   its final line breaks even when the complete font is slow or unavailable. */
+body:has(.landing-hero) .site-head,
+.landing-lead {
+  font-family: "Jost", "Jost opening", sans-serif;
 }
 
 .site-word {
@@ -1505,7 +1364,13 @@ code {
 
 /* The second stock's switch and what the visible pictures are. While two stocks
    are compared the bar stays in view beside all four scenes. */
+.scene-controls {
+  display: contents;
+}
+
 .scenes[data-comparing] .scene-bar {
+  display: flex;
+  flex-direction: column;
   position: sticky;
   top: 0;
   z-index: 1;
@@ -1564,13 +1429,19 @@ code {
   visibility: hidden;
 }
 
-/* In a very short window, such as one magnified to 400 %, only the switch stays. */
+/* The status follows the credits in the full bar. In short windows the
+   switch and its feedback stay together while the credits scroll away. */
+.scene-bar [data-scene-status] {
+  order: 1;
+}
+
 @media (height < 480px) {
   .scenes[data-comparing] .scene-bar {
     display: contents;
   }
 
-  .scenes[data-comparing] .scene-switch {
+  .scenes[data-comparing] .scene-controls {
+    display: block;
     position: sticky;
     top: 0;
     z-index: 1;
@@ -2608,6 +2479,30 @@ main:has(.chapter-head-inner) {
   padding-top: 5px;
   border-bottom: 1px solid var(--line);
   background: var(--paper);
+}
+
+/* Attach feedback to the sticky switch, so waiting never moves the
+   photographs or scrolls the retry instruction behind the controls. */
+.exhibit-switch .compare-status:not(:empty),
+.scenes[data-comparing] [data-scene-status].scene-loading:not(:empty) {
+  position: absolute;
+  inset: 100% 0 auto;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  background: var(--darkroom);
+  color: #ffffff;
+  font-size: var(--text-note);
+  line-height: 1.4;
+}
+
+@media (height < 480px) {
+  .scene-controls .compare-status:not(:empty) {
+    margin: 0;
+    padding: 0.35rem 0.6rem;
+    background: var(--darkroom);
+    color: #ffffff;
+    line-height: 1.3;
+  }
 }
 
 .exhibit-surround {

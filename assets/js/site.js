@@ -91,32 +91,49 @@
     }
     const buttons = [...switcher.querySelectorAll("[data-variant-button]")];
     const panels = [...exhibit.querySelectorAll("[data-variant]")];
-    const show = (key) => {
-      for (const button of buttons) {
-        button.setAttribute("aria-pressed", String(button.dataset.variantButton === key));
+    const status = document.createElement("p");
+    status.className = "compare-status";
+    status.setAttribute("role", "status");
+    switcher.append(status);
+    let request = 0;
+    let displayed = null;
+    const select = async (button) => {
+      const current = ++request;
+      const panel = panels.find((item) => item.dataset.variant === button.dataset.variantButton);
+      const images = [...panel.querySelectorAll("img")];
+      if (panel === displayed) {
+        status.textContent = "";
+        return;
       }
-      for (const panel of panels) {
-        panel.hidden = panel.dataset.variant !== key;
+      status.textContent = `Loading ${button.textContent}…`;
+      try {
+        for (const image of images) {
+          image.loading = "eager";
+          // Re-selecting a failed pair must actually issue the failed request again.
+          if (image.complete && !image.naturalWidth) image.src = image.src;
+        }
+        await Promise.all(images.map((image) => image.decode()));
+        if (request !== current) return;
+        for (const choice of buttons) choice.setAttribute("aria-pressed", String(choice === button));
+        for (const item of panels) item.hidden = item !== panel;
+        panel.style.removeProperty("visibility");
+        displayed = panel;
+        status.textContent = "";
+      } catch {
+        if (request !== current) return;
+        status.textContent = `Could not load both ${button.textContent} images. Select ${button.textContent} to retry.`;
       }
     };
     for (const button of buttons) {
-      button.addEventListener("click", () => show(button.dataset.variantButton));
+      button.setAttribute("aria-pressed", "false");
+      button.addEventListener("click", () => select(button));
     }
+    // Leave all panels readable without script. With enhancement, only the
+    // selected pair needs to load. Keep the first pair's space while waiting.
+    for (const panel of panels) panel.hidden = panel !== panels[0];
+    panels[0].style.visibility = "hidden";
     switcher.hidden = false;
-    show(buttons[0].dataset.variantButton);
-    // The hidden variants' renders wait until the first frame has loaded, then
-    // load too, so the switch shows each variant at once.
-    const images = [...exhibit.querySelectorAll("img")];
-    const load = () => {
-      for (const image of images) {
-        image.loading = "eager";
-      }
-    };
-    if (images[0].complete) {
-      load();
-    } else {
-      images[0].addEventListener("load", load, { once: true });
-    }
+    select(buttons[0]);
   }
 
   for (const index of document.querySelectorAll("[data-chapter-index], [data-release-index]")) {
@@ -128,7 +145,10 @@
     // quarter down the window. Over the end of the page the line moves to the
     // window's bottom, so the last sections get their turn although the page
     // cannot scroll them any higher.
+    let active = -1;
+    let queued = false;
     const mark = () => {
+      queued = false;
       const page = document.documentElement;
       const height = page.clientHeight;
       const line = Math.max(height / 4, height - (page.scrollHeight - height - window.scrollY));
@@ -137,17 +157,18 @@
       // heading shows, even with a later heading above the line.
       const opened = headings.findIndex((heading, at) => heading.matches(":target") && tops[at] > -1 && tops[at] <= line);
       const current = opened < 0 ? Math.max(initial, tops.findLastIndex((top) => top <= line)) : opened;
-      for (const [at, link] of links.entries()) {
-        if (at === current) {
-          link.setAttribute("aria-current", "location");
-        } else {
-          link.removeAttribute("aria-current");
-        }
-      }
+      if (current === active) return;
+      links[active]?.removeAttribute("aria-current");
+      links[current]?.setAttribute("aria-current", "location");
+      active = current;
     };
-    window.addEventListener("scroll", mark, { passive: true });
-    window.addEventListener("resize", mark);
-    window.addEventListener("hashchange", mark);
+    const schedule = () => {
+      if (!queued) requestAnimationFrame(mark);
+      queued = true;
+    };
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    window.addEventListener("hashchange", schedule);
     mark();
   }
 })();

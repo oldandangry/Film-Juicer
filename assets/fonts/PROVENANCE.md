@@ -18,7 +18,10 @@ changed.
   (upright only; the site uses no italic).
 - Google Fonts built it from [googlefonts/Jost](https://github.com/googlefonts/Jost)
   at commit `35f141c970538f1ed0f235789c19156b3ce2a762`.
-- It is served as TrueType. A WOFF2 copy would need a converter that the
-  build does not use.
+- The shared TrueType file stays unchanged. For Home, the generator also
+  embeds a WOFF subset of printable ASCII (U+0020 through U+007E) from that
+  file using the pinned fonttools package. It retains the variable weight
+  axis and is used only while the shared font is unavailable. The same OFL
+  covers both. The build never writes the subset into the source tree.
 - `OFL.txt` is byte-identical to upstream, including one line that ends in a
   space. `.gitattributes` exempts it from whitespace checks for that reason.

@@ -209,111 +209,101 @@
     const chartsHint = section.querySelector("[data-scene-charts]");
     const scenes = [...section.querySelectorAll(".scene")];
     const own = scenes.map((scene) => scene.querySelector("img").getAttribute("src"));
-    let stock = null; // the chosen second stock
-    let placed = null; // the stock whose pictures lie over the sheet's own
-    let shown = null; // the stock the visitor sees; null is the sheet's own
-    let wanted = false; // whether the visitor asked for the second stock last
-    let latest = 0;
+    let stock = null;
+    let placed = null;
+    let pending = null;
+    let wanted = false;
 
-    const pictures = kept(async (key) => {
-      const { scenes: set } = await compareData(key);
-      const images = await Promise.all(
-        set.images.map(async (source, number) => {
-          const image = scenes[number].querySelector("img").cloneNode();
-          image.src = source;
-          image.loading = "eager";
-          image.decoding = "sync";
-          await image.decode();
-          return image;
-        }),
-      );
-      return { credit: set.credit, images, same: set.images.every((source, number) => source === own[number]) };
-    });
-
-    const show = (next) => {
-      shown = next;
+    const show = (useSecond) => {
       for (const image of section.querySelectorAll("[data-scene-second]")) {
-        image.hidden = shown === null;
+        image.hidden = !useSecond;
       }
-      firstCredit.classList.toggle("is-behind", shown !== null);
-      secondCredit.classList.toggle("is-behind", shown === null);
-      first.setAttribute("aria-pressed", String(shown === null));
-      second.setAttribute("aria-pressed", String(shown !== null));
-      secondName.textContent = (shown ?? stock)?.switchName ?? "";
+      firstCredit.classList.toggle("is-behind", useSecond);
+      secondCredit.classList.toggle("is-behind", !useSecond);
+      first.setAttribute("aria-pressed", String(!useSecond));
+      second.setAttribute("aria-pressed", String(useSecond));
     };
 
-    const report = (message, loading = false) => {
-      // Announce a pending choice without moving the photographs down a line.
-      status.classList.toggle("visually-hidden", loading);
-      status.textContent = message;
-    };
-
-    const place = (set) => {
-      for (const image of section.querySelectorAll("[data-scene-second]")) {
-        image.remove();
+    // Keep only the current set of four. Releasing in-flight image sources
+    // also lets the browser stop doing work for a superseded selection.
+    function cancel() {
+      if (pending) {
+        for (const image of pending) image.removeAttribute("src");
+        pending = null;
       }
-      set.images.forEach((image, number) => {
-        image.dataset.sceneSecond = "";
-        scenes[number].querySelector("img").after(image);
-      });
-      secondCredit.innerHTML = set.credit;
-      secondCredit.hidden = false;
-      placed = stock;
-      report(set.same ? `${stock.name}’s sheet shows these same pictures.` : "");
-    };
+      status.classList.remove("scene-loading");
+      status.textContent = "";
+    }
 
-    const load = async () => {
-      latest += 1;
-      const request = latest;
-      report(`Loading ${stock.switchName}…`, true);
+    async function showSecond() {
+      wanted = true;
+      if (placed === stock) {
+        show(true);
+        return;
+      }
+      if (pending) return;
+      const images = [];
+      pending = images;
+      status.classList.add("scene-loading");
+      status.textContent = `Loading ${stock.switchName}. Showing A.`;
       try {
-        const set = await pictures(stock.key);
-        if (request !== latest) {
-          return;
+        const {scenes: set} = await compareData(stock.key);
+        if (pending !== images) return;
+        const sources = set.versionedImages ?? set.images;
+        for (const [number, source] of sources.entries()) {
+          const image = scenes[number].querySelector("img").cloneNode();
+          image.loading = "eager";
+          image.src = source;
+          images.push(image);
         }
-        place(set);
-        show(wanted ? stock : null);
+        if (images.length !== scenes.length) throw new Error("Incomplete comparison");
+        await Promise.all(images.map((image) => image.decode()));
+        if (pending !== images) return;
+        pending = null;
+        status.classList.remove("scene-loading");
+        images.forEach((image, number) => {
+          image.dataset.sceneSecond = "";
+          scenes[number].querySelector("img").after(image);
+        });
+        secondCredit.innerHTML = set.credit;
+        secondCredit.hidden = false;
+        placed = stock;
+        const same = set.images.every((source, number) => source === own[number].split("?")[0]);
+        status.textContent = same ? `${stock.name}’s sheet shows these same pictures.` : "";
+        show(true);
       } catch {
-        if (request !== latest) {
-          return;
-        }
-        report(`The scenes in ${stock.name} could not be loaded. Press B to try again.`);
+        if (pending !== images) return;
+        cancel();
+        status.textContent = `Could not load ${stock.switchName}. Press B to try again.`;
       }
-    };
+    }
 
     first.addEventListener("click", () => {
       wanted = false;
-      show(null);
+      if (pending) cancel();
+      show(false);
     });
     second.addEventListener("click", () => {
-      wanted = true;
-      if (placed === stock) {
-        show(stock);
-      } else {
-        // A failed JSON request also left the charts without their curves.
-        // Both consumers share the retried request.
-        overlay(stock);
-        load();
-      }
+      if (!stock) return;
+      if (!placed && !pending) overlay(stock);
+      showSecond();
     });
     return (next, reveal) => {
+      cancel();
+      // Both selectors and the chart advance together. Return to the labelled
+      // A set immediately, never leave the old B under the new selection.
       stock = next;
-      latest += 1; // drops a set still on its way
+      placed = null;
       wanted = Boolean(stock) && (wanted || reveal);
       bar.hidden = !stock;
       chartsHint.hidden = !stock;
       section.toggleAttribute("data-comparing", Boolean(stock));
-      report("");
-      if (!stock) {
-        show(null);
-        secondCredit.hidden = true;
-        return;
-      }
-      // Until the new pictures are ready the visitor keeps the ones on show, with their credit.
-      show(shown);
-      if (wanted) {
-        load();
-      }
+      secondName.textContent = stock?.switchName ?? "";
+      show(false);
+      for (const image of section.querySelectorAll("[data-scene-second]")) image.remove();
+      secondCredit.replaceChildren();
+      secondCredit.hidden = true;
+      if (wanted) showSecond();
     };
   }
 
@@ -331,8 +321,9 @@
     compact.addEventListener("change", labelOptions);
     labelOptions();
 
+    const version = new URL(document.currentScript.src).search;
     const compareData = kept(async (key) => {
-      const response = await fetch(`${charts.dataset.compareData}${encodeURIComponent(key)}.json`);
+      const response = await fetch(`${charts.dataset.compareData}${encodeURIComponent(key)}.json${version}`);
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
@@ -381,9 +372,13 @@
     }));
     const hint = readout.textContent;
     let index = 0;
+    let visible = false;
 
     const show = (next, spoken = false) => {
-      index = Math.max(0, Math.min(rows.length - 1, next));
+      const sample = Math.max(0, Math.min(rows.length - 1, next));
+      if (visible && index === sample && !spoken) return;
+      visible = true;
+      index = sample;
       const row = rows[index];
       line.setAttribute("x1", `${row.x}%`);
       line.setAttribute("x2", `${row.x}%`);
@@ -405,6 +400,7 @@
       }
     };
     const hide = () => {
+      visible = false;
       cursor.setAttribute("display", "none");
       readout.textContent = hint;
       announce.textContent = "";

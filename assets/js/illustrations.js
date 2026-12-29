@@ -1,55 +1,302 @@
-// The Secret History of Light. The site's own boxes and lines of type set
-// the scale of the drawing and the spaces left clear in it.
+// The Secret History of Light. Capture layout once on the page. Draw a complete
+// frame off the UI thread, including the masks that keep type and controls clear.
 "use strict";
 
 (() => {
-  const $ = (selector) => document.querySelector(selector);
-  const {PI, sin, cos, sqrt, abs, min, max, floor, round, atan2, hypot} = Math;
-  const tau = PI * 2;
-  const page = $(".page");
-  const home = !!$(".landing-hero");
-  const screenPaper = matchMedia("screen and (forced-colors: none)");
-  const folder = new URL("../plates/", document.currentScript.src);
-  const plates = {};
-  const canvas = document.createElement("canvas");
-  const context = canvas.getContext("2d");
-  if (!context) {
+  if (typeof document === "undefined") {
+    const plates = {};
+    const surface = new OffscreenCanvas(1, 1);
+    self.onmessage = ({data}) => {
+      Object.assign(plates, data.images);
+      drawPage(surface, data.layout, plates);
+      const frame = surface.transferToImageBitmap();
+      self.postMessage(frame, [frame]);
+    };
     return;
   }
 
-  // Fetch only the engravings used by this composition. Stock sheets
-  // have drawn margins and a lens, but no photographic plate.
-  function plateNames() {
+  const $ = (selector) => document.querySelector(selector);
+  const script = new URL(document.currentScript.src);
+  const screenPaper = matchMedia("screen and (forced-colors: none)");
+  const page = $(".page");
+  const home = !!$(".landing-hero");
+  const manual = !!$(".manual-index");
+  const stocks = !!$(".register-hero");
+  const releases = !!$("[data-release-index]");
+  const sheet = !!$(".sheet");
+
+  function box(el) {
+    const b = el.getBoundingClientRect();
+    return {x: b.x, y: b.y + scrollY, r: b.right, b: b.bottom + scrollY, w: b.width, h: b.height};
+  }
+
+  function endOfText(query) {
+    const range = document.createRange();
+    const walker = document.createTreeWalker($(query), NodeFilter.SHOW_TEXT);
+    let right = 0, node;
+    while ((node = walker.nextNode())) {
+      if (!node.textContent.trim()) {
+        continue;
+      }
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        right = Math.max(right, rect.right);
+      }
+    }
+    return right;
+  }
+
+  function measure(width, height) {
+    const boxes = {}, ends = {};
+    const anchors = [".site-head", ".site-foot", "main"];
     if (home) {
-      return ["breath", "descent", "imago", "witness", "sleep"];
+      anchors.push(".comparison", ".landing-modules", ".chain-card", ".stock-pictures", ".release-cards",
+                   "h1", ".chain-lede", ".chain .section-head", "#stocks-title", ".lede", ".ruler");
+      for (const q of ["h1", ".kicker", ".chain-lede", "#chain-title", "#notes-title", ".lede"]) {
+        ends[q] = endOfText(q);
+      }
+    } else if (releases) {
+      ends.h1 = endOfText("h1");
     }
-    if ($(".sheet")) {
-      return [];
+    if (manual) anchors.push(".manual-index");
+    for (const q of anchors) {
+      boxes[q] = box($(q));
     }
-    if ($(".manual-index")) {
-      return ["breath", "sleep"];
+
+    const opaque =
+        ".landing-module,.release-card,.manual-chapter,.chain-card,.stock-pictures,.comparison,.sheet,.chapter-layout,.register-area";
+    const blocks = [...document.querySelectorAll(opaque)].map((el) => ({
+      ...box(el), fade: el.matches(".chapter-layout,.register-area"),
+    }));
+    const clear = [];
+    const nav = [...document.querySelectorAll(".site-nav > *")].map(box);
+    if (nav.length) {
+      clear.push([nav[0].x - 7, nav[0].y - 4, nav.at(-1).r - nav[0].x + 14, nav[0].h + 8, 11]);
     }
-    if ($(".register-hero")) {
-      return ["imago"];
+    const texts = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    const pad = width < 641 ? 5 : 10;
+    let node;
+    while ((node = texts.nextNode())) {
+      if (!node.textContent.trim() ||
+          node.parentElement.closest(opaque + ",script,style,svg,.site-mark,.site-download")) {
+        continue;
+      }
+      range.selectNodeContents(node);
+      for (const b of range.getClientRects()) {
+        if (b.width && b.height) {
+          const extra = node.parentElement.closest("h1") ? 2 : 0;
+          clear.push([b.x - pad - extra, b.y + scrollY - pad, b.width + 2 * (pad + extra), b.height + pad * 2, 9]);
+        }
+      }
     }
-    if ($("[data-release-index]")) {
-      return ["descent"];
+    for (const el of document.querySelectorAll(
+             ".ruler,.site-source,.marker,.chapter-squares i,.site-mark,.site-download")) {
+      const {x, y, w, h} = box(el);
+      clear.push([x - 4, y - 4, w + 8, h + 8, 6]);
     }
-    return ["witness"];
+    return {width, height, density: devicePixelRatio, home, manual, stocks, releases, sheet, boxes, ends, blocks, clear};
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.hidden = true;
+  canvas.className = "illustration";
+  canvas.setAttribute("aria-hidden", "true");
+  const plates = {};
+  let worker, pending = {}, busy = false, dirty = false, stopped = false;
+  let layout, timer, nearby;
+  let fontsReady = false;
+  const observer = new ResizeObserver(schedule);
+
+  function stop() {
+    stopped = true;
+    clearTimeout(timer);
+    worker?.terminate();
+    for (const bitmap of Object.values(pending)) bitmap.close();
+    pending = {};
+    nearby?.disconnect();
+    observer.disconnect();
+    window.removeEventListener("resize", schedule);
+    screenPaper.removeEventListener("change", schedule);
+    document.body.classList.remove("illustrated");
+    canvas.remove();
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(redraw, 80);
+  }
+
+  function display(frame) {
+    busy = false;
+    if (stopped || !screenPaper.matches || layout.width !== document.documentElement.clientWidth ||
+        layout.height !== box(page).h) {
+      frame?.close();
+      dirty = true;
+      if (!stopped) schedule();
+      return;
+    }
+    if (frame) {
+      try {
+        canvas.width = frame.width;
+        canvas.height = frame.height;
+        canvas.getContext("bitmaprenderer").transferFromImageBitmap(frame);
+      } catch (error) {
+        frame.close();
+        stop();
+        console.warn("Could not display the page illustration.", error);
+        return;
+      }
+    }
+    document.body.classList.add("illustrated");
+    canvas.hidden = false;
+    if (dirty) schedule();
+  }
+
+  // At most one paint in progress. Coalesce any plate arrivals and resizes
+  // into the next snapshot instead of queuing a render for each event.
+  function redraw() {
+    if (stopped || busy || !fontsReady || !screenPaper.matches) return;
+    if (!sheet && !layout && !dirty) return;
+    try {
+      const width = document.documentElement.clientWidth;
+      const height = box(page).h;
+      if (!width || !height) return;
+      if (!layout || layout.width !== width || layout.height !== height || layout.density !== devicePixelRatio) {
+        layout = measure(width, height);
+      } else if (!dirty) {
+        return;
+      }
+      dirty = false;
+      if (worker) {
+        busy = true;
+        worker.postMessage({layout, images: pending}, Object.values(pending));
+        pending = {};
+      } else {
+        drawPage(canvas, layout, plates);
+        display();
+      }
+    } catch (error) {
+      stop();
+      console.warn("Could not draw the page illustration.", error);
+    }
   }
 
   async function loadPlate(name) {
     const image = new Image();
     image.fetchPriority = "low";
-    image.src = new URL(name + ".png", folder);
-    await image.decode();
-    plates[name] = image;
+    image.src = new URL("../plates/" + name + ".png" + script.search, script);
+    try {
+      await image.decode();
+      if (stopped) return;
+      if (worker) {
+        const bitmap = await createImageBitmap(image);
+        if (stopped) {
+          bitmap.close();
+          return;
+        }
+        pending[name] = bitmap;
+      } else {
+        plates[name] = image;
+      }
+      dirty = true;
+      schedule();
+    } catch (error) {
+      console.warn("Could not load illustration plate " + name, error);
+      if (!home && !manual) stop();
+    }
   }
 
+  async function start() {
+    document.body.append(canvas);
+    if (getComputedStyle(canvas).position !== "absolute") {
+      stop();
+      return;
+    }
+    if (window.Worker && window.OffscreenCanvas && window.createImageBitmap &&
+        window.ImageBitmapRenderingContext) {
+      try {
+        worker = new Worker(script);
+        worker.onmessage = ({data}) => display(data);
+        worker.onerror = stop;
+      } catch {
+        // Drawing locally is still possible when workers are unavailable.
+      }
+    }
+    canvas.addEventListener("contextlost", stop, {once: true});
+    const first = home || manual ? "breath" : stocks ? "imago" : releases ? "descent" : "witness";
+    const opening = sheet ? null : loadPlate(first);
+    if (home || manual) watchSections(opening);
+    await document.fonts.ready;
+    if (stopped) return;
+    fontsReady = true;
+    observer.observe(page);
+    window.addEventListener("resize", schedule);
+    screenPaper.addEventListener("change", schedule);
+    redraw();
+  }
+
+  // Prioritize Breath on a normal first view. Watch the top edge of the
+  // document and the lower content, since a jump in a short window can
+  // skip the entire headline without changing its intersection state.
+  function watchSections(opening) {
+    const sections = new Map(home ? [
+      [$(".comparison"), "sleep"], [$(".chain"), "descent"],
+      [$("#stocks-title"), "imago"], [$("#notes-title"), "witness"],
+    ] : [[$(".site-foot"), "sleep"]]);
+    const observeSections = () => {
+      if (stopped || nearby !== firstView) return;
+      firstView.disconnect();
+      nearby = new IntersectionObserver((entries) => {
+        for (const {target, isIntersecting} of entries) {
+          if (!isIntersecting || stopped) continue;
+          nearby.unobserve(target);
+          loadPlate(sections.get(target));
+        }
+      }, {rootMargin: "600px 0px"});
+      for (const el of sections.keys()) nearby.observe(el);
+    };
+    const header = $(".site-head");
+    const firstView = new IntersectionObserver((entries) => {
+      for (const {target, isIntersecting} of entries) {
+        if (target === header ? !isIntersecting : isIntersecting) {
+          observeSections();
+          return;
+        }
+      }
+    });
+    nearby = firstView;
+    firstView.observe(header);
+    for (const [section, plate] of sections) {
+      // The comparison often shares the opening viewport with Breath.
+      if (home && plate === "sleep") continue;
+      firstView.observe(section);
+    }
+    opening.then(observeSections);
+  }
+
+  if (screenPaper.matches) {
+    start();
+  } else {
+    screenPaper.addEventListener("change", start, {once: true});
+  }
+})();
+
+function drawPage(canvas, layout, plates) {
+  const {PI, sin, cos, sqrt, abs, min, max, floor, round, atan2, hypot} = Math;
+  const tau = PI * 2;
+  const {width: pageWidth, height: pageHeight, home, boxes, ends} = layout;
+  const box = (selector) => boxes[selector];
+  const endOfText = (selector) => ends[selector];
+  const contentLeft = box(".site-head").x;
+  const contentRight = pageWidth - contentLeft;
+  const small = pageWidth < 641;
+  const context = canvas.getContext("2d");
+  const surface = () => typeof document === "undefined" ? new OffscreenCanvas(1, 1) : document.createElement("canvas");
+  let seed = 779;
   const paper = "#f4f3ef", pearl = "#fbf7ea", ink = "#343e36", green = "#526458";
   const moss = "#83907a", mist = "#c8cfbf", straw = "#e6ce9e", gold = "#b67d30";
   const warm = "#8b704b", rust = "#b44f2c", line = "#675f50";
-  let pageWidth, pageHeight, contentLeft, contentRight, seed, small;
   const alpha = (color, opacity) =>
       color + round(255 * min(1, max(0, opacity))).toString(16).padStart(2, "0");
   const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
@@ -158,34 +405,11 @@
 
   function plate(name, x, y, width, opacity = 1, angle = 0) {
     const image = plates[name];
+    if (!image) return;
     beginTransform(x, y, 1, angle, opacity);
-    const h = width * image.naturalHeight / image.naturalWidth;
+    const h = width * image.height / image.width;
     context.drawImage(image, -width / 2, -h / 2, width, h);
     endTransform();
-  }
-
-  function box(el) {
-    if (typeof el === "string") {
-      el = $(el);
-    }
-    const b = el.getBoundingClientRect();
-    return {x: b.x, y: b.y + scrollY, r: b.right, b: b.bottom + scrollY, w: b.width, h: b.height};
-  }
-
-  function endOfText(query) {
-    const range = document.createRange();
-    const walker = document.createTreeWalker($(query), NodeFilter.SHOW_TEXT);
-    let right = 0, node;
-    while ((node = walker.nextNode())) {
-      if (!node.textContent.trim()) {
-        continue;
-      }
-      range.selectNodeContents(node);
-      for (const rect of range.getClientRects()) {
-        right = max(right, rect.right);
-      }
-    }
-    return right;
   }
 
   // The eyespot recurs at four different orders of magnification.
@@ -775,7 +999,7 @@
 
   function inside() {
     const foot = box(".site-foot");
-    const sheet = $(".sheet");
+    const sheet = layout.sheet;
     const y = box("main").y;
     const narrow = pageWidth <= 640;
     const s = clamp((contentRight - contentLeft) / 1300, 0.3, 1);
@@ -786,18 +1010,18 @@
       objective(pageWidth * 0.54, 18, max(0.42, s * 0.6), 0.21);
       sun(pageWidth * 0.54, 18, 11);
       wing(pageWidth * 0.54, 18, pageWidth * 0.52, -0.1, 0.78, -1, 0.75);
-    } else if ($(".manual-index")) {
+    } else if (layout.manual) {
       const z = narrow ? 0.37 : s;
       bundle(x + 105 * z, y + z * 94, contentLeft + 49, foot.y, 100, -77, 0.57);
       eclipse(contentLeft + (contentRight - contentLeft) * 0.4, foot.y - 148, 110 * z);
       breath(x - 99 * z, clear, z);
-    } else if ($(".register-hero")) {
+    } else if (layout.stocks) {
       const mid = narrow ? x : pageWidth <= 920 ? contentRight - 151 * s : pageWidth * 0.55;
       const z = narrow ? 0.32 : s * 0.83;
       const top = max(y + z * 95, clear + z * 102);
       bundle(mid, top, 0, foot.y, 182, 156, 0.62);
       imago(mid, top, z, -0.18);
-    } else if ($("[data-release-index]")) {
+    } else if (layout.releases) {
       const z = narrow ? 0.255 : min(s * 0.94, (contentRight - endOfText("h1") - 12) / 542);
       const mid = narrow ? x : contentRight - 295 * z;
       const top = clear - 12 * z;
@@ -818,7 +1042,7 @@
   // Photographs and card interiors should read like solid sheets of paper.
   function reserve() {
     const scale = min(0.65, 6200 / pageHeight);
-    const mask = document.createElement("canvas");
+    const mask = surface();
     mask.width = Math.ceil(pageWidth * scale);
     mask.height = Math.ceil(pageHeight * scale);
     const g = mask.getContext("2d");
@@ -828,13 +1052,10 @@
       g.roundRect(x, y, w, h, r);
       g.fill();
     };
-    const opaque =
-        ".landing-module,.release-card,.manual-chapter,.chain-card,.stock-pictures,.comparison,.sheet,.chapter-layout,.register-area";
     context.save();
     context.globalCompositeOperation = "destination-out";
-    for (const el of document.querySelectorAll(opaque)) {
-      const {x, y, w, h} = box(el);
-      if (el.matches(".chapter-layout,.register-area")) {
+    for (const {x, y, w, h, fade} of layout.blocks) {
+      if (fade) {
         g.fillStyle = linear(0, y - 54, 0, y, [0, "#0000"], [1, "#000"]);
         g.fillRect(x - 9, y - 54, w + 18, h + 64);
         g.fillStyle = "#000";
@@ -844,33 +1065,7 @@
     }
     context.drawImage(mask, 0, 0, pageWidth, pageHeight);
     g.clearRect(0, 0, pageWidth, pageHeight);
-    const nav = [...document.querySelectorAll(".site-nav > *")].map(box);
-    if (nav.length) {
-      protect(nav[0].x - 7, nav[0].y - 4, nav.at(-1).r - nav[0].x + 14, nav[0].h + 8, 11);
-    }
-    const texts = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
-    const range = document.createRange();
-    const pad = small ? 5 : 10;
-    let node;
-    while ((node = texts.nextNode())) {
-      if (!node.textContent.trim() ||
-          node.parentElement.closest(opaque + ",script,style,svg,.site-mark,.site-download")) {
-        continue;
-      }
-      range.selectNodeContents(node);
-      for (const b of range.getClientRects()) {
-        if (!b.width || !b.height) {
-          continue;
-        }
-        const extra = node.parentElement.closest("h1") ? 2 : 0;
-        protect(b.x - pad - extra, b.y + scrollY - pad, b.width + 2 * (pad + extra), b.height + pad * 2, 9);
-      }
-    }
-    for (const el of document.querySelectorAll(
-             ".ruler,.site-source,.marker,.chapter-squares i,.site-mark,.site-download")) {
-      const {x, y, w, h} = box(el);
-      protect(x - 4, y - 4, w + 8, h + 8, 6);
-    }
+    for (const rect of layout.clear) protect(...rect);
     if (home && pageWidth < 1390) {
       // When the introduction wraps across her shoulder, let the engraving
       // dissolve into the page in one piece instead of leaving a cut-out.
@@ -883,7 +1078,7 @@
         protect(contentLeft, start, rightEdge - contentLeft + 9, ruler.b - start, 9);
       }
     }
-    const blur = document.createElement("canvas");
+    const blur = surface();
     blur.width = mask.width;
     blur.height = mask.height;
     const soft = blur.getContext("2d");
@@ -897,7 +1092,7 @@
   }
 
   function grain() {
-    const tile = document.createElement("canvas");
+    const tile = surface();
     tile.width = tile.height = 193;
     const ctx = tile.getContext("2d");
     const data = ctx.createImageData(193, 193);
@@ -909,96 +1104,23 @@
     square(0, 0, pageWidth, pageHeight, context.createPattern(tile, "repeat"));
   }
 
-  function paint() {
-    if (!screenPaper.matches) {
-      return;
-    }
-    const width = document.documentElement.clientWidth;
-    const height = box(page).h;
-    if (!width || !height || (width === pageWidth && height === pageHeight)) {
-      return;
-    }
-
-    pageWidth = width;
-    pageHeight = height;
-    contentLeft = box(".site-head").x;
-    contentRight = width - contentLeft;
-    small = width < 641;
-    // Leave the CSS extent exact. Limit the backing store on tall pages.
-    const density =
-        min(max(1.65, devicePixelRatio), 2, sqrt(24000000 / (width * height)), 15200 / height, 15200 / width);
-    canvas.width = round(width * density);
-    canvas.height = round(height * density);
-    context.scale(canvas.width / width, canvas.height / height);
-    context.lineJoin = "round";
-    context.imageSmoothingQuality = "high";
-    // Keep the rays, stippling and grain stable across redraws.
-    seed = 779;
-    if (home) {
-      landing();
-    } else {
-      inside();
-    }
-    reserve();
-    grain();
-    document.body.classList.add("illustrated");
-    canvas.hidden = false;
-  }
-
-  // The drawing never handles input. Swap out the drafting paper only
-  // after a complete paint, and leave it in place if drawing is unavailable.
-  let timer;
-  function schedulePaint() {
-    clearTimeout(timer);
-    timer = setTimeout(redraw, 80);
-  }
-  const layout = new ResizeObserver(schedulePaint);
-
-  function stop() {
-    clearTimeout(timer);
-    layout.disconnect();
-    window.removeEventListener("resize", schedulePaint);
-    screenPaper.removeEventListener("change", schedulePaint);
-    document.body.classList.remove("illustrated");
-    canvas.remove();
-  }
-
-  function redraw() {
-    try {
-      paint();
-    } catch (error) {
-      stop();
-      console.warn("Could not draw the page illustration.", error);
-    }
-  }
-
-  async function start() {
-    canvas.className = "illustration";
-    canvas.hidden = true;
-    canvas.setAttribute("aria-hidden", "true");
-    document.body.append(canvas);
-    const style = getComputedStyle(canvas);
-    if (style.position !== "absolute" || style.pointerEvents !== "none") {
-      canvas.remove();
-      return;
-    }
-
-    try {
-      await Promise.all([document.fonts.ready, ...plateNames().map(loadPlate)]);
-    } catch {
-      canvas.remove();
-      return;
-    }
-    canvas.addEventListener("contextlost", stop, {once: true});
-    layout.observe(page);
-    window.addEventListener("resize", schedulePaint);
-    screenPaper.addEventListener("change", schedulePaint);
-    redraw();
-  }
-
-  if (screenPaper.matches) {
-    start();
+  // Keep the original sampling density, scaling and deterministic grain.
+  const density = min(max(1.65, layout.density), 2, sqrt(24000000 / (pageWidth * pageHeight)),
+                      15200 / pageHeight, 15200 / pageWidth);
+  canvas.width = round(pageWidth * density);
+  canvas.height = round(pageHeight * density);
+  context.scale(canvas.width / pageWidth, canvas.height / pageHeight);
+  context.lineJoin = "round";
+  context.imageSmoothingQuality = "high";
+  if (home) {
+    landing();
   } else {
-    screenPaper.addEventListener("change", start, {once: true});
+    inside();
   }
-})();
+  reserve();
+  grain();
+  // Returning to the heading before Breath arrives should still show plain paper.
+  if ((home || layout.manual) && !plates.breath) {
+    context.clearRect(0, 0, pageWidth, home ? box(".comparison").y : box(".manual-index").y);
+  }
+}
