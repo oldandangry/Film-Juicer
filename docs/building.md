@@ -98,8 +98,10 @@ The install rules alone decide what the bundle holds. The environment
 variables `CMAKE_INSTALL_MODE` and `DESTDIR` have no effect. Staging and
 archiving follow this order.
 
-1. The producer checks the library list against the configured link targets
-   before recording identity. It checks declared stage directories even on
+1. The producer checks the input mapping and library list against the
+   configured paths before recording identity. The module must be
+   `juicer.ofx` at the root of the originating build directory.
+   The producer checks declared stage directories even on
    a current stage, before Ninja can create missing directories. It refuses
    redirected stage directories and links, directories, pipes or empty
    files in place of records or an archive.
@@ -131,7 +133,9 @@ recompiled. The producer writes `juicer-<arch>.tar.gz` and records its
 SHA-256. After installation the producer clears the temporary archive name
 and checks the archive and saved records before reuse. Both records must
 match the complete expected bytes, including the original packaging event
-and platform line endings. Close programs that use the stage first.
+and platform line endings. On Windows the saved records must also be
+writable because they become the published files. Close programs that
+use the stage first.
 Pass `--require-archive` to the bundle audit when an archive is required.
 A recorded archive is always checked, including during testing.
 Debug has no archive target. For a correction confined to archive

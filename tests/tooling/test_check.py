@@ -328,6 +328,10 @@ class BundleInputTests(unittest.TestCase):
             rows = [f"juicer.ofx.bundle/{name}\t{build / Path(name).name}" for name in names]
             for entries, error in (
                 (rows, None),
+                (
+                    [f"juicer.ofx.bundle/{names[0]}\t{build / 'copy' / 'juicer.ofx'}", *rows[1:]],
+                    "unexpected built module path",
+                ),
                 (rows[:1] + rows[2:], "missing bundle input"),
                 (rows + rows[1:2], "invalid bundle input"),
                 (

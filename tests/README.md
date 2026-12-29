@@ -496,6 +496,8 @@ last install cannot redirect compression or survive valid archive reuse.
 Both saved records must match the expected bytes. Even a trailing carriage
 return on both forces replacement. The producer must reject missing,
 duplicate, substituted or reordered library paths before updating identity.
+The producer and audit must reject a module mapping that points to a copy
+elsewhere in the build directory, even when the bytes match.
 
 Staging cases damage the old bundle, add links and unusual names to it and
 expect a clean one. Other cases obstruct the records, the archive, their
@@ -526,6 +528,8 @@ On Windows the suite holds records and temporary files open, checks that
 the producer stops before compression and retries after the handles close.
 It checks surviving records and outside files before recovery, including
 hard-link identity and read-only protection at both publication destinations.
+Archive reuse must refuse either saved record if the last install made it
+read-only. Clearing the obstruction must allow both targets and the audit.
 Saving a read-only install program must leave a writable copy for subsequent
 requests. The producer refuses a prefix containing `[` before changing the
 stage.

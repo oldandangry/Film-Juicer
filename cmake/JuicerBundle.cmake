@@ -14,8 +14,9 @@ endif()
 set(JUICER_CONTENTS "${JUICER_BUNDLE}/Contents")
 set(bundle_module_dir "${JUICER_CONTENTS}/${JUICER_ARCH_DIR}")
 set(JUICER_STAGED_MODULE "${JUICER_STAGE_PREFIX}/${bundle_module_dir}/juicer.ofx")
+set(bundle_module_output "${CMAKE_BINARY_DIR}/juicer.ofx")
 if(JUICER_RELEASE_CONSUMER)
-    set(bundle_module "${CMAKE_BINARY_DIR}/juicer.ofx")
+    set(bundle_module "${bundle_module_output}")
     install(CODE [[message(FATAL_ERROR "Release consumers cannot install a candidate")]])
 else()
     install(TARGETS juicer LIBRARY DESTINATION "${bundle_module_dir}" RUNTIME DESTINATION "${bundle_module_dir}")
@@ -131,7 +132,10 @@ if(JUICER_RELEASE_CONSUMER)
     return()
 endif()
 
-file(GENERATE OUTPUT "${bundle_mapping}" CONTENT "${bundle_input_map}")
+# The generated target path must match the module used by the Release consumer.
+file(GENERATE OUTPUT "${bundle_mapping}" CONTENT "${bundle_input_map}" NEWLINE_STYLE LF)
+string(REPLACE "${bundle_module}" "${bundle_module_output}" configured_mapping "${bundle_input_map}")
+string(SHA256 mapping_hash "${configured_mapping}")
 # Use the path components so identity can check the list before the libraries build.
 set(bundle_libraries "")
 foreach(target IN LISTS bundle_library_targets)
@@ -251,7 +255,7 @@ list(REMOVE_DUPLICATES bundle_directories)
 
 string(JOIN "$<SEMICOLON>" library_paths ${bundle_libraries})
 set(info_command "${CMAKE_COMMAND}" "-Dsource=${PROJECT_SOURCE_DIR}" "-Darch=${JUICER_ARCH_DIR}"
-    "-Dlibraries=${library_paths}"
+    "-Dlibraries=${library_paths}" "-Dmapping_hash=${mapping_hash}"
     "-Dprofile=${CMAKE_BUILD_TYPE}" "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}" "-Dstage=${JUICER_STAGE_PREFIX}"
     "-Dpurpose=${bundle_purpose}" "-Dtesting=$<IF:$<BOOL:${BUILD_TESTING}>,ON,OFF>"
     "-Dbenchmarks=$<IF:$<BOOL:${JUICER_BUILD_BENCHMARKS}>,ON,OFF>")

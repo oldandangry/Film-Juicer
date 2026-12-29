@@ -30,8 +30,8 @@ function(juicer_hash_files output)
     set(${output} "${result}" PARENT_SCOPE)
 endfunction()
 
-# Required inputs and existing outputs must be readable and nonempty. On
-# Windows replacing a read-only output clears the attribute on all its links.
+# Saved records must exist like inputs and be replaceable like outputs.
+# Windows shares a file's read-only attribute across all its hard links.
 function(juicer_check_bundle_files role)
     foreach(path IN LISTS ARGN)
         if(role STREQUAL "output" AND NOT EXISTS "${path}" AND NOT IS_SYMLINK "${path}")
@@ -43,15 +43,19 @@ function(juicer_check_bundle_files role)
         endif()
         if(size EQUAL 0)
             message(FATAL_ERROR "Not an ordinary bundle file: ${path}")
-        elseif(WIN32 AND role STREQUAL "output" AND NOT IS_WRITABLE "${path}")
+        elseif(WIN32 AND NOT role STREQUAL "input" AND NOT IS_WRITABLE "${path}")
             message(FATAL_ERROR "Refusing to replace a read-only bundle file: ${path}")
         endif()
     endforeach()
 endfunction()
 
 if(NOT mode STREQUAL "invalidate")
-    juicer_check_bundle_files(input "${build}/bundle-libraries.txt")
+    juicer_check_bundle_files(input "${build}/bundle-libraries.txt" "${build}/bundle-inputs.tsv")
     if(NOT mode STREQUAL "verify")
+        file(SHA256 "${build}/bundle-inputs.tsv" actual)
+        if(NOT actual STREQUAL mapping_hash)
+            message(FATAL_ERROR "Bundle input mapping differs from configured inputs: ${build}/bundle-inputs.tsv")
+        endif()
         string(JOIN "\n" rows ${libraries})
         string(SHA256 expected "${rows}\n")
         file(SHA256 "${build}/bundle-libraries.txt" actual)
@@ -62,7 +66,7 @@ if(NOT mode STREQUAL "invalidate")
 endif()
 
 if(mode STREQUAL "identify" OR mode STREQUAL "verify")
-    juicer_check_bundle_files(input "${build}/bundle-settings.txt" "${build}/bundle-inputs.tsv")
+    juicer_check_bundle_files(input "${build}/bundle-settings.txt")
     if(mode STREQUAL "identify")
         # Both bundle walks use the stage path as part of a glob pattern.
         if(stage MATCHES "\\[")
@@ -240,7 +244,7 @@ if(mode STREQUAL "archive")
     if(EXISTS "${archive}")
         # Put the last result back if this stage has the same record and the
         # archive still matches it. Only the packaging event may differ.
-        juicer_check_bundle_files(input "${stamp}.tmp" "${info}.tmp")
+        juicer_check_bundle_files(saved "${stamp}.tmp" "${info}.tmp")
         file(SHA256 "${archive}" archive_hash)
         file(SHA256 "${stamp}.tmp" stamp_hash)
         file(SHA256 "${info}.tmp" info_hash)

@@ -728,8 +728,9 @@ def bundle_build_inputs(build, platform):
         inputs[name] = Path(source)
     if missing := required - inputs.keys():
         raise ValueError(f"missing bundle input mappings in {mapping}: {sorted(missing)}")
-    if not inputs[module].resolve().is_relative_to(build):
-        raise ValueError(f"built module for {module} is outside originating build directory {build}: {inputs[module]}")
+    expected_module = build / "juicer.ofx"
+    if inputs[module] != expected_module or expected_module.is_symlink():
+        raise ValueError(f"unexpected built module path in {mapping}: {inputs[module]}, expected {expected_module}")
     return inputs
 
 

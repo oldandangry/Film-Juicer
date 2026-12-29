@@ -315,6 +315,49 @@ raise SystemExit(audit.main())
                 finally:
                     sentinel.chmod(stat.S_IREAD | stat.S_IWRITE)
 
+    @unittest.skipUnless(os.name == "nt", "Windows read-only attributes")
+    def test_reuse_refuses_read_only_saved_records(self):
+        self.configure()
+        self.build_target()
+        self.audit_archive()
+        hook = self.build / "install-hook.cmake"
+        outside = self.outside()
+        for record in (self.stamp, self.info):
+            with self.subTest(record.name):
+                saved = Path(f"{record}.tmp")
+                sentinel = outside / record.name
+                sentinel.write_bytes(record.read_bytes())
+                sentinel.chmod(stat.S_IREAD)
+                before = self.snapshot(sentinel)
+                archive = self.snapshot(self.archive)
+                hook.write_text(
+                    f'file(REMOVE "{saved.as_posix()}")\nfile(CREATE_LINK "{sentinel.as_posix()}" "{saved.as_posix()}")',
+                    encoding="utf-8",
+                )
+                try:
+                    output = self.build_target(fail=True)
+                    self.assertNotIn("Staging Release", output)
+                    self.assertIn("Refusing to replace a read-only bundle file", output)
+                    self.assertIn(saved.name, output)
+                    self.assertFalse(self.stamp.exists() or self.info.exists())
+                    self.assertEqual(self.snapshot(self.archive), archive)
+                    self.assertTrue(saved.samefile(sentinel))
+                    self.assert_outside_files(before, links=2)
+                    self.audit_archive(fail=True)
+                    hook.unlink()
+                    sentinel.chmod(stat.S_IREAD | stat.S_IWRITE)
+                    saved.unlink()
+                    sentinel.chmod(stat.S_IREAD)
+                    self.build_target("bundle-stage")
+                    self.build_target()
+                    self.assert_outside_files(before)
+                    self.audit_archive()
+                    current = self.inventory()
+                    self.build_target()
+                    self.assertEqual(self.inventory(), current)
+                finally:
+                    sentinel.chmod(stat.S_IREAD | stat.S_IWRITE)
+
     def test_failed_publication_preserves_unrelated_files(self):
         self.configure()
         self.build_target("bundle-stage")
@@ -955,6 +998,46 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
         for target in ("bundle-stage", "bundle-archive"):
             self.assertNotIn("Staging Release", self.build_target(target))
             self.assertEqual(self.inventory(), current)
+        self.audit_archive()
+
+    def test_module_mapping_matches_the_build_output(self):
+        self.configure()
+        self.build_target()
+        self.audit_archive()
+        mapping = self.build / "bundle-inputs.tsv"
+        original = mapping.read_bytes()
+        copy = self.build / "copy.ofx"
+        copy.write_bytes(self.module.read_bytes())
+        changed = original.replace(self.module.as_posix().encode(), copy.as_posix().encode())
+        self.assertNotEqual(changed, original)
+        mapping.write_bytes(changed)
+        identity = self.build / "bundle-source.txt"
+        before = self.snapshot(self.stage, self.stamp, identity, mapping)
+        for target in ("bundle-stage", "bundle-archive"):
+            output = self.build_target(target, fail=True)
+            self.assertIn("Bundle input mapping differs from configured inputs", output)
+            self.assertEqual(self.snapshot(self.stage, self.stamp, identity, mapping), before)
+        self.audit_archive(fail=True)
+        self.configure("ON")
+        self.reject("all")
+        self.assertEqual(mapping.read_bytes(), changed)
+        mapping.write_bytes(original)
+        self.change_unnoticed(self.module)
+        self.audit_archive(fail=True)
+        self.reject("all")
+        self.change_unnoticed(self.module)
+        self.build_target("all")
+        self.configure()
+        # A change made by the final install must also stop publication.
+        alternate = self.build / "alternate.tsv"
+        alternate.write_bytes(changed)
+        hook = self.build / "install-hook.cmake"
+        hook.write_text(f'file(COPY_FILE "{alternate.as_posix()}" "{mapping.as_posix()}")', encoding="utf-8")
+        self.assertIn("Bundle input mapping differs from configured inputs", self.build_target(fail=True))
+        self.assertFalse(self.stamp.exists() or self.info.exists())
+        hook.unlink()
+        mapping.write_bytes(original)
+        self.build_target()
         self.audit_archive()
 
     def test_library_list_matches_configured_targets(self):
