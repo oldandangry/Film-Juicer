@@ -1,0 +1,115 @@
+# DIR reference inputs
+
+The [Python calculation](../../../scripts/generate-dir-reference.py) takes the
+finished film after development. It is an independent test of the photographic
+math. The plug-in does not load it or these records.
+
+## Reproduce the inputs
+
+The key in `curves.json` is (`stock`, `stops`). A stock is a profile stem in
+[Resources/profiles](../../../Resources/profiles). Stops are binary64 EV,
+written as 16 lowercase hex digits. All bit strings put the most significant
+digit first. The axis has 256 binary32 log10 exposure words. The 768
+`normalized` words are binary32 optical density above the minimum, in
+exposure-major CMY order. Each word has eight hex digits. The three
+columns correspond to the red, green and blue layers. `positive` selects
+slide film.
+
+1. For the 20 stocks in sorted order, use positive zero stops and read
+   `axis`, `normalized` and `polarity` from the `profiles` map of the
+   [native development capture](../../../rust/film-juicer-core/tests/fixtures/film/development/development-shared-schema.json).
+   Its [manifest](../../../rust/film-juicer-core/tests/fixtures/film/development/manifest.json)
+   identifies the original source. Flatten the density triples without
+   changing their order. Format each unsigned integer as a binary32 word.
+2. Append the 17 stocks in `PROCESSING_DIGESTS` in sorted order, at −2, −1,
+   +1 and +2 EV each. Use the [double precision calibration](../../../rust/film-juicer-core/src/film/processing)
+   from commit `1a77e279`. Kodachrome 64 and both named Portra 800 Push
+   profiles appear only at zero. The [core test](../../../rust/film-juicer-core/src/film.rs)
+   `dir_reference_development` reconstructs each record with the real profile,
+   direct route for its polarity, gamma 1 and layers enabled. For each
+   `Development::with_processing` take the bits from `log_exposure()`
+   and flattened `normalized_curves_cmy()`. Positive Provia stops translate
+   the axis. The spectral base, authored densities and compensated axes
+   have other uses. The 413-position sweep per stock separately checks
+   fractional joins and both zero signs.
+3. Read the decimals in [film_processing_defaults](../../../rust/film-juicer-core/src/profile/sampled.rs)
+   directly as binary64. Select slide, tungsten cinema, other cinema or
+   still negative strengths, then apply the Provia, Velvia and Kodachrome
+   exceptions. Put the three same-layer strengths on the diagonal and
+   the remaining pairs in R→GB, G→RB, B→RG order. This gives
+   `strengths[donor][receiver]` before the two multipliers. Widening the
+   existing binary32 controls changes some values.
+4. Serialize the array as JSON. [The input digest](curves.sha256) covers the UTF-8 bytes
+   of Python `json.dumps(records, sort_keys=True, separators=(",", ":"))`
+   without a newline. Whitespace in the file is immaterial.
+
+The normal profiles include 16 negatives and four slides. The calibration
+was checked against independent endpoint calculations before use. An older
+single precision export differs in 13 of the 68 developed curves.
+
+## Check the calculation
+
+Run these commands from the repository root with Python 3.13. On Windows
+use `python` for `python3.13`. Set the Cargo target directory for the chosen
+build as in the [test guide](../../README.md#validation-cadence).
+
+```sh
+python3.13 -B -S scripts/generate-dir-reference.py --check
+python3.13 -B -m unittest discover -v -s tests/tooling -p test_generate_dir_reference.py
+cargo nextest run --locked -p film-juicer-core --release -E 'test(dir_reference_development) | test(processing_)'
+```
+
+The first command verifies the input digest, compares the small examples
+and checks scale order and exact grey at every knot on all 88 curves.
+Routine Python tests exercise individual numerical cases. Neither the Python
+nor the Rust tests regenerate checked-in files.
+
+For explicit maintenance, write a proposed set of examples to a **new**
+file. This command refuses to overwrite a file. Obtain owner approval before
+storing new expectations. Compare the proposal against the independent
+calculation and the existing file before considering a change.
+
+```sh
+python3.13 -B -S scripts/generate-dir-reference.py --output proposed-examples.json
+```
+
+## Hand calculation
+
+`examples.json` uses log exposures 0 and 1 and unit density ramps on all
+layers, rising for negatives and falling for positives. Gamma, amount,
+multipliers and Langmuir knees are 1. Only green sends to red at strength
+¼. Protection allows other layers twice the rate of the receiving layer.
+The scale and hold split any excess equally, with no reserve.
+
+The red receiver has a single donor of weight 1. Both ramps send a share
+equal to graded exposure between the knots. For the negative the donor
+peak is ¾. For the slide the receiver saturates before amount is applied.
+The negative hold at share `v` is `3v/16`. The slide hold is
+`3v/(8(1+v))`. The 4,096-cell running sum gives the following checks.
+The slide sums land one binary64 step above the ideal fractions.
+
+| Film | Half hold | Full hold | Red density at (½, 1, 0) |
+| --- | --- | --- | --- |
+| Negative | 3/32 | 3/16 | 0.3968849 |
+| Slide | 1/8 | 3/16 | 0.5687434 |
+
+The [examples](examples.json) record the accumulated binary64 values as
+16-digit hex words. Source and output triples use binary32 words in RGB
+layer order. The [curves](curves.json) supply the same precision to both
+the Rust and Python tests.
+
+The curve without DIR keeps the finished samples on a new increasing
+scale anchored nearest zero. Compare the hold at the receiver's own grey
+exposure with the arriving hold. Equal holds read the finished curve
+directly. Otherwise add their difference to the interpolated scale and
+read the same densities there. Round the pixel gamma product, the donor
+shares, the weights and each RGB mix step to binary32. Hold interpolation
+uses a separate binary64 subtraction, multiplication and addition. The
+last interpolation step for film samples is fused to the table precision.
+
+## Attribution
+
+Spektrafilm profiles © 2026 Andrea Volpato. Film-Juicer sampled, normalized
+and developed these curves. The profiles and direct derivatives remain
+under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+See the [asset licence and credits](../../../README.md#credits-and-licence).
