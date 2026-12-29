@@ -82,11 +82,11 @@ A direct scan reads the developed film. A print route adds the enlarger and a se
 ## Stocks
 
 <p align="center">
-  <img width="49%" src="Resources/readme/comparison-before.jpg" alt="Before, the window and sewing machine with Resolve’s display transform">
-  <img width="49%" src="Resources/readme/comparison-after.jpg" alt="After, the same frame through Film-Juicer">
+  <img width="49%" src="Resources/readme/comparison-before.jpg" alt="Before, a close-up of a child in a red jumper with hands clasped">
+  <img width="49%" src="Resources/readme/comparison-after.jpg" alt="After, the same portrait with warmer skin tones, deeper shadows and visible grain">
 </p>
 
-**Before** (left) uses Resolve’s Color Space Transform. **After** (right) uses Film-Juicer 2.0.0 with Kodak Portra 800, pulled one stop and printed onto Kodak Vision 2383.
+**Before** (left) uses Resolve’s Color Space Transform. **After** (right) uses Film-Juicer 2.0.0 with Kodak Portra 400, pulled half a stop and printed onto Kodak Professional Supra Endura.
 
 | Material | Profiles |
 | --- | --- |
@@ -120,7 +120,7 @@ Pushing film means giving it more time in the developer. Pulling it means giving
 
 Film-Juicer models these changes individually for 17 of the 20 capture stocks, from −2 to +2 stops. By default, **Film Push/Pull** changes development alone. With **Change camera EV with Push/Pull** enabled, a one-stop push gives the film one stop less light and develops it for longer. A one-stop pull gives it one stop more light and shortens development.
 
-The Portra 800 example above was pulled one stop. Try the same pull on a few different stocks and compare how they handle highlights, shadows and colour.
+The Portra 400 portrait above was pulled half a stop. Try the same pull on a few different stocks and compare how they handle highlights, shadows and colour.
 
 The two pre-pushed Portra 800 profiles and Kodachrome 64 have fixed development. Many of the modelled responses are estimates, including all two-stop pulls.
 
