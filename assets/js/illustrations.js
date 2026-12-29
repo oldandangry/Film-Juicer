@@ -2,6 +2,8 @@
 // frame off the UI thread, including the masks that keep type and controls clear.
 "use strict";
 
+const sleepWidth = 137, eclipseRadius = 185;
+
 (() => {
   if (typeof document === "undefined") {
     const plates = {};
@@ -103,37 +105,89 @@
   canvas.className = "illustration";
   canvas.setAttribute("aria-hidden", "true");
   const plates = {};
-  let worker, pending = {}, busy = false, dirty = false, stopped = false;
-  let layout, timer, nearby;
-  let fontsReady = false;
-  const observer = new ResizeObserver(schedule);
+  const remaining = new Set(home ? ["sleep", "descent", "imago", "witness"] : manual ? ["sleep"] : []);
+  const nearby = new Set();
+  let worker, pending = {}, stopped = false, loading = 0;
+  let layout, drawing, displayed, regions, canRedraw = sheet;
+  let resizeTimer, animationFrame, idleTimer;
+  let quietAt = 0, pendingSince = null, firstAttempt = null;
+  let sampleTop = 0, sampleTime = 0, sweepingUntil = 0;
+  const observer = new ResizeObserver(resize);
 
   function stop() {
     stopped = true;
-    clearTimeout(timer);
+    clearTimeout(resizeTimer);
+    clearTimeout(idleTimer);
+    cancelAnimationFrame(animationFrame);
     worker?.terminate();
-    for (const bitmap of Object.values(pending)) bitmap.close();
+    if (worker) {
+      for (const bitmap of Object.values(pending)) bitmap.close();
+    }
     pending = {};
-    nearby?.disconnect();
     observer.disconnect();
-    window.removeEventListener("resize", schedule);
-    screenPaper.removeEventListener("change", schedule);
+    window.removeEventListener("scroll", onScroll);
+    window.removeEventListener("resize", resize);
+    screenPaper.removeEventListener("change", refresh);
     document.body.classList.remove("illustrated");
     canvas.remove();
   }
 
+  function current(snapshot) {
+    return snapshot && snapshot.width === document.documentElement.clientWidth &&
+        snapshot.height === box(page).h && snapshot.density === devicePixelRatio;
+  }
+
+  function resize() {
+    clearTimeout(resizeTimer);
+    if (!canvas.hidden && !current(displayed)) canvas.hidden = true;
+    resizeTimer = setTimeout(() => {
+      resizeTimer = 0;
+      refresh();
+    }, 80);
+  }
+
+  function refresh() {
+    if (stopped || resizeTimer || !screenPaper.matches) return;
+    try {
+      if (!current(layout)) {
+        const width = document.documentElement.clientWidth, height = box(page).h;
+        if (!width || !height) return;
+        if (!canvas.hidden) canvas.hidden = true;
+        layout = measure(width, height);
+        regions = plateRegions(layout);
+      }
+      if (displayed === layout && canvas.hidden) canvas.hidden = false;
+      schedule();
+    } catch (error) {
+      stop();
+      console.warn("Could not measure the page illustration.", error);
+    }
+  }
+
+  function onScroll() {
+    const now = performance.now();
+    if (now >= quietAt) sweepingUntil = now + 140;
+    quietAt = now + 140;
+    // Only unfinished work needs another visibility check. Never measure
+    // text, change layout or start a drawing from the input handler.
+    if (remaining.size || pendingSince !== null) schedule();
+  }
+
   function schedule() {
-    clearTimeout(timer);
-    timer = setTimeout(redraw, 80);
+    if (stopped || !layout || animationFrame) return;
+    animationFrame = requestAnimationFrame(update);
   }
 
   function display(frame) {
-    busy = false;
-    if (stopped || !screenPaper.matches || layout.width !== document.documentElement.clientWidth ||
-        layout.height !== box(page).h) {
+    const snapshot = drawing;
+    drawing = null;
+    if (stopped || !screenPaper.matches || snapshot !== layout || !current(snapshot)) {
       frame?.close();
-      dirty = true;
-      if (!stopped) schedule();
+      // The worker already owns the new images. Even if the dimensions
+      // are unchanged after printing, the installed frame lacks them.
+      displayed = null;
+      if (!canvas.hidden) canvas.hidden = true;
+      refresh();
       return;
     }
     if (frame) {
@@ -148,31 +202,90 @@
         return;
       }
     }
+    displayed = snapshot;
     document.body.classList.add("illustrated");
-    canvas.hidden = false;
-    if (dirty) schedule();
+    if (canvas.hidden) canvas.hidden = false;
+    if (pendingSince !== null) schedule();
   }
 
-  // At most one paint in progress. Coalesce any plate arrivals and resizes
-  // into the next snapshot instead of queuing a render for each event.
-  function redraw() {
-    if (stopped || busy || !fontsReady || !screenPaper.matches) return;
-    if (!sheet && !layout && !dirty) return;
-    try {
-      const width = document.documentElement.clientWidth;
-      const height = box(page).h;
-      if (!width || !height) return;
-      if (!layout || layout.width !== width || layout.height !== height || layout.density !== devicePixelRatio) {
-        layout = measure(width, height);
-      } else if (!dirty) {
+  function update() {
+    animationFrame = 0;
+    clearTimeout(idleTimer);
+    if (stopped || resizeTimer || !screenPaper.matches) return;
+    const now = performance.now(), moving = now < quietAt;
+    const top = scrollY, bottom = top + innerHeight;
+    // At reading speed draw visible plates promptly. During a sweep of
+    // more than one viewport per second, coalesce brief crossings. A
+    // pause or a plate remaining in view ends that wait independently.
+    const elapsed = now - sampleTime;
+    if (!moving || elapsed >= 50) {
+      if (moving && Math.abs(top - sampleTop) * 1000 > innerHeight * elapsed) sweepingUntil = quietAt;
+      sampleTime = now;
+      sampleTop = top;
+    }
+    for (const area of Object.values(regions)) {
+      if (!area.covered && area.top < bottom && area.bottom > top) {
+        area.entered ??= now;
+      } else {
+        area.entered = null;
+      }
+    }
+    const wanted = (name) => {
+      const area = regions[name];
+      return !area || (area.entered != null && (now >= sweepingUntil || now - area.entered >= 900));
+    };
+    if (remaining.size) {
+      for (const name of remaining) {
+        const area = regions[name];
+        if (area.top < bottom + 600 && area.bottom > top - 600) nearby.add(name);
+        if (wanted(name) || (!loading && area.entered != null)) request(name, "auto");
+      }
+      if (!loading && nearby.size) {
+        const next = [...nearby].find((name) => !regions[name].covered);
+        request(next ?? nearby.values().next().value);
+      }
+      if (moving && remaining.size) idleTimer = setTimeout(schedule, quietAt - now);
+    }
+
+    // Once the renderer owns a plate it can rebuild a changed or rejected
+    // frame immediately, even if an offscreen plate also arrived.
+    const needsLayout = canRedraw && displayed !== layout;
+    if (drawing || (pendingSince === null && !needsLayout)) return;
+    // Give the foreground its first presentation and queued input a turn.
+    if (!displayed && window.PerformanceObserver?.supportedEntryTypes?.includes("paint")) {
+      firstAttempt ??= now;
+      const paint = performance.getEntriesByName("first-contentful-paint", "paint")[0];
+      if ((!paint || now - paint.startTime < 50) && now - firstAttempt < 500) {
+        schedule();
         return;
       }
-      dirty = false;
+    }
+    // A changed layout bypasses plate batching. Let adjacent offscreen
+    // arrivals share a frame, but cap the wait for a pause in scrolling.
+    if (!needsLayout && !Object.keys(pending).some(wanted)) {
+      const due = Math.min(Math.max(quietAt, pendingSince + 80), pendingSince + 3000);
+      if (now < due) {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(schedule, due - now);
+        return;
+      }
+    }
+    redraw();
+  }
+
+  // Pending images belong to the page up to this transfer. A later
+  // arrival joins the next frame after the current snapshot completes.
+  function redraw() {
+    try {
+      drawing = layout;
+      canRedraw = true;
+      pendingSince = null;
       if (worker) {
-        busy = true;
         worker.postMessage({layout, images: pending}, Object.values(pending));
         pending = {};
       } else {
+        Object.assign(plates, pending);
+        pending = {};
         drawPage(canvas, layout, plates);
         display();
       }
@@ -182,28 +295,29 @@
     }
   }
 
-  async function loadPlate(name) {
+  async function request(name, priority = "low") {
+    remaining.delete(name);
+    nearby.delete(name);
+    loading++;
     const image = new Image();
-    image.fetchPriority = "low";
+    image.fetchPriority = priority;
     image.src = new URL("../plates/" + name + ".png" + script.search, script);
     try {
       await image.decode();
       if (stopped) return;
-      if (worker) {
-        const bitmap = await createImageBitmap(image);
-        if (stopped) {
-          bitmap.close();
-          return;
-        }
-        pending[name] = bitmap;
-      } else {
-        plates[name] = image;
+      const plate = worker ? await createImageBitmap(image) : image;
+      if (stopped) {
+        if (worker) plate.close();
+        return;
       }
-      dirty = true;
-      schedule();
+      pending[name] = plate;
+      pendingSince ??= performance.now();
     } catch (error) {
       console.warn("Could not load illustration plate " + name, error);
       if (!home && !manual) stop();
+    } finally {
+      loading--;
+      schedule();
     }
   }
 
@@ -213,6 +327,8 @@
       stop();
       return;
     }
+    const first = home || manual ? "breath" : stocks ? "imago" : releases ? "descent" : "witness";
+    if (!sheet) request(first);
     if (window.Worker && window.OffscreenCanvas && window.createImageBitmap &&
         window.ImageBitmapRenderingContext) {
       try {
@@ -224,55 +340,13 @@
       }
     }
     canvas.addEventListener("contextlost", stop, {once: true});
-    const first = home || manual ? "breath" : stocks ? "imago" : releases ? "descent" : "witness";
-    const opening = sheet ? null : loadPlate(first);
-    if (home || manual) watchSections(opening);
+    window.addEventListener("scroll", onScroll, {passive: true});
     await document.fonts.ready;
     if (stopped) return;
-    fontsReady = true;
     observer.observe(page);
-    window.addEventListener("resize", schedule);
-    screenPaper.addEventListener("change", schedule);
-    redraw();
-  }
-
-  // Prioritize Breath on a normal first view. Watch the top edge of the
-  // document and the lower content, since a jump in a short window can
-  // skip the entire headline without changing its intersection state.
-  function watchSections(opening) {
-    const sections = new Map(home ? [
-      [$(".comparison"), "sleep"], [$(".chain"), "descent"],
-      [$("#stocks-title"), "imago"], [$("#notes-title"), "witness"],
-    ] : [[$(".site-foot"), "sleep"]]);
-    const observeSections = () => {
-      if (stopped || nearby !== firstView) return;
-      firstView.disconnect();
-      nearby = new IntersectionObserver((entries) => {
-        for (const {target, isIntersecting} of entries) {
-          if (!isIntersecting || stopped) continue;
-          nearby.unobserve(target);
-          loadPlate(sections.get(target));
-        }
-      }, {rootMargin: "600px 0px"});
-      for (const el of sections.keys()) nearby.observe(el);
-    };
-    const header = $(".site-head");
-    const firstView = new IntersectionObserver((entries) => {
-      for (const {target, isIntersecting} of entries) {
-        if (target === header ? !isIntersecting : isIntersecting) {
-          observeSections();
-          return;
-        }
-      }
-    });
-    nearby = firstView;
-    firstView.observe(header);
-    for (const [section, plate] of sections) {
-      // The comparison often shares the opening viewport with Breath.
-      if (home && plate === "sleep") continue;
-      firstView.observe(section);
-    }
-    opening.then(observeSections);
+    window.addEventListener("resize", resize);
+    screenPaper.addEventListener("change", refresh);
+    refresh();
   }
 
   if (screenPaper.matches) {
@@ -281,6 +355,74 @@
     screenPaper.addEventListener("change", start, {once: true});
   }
 })();
+
+function plateRegions(layout) {
+  const box = (selector) => layout.boxes[selector];
+  if (layout.manual) {
+    const y = box(".site-foot").y - 148;
+    return {breath: {top: 0, bottom: box(".manual-index").y}, sleep: {top: y - 41, bottom: y + 41}};
+  }
+  if (!layout.home) return {};
+  const photo = box(".comparison");
+  const {cx, cy, er, dy, descentSize, my, mothSize, ey, eyeSize} = homeGeometry(layout);
+  const half = er / eclipseRadius * sleepWidth / 2;
+  const inset = half + 12;
+  const covered = cx - inset > photo.x && cx + inset < photo.r && cy - inset > photo.y && cy + inset < photo.b;
+  // Conservative vertical bounds in drawing units. Imago is 404 × 202
+  // and tilts by up to 0.153 radians. Witness is 262 × 87 1/3.
+  return {
+    breath: {top: 0, bottom: photo.y},
+    sleep: {top: cy - half, bottom: cy + half, covered},
+    descent: {top: dy - 1, bottom: dy + 230 * descentSize},
+    imago: {top: my - 132 * mothSize, bottom: my + 132 * mothSize},
+    witness: {top: ey - 44 * eyeSize, bottom: ey + 44 * eyeSize},
+  };
+}
+
+// The request queue and the drawing use the same positions, including
+// the gaps above the Stocks and Release Notes headings.
+function homeGeometry(layout) {
+  const {min, max} = Math;
+  const {width: pageWidth, boxes, ends} = layout;
+  const box = (selector) => boxes[selector];
+  const endOfText = (selector) => ends[selector];
+  const contentLeft = box(".site-head").x, contentRight = pageWidth - contentLeft;
+  const photo = box(".comparison"), modules = box(".landing-modules");
+  const stages = box(".chain-card"), stocks = box(".stock-pictures"), releases = box(".release-cards");
+  const columns = modules.y < photo.y;
+  const ceiling = max(photo.b, modules.b);
+  const cx = contentLeft + (contentRight - contentLeft) * 0.51, cy = (photo.y + ceiling) * 0.5;
+  const er = min(232, (ceiling - photo.y) * 0.31, (contentRight - contentLeft) * 0.202);
+  const space = contentRight - endOfText(".chain-lede");
+  const descentSize = columns ? min((stages.y - ceiling) / 301, (space - 18) / 550) :
+                                min((box(".chain-lede").y - ceiling - 16) / 296,
+                                    (contentRight - endOfText("#chain-title") + 11) / 535);
+  const dx = columns  ? contentRight - 267 * descentSize :
+      pageWidth < 710 ? contentRight - 270 * descentSize :
+                        contentRight - 304 * descentSize;
+  let dy = columns ? min(modules.b + 1, ceiling - 1) : ceiling - 2;
+  // Keep the existing horizontal rule away from the closed eyes.
+  const baseline = box(".chain .section-head").b;
+  if (columns && baseline - dy < 207 * descentSize) {
+    dy = min(stages.y - 296 * descentSize, baseline - 107 * descentSize);
+  }
+  const wall = stages.b;
+  const mothSize = columns ? min(1.07, (stocks.y - wall - 25) / 238) :
+      pageWidth < 601      ? 0.421 * pageWidth / 404 :
+                             min(0.71, (box("#stocks-title").y - wall - 8) / 209);
+  const mx = pageWidth < 601 ? contentRight - 184 * mothSize :
+      pageWidth < 1101       ? contentRight - 222 * mothSize :
+                               contentLeft + (contentRight - contentLeft) * 0.694;
+  const my = pageWidth < 601 ? box("#stocks-title").y - 10 :
+      pageWidth < 1101       ? wall + 120 * mothSize :
+                               wall + (stocks.y - wall) * 0.46;
+  const eyeSize =
+      min(1.12, (releases.y - stocks.b - 8) / 107, (contentRight - endOfText("#notes-title")) / 284);
+  const ex = pageWidth < 735 ? contentRight - 137 * eyeSize :
+                               contentLeft + (contentRight - contentLeft) * 0.546,
+        ey = (stocks.b + releases.y) * 0.5;
+  return {columns, ceiling, cx, cy, er, dx, dy, descentSize, mx, my, mothSize, ex, ey, eyeSize};
+}
 
 function drawPage(canvas, layout, plates) {
   const {PI, sin, cos, sqrt, abs, min, max, floor, round, atan2, hypot} = Math;
@@ -826,7 +968,7 @@ function drawPage(canvas, layout, plates) {
   }
 
   function eclipse(x, y, r) {
-    beginTransform(x, y, r / 185);
+    beginTransform(x, y, r / eclipseRadius);
     wash(0, 0, 416, 423, mist, 0.54);
     orbits(0, 0, 175);
     disc(0, 0, 164, pearl, ink);
@@ -861,7 +1003,7 @@ function drawPage(canvas, layout, plates) {
           0.38 + 1.79 * (0.5 + 0.5 * cos(a - r * 0.055)) ** 2);
     }
     dust(0, 0, 71, 68, 85);
-    plate("sleep", 0, 0, 137, 1);
+    plate("sleep", 0, 0, sleepWidth, 1);
     glint(-63, -46, 10, pearl);
     disc(0, 0, 72, null, straw, 0.55);
     endTransform();
@@ -898,7 +1040,8 @@ function drawPage(canvas, layout, plates) {
     const photo = box(".comparison"), modules = box(".landing-modules");
     const stages = box(".chain-card"), stocks = box(".stock-pictures");
     const releases = box(".release-cards"), foot = box(".site-foot");
-    const columns = modules.y < photo.y;
+    const {columns, ceiling, cx, cy, er, dx, dy, descentSize, mx, my, mothSize, ex, ey, eyeSize} =
+        homeGeometry(layout);
     let size, x, y;
     if (columns) {
       const right = endOfText("h1");
@@ -914,39 +1057,7 @@ function drawPage(canvas, layout, plates) {
       x = contentRight - 288 * size;
       y = box(".site-head").b + 6;
     }
-    const ceiling = max(photo.b, modules.b);
-    const space = contentRight - endOfText(".chain-lede");
-    const descentSize = columns ? min((stages.y - ceiling) / 301, (space - 18) / 550) :
-                                  min((box(".chain-lede").y - ceiling - 16) / 296,
-                                      (contentRight - endOfText("#chain-title") + 11) / 535);
-    const dx = columns  ? contentRight - 267 * descentSize :
-        pageWidth < 710 ? contentRight - 270 * descentSize :
-                          contentRight - 304 * descentSize;
-    let dy = columns ? min(modules.b + 1, ceiling - 1) : ceiling - 2;
-    // Keep the existing horizontal rule away from the closed eyes.
-    const baseline = box(".chain .section-head").b;
-    if (columns && baseline - dy < 207 * descentSize) {
-      dy = min(stages.y - 296 * descentSize, baseline - 107 * descentSize);
-    }
-    const wall = stages.b;
-    const mothSize = columns ? min(1.07, (stocks.y - wall - 25) / 238) :
-        pageWidth < 601      ? 0.421 * pageWidth / 404 :
-                               min(0.71, (box("#stocks-title").y - wall - 8) / 209);
-    const mx = pageWidth < 601 ? contentRight - 184 * mothSize :
-        pageWidth < 1101       ? contentRight - 222 * mothSize :
-                                 contentLeft + (contentRight - contentLeft) * 0.694;
-    const my = pageWidth < 601 ? box("#stocks-title").y - 10 :
-        pageWidth < 1101       ? wall + 120 * mothSize :
-                                 wall + (stocks.y - wall) * 0.46;
-    const eyeSize =
-        min(1.12, (releases.y - stocks.b - 8) / 107, (contentRight - endOfText("#notes-title")) / 284);
-    const ex = pageWidth < 735 ? contentRight - 137 * eyeSize :
-                                 contentLeft + (contentRight - contentLeft) * 0.546,
-          ey = (stocks.b + releases.y) * 0.5;
-
     margins(22, foot.y);
-    const cx = contentLeft + (contentRight - contentLeft) * 0.51, cy = (photo.y + ceiling) * 0.5;
-    const er = min(232, (ceiling - photo.y) * 0.31, (contentRight - contentLeft) * 0.202);
     bundle(x + 210 * size, y + 142 * size, cx, cy, er * 0.78, -min(pageWidth, 1680) * 0.09, 0.62);
     bundle(cx, cy, dx, dy + 153 * descentSize, er * 1.22, pageWidth * 0.12, 0.7);
     bundle(cx, cy, -92, photo.y + 104, 106, 76, 0.56);
