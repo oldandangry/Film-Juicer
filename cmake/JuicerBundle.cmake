@@ -79,6 +79,7 @@ set(bundle_archive "${JUICER_STAGE_PREFIX}/juicer-${JUICER_ARCH_DIR}.tar.gz")
 set(info_script "${CMAKE_CURRENT_LIST_DIR}/JuicerBuildInfo.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/JuicerResources.cmake")
 set(bundle_mapping "${CMAKE_CURRENT_BINARY_DIR}/bundle-inputs.tsv")
+set(bundle_library_targets juicer_core juicer_cuda_resource_operations film_juicer_rust)
 # Generate comparable build settings in both configurations. The toolkit
 # mapping is also retained separately by the producer for independent audit.
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundle-settings.txt" CONTENT
@@ -124,15 +125,21 @@ if(JUICER_RELEASE_CONSUMER)
     add_custom_target(bundle-archive
         COMMAND ${JUICER_CANDIDATE_AUDIT} --require-archive
         COMMENT "Auditing existing Release candidate and archive" VERBATIM)
-    foreach(target IN ITEMS juicer_core juicer_cuda_resource_operations film_juicer_rust)
+    foreach(target IN LISTS bundle_library_targets)
         add_dependencies(${target} juicer_check_candidate)
     endforeach()
     return()
 endif()
 
 file(GENERATE OUTPUT "${bundle_mapping}" CONTENT "${bundle_input_map}")
+# Use the path components so identity can check the list before the libraries build.
+set(bundle_libraries "")
+foreach(target IN LISTS bundle_library_targets)
+    list(APPEND bundle_libraries "$<TARGET_FILE_DIR:${target}>/$<TARGET_FILE_NAME:${target}>")
+endforeach()
+string(JOIN "\n" library_rows ${bundle_libraries})
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bundle-libraries.txt" CONTENT
-"$<TARGET_FILE:juicer_core>\n$<TARGET_FILE:juicer_cuda_resource_operations>\n$<TARGET_FILE:film_juicer_rust>\n")
+    "${library_rows}\n" NEWLINE_STYLE LF)
 foreach(resource IN LISTS JUICER_RUNTIME_RESOURCES)
     cmake_path(GET resource PARENT_PATH resource_directory)
     set(destination "Resources")
@@ -242,7 +249,9 @@ foreach(member IN LISTS bundle_outputs)
 endforeach()
 list(REMOVE_DUPLICATES bundle_directories)
 
+string(JOIN "$<SEMICOLON>" library_paths ${bundle_libraries})
 set(info_command "${CMAKE_COMMAND}" "-Dsource=${PROJECT_SOURCE_DIR}" "-Darch=${JUICER_ARCH_DIR}"
+    "-Dlibraries=${library_paths}"
     "-Dprofile=${CMAKE_BUILD_TYPE}" "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}" "-Dstage=${JUICER_STAGE_PREFIX}"
     "-Dpurpose=${bundle_purpose}" "-Dtesting=$<IF:$<BOOL:${BUILD_TESTING}>,ON,OFF>"
     "-Dbenchmarks=$<IF:$<BOOL:${JUICER_BUILD_BENCHMARKS}>,ON,OFF>")
@@ -265,7 +274,7 @@ set(bundle_clean_install
 message(STATUS "bundle-stage stages into ${JUICER_STAGE_PREFIX}")
 add_custom_command(
     OUTPUT "${bundle_stamp}" "${bundle_info}" ${bundle_outputs}
-    COMMAND ${info_command} -Dmode=invalidate -P "${info_script}"
+    COMMAND ${info_command} "-Dmodule=${bundle_module}" -Dmode=invalidate -P "${info_script}"
     ${bundle_clean_install}
     COMMAND ${info_command} -Dmode=write -P "${info_script}"
     DEPENDS ${bundle_inputs} "${bundle_mapping}" "${bundle_install}" "${bundle_identity}" "${info_script}"
@@ -279,7 +288,7 @@ add_custom_target(bundle-stage DEPENDS "${bundle_stamp}")
 # again and pack that.
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     add_custom_target(bundle-archive
-        COMMAND ${info_command} -Dkeep_archive=ON -Dmode=invalidate -P "${info_script}"
+        COMMAND ${info_command} "-Dmodule=${bundle_module}" -Dkeep_archive=ON -Dmode=invalidate -P "${info_script}"
         ${bundle_clean_install}
         COMMAND ${info_command} -Dmode=archive -P "${info_script}"
         BYPRODUCTS "${bundle_archive}"

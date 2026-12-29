@@ -98,19 +98,21 @@ The install rules alone decide what the bundle holds. The environment
 variables `CMAKE_INSTALL_MODE` and `DESTDIR` have no effect. Staging and
 archiving follow this order.
 
-1. The producer checks identity and declared stage directories even on a
-   current stage, before Ninja can create missing directories. It refuses
+1. The producer checks the library list against the configured link targets
+   before recording identity. It checks declared stage directories even on
+   a current stage, before Ninja can create missing directories. It refuses
    redirected stage directories and links, directories, pipes or empty
    files in place of records or an archive.
    Use a prefix without `[` because the bundle checks use glob patterns.
    Links above the stage directory are the builder's choice.
-2. Before replacing a bundle, the producer checks for obstructions. On
-   Windows these include read-only files in the old bundle, read-only
-   outputs and names ending in a dot or space. Clearing a read-only
-   attribute would affect every hard link to that file.
+2. Before replacing a bundle, the producer checks the built module and
+   looks for obstructions. On Windows these include read-only files in
+   the old bundle, read-only outputs and names ending in a dot or space.
+   Clearing a read-only attribute would affect every hard link to that file.
 3. The producer withdraws both records before recursive removal or
-   installation. Each install starts with an empty bundle. The producer
-   publishes the stamp first and `BUILD-INFO.txt` last.
+   installation. Each install starts with an empty bundle. Both record
+   destinations must still be vacant. The producer publishes the stamp
+   first and `BUILD-INFO.txt` last.
 
 An early refusal can leave both old records intact even if Ninja recreated
 a directory or the producer changed scratch files or metadata. An interrupted
@@ -126,10 +128,13 @@ reinstalls the loose inputs and the built module even when the stage is
 current. This picks up loose file edits with unchanged timestamps. Neither
 reinstallation nor the audit proves that a backdated source file was
 recompiled. The producer writes `juicer-<arch>.tar.gz` and records its
-SHA-256. An unchanged, matching archive is reused. Close programs that use
-the stage first. Pass `--require-archive` to the bundle audit when an
-archive is required. A recorded archive is always checked, including during
-testing. Debug has no archive target. For a correction confined to archive
+SHA-256. After installation the producer clears the temporary archive name
+and checks the archive and saved records before reuse. Both records must
+match the complete expected bytes, including the original packaging event
+and platform line endings. Close programs that use the stage first.
+Pass `--require-archive` to the bundle audit when an archive is required.
+A recorded archive is always checked, including during testing.
+Debug has no archive target. For a correction confined to archive
 publication or cleanup, follow the [archive-only checks](../tests/README.md#archive-only-corrections).
 
 With either option enabled, Release imports the existing static libraries.

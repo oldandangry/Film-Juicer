@@ -254,17 +254,66 @@ raise SystemExit(audit.main())
             'message(STATUS "linked archive temporary")',
             encoding="utf-8",
         )
-        for linked in (True, False):
+        for request in ("first", "reuse", "retry"):
+            if request == "retry":
+                hook.unlink()
+            previous = self.inventory()
             output = self.build_target()
             self.assertNotIn("Staging Release", output)
-            self.assertEqual("linked archive temporary" in output, linked)
+            self.assertEqual("linked archive temporary" in output, request != "retry")
             self.assert_outside_files(before)
             self.assertFalse(self.archive.samefile(sentinel))
             self.assertFalse(os.path.lexists(f"{self.archive}.tmp"))
             self.assertEqual(self.info.read_bytes(), self.stamp.read_bytes())
+            if request != "first":
+                self.assertEqual(self.inventory(), previous)
             self.audit_archive()
-            if linked:
-                hook.unlink()
+
+        # A freshly created directory must stop even an otherwise valid reuse.
+        flag = self.build / "fail-tar"
+        flag.touch()
+        self.assertIn("Invalid bundle output path", self.build_target(fail=True))
+        self.assertFalse(self.stamp.exists() or self.info.exists())
+        flag.unlink()
+        Path(f"{self.archive}.tmp").rmdir()
+        self.build_target()
+        self.audit_archive()
+
+    @unittest.skipUnless(os.name == "nt", "Windows read-only attributes")
+    def test_publication_refuses_read_only_links_created_during_installation(self):
+        self.configure()
+        self.build_target()
+        self.audit_archive()
+        sentinel = self.outside() / "keep.txt"
+        hook = self.build / "install-hook.cmake"
+        for destination, other in ((self.info, self.stamp), (self.stamp, self.info)):
+            with self.subTest(destination.name):
+                sentinel.chmod(stat.S_IREAD)
+                before = self.snapshot(sentinel)
+                hook.write_text(
+                    f'file(CREATE_LINK "{sentinel.as_posix()}" "{destination.as_posix()}")', encoding="utf-8"
+                )
+                try:
+                    output = self.build_target(fail=True)
+                    self.assertNotIn("Staging Release", output)
+                    self.assertIn("Bundle record destination occupied", output)
+                    self.assertIn(destination.name, output)
+                    self.assert_outside_files(before, links=2)
+                    self.assertTrue(destination.samefile(sentinel))
+                    self.assertFalse(other.exists())
+                    self.audit_archive(fail=True)
+                    hook.unlink()
+                    sentinel.chmod(stat.S_IREAD | stat.S_IWRITE)
+                    destination.unlink()
+                    sentinel.chmod(stat.S_IREAD)
+                    self.build_target()
+                    self.assert_outside_files(before)
+                    self.audit_archive()
+                    recovered = self.inventory()
+                    self.build_target()
+                    self.assertEqual(self.inventory(), recovered)
+                finally:
+                    sentinel.chmod(stat.S_IREAD | stat.S_IWRITE)
 
     def test_failed_publication_preserves_unrelated_files(self):
         self.configure()
@@ -886,6 +935,59 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
                 finally:
                     path.chmod(stat.S_IREAD | stat.S_IWRITE)
 
+    @unittest.skipUnless(os.name == "nt", "Windows read-only attributes")
+    def test_read_only_install_program_leaves_a_writable_copy(self):
+        self.configure()
+        generated = self.build / "cmake_install.cmake"
+        saved = self.build / "bundle-install.cmake"
+        generated.chmod(stat.S_IREAD)
+        try:
+            before = self.snapshot(generated)
+            self.build_target()
+            self.assertEqual(self.snapshot(generated), before)
+            self.assertFalse(saved.samefile(generated))
+            self.assertEqual(saved.read_bytes(), generated.read_bytes())
+            self.assertTrue(saved.stat().st_mode & stat.S_IWRITE)
+            self.audit_archive()
+        finally:
+            generated.chmod(stat.S_IREAD | stat.S_IWRITE)
+        current = self.inventory()
+        for target in ("bundle-stage", "bundle-archive"):
+            self.assertNotIn("Staging Release", self.build_target(target))
+            self.assertEqual(self.inventory(), current)
+        self.audit_archive()
+
+    def test_library_list_matches_configured_targets(self):
+        self.configure()
+        listing = self.build / "bundle-libraries.txt"
+        self.build_target("juicer_bundle_identity")
+        for library in listing.read_text(encoding="utf-8").splitlines():
+            self.assertFalse(Path(library).exists())
+        self.build_target()
+        original = listing.read_bytes()
+        core, operations, rust = original.splitlines(keepends=True)
+        before = self.snapshot(self.stage, self.stamp, self.build / "bundle-source.txt")
+        for name, damaged in (
+            ("no paths", b"\n"),
+            ("missing", operations + rust),
+            ("duplicate", operations + operations + rust),
+            ("substituted", self.module.as_posix().encode() + b"\n" + operations + rust),
+            ("reordered", operations + core + rust),
+        ):
+            with self.subTest(name):
+                listing.write_bytes(damaged)
+                for target in ("bundle-stage", "bundle-archive"):
+                    self.assertIn(
+                        "Linked library list differs from configured targets", self.build_target(target, fail=True)
+                    )
+                    self.assertEqual(self.snapshot(self.stage, self.stamp, self.build / "bundle-source.txt"), before)
+                self.audit_archive(fail=True)
+        listing.write_bytes(original)
+        self.build_target()
+        self.audit_archive()
+        self.configure("ON")
+        self.build_target("all")
+
     def test_archive_requests_replace_unsound_evidence(self):
         self.configure()
         self.build_target()
@@ -896,10 +998,13 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
             if line.startswith((b"Tracked files: ", b"Packaged UTC: "))
         ]
         self.assertEqual(len(event), 2)
+        endings = (b"\r\n", b"\n") if os.name == "nt" else (b"\n", b"\r\n")
         for name, paths, old, new in (
             ("missing event", records, b"".join(event), b""),
             ("one record", (self.info,), b"Purpose: ", b"Purpose: other "),
-            ("line endings", (self.info,), *((b"\r\n", b"\n") if os.name == "nt" else (b"\n", b"\r\n"))),
+            ("line endings", (self.info,), *endings),
+            ("both line endings", records, *endings),
+            ("trailing carriage return", records, b"", b"\r"),
             ("option", records, b"BUILD_TESTING: OFF", b"BUILD_TESTING: ON"),
             ("time", records, b"Packaged UTC: ", b"Packaged UTC: about "),
             ("digest", records, b"Archive SHA256: ", b"Archive SHA256: 0"),
@@ -910,7 +1015,7 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
                 for path in paths:
                     data = path.read_bytes()
                     self.assertIn(old, data)
-                    path.write_bytes(data.replace(old, new))
+                    path.write_bytes(data.replace(old, new) if old else data + new)
                 self.assertNotIn("Staging Release", self.build_target())
                 self.assertEqual(self.info.read_bytes(), self.stamp.read_bytes())
                 self.assertNotEqual(self.archive.stat().st_mtime_ns, before)
@@ -1087,25 +1192,45 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
         )
         generated = self.build / "cmake_install.cmake"
         library = Path((self.build / "bundle-libraries.txt").read_text(encoding="utf-8").splitlines()[0])
-        for path in (self.info, self.stamp, self.archive, *(self.build / name for name in names), generated, library):
+        for path in (
+            self.info,
+            self.stamp,
+            self.archive,
+            *(self.build / name for name in names),
+            generated,
+            library,
+            self.module,
+        ):
             with self.subTest(path=path.name):
                 print("pipe", path, flush=True)
                 records = self.info.read_bytes(), self.stamp.read_bytes()
                 path.rename(aside)
                 self.place(path, "pipe")
                 try:
-                    if path == library:
-                        # Leave the linker idle so the producer reaches the library hash.
+                    if path in (library, self.module):
+                        # Leave the linker idle so the producer encounters the pipe.
                         original = aside.stat()
                         os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
                     if path == generated:
                         # The consumer verifies the saved production program.
                         self.command(*audit)
                     else:
-                        cause = {self.info: "invalid production file", self.archive: "invalid Release archive"}
+                        cause = {
+                            self.info: "invalid production file",
+                            self.archive: "invalid Release archive",
+                            self.module: "missing or invalid bundle input",
+                        }
                         output = self.command(*audit, fail=True)
                         self.assertIn(cause.get(path, "Not an ordinary bundle file"), output)
                         self.assertIn(path.name, output)
+                    if path == self.module:
+                        self.assertNotIn("Staging Release", self.command(*request, "bundle-stage"))
+                        output = self.command(*request, "bundle-archive", fail=True)
+                        self.assertNotIn("Staging Release", output)
+                        self.assertIn("Not an ordinary bundle file", output)
+                        self.assertIn(path.name, output)
+                        self.assertEqual((self.info.read_bytes(), self.stamp.read_bytes()), records)
+                        self.commit()
                     targets = ("bundle-archive",) if path == library else ("bundle-stage", "bundle-archive")
                     for target in targets:
                         output = self.command(*request, target, fail=True)
@@ -1119,12 +1244,32 @@ sys.exit(subprocess.call(["cmake", "-E", *sys.argv, "missing-input"]))
                 finally:
                     path.unlink()
                     aside.rename(path)
-                self.assertEqual("Staging Release" in self.build_target(), path == library)
+                self.assertEqual("Staging Release" in self.build_target(), path in (library, self.module))
                 self.audit_archive()
+
+        hook = self.build / "install-hook.cmake"
+        for path in (self.archive, Path(f"{self.stamp}.tmp"), Path(f"{self.info}.tmp")):
+            with self.subTest("after installation", path=path.name):
+                print("post-install pipe", path, flush=True)
+                if path == self.archive:
+                    self.restage()
+                    self.assertFalse(self.archive.exists())
+                hook.write_text(
+                    f'file(REMOVE "{path}")\nexecute_process(COMMAND mkfifo "{path}" COMMAND_ERROR_IS_FATAL ANY)',
+                    encoding="utf-8",
+                )
+                output = self.command(*request, "bundle-archive", fail=True)
+                self.assertNotIn("Staging Release", output)
+                self.assertIn("Not an ordinary bundle file", output)
+                self.assertIn(path.name, output)
+                self.assertFalse(self.info.exists() or self.stamp.exists())
+                hook.unlink()
+                path.unlink(missing_ok=True)
+                self.command(*request, "bundle-archive")
+                self.command(*audit)
 
         with self.subTest("hashed files"):
             self.place(self.root / "native/pipe", "pipe")
-            hook = self.build / "install-hook.cmake"
             hook.write_text(f'execute_process(COMMAND mkfifo "{self.contents}/pipe")', encoding="utf-8")
             self.command(*request, "bundle-archive")
             self.assertIn("unexpected staged member type: Contents/pipe", self.command(*audit, fail=True))

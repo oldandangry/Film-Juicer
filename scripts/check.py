@@ -904,6 +904,8 @@ def check_stage(bundle, sources):
     hashes = {}
     for member, path in files.items():
         source = sources[member]
+        if not source.is_file():
+            raise ValueError(f"missing or invalid bundle input: {source}")
         hashes[member] = digest(path)
         if hashes[member] != digest(source):
             raise ValueError(f"staged bytes differ for {member} from input {source}")

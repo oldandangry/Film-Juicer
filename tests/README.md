@@ -492,7 +492,10 @@ recovery and packaging time with a fixed source epoch. One case gives the
 real compression command a missing input. It must fail with its error and
 partial file kept, no success record and an ordinary retry. The suite checks
 that a temporary hard link present before the request or created by the
-last install cannot redirect compression.
+last install cannot redirect compression or survive valid archive reuse.
+Both saved records must match the expected bytes. Even a trailing carriage
+return on both forces replacement. The producer must reject missing,
+duplicate, substituted or reordered library paths before updating identity.
 
 Staging cases damage the old bundle, add links and unusual names to it and
 expect a clean one. Other cases obstruct the records, the archive, their
@@ -501,7 +504,9 @@ temporary names and the stage directories, set `CMAKE_INSTALL_MODE` and
 partway. After the fault is cleared, an ordinary retry and audit must pass.
 The audit must reject what a defective install rule adds, alters or removes.
 On Linux the suite bounds requests with writerless pipes, including ones
-in place of settings, a linked library or the generated install program.
+in place of settings, a linked library, the built module or the generated
+install program. The last install also puts pipes at the archive and both
+saved record names in separate cases.
 The Release audit uses the saved production install program.
 
 Identity checks the declared parents before Ninja creates stage directories.
@@ -520,8 +525,10 @@ and auditing cannot establish that a backdated source was recompiled.
 On Windows the suite holds records and temporary files open, checks that
 the producer stops before compression and retries after the handles close.
 It checks surviving records and outside files before recovery, including
-hard-link identity and read-only protection. The producer refuses a prefix
-containing `[` before changing the stage.
+hard-link identity and read-only protection at both publication destinations.
+Saving a read-only install program must leave a writable copy for subsequent
+requests. The producer refuses a prefix containing `[` before changing the
+stage.
 Each case uses its own temporary directory, so named cases can run at the
 same time, for example `check_release.py ReleaseBundleTests.test_archive_is_explicit`.
 The fixture substitutes a small archive for Rust and omits binary export
