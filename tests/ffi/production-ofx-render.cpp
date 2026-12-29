@@ -607,10 +607,17 @@ namespace {
         std::atomic_bool _timedOut{false};
     };
 
+    struct PassScratch {
+        std::vector<float> initial;
+        std::vector<float> output;
+        std::vector<float> sourceAfter;
+    };
+
     struct PassImages {
         const std::vector<float>& source;
         const std::vector<float>* expected = nullptr;
         bool holdStream = false;
+        PassScratch* scratch = nullptr;
     };
 
     class PassCompletion final {
@@ -638,10 +645,12 @@ namespace {
     };
 
     std::vector<std::uint32_t> run_pass(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, OfxImageEffectHandle effect, const Case& test, const PassImages& images, DeviceBuffers& device) {
-        const auto& [source, expected, holdStream] = images;
+        const auto& [source, expected, holdStream, scratch] = images;
         const auto bytes = source.size() * sizeof(float);
-        std::vector<float> initial(source.size(), kDestinationCanary);
-        std::vector<float> output(source.size(), kDestinationCanary);
+        PassScratch local;
+        auto& [initial, output, sourceAfter] = scratch ? *scratch : local;
+        initial.assign(source.size(), kDestinationCanary);
+        output.assign(source.size(), kDestinationCanary);
         // A held gate is destroyed first during unwinding. Drain before any
         // host upload storage can leave this scope or its caller's scope.
         PassCompletion completion(device.stream);
@@ -686,7 +695,7 @@ namespace {
         require(before == after, "render changed current CUDA context");
         completion.complete();
         require_cuda(cudaMemcpy(output.data(), device.destination, bytes, cudaMemcpyDeviceToHost), "read rendered pixels");
-        std::vector<float> sourceAfter(source.size());
+        sourceAfter.assign(source.size(), 0.0f);
         require_cuda(cudaMemcpy(sourceAfter.data(), device.source, bytes, cudaMemcpyDeviceToHost), "read source after render");
         require(sourceAfter == source, "render modified source pixels or padding");
         const bool padding = canaries_preserved(initial, output, test);
@@ -4125,10 +4134,14 @@ namespace {
             const auto changeStock = [&](const char* key) {
                 selectStock(key, test.route);
             };
+            // Full-raster passes share one shape and finish before the next edit.
+            // Saved frames and the source never borrow the readback storage.
+            PassScratch scratch;
+            const PassImages images{.source = source, .scratch = scenario == GrainScenario::FullRaster ? &scratch : nullptr};
             auto render = [&](double time) {
                 host.set_property(host.action_args(), kOfxPropTime, {time});
                 try {
-                    return run_pass(driver, lifecycle, host, effect, renderTest, {source}, device);
+                    return run_pass(driver, lifecycle, host, effect, renderTest, images, device);
                 } catch (const std::exception& error) {
                     throw std::runtime_error(lastEdit + " at frame " + std::to_string(time) + ": " + error.what());
                 }
