@@ -1636,6 +1636,10 @@ namespace JuicerCuda::ResourceOperations {
     cudaError_t read_scan_error(int* host, const int* device, cudaStream_t stream) {
         return cudaMemcpyAsync(host, device, sizeof(*host), cudaMemcpyDeviceToHost, stream);
     }
+    cudaError_t wait_for_upload(cudaEvent_t event) noexcept {
+        return cudaEventSynchronize(event);
+    }
+
     cudaError_t query_event(cudaEvent_t event) noexcept {
         return event == pendingQuery ? cudaErrorNotReady : cudaEventQuery(event);
     }

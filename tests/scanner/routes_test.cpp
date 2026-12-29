@@ -4023,6 +4023,7 @@ namespace {
             trace.rejectStagingQuery = false;
             trace.rejectDrain = false;
             trace.stagingQuery = nullptr;
+            trace.queriedRecord = 0;
             trace.rejectCopy = trace.rejectStaging = trace.rejectFence = 0;
             FjCudaContext context{};
             ASSERT_EQ(fj_cuda_inspect(owner, &frame, &context, nullptr).category, FJ_STATUS_SUCCESS);
@@ -4551,11 +4552,16 @@ namespace {
                     EXPECT_EQ(calls.nextQuery, cudaSuccess);
                     calls.queryFaultEvent = nullptr;
                     check_observer(resources, "pinned staging completion query failed", trace.stagingQuery);
-                    // Both axes were staged before X was submitted. The next reservation polls X.
-                    ASSERT_EQ(trace.copies.size(), 2U);
-                    EXPECT_TRUE(trace.copies.front().accepted && trace.copies.back().accepted);
-                    EXPECT_TRUE(trace.copies.front().label.ends_with(".x"));
-                    EXPECT_TRUE(trace.copies.back().label.ends_with(".y"));
+                    // Staging Y polls the new X generation before any later copy.
+                    ASSERT_EQ(trace.copies.size(), 1U);
+                    const auto& axis = trace.copies.front();
+                    EXPECT_TRUE(axis.accepted && axis.label.ends_with(".x"));
+                    EXPECT_EQ(axis.owner, &resources);
+                    EXPECT_EQ(axis.epoch, epoch);
+                    EXPECT_EQ(axis.stream, stream);
+                    EXPECT_EQ(axis.staging, trace.stagingQuery);
+                    EXPECT_GT(axis.record, 0U);
+                    EXPECT_EQ(axis.record, trace.queriedRecord);
                 } else {
                     trace.rejectFence = 1;
                     trace.rejectDrain = true;
@@ -8006,7 +8012,7 @@ namespace {
             JuicerTest::calls.nextCopy = copyFails ? cudaErrorInvalidValue : cudaSuccess;
             void* uploaded = nullptr;
             const float sample = 0.5F;
-            EXPECT_FALSE(alloc_and_upload_bytes_locked(root, uploaded, &sample, sizeof(sample), stream, &lock, "test upload", failure));
+            EXPECT_FALSE(alloc_and_upload_bytes_locked(root, uploaded, &sample, sizeof(sample), stream, &lock, {"test", "test upload"}, failure));
             EXPECT_TRUE(lock.owns_lock());
             EXPECT_EQ(uploaded, nullptr);
             EXPECT_EQ(failure.status.category, copyFails ? FJ_STATUS_CUDA_FAILURE : FJ_STATUS_CONTEXT_LOSS);

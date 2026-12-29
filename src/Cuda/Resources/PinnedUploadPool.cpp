@@ -58,12 +58,12 @@ namespace JuicerCuda {
 
         constexpr std::size_t kPinnedUploadStagingMaxBytes =
             128ull * 1024ull * 1024ull;
-        constexpr std::size_t kStbnStagingBytes = 64ull * 1024ull * 1024ull;
 
         enum class PinnedUploadState : std::uint8_t {
             Available = 0,
             Reserved,
             InFlight,
+            Waiting,
             Quarantined,
             Unpublished
         };
@@ -76,6 +76,7 @@ namespace JuicerCuda {
         struct PinnedUploadSlot {
             PinnedUploadRange range;
             RetiredEvent completion;
+            std::uint64_t generation = 0;
             PinnedUploadState state = PinnedUploadState::Unpublished;
         };
 
@@ -183,14 +184,81 @@ namespace JuicerCuda {
             std::uint64_t blockId = 0;
             std::size_t slotIndex = 0;
             cudaEvent_t event = nullptr;
+            std::uint64_t generation = 0;
         };
     } // namespace
+
+    // Only a new, matching handle error is local to a foreign event. CUDA
+    // can report earlier work here, including loss of the current context.
+    static cudaError_t inspect_upload_event(
+        cudaEvent_t event, bool foreign, bool wait, bool& isolated) noexcept {
+        if (foreign) {
+            if (const auto prior = cudaPeekAtLastError(); prior != cudaSuccess) {
+                return prior;
+            }
+        }
+        const auto status = wait ? ResourceOperations::wait_for_upload(event) : ResourceOperations::query_event(event);
+        if (foreign && status == cudaErrorInvalidResourceHandle) {
+            const auto observed = cudaPeekAtLastError();
+            if (observed != cudaSuccess) {
+                if (observed != status) {
+                    return observed;
+                }
+                const auto consumed = cudaGetLastError();
+                if (consumed != status) {
+                    return consumed == cudaSuccess ? status : consumed;
+                }
+            }
+            isolated = true;
+        }
+        return status;
+    }
+
+    static bool check_upload_completion(
+        PinnedUploadStagingPolicyState& policy,
+        const PinnedUploadContextKey& requester,
+        const PinnedUploadCompletionProbe& probe,
+        bool wait,
+        StagedHostUpload& staged,
+        Failure& failure) {
+        bool isolated = false;
+        const auto status = probe.event ? inspect_upload_event(probe.event, !(probe.key == requester), wait, isolated) : cudaErrorInvalidResourceHandle;
+        if (!wait && status == cudaErrorNotReady) {
+            return true;
+        }
+        std::size_t capacity = 0;
+        {
+            const std::lock_guard lock(policy.mutex);
+            auto* block = find_pinned_upload_block_locked(policy, probe.key, probe.blockId);
+            auto* slot = block && probe.slotIndex < block->slots.size() ? &block->slots[probe.slotIndex] : nullptr;
+            if (!slot || slot->state != (wait ? PinnedUploadState::Waiting : PinnedUploadState::InFlight) ||
+                slot->completion.get() != probe.event || slot->generation != probe.generation) {
+                set_failure(failure, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "pinned staging completion ownership was lost");
+                return false;
+            }
+            if (status == cudaSuccess) {
+                slot->state = PinnedUploadState::Available;
+                block->lastTouchedMs = pinned_upload_now_ms();
+                return true;
+            }
+            slot->state = PinnedUploadState::Quarantined;
+            capacity = block->capacity;
+        }
+        trace_pinned_staging_event(wait ? "completion_wait" : "completion_query", "quarantine", cudaGetErrorString(status), probe.key, capacity, published_pinned_upload_staging_bytes());
+        if (isolated) {
+            return true;
+        }
+        staged.failedOperation = wait ? "pinned staging completion wait failed" : "pinned staging completion query failed";
+        staged.failedEvent = probe.event;
+        set_failure(failure, runtime_failure_status(status), staged.failedOperation);
+        return false;
+    }
 
     static void refresh_pinned_block_completions(
         PinnedUploadStagingPolicyState& policyState,
         const PinnedUploadContextKey& requestingOwner,
         bool allContexts,
-        std::optional<cudaEvent_t>& failedQuery,
+        StagedHostUpload& staged,
         Failure& failure) {
         std::vector<PinnedUploadCompletionProbe> probes;
         {
@@ -204,7 +272,7 @@ namespace JuicerCuda {
                     for (std::size_t i = 0; i < block.slots.size(); ++i) {
                         const auto& slot = block.slots[i];
                         if (slot.state == PinnedUploadState::InFlight) {
-                            probes.push_back({poolEntry.first, block.id, i, slot.completion.get()});
+                            probes.push_back({poolEntry.first, block.id, i, slot.completion.get(), slot.generation});
                         }
                     }
                 }
@@ -212,53 +280,8 @@ namespace JuicerCuda {
         }
 
         for (const PinnedUploadCompletionProbe& probe : probes) {
-            const cudaError_t queryErr = probe.event ? ResourceOperations::query_event(probe.event) : cudaErrorInvalidResourceHandle;
-            PinnedUploadState nextState = PinnedUploadState::Quarantined;
-            if (queryErr == cudaSuccess) {
-                nextState = PinnedUploadState::Available;
-            } else if (queryErr == cudaErrorNotReady) {
-                continue;
-            }
-
-            std::size_t blockBytes = 0;
-            {
-                const std::lock_guard<std::mutex> lock(policyState.mutex);
-                PinnedUploadBlock* block =
-                    find_pinned_upload_block_locked(
-                        policyState,
-                        probe.key,
-                        probe.blockId);
-                if (!block || probe.slotIndex >= block->slots.size()) {
-                    continue;
-                }
-                auto& slot = block->slots[probe.slotIndex];
-                if (slot.state != PinnedUploadState::InFlight || slot.completion.get() != probe.event) {
-                    continue;
-                }
-                slot.state = nextState;
-                blockBytes = block->capacity;
-                if (nextState == PinnedUploadState::Available) {
-                    block->lastTouchedMs = pinned_upload_now_ms();
-                }
-            }
-
-            if (nextState == PinnedUploadState::Quarantined) {
-                if (probe.key == requestingOwner) {
-                    if (!failedQuery) {
-                        failedQuery = probe.event;
-                    }
-                    Failure queryFailure;
-                    set_failure(queryFailure, runtime_failure_status(queryErr), "pinned staging completion query failed");
-                    retain_first_failure(failure, std::move(queryFailure));
-                }
-                const char* reason = cudaGetErrorString(queryErr);
-                trace_pinned_staging_event(
-                    "completion_query",
-                    "quarantine",
-                    reason ? reason : "event_query_failed",
-                    probe.key,
-                    blockBytes,
-                    published_pinned_upload_staging_bytes());
+            if (!check_upload_completion(policyState, requestingOwner, probe, false, staged, failure)) {
+                return;
             }
         }
     }
@@ -347,13 +370,9 @@ namespace JuicerCuda {
             if (const auto status = block.buffer.free_after_completion(); status != cudaSuccess) {
                 block.slots.front().state = PinnedUploadState::Quarantined;
                 block.slots.front().range = {0, block.capacity};
-                if (key == current) {
-                    Failure release;
-                    set_failure(release, runtime_failure_status(status), "pinned staging pressure trim free failed");
-                    retain_first_failure(failure, std::move(release));
-                }
+                set_failure(failure, runtime_failure_status(status), "pinned staging pressure trim free failed");
                 trace_pinned_staging_event(stage, "quarantine", cudaGetErrorString(status), key, block.capacity, totalBytes);
-                continue;
+                break;
             }
             freedBytes += block.capacity;
             trace_pinned_staging_event(stage, "trim", "cap_pressure", key, block.capacity, totalBytes);
@@ -366,6 +385,7 @@ namespace JuicerCuda {
                         Failure release;
                         set_failure(release, runtime_failure_status(status), "pinned staging pressure trim event destruction failed");
                         retain_first_failure(failure, std::move(release));
+                        return freedBytes;
                     }
                 }
             }
@@ -410,13 +430,16 @@ namespace JuicerCuda {
     }
 
     static std::optional<PinnedUploadRange> find_pinned_upload_gap(
-        const PinnedUploadBlock& block, std::size_t bytes) {
+        const PinnedUploadBlock& block, std::size_t bytes, bool afterCopies = false) {
+        const auto occupiedRange = [afterCopies](const auto& slot) {
+            return slot.state != PinnedUploadState::Available && !(afterCopies && slot.state == PinnedUploadState::InFlight);
+        };
         // Most requests append at the end. Sort only when we need to
         // recover a gap left by an earlier completion or rollback.
         std::size_t tail = 0;
         std::size_t remaining = block.capacity;
         for (const auto& slot : block.slots) {
-            if (slot.state != PinnedUploadState::Available) {
+            if (occupiedRange(slot)) {
                 tail = std::max(tail, slot.range.offset + slot.range.bytes);
                 remaining -= slot.range.bytes;
             }
@@ -430,7 +453,7 @@ namespace JuicerCuda {
         std::vector<PinnedUploadRange> occupied;
         occupied.reserve(block.slots.size());
         for (const auto& slot : block.slots) {
-            if (slot.state != PinnedUploadState::Available) {
+            if (occupiedRange(slot)) {
                 occupied.push_back(slot.range);
             }
         }
@@ -445,24 +468,20 @@ namespace JuicerCuda {
         return std::nullopt;
     }
 
+    static bool can_share_stbn(const PinnedUploadPool& pool, std::size_t bytes) {
+        // Count charged allocations, ignoring retained event-only records.
+        return bytes < kStbnStagingBytes && std::ranges::count(pool.blocks, kStbnStagingBytes, &PinnedUploadBlock::capacity) == 2;
+    }
+
     static bool reserve_shared_stbn_range_locked(
         PinnedUploadStagingPolicyState& policyState,
         std::size_t bytes,
         PinnedUploadReservation& reservation) {
-        if (bytes >= kStbnStagingBytes) {
-            return false;
-        }
         const auto owner = policyState.pools.find(reservation.key);
-        if (owner == policyState.pools.end()) {
+        if (owner == policyState.pools.end() || !can_share_stbn(owner->second, bytes)) {
             return false;
         }
         auto& blocks = owner->second.blocks;
-        // A mixed pool can trim smaller blocks and still serve a whole STBN.
-        // Count charged allocations, ignoring retained event-only records.
-        if (std::ranges::count(blocks, kStbnStagingBytes, &PinnedUploadBlock::capacity) != 2) {
-            return false;
-        }
-
         PinnedUploadBlock* idle = nullptr;
         for (auto& block : blocks) {
             if (block.capacity != kStbnStagingBytes || !block.buffer || !block.slots.front().completion) {
@@ -518,7 +537,7 @@ namespace JuicerCuda {
             return result;
         }
         if (bytes > kPinnedUploadStagingMaxBytes) {
-            staged.capExceeded = true;
+            staged.refusal = StagedHostUpload::Refusal::Oversize;
             outError.diagnostic = "pinned staging cap_exceeded";
             return result;
         }
@@ -527,7 +546,7 @@ namespace JuicerCuda {
         const std::lock_guard<std::mutex> reservationLock(
             policyState.reservationMutex);
         Failure retirementFailure{{FJ_STATUS_SUCCESS, FJ_API_NONE, 0}, {}};
-        refresh_pinned_block_completions(policyState, result.key, false, staged.failedQuery, retirementFailure);
+        refresh_pinned_block_completions(policyState, result.key, false, staged, retirementFailure);
         if (retirementFailure.status.category != FJ_STATUS_SUCCESS) {
             outError = std::move(retirementFailure);
             return result;
@@ -552,7 +571,7 @@ namespace JuicerCuda {
 
         std::vector<DetachedPinnedUploadBlock> detachedBlocks;
         if (capPressure) {
-            refresh_pinned_block_completions(policyState, result.key, true, staged.failedQuery, retirementFailure);
+            refresh_pinned_block_completions(policyState, result.key, true, staged, retirementFailure);
             if (retirementFailure.status.category != FJ_STATUS_SUCCESS) {
                 outError = std::move(retirementFailure);
                 return result;
@@ -627,6 +646,7 @@ namespace JuicerCuda {
                 publish_pinned_upload_staging_bytes(totalBytesAfterTrim);
             }
             if (retirementFailure.status.category != FJ_STATUS_SUCCESS) {
+                staged.failedOperation = "pinned staging pressure trim failed";
                 outError = std::move(retirementFailure);
                 return result;
             }
@@ -638,7 +658,7 @@ namespace JuicerCuda {
                 bytes,
                 totalBytesAfterTrim);
             if (totalBytesAfterTrim > kPinnedUploadStagingMaxBytes - bytes) {
-                staged.capExceeded = true;
+                staged.refusal = StagedHostUpload::Refusal::Pressure;
                 outError.diagnostic = "pinned staging cap_exceeded";
                 return result;
             }
@@ -786,6 +806,9 @@ namespace JuicerCuda {
             return false;
         }
 
+        if (nextState == PinnedUploadState::InFlight) {
+            ++slot->generation;
+        }
         slot->state = nextState;
         if (nextState == PinnedUploadState::Available) {
             block->lastTouchedMs = pinned_upload_now_ms();
@@ -887,11 +910,11 @@ namespace JuicerCuda {
         return PinnedUploadCompletionResult::Quarantined;
     }
 
-    void StagedHostUpload::report_failed_query(Resources& resources, void* stream, Failure& failure) const noexcept {
-        if (failedQuery && reservation.key.contextOpaque == resources.ownerContextKey.contextOpaque &&
+    void StagedHostUpload::report_failure(Resources& resources, void* stream, Failure& failure) const noexcept {
+        if (failedOperation && reservation.key.contextOpaque == resources.ownerContextKey.contextOpaque &&
             reservation.key.deviceId == resources.ownerContextKey.deviceId && reservation.key.epoch == resources.contextEpoch) {
-            // Preserve the first status and any later cleanup loss from the poll.
-            auto observed = completion_failure(resources, static_cast<cudaError_t>(failure.status.native_code), "pinned staging completion query failed", stream, *failedQuery);
+            // Preserve the first status and any later cleanup loss.
+            auto observed = completion_failure(resources, static_cast<cudaError_t>(failure.status.native_code), failedOperation, stream, failedEvent);
             failure.diagnostic = std::move(observed.diagnostic);
         }
     }
@@ -904,8 +927,9 @@ namespace JuicerCuda {
         StagedHostUpload& staged,
         Failure& outError) noexcept try {
         outError = {};
-        staged.capExceeded = false;
-        staged.failedQuery.reset();
+        staged.refusal = StagedHostUpload::Refusal::None;
+        staged.failedOperation = nullptr;
+        staged.failedEvent = nullptr;
         staged.reservation = reserve_pinned_upload_block(key, bytes, request.stage, staged, outError);
         if (!staged.reservation.staged ||
             (!staged.reservation.doneEventOpaque && !create_range_event(staged.reservation, outError))) {
@@ -913,12 +937,98 @@ namespace JuicerCuda {
             return false;
         }
 
-        // The caller's storage expires at return, including local split/generated tables.
+        // Only this piece is independent of the caller after staging.
         std::memcpy(staged.reservation.stagingPtr, src, bytes);
         return true;
     } catch (...) {
         JuicerLogging::discard_current_exception();
         outError.diagnostic.clear();
+        return false;
+    }
+
+    // The native admission gate stays closed. Count only capacity that
+    // submitted work can release. Neither reservations nor quarantines can
+    // become available by waiting on another event in the same block.
+    static PinnedUploadCompletionProbe select_upload_wait_locked(
+        PinnedUploadStagingPolicyState& policy, const PinnedUploadContextKey& key, std::size_t bytes) {
+        PinnedUploadCompletionProbe candidate;
+        std::size_t possible = kPinnedUploadStagingMaxBytes - policy.totalBytesAllContexts;
+        for (auto& [owner, pool] : policy.pools) {
+            for (auto& block : pool.blocks) {
+                auto pending = std::ranges::find(block.slots, PinnedUploadState::InFlight, &PinnedUploadSlot::state);
+                if (pending == block.slots.end()) {
+                    continue;
+                }
+                const bool whole = std::ranges::all_of(block.slots, [](const auto& slot) {
+                    return slot.state == PinnedUploadState::Available || slot.state == PinnedUploadState::InFlight;
+                });
+                if (whole) {
+                    possible += block.capacity;
+                } else {
+                    if (!(owner == key) || block.capacity != kStbnStagingBytes || !can_share_stbn(pool, bytes)) {
+                        continue;
+                    }
+                    const auto gap = find_pinned_upload_gap(block, bytes, true);
+                    if (!gap) {
+                        continue;
+                    }
+                    pending = std::ranges::find_if(block.slots, [&](const auto& slot) {
+                        return slot.state == PinnedUploadState::InFlight &&
+                               slot.range.offset < gap->offset + bytes && gap->offset < slot.range.offset + slot.range.bytes;
+                    });
+                    if (pending == block.slots.end()) {
+                        continue;
+                    }
+                }
+                if (!whole || !candidate.event) {
+                    candidate = {owner, block.id, static_cast<std::size_t>(pending - block.slots.begin()), pending->completion.get(), pending->generation};
+                }
+                if (!whole || possible >= bytes) {
+                    return candidate;
+                }
+            }
+        }
+        return {};
+    }
+
+    static bool wait_for_upload_space(
+        const PinnedUploadContextKey& key, std::size_t bytes, StagedHostUpload& staged, Failure& failure) {
+        auto& policy = pinned_upload_staging_policy_state();
+        PinnedUploadCompletionProbe probe;
+        {
+            const std::lock_guard reserve(policy.reservationMutex);
+            const std::lock_guard lock(policy.mutex);
+            probe = select_upload_wait_locked(policy, key, bytes);
+            if (probe.event) {
+                auto* block = find_pinned_upload_block_locked(policy, probe.key, probe.blockId);
+                block->slots[probe.slotIndex].state = PinnedUploadState::Waiting;
+            }
+        }
+        if (!probe.event) {
+            set_failure(failure, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "pinned staging has no reclaimable copy (reserved or quarantined storage)");
+            return false;
+        }
+        // Waiting excludes polling, reuse, trim and event disposal. Never
+        // retain vector addresses while the locks are released.
+        return check_upload_completion(policy, key, probe, true, staged, failure);
+    }
+
+    bool stage_upload_piece(
+        const PinnedUploadContextKey& key,
+        const HostToDeviceCopyRequest& request,
+        const void* src,
+        std::size_t bytes,
+        StagedHostUpload& staged,
+        Failure& outError) noexcept try {
+        while (!stage_host_to_device_copy(key, request, src, bytes, staged, outError)) {
+            if (staged.refusal != StagedHostUpload::Refusal::Pressure ||
+                !wait_for_upload_space(key, bytes, staged, outError)) {
+                return false;
+            }
+        }
+        return true;
+    } catch (...) {
+        set_failure(outError, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "pinned staging wait bookkeeping failed");
         return false;
     }
 
@@ -979,40 +1089,6 @@ namespace JuicerCuda {
         return false;
     }
 
-    bool enqueue_host_to_device_copy(
-        Resources& resources,
-        const HostToDeviceCopyRequest& request,
-        void* dst,
-        const void* src,
-        std::size_t bytes,
-        void* cudaStreamOpaque,
-        Failure& outError) noexcept try {
-        outError = {};
-        if (bytes == 0) {
-            return true;
-        }
-        if (!dst || !src) {
-            outError.diagnostic = std::string(request.label ? request.label : "copy") + " upload args invalid";
-            return false;
-        }
-        const PinnedUploadContextKey key = resources.deviceId == resources.ownerContextKey.deviceId
-                                               ? PinnedUploadContextKey{resources.deviceId, resources.ownerContextKey.contextOpaque, resources.contextEpoch}
-                                               : PinnedUploadContextKey{};
-        StagedHostUpload staged;
-        if (!stage_host_to_device_copy(key, request, src, bytes, staged, outError)) {
-            if (staged.failedQuery) {
-                const std::lock_guard lock(resources.m);
-                staged.report_failed_query(resources, cudaStreamOpaque, outError);
-            }
-            return false;
-        }
-        return enqueue_staged_host_to_device_copy(resources, request, dst, bytes, cudaStreamOpaque, staged, false, outError);
-    } catch (...) {
-        JuicerLogging::discard_current_exception();
-        outError.diagnostic.clear();
-        return false;
-    }
-
     bool purge_pinned_upload_staging_for_context(
         int deviceId,
         void* contextOpaque,
@@ -1030,6 +1106,14 @@ namespace JuicerCuda {
                 return true;
             }
             pool = &found->second;
+            for (const auto& block : pool->blocks) {
+                if (std::ranges::any_of(block.slots, [](const auto& slot) {
+                        return slot.state == PinnedUploadState::Waiting;
+                    })) {
+                    set_failure(failure, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "pinned upload completion wait still owns the event");
+                    return false;
+                }
+            }
         }
 
         void* current = nullptr;

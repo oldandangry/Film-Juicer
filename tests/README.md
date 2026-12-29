@@ -325,6 +325,18 @@ These small tests need [observed operations](resource/observed_operations.cpp)
 because correct pixels alone cannot show whether a wait occurred or whether
 an untouched allocation survived. The observations stay in test targets.
 
+`Resource.Gpu.PinnedUpload` checks the same transfer path with guarded
+inputs on either side of 128 MiB. It compares every byte, including the
+16-byte final piece, and exercises shared STBN ranges, paired curves and
+partial Print writes. An independent thread releases a held stream after
+the test observes the host wait. The tests use live events in logical
+epochs on one device. Injected event errors and simulated loss exercise
+failure attribution and cleanup. They do not establish live driver loss.
+Run this case with `Resource.Gpu.DeferredDestroy`, `Scanner.Gpu.Routes`
+and `Scanner.Gpu.DirLayouts` when changing staging or upload lifetimes.
+These cases run in each GPU selection because small tables rarely fill
+the shared pool or exercise recovery between pieces.
+
 ### Tall frames and long halation sweeps
 
 The full GPU selection includes all 35 cases. Routine runs keep

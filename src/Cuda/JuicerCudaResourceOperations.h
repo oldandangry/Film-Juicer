@@ -10,9 +10,15 @@ namespace JuicerCuda {
     struct Failure;
     struct Resources;
 
+    enum class UploadKind : std::uint8_t {
+        Table,
+        Stbn
+    };
+
     struct HostToDeviceCopyRequest {
         const char* stage = nullptr;
         const char* label = nullptr;
+        UploadKind kind = UploadKind::Table;
     };
 
     bool enqueue_host_to_device_copy(
@@ -40,6 +46,7 @@ namespace JuicerCuda {
         cudaError_t allocate_scan_error_host(int** destination);
         cudaError_t read_scan_error(int* host, const int* device, cudaStream_t stream);
         cudaError_t query_event(cudaEvent_t event) noexcept;
+        cudaError_t wait_for_upload(cudaEvent_t event) noexcept;
         cudaError_t record_event(cudaEvent_t event, cudaStream_t stream);
         cudaError_t synchronize_stream(cudaStream_t stream);
         cudaError_t synchronize_context() noexcept;

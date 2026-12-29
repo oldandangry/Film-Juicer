@@ -84,6 +84,14 @@ namespace JuicerCuda {
         return result;
     }
 
+    // Each producer has allocated the complete extent before entering this loop.
+    // Proving both ends first bounds every offset and the final short copy.
+    static bool valid_upload_span(const void* pointer, std::size_t bytes) noexcept {
+        static_assert(sizeof(std::size_t) == 8 && sizeof(std::uintptr_t) == 8);
+        return pointer && bytes <= static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) &&
+               reinterpret_cast<std::uintptr_t>(pointer) <= std::numeric_limits<std::uintptr_t>::max() - bytes;
+    }
+
     template <typename Sample>
     static bool overwrite_array_locked(
         Resources& resources,
@@ -182,9 +190,10 @@ namespace JuicerCuda {
         const void* src,
         std::size_t bytes,
         void* cudaStreamOpaque,
-        const char* label,
+        const HostToDeviceCopyRequest& request,
         Failure& outError) {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
+        const auto* label = request.label;
         if (!src || bytes == 0) {
             outError.diagnostic = std::string(label ? label : "buffer") + " buffer is empty";
             return false;
@@ -201,7 +210,7 @@ namespace JuicerCuda {
 
         if (!enqueue_host_to_device_copy(
                 resources,
-                HostToDeviceCopyRequest{"alloc_and_upload_bytes", label},
+                request,
                 dst,
                 src,
                 bytes,
@@ -222,14 +231,14 @@ namespace JuicerCuda {
         std::size_t bytes,
         void* cudaStreamOpaque,
         std::unique_lock<std::mutex>* resourcesLock,
-        const char* label,
+        const HostToDeviceCopyRequest& request,
         Failure& outError) {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         if (resourcesLock) {
             resourcesLock->unlock();
         }
         const bool allocOk =
-            alloc_and_upload_bytes(resources, dst, src, bytes, cudaStreamOpaque, label, outError);
+            alloc_and_upload_bytes(resources, dst, src, bytes, cudaStreamOpaque, request, outError);
         if (!relock_resources_after_offlock_upload(resources, resourcesLock, allocOk, outError)) {
             if (dst) {
                 discard_upload(resources, dst, cudaStreamOpaque, outError);
@@ -240,12 +249,12 @@ namespace JuicerCuda {
         return allocOk;
     }
 
-    bool upload_noise_locked(Resources& resources, std::uint8_t*& destination, std::span<const std::uint8_t> source, void* stream, std::unique_lock<std::mutex>& lock, const char* label, Failure& error) {
+    bool upload_noise_locked(Resources& resources, std::uint8_t*& destination, std::span<const std::uint8_t> source, void* stream, std::unique_lock<std::mutex>& lock, const HostToDeviceCopyRequest& request, Failure& error) {
         if (destination) {
-            return overwrite_array_locked(resources, {"noise", label}, destination, source.data(), source.size(), stream, lock, error);
+            return overwrite_array_locked(resources, request, destination, source.data(), source.size(), stream, lock, error);
         }
         void* candidate = nullptr;
-        if (!alloc_and_upload_bytes_locked(resources, candidate, source.data(), source.size(), stream, &lock, label, error)) {
+        if (!alloc_and_upload_bytes_locked(resources, candidate, source.data(), source.size(), stream, &lock, request, error)) {
             return false;
         }
         destination = static_cast<std::uint8_t*>(candidate);
@@ -383,7 +392,9 @@ namespace JuicerCuda {
             outError.diagnostic = std::string(label) + ": curve has no samples or mismatched arrays";
             return false;
         }
-        if (sampleCount > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        if (sampleCount > static_cast<size_t>(std::numeric_limits<int>::max()) ||
+            !valid_upload_span(src.axis.data(), src.axis.size_bytes()) ||
+            !valid_upload_span(src.samples.data(), src.samples.size_bytes())) {
             outError.diagnostic = std::string(label) + ": curve sample count invalid";
             return false;
         }
@@ -488,8 +499,8 @@ namespace JuicerCuda {
         const char* label,
         Failure& outError) {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
-        if (src.empty()) {
-            outError.diagnostic = std::string(label ? label : "spectral samples") + " array is empty";
+        if (src.empty() || src.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            outError.diagnostic = std::string(label ? label : "spectral samples") + " sample count invalid";
             return false;
         }
 
@@ -532,7 +543,7 @@ namespace JuicerCuda {
     }
 
 
-    static bool validate_overwrite_owner_locked(
+    static bool validate_upload_owner_locked(
         Resources& resources,
         const ResourceManager::DeviceContextKey& key,
         std::uint64_t epoch,
@@ -560,113 +571,99 @@ namespace JuicerCuda {
         });
     }
 
-    template <typename Sample>
-    static bool overwrite_array_locked(
-        Resources& resources,
-        const HostToDeviceCopyRequest& request,
-        Sample*& dst,
-        const Sample* src,
-        std::size_t bytes,
-        void* cudaStreamOpaque,
-        std::unique_lock<std::mutex>& resourcesLock,
-        Failure& outError) {
+    template <typename Matches>
+    static bool upload_pieces(
+        Resources& resources, const HostToDeviceCopyRequest& request, void* dst, const void* src, std::size_t bytes, void* stream, std::unique_lock<std::mutex>* overwriteLock, Matches matches, Failure& error) {
+        if (!valid_upload_span(dst, bytes) || !valid_upload_span(src, bytes)) {
+            set_failure(error, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "invalid CUDA upload extent");
+            return false;
+        }
+        constexpr std::size_t kPieceBytes = 16ull * 1024 * 1024;
+        const auto limit = request.kind == UploadKind::Stbn && bytes == kStbnStagingBytes ? bytes : kPieceBytes;
         const auto key = resources.ownerContextKey;
         const auto epoch = resources.contextEpoch;
-        Sample* const destination = dst;
         const PinnedUploadContextKey stagingKey{key.deviceId, key.contextOpaque, epoch};
-        StagedHostUpload staged;
-        Failure stagingError;
-
-        resourcesLock.unlock();
-        const bool stagedOk = stage_host_to_device_copy(stagingKey, request, src, bytes, staged, stagingError);
-        resourcesLock.lock();
-        if (!stagedOk) {
-            staged.report_failed_query(resources, cudaStreamOpaque, stagingError);
-            outError = std::move(stagingError);
-            return false;
-        }
-        if (!validate_overwrite_owner_locked(resources, key, epoch, outError)) {
-            return false;
-        }
-        if (dst != destination || !overwrite_allocations_match_locked(resources, {dst}, bytes)) {
-            outError.diagnostic = std::string(request.label) + ": CUDA upload destination changed during staging";
-            return false;
-        }
-        if (!wait_for_frame_use_events_locked(resources, cudaStreamOpaque, request.label, outError)) {
-            return false;
-        }
-        return enqueue_staged_host_to_device_copy(resources, request, dst, bytes, cudaStreamOpaque, staged, true, outError);
-    }
-
-    static bool overwrite_curve_locked(
-        Resources& resources,
-        DeviceCurve& dst,
-        const CurveUploadView& src,
-        void* cudaStreamOpaque,
-        std::unique_lock<std::mutex>& resourcesLock,
-        const char* label,
-        Failure& outError) {
-        const auto key = resources.ownerContextKey;
-        const auto epoch = resources.contextEpoch;
-        const DeviceCurve destination = dst;
-        const std::size_t bytes = src.axis.size_bytes();
-        const PinnedUploadContextKey stagingKey{key.deviceId, key.contextOpaque, epoch};
-        const char* baseLabel = label ? label : "curve";
-        const std::string labelX = std::string(baseLabel) + ".x";
-        const std::string labelY = std::string(baseLabel) + ".y";
-        const HostToDeviceCopyRequest axisRequest{"upload_curve_locked", labelX.c_str()};
-        const HostToDeviceCopyRequest sampleRequest{"upload_curve_locked", labelY.c_str()};
-        StagedHostUpload axis;
-        StagedHostUpload samples;
-        Failure axisError;
-        Failure sampleError;
-
-        resourcesLock.unlock();
-        const bool axisStaged = stage_host_to_device_copy(stagingKey, axisRequest, src.axis.data(), bytes, axis, axisError);
-        bool samplesStaged = axisStaged && stage_host_to_device_copy(stagingKey, sampleRequest, src.samples.data(), bytes, samples, sampleError);
-        resourcesLock.lock();
-        if (!axisStaged || (!samplesStaged && !samples.capExceeded)) {
-            outError = axisStaged ? std::move(sampleError) : std::move(axisError);
-            (axisStaged ? samples : axis).report_failed_query(resources, cudaStreamOpaque, outError);
-            outError.diagnostic = (axisStaged ? labelY : labelX) + " upload failed: " + outError.diagnostic;
-            return false;
-        }
-        if (!validate_overwrite_owner_locked(resources, key, epoch, outError)) {
-            return false;
-        }
-        if (dst.x != destination.x || dst.y != destination.y || dst.n != destination.n ||
-            !overwrite_allocations_match_locked(resources, {dst.x, dst.y}, bytes)) {
-            outError.diagnostic = std::string(baseLabel) + ": CUDA upload destination changed during staging";
-            return false;
-        }
-
-        // Registration also takes resources.m. Fence the current list and keep
-        // it locked through both overwrites, including exceptional completion.
-        if (!wait_for_frame_use_events_locked(resources, cudaStreamOpaque, baseLabel, outError)) {
-            outError.diagnostic = labelX + " upload failed: " + outError.diagnostic;
-            return false;
-        }
-        if (!enqueue_staged_host_to_device_copy(resources, axisRequest, dst.x, bytes, cudaStreamOpaque, axis, true, outError)) {
-            outError.diagnostic = labelX + " upload failed: " + outError.diagnostic;
-            return false;
-        }
-
-        // A pair can exhaust the staging cap while X is Reserved. In that
-        // case retain the original post-X reservation opportunity for Y.
-        if (samples.capExceeded) {
-            samplesStaged = stage_host_to_device_copy(stagingKey, sampleRequest, src.samples.data(), bytes, samples, sampleError);
-        }
-        if (!samplesStaged ||
-            !enqueue_staged_host_to_device_copy(resources, sampleRequest, dst.y, bytes, cudaStreamOpaque, samples, true, outError)) {
-            if (!samplesStaged) {
-                samples.report_failed_query(resources, cudaStreamOpaque, sampleError);
-                outError = std::move(sampleError);
+        for (std::size_t offset = 0; offset < bytes;) {
+            const auto length = std::min(bytes - offset, limit);
+            StagedHostUpload staged;
+            if (overwriteLock) {
+                overwriteLock->unlock();
             }
-            outError.diagnostic = labelY + " upload failed: " + outError.diagnostic;
-            return false;
+            const bool ready = stage_upload_piece(stagingKey, request, static_cast<const std::byte*>(src) + offset, length, staged, error);
+            if (overwriteLock) {
+                overwriteLock->lock();
+            }
+            // Fresh allocations are private to this call. Published destinations
+            // must still match the whole allocation (both pointers for a pair).
+            std::unique_lock fresh(resources.m, std::defer_lock);
+            if (!overwriteLock) {
+                fresh.lock();
+            }
+            if (!ready) {
+                staged.report_failure(resources, stream, error);
+                return false;
+            }
+            if (!validate_upload_owner_locked(resources, key, epoch, error)) {
+                return false;
+            }
+            if (overwriteLock) {
+                if (!matches()) {
+                    set_failure(error, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "CUDA upload destination changed during staging");
+                    return false;
+                }
+                if (!wait_for_frame_use_events_locked(resources, stream, request.label, error)) {
+                    return false;
+                }
+            } else {
+                fresh.unlock();
+            }
+            if (!enqueue_staged_host_to_device_copy(resources, request, static_cast<std::byte*>(dst) + offset, length, stream, staged, overwriteLock != nullptr, error)) {
+                return false;
+            }
+            offset += length;
         }
         return true;
     }
 
+    bool enqueue_host_to_device_copy(
+        Resources& resources, const HostToDeviceCopyRequest& request, void* dst, const void* src, std::size_t bytes, void* cudaStreamOpaque, Failure& outError) noexcept try {
+        outError = {};
+        if (bytes == 0) {
+            return true;
+        }
+        const auto privateAllocation = [] {
+            return true;
+        };
+        return upload_pieces(resources, request, dst, src, bytes, cudaStreamOpaque, nullptr, privateAllocation, outError);
+    } catch (...) {
+        JuicerLogging::discard_current_exception();
+        outError.diagnostic.clear();
+        return false;
+    }
+
+    template <typename Sample>
+    static bool overwrite_array_locked(
+        Resources& resources, const HostToDeviceCopyRequest& request, Sample*& dst, const Sample* src, std::size_t bytes, void* cudaStreamOpaque, std::unique_lock<std::mutex>& resourcesLock, Failure& outError) {
+        Sample* const destination = dst;
+        const auto matches = [&] {
+            return dst == destination && overwrite_allocations_match_locked(resources, {dst}, bytes);
+        };
+        return upload_pieces(resources, request, dst, src, bytes, cudaStreamOpaque, &resourcesLock, matches, outError);
+    }
+
+    static bool overwrite_curve_locked(
+        Resources& resources, DeviceCurve& dst, const CurveUploadView& src, void* cudaStreamOpaque, std::unique_lock<std::mutex>& resourcesLock, const char* label, Failure& outError) {
+        const DeviceCurve destination = dst;
+        const std::size_t bytes = src.axis.size_bytes();
+        const auto matches = [&] {
+            return dst.x == destination.x && dst.y == destination.y && dst.n == destination.n &&
+                   overwrite_allocations_match_locked(resources, {dst.x, dst.y}, bytes);
+        };
+        const std::string base = label ? label : "curve";
+        const std::string labelX = base + ".x";
+        const std::string labelY = base + ".y";
+        return upload_pieces(resources, {"upload_curve_locked", labelX.c_str()}, destination.x, src.axis.data(), bytes, cudaStreamOpaque, &resourcesLock, matches, outError) &&
+               upload_pieces(resources, {"upload_curve_locked", labelY.c_str()}, destination.y, src.samples.data(), bytes, cudaStreamOpaque, &resourcesLock, matches, outError);
+    }
 
 } // namespace JuicerCuda
