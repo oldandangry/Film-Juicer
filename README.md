@@ -21,7 +21,16 @@
 
 Film-Juicer models how a film stock responds to light, how it develops, and how it is printed and scanned. It is under active development. Changes to the photographic model can change existing renders, so check a new version against your grade.
 
-## Install
+## ![](docs/readme/section-mark.svg)Install
+
+<p>
+  <picture>
+    <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/readme/mount-compact-dark.svg">
+    <source media="(max-width: 700px)" srcset="docs/readme/mount-compact-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/mount-dark.svg">
+    <img width="100%" src="docs/readme/mount-light.svg" alt="Drawing 01. A lens element, screws and locking rings line up with a bayonet mount.">
+  </picture>
+</p>
 
 [Film-Juicer 1.1.1](https://github.com/oldandangry/Film-Juicer/releases/tag/v1.1.1) renders exclusively through CUDA. You need an NVIDIA Turing GPU or newer, a driver supporting CUDA 13.2 and Resolve set to CUDA processing. Both packages include the CUDA runtime. You don't need the CUDA Toolkit, Python or spektrafilm.
 
@@ -45,7 +54,16 @@ sudo mkdir -p /usr/OFX/Plugins/
 sudo cp -a juicer.ofx.bundle /usr/OFX/Plugins/
 ```
 
-## Getting started
+## ![](docs/readme/section-mark.svg)Getting started
+
+<p>
+  <picture>
+    <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/readme/iris-compact-dark.svg">
+    <source media="(max-width: 700px)" srcset="docs/readme/iris-compact-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/iris-dark.svg">
+    <img width="100%" src="docs/readme/iris-light.svg" alt="Drawing 02. A calibrated iris opens around a point of light.">
+  </picture>
+</p>
 
 1. Feed a scene-linear signal and set **Input color space** to its primaries. Leave **Decode input CCTF** off for linear input.
 2. Choose a **Film stock** and a **Scan route**. The default is Portra 400 on **Negative print scan**, printed onto Portra Endura.
@@ -64,7 +82,16 @@ To return to the same working space, select **DaVinci Wide Gamut Intermediate** 
 
 </details>
 
-## The process
+## ![](docs/readme/section-mark.svg)The process
+
+<p>
+  <picture>
+    <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/readme/spectrum-compact-dark.svg">
+    <source media="(max-width: 700px)" srcset="docs/readme/spectrum-compact-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/spectrum-dark.svg">
+    <img width="100%" src="docs/readme/spectrum-light.svg" alt="Drawing 03. A prism fans a beam of light into a spectrum.">
+  </picture>
+</p>
 
 <p>
   <picture>
@@ -79,7 +106,16 @@ Light is sampled at 81 wavelengths from 380 to 780 nm. The model uses the stock'
 
 A direct scan reads the developed film. A print route adds the enlarger and a second photosensitive material before scanning, as shown above. Change the film, the filtration or the print material and the print changes too, so expect to rebalance.
 
-## Stocks
+## ![](docs/readme/section-mark.svg)Stocks
+
+<p>
+  <picture>
+    <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/readme/emulsion-compact-dark.svg">
+    <source media="(max-width: 700px)" srcset="docs/readme/emulsion-compact-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/emulsion-dark.svg">
+    <img width="100%" src="docs/readme/emulsion-light.svg" alt="Drawing 04. Three grain-filled layers of amber, carmine and blue-green glass open like petals around a silver crystal.">
+  </picture>
+</p>
 
 <p align="center">
   <img width="49%" src="Resources/readme/comparison-before.jpg" alt="Before, a close-up of a child in a red jumper with hands clasped">
@@ -146,7 +182,16 @@ Try switching between Kodak Ektar 100 and Portra 800 without touching the grain 
 
 Judge the grain at the intended output resolution. A reduced preview can hide much of the texture.
 
-## Build from source
+## ![](docs/readme/section-mark.svg)Build from source
+
+<p>
+  <picture>
+    <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/readme/objective-compact-dark.svg">
+    <source media="(max-width: 700px)" srcset="docs/readme/objective-compact-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/objective-dark.svg">
+    <img width="100%" src="docs/readme/objective-light.svg" alt="Drawing 05. A section through a compound lens shows the glass, barrel and converging rays.">
+  </picture>
+</p>
 
 Follow the [building guide](docs/building.md) to set up the toolchain. On Windows, build the release archive from a configured developer shell.
 
@@ -157,7 +202,16 @@ cmake --build --preset windows-clang-release --target bundle-archive
 
 On Linux or WSL, substitute `linux-release` in both commands. Use `bundle-stage` for development and validation without compression. The bundle, `BUILD-INFO.txt` and any requested archive appear together in `out/stage/<preset>/candidate/`. See the [test guide](tests/README.md) and [contributor checks](CONTRIBUTING.md#required-checks) for validation.
 
-## Credits and licence
+## ![](docs/readme/section-mark.svg)Credits and licence
+
+<p>
+  <picture>
+    <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/readme/imago-compact-dark.svg">
+    <source media="(max-width: 700px)" srcset="docs/readme/imago-compact-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/imago-dark.svg">
+    <img width="100%" src="docs/readme/imago-light.svg" alt="Drawing 06. A moth with wings of leaded glass carries the FJ monogram.">
+  </picture>
+</p>
 
 **Andrea Volpato** created [spektrafilm](https://github.com/andreavolpato/spektrafilm), whose photographic model, profiles and reference implementation make Film-Juicer possible. The reconstruction methods also draw on the work of **Johannes Hanika (Hanatos)** and **Ian Mallett and Cem Yuksel**.
 
