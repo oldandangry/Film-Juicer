@@ -43,37 +43,44 @@ def fma32(a, b, c):
 
 def read(axis, samples, position, *, scale=False):
     """Interpolate using a binary32 fraction even on the binary64 scale."""
+    # A pixel coordinate may be a stored scalar or a derived binary64 position.
+    position = float(position)
     if math.isnan(position):
         return math.nan
-    if position <= axis[0]:
-        return samples[0]
-    if position >= axis[-1]:
-        return samples[-1]
-    right = bisect_right(axis, position)
+    if position <= float(axis[0]):
+        return float(samples[0])
+    if position >= float(axis[-1]):
+        return float(samples[-1])
+    right = bisect_right(axis, position, key=float)
     left = right - 1
-    distance = position - axis[left]
-    span = axis[right] - axis[left]
+    start = float(axis[left])
+    distance = position - start
+    span = float(axis[right]) - start
     gap = f32(span)
     if 2.0**-126 <= gap < math.inf:
         fraction = f32(f32(distance) / gap)
     else:
         fraction = 0.0 if math.isinf(span) else f32(distance / span)
+    high = float(samples[right])
     if fraction == 1.0:
-        return samples[right]
-    low = samples[left]
-    delta = samples[right] - low
+        return high
+    low = float(samples[left])
+    delta = high - low
     if scale:
         return math.fma(fraction, delta, low)
     return fma32(fraction, f32(delta), low)
 
 
 def hold(table, share):
+    # Preparation supplies binary64 shares. Only pixel inputs round to binary32.
+    share = float(share)
     if not math.isfinite(share):
         return math.nan
     offset = max(0.0, min(1.0, share)) * CELLS
     index = min(int(offset), CELLS - 1)
     # Subtract, multiply, add separately. The last cell includes its right endpoint.
-    return table[index] + (offset - index) * (table[index + 1] - table[index])
+    low = float(table[index])
+    return low + (offset - index) * (float(table[index + 1]) - low)
 
 
 def outline(shares, gaps, allowance):
@@ -188,7 +195,7 @@ class Film:
         return [f32(f32(light) * self.gamma) for light in exposure]
 
     def source(self, graded):
-        donors = [read(self.axis, column, x) for column, x in zip(self.shares, graded, strict=True)]
+        donors = [read(self.axis, column, f32(x)) for column, x in zip(self.shares, graded, strict=True)]
         return [mix(donors, receiver.weights) for receiver in self.receivers]
 
     def density(self, graded, arriving=None):
@@ -196,9 +203,9 @@ class Film:
             arriving = self.source(graded)
         output = []
         for j, receiver in enumerate(self.receivers):
-            x = graded[j]
+            x = f32(graded[j])
             grey = mix([read(self.axis, column, x) for column in self.shares], receiver.weights)
-            difference = hold(receiver.hold, grey) - hold(receiver.hold, arriving[j])
+            difference = hold(receiver.hold, grey) - hold(receiver.hold, f32(arriving[j]))
             if difference == 0:
                 output.append(read(self.axis, self.densities[j], x))
             else:

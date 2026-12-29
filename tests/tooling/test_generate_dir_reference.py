@@ -112,13 +112,20 @@ class FilmTests(unittest.TestCase):
             self.assertEqual(pixels[1:], RAMP[1][1:])
         self.assertTrue(all(math.isnan(v) for v in film.density([1.0, math.nan, 1.0])))
 
-    def test_hold_subtraction_before_scale_addition(self):
+    def test_equal_holds_bypass_the_derived_scale(self):
         film = dir_ref.prepare([-2, 0, 1], RAMP, False, GREEN_TO_RED)
         red = film.receivers[0]
         x = f32(0.375)
         share = film.source([x] * 3)[0]
         self.assertNotEqual(red.scale, film.axis)
         self.assertEqual(film.density([x] * 3, [share, 0, 0])[0], dir_ref.read(film.axis, film.densities[0], x))
+
+    def test_hold_subtraction_before_scale_addition(self):
+        film = dir_ref.prepare([-1, 0, 1], [[0, 0, 0], [0, 1, 0], [1, 1, 1]], False, GREEN_TO_RED)
+        graded = film.grade([2.0**-56, -0.5 + 2.0**-24, 0.0])
+        # Red reads a unit ramp. Adding the scale to the grey hold first
+        # loses the 2^-56 term and rounds the density down to 3dbffffe.
+        self.assertEqual(words(film.density(graded))[0], "3dbfffff")
 
     def test_overflow_film(self):
         film = dir_ref.prepare(
@@ -255,6 +262,15 @@ class SpreadTests(unittest.TestCase):
 
 
 class RecordTests(unittest.TestCase):
+    def test_pixel_inputs_round_to_binary32(self):
+        records = dir_ref.load_curves(dir_ref.REFERENCE / "curves.json")
+        normal = next(r for r in records if r["stock"] == "fujifilm_c200" and int(r["stops"], 16) == 0)
+        film = dir_ref.develop_reference(normal)
+        graded = [-1.9] * 3
+        self.assertEqual(words(film.source(graded))[0], "3d176d60")
+        self.assertEqual(words(film.density(graded))[0], "3d7eec9a")
+        self.assertEqual(words(film.density([0.0] * 3, [0.2, 0.3, 0.15]))[1], "3f7f508a")
+
     def test_portra_hold_is_not_fused(self):
         records = dir_ref.load_curves(dir_ref.REFERENCE / "curves.json")
         normal = next(r for r in records if r["stock"] == "kodak_portra_400" and int(r["stops"], 16) == 0)
