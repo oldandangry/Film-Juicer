@@ -92,9 +92,17 @@ cover 1,350,360 device readings. For example, on unpushed C200, interval
 40 (zero-based), the first column at midpoint `bff1b1b4` gives `3d83f885`.
 Rounding the product before the add would give `3d83f884`.
 
-The [GPU test](../../profile/native_cuda_safety_test.cu) checks the graded
-word and both device results. The old sampler remains in use for active
-DIR and paper. Separate constructed cases isolate the differences.
+With DIR inactive, [`read_finished_film`](../../../src/Cuda/Film/FilmTables.cuh)
+reads the finished film curve. With DIR active,
+[`develop_dir`](../../../src/Cuda/Film/DirDensity.cuh) calls `dir_density`
+for each receiver. When the grey and arriving holds are equal, `read_dir`
+reads the finished axis directly. Otherwise it reads the density on the
+derived binary64 scale after applying the hold difference.
+
+[Print paper](../../../src/Cuda/JuicerCudaDeviceHelpers.cuh) still uses
+`sample_density_at_logE_device`. The [GPU test](../../profile/native_cuda_safety_test.cu)
+uses that sampler to compare the previous film reading with the finished
+reading and checks the graded word. Separate cases isolate the differences.
 
 | Input | Previous film word | Finished film word |
 | --- | --- | --- |
@@ -164,7 +172,9 @@ ends of the named interval, both adjacent floats at each end and 15
 interior points. Each probe samples grey and a colour that changes the
 named layer. `custom` includes both polarities, an idle receiver, a
 nonmonotone donor, the hold subtraction witness and an overflowing
-binary32 scale. The full scale remains binary64.
+binary32 scale. The fifth example puts two red samples at one place on
+the derived scale. The later density counts there. Grey still reads the
+original film directly. The full scale remains binary64.
 
 Packed words are most significant digit first. Shares are donor RGB
 planes and weights are donor rows by receiver column. Scales and holds
@@ -206,6 +216,29 @@ the wide sweeps whole and in bands of one and seven samples. Device memory
 starts with the bottom row. Stored reference pictures start with the top.
 The separate `DirPilot.Sweeps` measurement uses synthetic starting weights
 and requires a guarded run.
+
+## Controls and scanner layouts
+
+`controls.json` uses the 64 control inputs in the earlier film fixtures.
+All 32 active cases have weights, full scales and share and hold digests.
+The other 32 are inactive. `layouts.json` uses the earlier scanner inputs
+with linear test curves, diagonal coupling and a three-pixel core. It
+supplies arrivals and scanned outputs, and the coefficients and starts
+for the test grids. Run `--check` as above. For separately approved
+maintenance, use a fresh destination for each output.
+
+```sh
+python3.13 -B -S scripts/generate-dir-reference.py --control-output proposed-controls.json
+python3.13 -B -S scripts/generate-dir-reference.py --layout-output proposed-layouts.json
+```
+
+The [picture tests](../picture_test.cpp) inspect the actual tables and
+device readbacks. For a separate, explicit rounding study, set
+`FJ_DIR_STUDY` to an unused JSONL path. Run the core's ignored
+`protected_moves` test in Release, then run `DirStudy.Witnesses` in
+`JuicerDirTests` with that file. For a separate set of generated profiles,
+set `FJ_DIR_PROFILES` to the input paths separated as for PATH. These
+operations are independent of normal test discovery and fixture generation.
 
 ## Attribution
 

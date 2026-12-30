@@ -140,7 +140,7 @@ pub(super) fn prepare_grain_v2(
         return Ok(None);
     };
     let stock = GrainV2Stock::for_profile(&params.film_profile_key).ok_or(ControlError::GrainV2)?;
-    let long_edge_mm = params.camera_film_format_long_edge_mm;
+    let long_edge_mm = params.camera_film_format_long_edge_mm as f32;
     if stock.capture_polarity() != params.scan_route.capture_polarity()
         || !controls.valid(long_edge_mm)
     {
@@ -299,12 +299,13 @@ pub(super) fn prepare(
     if thumbnail {
         couplers.diffusion_size_um = 0.0;
     }
-    let dir =
-        dir::Recipe::new(&acquired.development, couplers).map_err(|error| PrepareError::Dir {
+    let dir = dir::Recipe::new(&acquired.development, couplers, params.film_gamma_factor).map_err(
+        |error| PrepareError::Dir {
             error,
             route: params.scan_route,
             stock: film.info().stock().to_owned(),
-        })?;
+        },
+    )?;
     let grain_v2_bounds = grain_v2
         .map(|grain| grain.density_bounds(&acquired.development))
         .transpose()

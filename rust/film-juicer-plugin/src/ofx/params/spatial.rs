@@ -8,11 +8,11 @@ use film_juicer_core::profile::{
 use super::*;
 use super::Property::*;
 
-const fn widen_dir_gamma<const N: usize>(values: [f32; N]) -> [f64; N] {
+const fn widen_dir_gamma<const N: usize>(values: [f64; N]) -> [f64; N] {
     let mut widened = [0.0; N];
     let mut index = 0;
     while index < N {
-        widened[index] = values[index] as f64;
+        widened[index] = values[index] as f32 as f64;
         index += 1;
     }
     widened

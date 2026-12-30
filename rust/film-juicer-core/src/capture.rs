@@ -55,8 +55,8 @@ pub struct Params {
     pub glare_roughness: f64,
     pub glare_blur_sigma_px: f64,
     pub camera_exposure_compensation_ev: f64,
-    pub camera_film_format_long_edge_mm: f32,
-    pub film_gamma_factor: f32,
+    pub camera_film_format_long_edge_mm: f64,
+    pub film_gamma_factor: f64,
     pub scanner_lens_blur_sigma_px: f64,
     pub scanner_black_level: f64,
     pub scanner_white_level: f64,
@@ -190,8 +190,8 @@ fn print_tones_participate_in_capture_identity_only_when_active_on_print() {
         params.scan_route = route;
         let neutral = identity(&params);
         if route == ScanRoute::NegativePrint {
-            // Observed at 37ddaf93e500b8d8c3c3b4fcbf568534e33d30d4 with the defaults and keys above.
-            assert_eq!(neutral, 0x24fc_cd0f_dac9_a8b2);
+            // DIR, film gamma and format retain their double words.
+            assert_eq!(neutral, 0xb83f_add4_161c_7946);
         }
         for (shadow, highlight) in [(0.65, 0.0), (0.0, -0.35), (0.65, -0.35), (1.0e-100, 0.0)] {
             params.print_tones = PrintTones::new(shadow, highlight).unwrap();
@@ -370,8 +370,8 @@ fn capture_identity(
     h.int(camera_auto_exposure_enabled);
     h.int(camera_metering_method);
     h.retained(camera_exposure_compensation_ev);
-    h.float(camera_film_format_long_edge_mm);
-    h.float(film_gamma_factor);
+    h.double(camera_film_format_long_edge_mm);
+    h.double(film_gamma_factor);
     mix_halation(&mut h, scatter_halation);
     for v in [scanner_lens_blur_sigma_px, unsharp_sigma_px, unsharp_amount] {
         h.retained(v);
@@ -464,7 +464,7 @@ fn mix_dir_couplers(h: &mut Mixer, couplers: dir::Params) {
         diffusion_tail_um,
         diffusion_tail_weight,
     ] {
-        h.float(v);
+        h.double(v);
     }
     h.add(u64::from(gamma_use_stock));
     for v in gamma_same_layer_rgb
@@ -475,7 +475,7 @@ fn mix_dir_couplers(h: &mut Mixer, couplers: dir::Params) {
         .chain(langmuir_donor_k_rgb)
         .chain(langmuir_receiver_k_rgb)
     {
-        h.float(v);
+        h.double(v);
     }
 }
 

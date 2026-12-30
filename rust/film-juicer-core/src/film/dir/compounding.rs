@@ -19,6 +19,7 @@ pub struct Settings {
     pub knee: [f64; 3],
 }
 
+#[derive(Debug, PartialEq)]
 pub struct Tables {
     pub shares: [Vec<f32>; 3],
     pub weights: [[f32; 3]; 3],

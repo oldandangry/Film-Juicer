@@ -4,8 +4,13 @@
 #include <cstddef>
 #include <cstdint>
 
-#ifdef JUICER_DIR_SPREAD_TESTS
+#if defined(JUICER_TEST_SEAMS)
+#include "dir_layout_observation.h"
+#elif defined(JUICER_DIR_SPREAD_TESTS)
 #include "dir_observation.h"
+#if defined(JUICER_TALL_FRAME_TESTS)
+#include "tall_spread.h"
+#endif
 #endif
 
 namespace JuicerCuda {
@@ -238,7 +243,7 @@ namespace JuicerCuda {
         }
 
         template <bool Columns>
-        cudaError_t sweep(const DirSpread& spread, Grid grid, const float* source, float* work, const DirPart& part, Output output) {
+        cudaError_t sweep_bands(const DirSpread& spread, Grid grid, const float* source, float* work, const DirPart& part, Output output) {
             const int length = Columns ? grid.height : grid.width;
             const int blocks = 1 + ((Columns ? grid.width : grid.height) - 1) / 128;
             if (length <= spread.bandSamples) {
@@ -269,6 +274,25 @@ namespace JuicerCuda {
                 }
             }
             return cudaSuccess;
+        }
+
+        template <bool Columns>
+        cudaError_t sweep(const DirSpread& spread, Grid grid, const float* source, float* work, const DirPart& part, Output output) {
+#if defined(JUICER_TALL_FRAME_TESTS)
+            const bool check = output.initialize && spread.bandSamples == kDirBandSamples;
+            if (check) {
+                if (const auto status = JuicerTest::capture_dir_lines(grid.width, grid.height, source, spread.stream); status != cudaSuccess) {
+                    return status;
+                }
+            }
+#endif
+            const auto status = sweep_bands<Columns>(spread, grid, source, work, part, output);
+#if defined(JUICER_TALL_FRAME_TESTS)
+            if (check && status == cudaSuccess) {
+                return JuicerTest::compare_dir_lines(Columns, grid.width, grid.height, part, output.plane, spread.stream);
+            }
+#endif
+            return status;
         }
 
         cudaError_t filter_part(const DirSpread& spread, Grid grid, const float* raw, float* work, const DirPart& part, Output output) {
@@ -318,7 +342,15 @@ namespace JuicerCuda {
                     if (const auto status = launch(spread, "reduce", blocks_for(small), reduce_dir, small, raw, input); status != cudaSuccess) {
                         return status;
                     }
+#if defined(JUICER_TEST_SEAMS)
+                    const dim3 extent(static_cast<unsigned>(small.width), static_cast<unsigned>(small.height));
+                    if (const auto status = JuicerTest::after_half_grid_downsample(extent, initialize, spread.stream); status != cudaSuccess) {
+                        return status;
+                    }
+                    reduce = JuicerTest::force_sequential_half_grid();
+#else
                     reduce = false;
+#endif
                 }
                 float* plane = reduced == 1 ? work : work + reduced * quarterSize;
                 --reduced;
@@ -333,6 +365,32 @@ namespace JuicerCuda {
             }
             initialize = false;
         }
-        return initialize ? cudaErrorInvalidValue : cudaSuccess;
+        if (initialize) {
+            return cudaErrorInvalidValue;
+        }
+#if defined(JUICER_TALL_FRAME_TESTS)
+        return JuicerTest::compare_dir_arrival(spread, receiver, arrival);
+#else
+        return cudaSuccess;
+#endif
     }
 } // namespace JuicerCuda
+
+#if defined(JUICER_TEST_SEAMS)
+cudaError_t JuicerTest::reconstruct_half_grid_8x8(const float* reduced, float* accumulator, std::array<float, 3> weights, bool initialize, cudaStream_t stream) {
+    const auto& [weight, secondWeight, thirdWeight] = weights;
+    const auto apply = [&](const float* plane, JuicerCuda::Output output) {
+        JuicerCuda::enlarge_dir<<<1, 128, 0, stream>>>(JuicerCuda::Grid{8, 8}, plane, output);
+        return cudaGetLastError();
+    };
+    auto status = apply(reduced + 32, {accumulator, weight, initialize, {}});
+    if (status == cudaSuccess) {
+        const auto* second = thirdWeight != 0.F ? reduced + 48 : reduced;
+        status = apply(second, {accumulator, secondWeight, false, {}});
+    }
+    if (status == cudaSuccess && thirdWeight != 0.F) {
+        status = apply(reduced, {accumulator, thirdWeight, false, {}});
+    }
+    return status;
+}
+#endif

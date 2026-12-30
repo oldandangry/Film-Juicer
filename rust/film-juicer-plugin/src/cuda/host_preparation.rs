@@ -1,4 +1,4 @@
-//! Call-local backing for native Gaussian cache misses.
+//! Call-local backing for native Gaussian and DIR start cache misses.
 
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
@@ -11,7 +11,7 @@ use crate::cuda::optics;
 
 #[derive(Default)]
 pub(super) struct Backing {
-    pub(super) boundaries: Vec<film_juicer_core::film::dir::boundary::Boundary>,
+    pub(super) starts: Vec<Vec<[f64; 3]>>,
     gaussians: Vec<film_juicer_core::optics::GaussianKernel>,
 }
 
@@ -34,7 +34,7 @@ impl Call {
         sys::FjHostPreparation {
             user: self.backing.get().cast(),
             gaussian: Some(gaussian),
-            dir_boundary: Some(super::dir_boundary::prepare),
+            dir_start: Some(super::dir_start::prepare),
         }
     }
 }
@@ -146,36 +146,27 @@ mod tests {
     fn dir_callback_bounds_diagnostic_bytes() {
         let preparation = Call::new();
         let host = preparation.raw();
-        check_diagnostic(
-            "spatial DIR reflected-boundary arguments are invalid",
-            |error| {
-                // SAFETY: These ABI records contain only numbers and raw pointers.
-                let (mut view, mut reason) = unsafe {
-                    (
-                        std::mem::zeroed::<sys::FjDirBoundaryView>(),
-                        std::mem::zeroed::<sys::FjDirBoundaryFailure>(),
-                    )
-                };
-                // SAFETY: The live callback context and outputs are disjoint. A null
-                // input exercises the real callback's typed raw-argument rejection.
-                let result = unsafe {
-                    host.dir_boundary.unwrap()(
-                        host.user,
-                        std::ptr::null(),
-                        &mut view,
-                        &mut reason,
-                        error,
-                    )
-                };
-                assert_eq!(
-                    (result.category, result.api, result.native_code),
-                    (sys::FJ_STATUS_UNSUPPORTED_INPUT, sys::FJ_API_NONE, 0)
-                );
-                assert_eq!(reason.reason, sys::FJ_DIR_BOUNDARY_RAW);
-                assert!(view.weights.is_null());
-                assert_eq!(view.count, 0);
-            },
-        );
+        check_diagnostic("spatial DIR start arguments are invalid", |error| {
+            // SAFETY: These ABI records contain only numbers and raw pointers.
+            let (mut view, mut reason) = unsafe {
+                (
+                    std::mem::zeroed::<sys::FjDirStartView>(),
+                    std::mem::zeroed::<sys::FjDirStartFailure>(),
+                )
+            };
+            // SAFETY: The live callback context and outputs are disjoint. A null
+            // input exercises the real callback's typed raw-argument rejection.
+            let result = unsafe {
+                host.dir_start.unwrap()(host.user, std::ptr::null(), &mut view, &mut reason, error)
+            };
+            assert_eq!(
+                (result.category, result.api, result.native_code),
+                (sys::FJ_STATUS_UNSUPPORTED_INPUT, sys::FJ_API_NONE, 0)
+            );
+            assert_eq!(reason.reason, sys::FJ_DIR_START_RAW);
+            assert!(view.weights.data.is_null());
+            assert_eq!(view.weights.count, 0);
+        });
     }
 
     #[test]

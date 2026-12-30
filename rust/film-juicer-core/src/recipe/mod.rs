@@ -357,37 +357,9 @@ fn dir_diagnostic(
     f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
     use dir::Error;
-    let (field, requirement, channel, sample) = match *error {
-        Error::Matrix => ("matrix", "finite", None, None),
-        Error::LogExposure { sample } => {
-            ("log_exposure", "strictly_increasing", None, Some(sample))
-        }
-        Error::DensityMaximum => ("density_max", "finite_positive", None, None),
-        Error::ReceiverK { channel } => (
-            "receiver_k",
-            "finite_positive_when_coupled",
-            Some(channel),
-            None,
-        ),
-        Error::DonorK { channel } => ("donor_k", "finite_positive", Some(channel), None),
-        Error::DonorLangmuir { channel, sample } => (
-            "donor_langmuir",
-            "finite_defined",
-            Some(channel),
-            Some(sample),
-        ),
-        Error::ReceiverLangmuir { channel, sample } => (
-            "receiver_langmuir",
-            "finite_defined",
-            Some(channel),
-            Some(sample),
-        ),
-        Error::CompensatedAxis { channel, sample } => (
-            "compensated_axis",
-            "finite_float_representable",
-            Some(channel),
-            Some(sample),
-        ),
+    let (field, requirement, sample) = match *error {
+        Error::LogExposure { sample } => ("log_exposure", "strictly_increasing", Some(sample)),
+        Error::DensityMaximum => ("density_max", "finite_positive", None),
         Error::Size | Error::Allocation => return write!(f, "{error}"),
     };
     write!(
@@ -395,9 +367,6 @@ fn dir_diagnostic(
         "component=dir route={} profile={stock} field={field}",
         route_key(route)
     )?;
-    if let Some(channel) = channel {
-        write!(f, " channel={channel}")?;
-    }
     if let Some(sample) = sample {
         write!(f, " sample={sample}")?;
     }

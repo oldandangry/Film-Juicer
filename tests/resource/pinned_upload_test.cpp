@@ -1569,42 +1569,27 @@ namespace {
 
     INSTANTIATE_TEST_SUITE_P(RecordFailure, PinnedUploadRecordFailure, testing::Values(cudaErrorInvalidResourceHandle, cudaErrorContextIsDestroyed));
 
-    TEST_F(PinnedUpload, DirColdCallbackInstallsBothMatricesAndStagesWeights) {
-        const std::filesystem::path path(JUICER_DIR_BOUNDARY_FIXTURE);
-        const auto context = Json::parse(std::ifstream(path));
-        ASSERT_EQ(context.at("preset"), JUICER_TEST_PRESET_NAME);
-        const auto fixture = Json::parse(std::ifstream(path.parent_path() / context.at("payload").get<std::string>()));
-        const auto& rows = fixture.at("cases");
+    TEST_F(PinnedUpload, DirColdCallbackInstallsBothStartsAndStagesWeights) {
+        const auto fixture = Json::parse(std::ifstream(JUICER_DIR_LAYOUT_FIXTURE));
+        const auto& rows = fixture.at("filters");
         const auto row = std::ranges::find_if(rows, [](const Json& item) {
-            return item.at("input").at("name") == "literal-9x6";
+            return item.at("width") == 9 && item.at("height") == 6;
         });
         ASSERT_NE(row, rows.end());
-        ASSERT_TRUE(row->at("success").get<bool>());
-        const auto& horizontal = row->at("horizontal");
-        const auto& vertical = row->at("vertical");
-        auto expected = horizontal.at("weights").get<std::vector<std::uint64_t>>();
-        const auto verticalWeights = vertical.at("weights").get<std::vector<std::uint64_t>>();
-        expected.insert(expected.end(), verticalWeights.begin(), verticalWeights.end());
+        const auto samples = row->at("starts").get<std::vector<double>>();
+        std::vector<std::uint64_t> expected(samples.size());
+        std::ranges::transform(samples, expected.begin(), [](double sample) {
+            return std::bit_cast<std::uint64_t>(sample);
+        });
+        Spektrafilm::DirSlot component{};
+        component.sigmaPixels = row->at("sigma").get<double>();
+        component.part.participating = true;
+        component.part.filter = JuicerCuda::DirFilter::Wide;
+        component.startIdentity = 42;
 
-        Spektrafilm::DirGaussianComponentPlan component{};
-        component.sigmaPixels = 4.0F;
-        component.weight = 1.F;
-        component.radius = 12;
-        component.referenceOperator = Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect;
-        component.iir.feedforward = 0.5;
-        component.iir.feedback = {0.5, 0.0, 0.0};
-        component.iir.normalizationDenominator = 2.0;
-        component.iir.feedforwardNumerator = 1.0;
-        component.iir.feedbackNumerators = {1.0, 0.0, 0.0};
-        component.boundaryTruncationAccuracy = 1e-11;
-        component.boundaryCertificationTolerance = 1e-6;
-        component.boundaryDerivationVersion = 1;
-        component.boundaryIdentity = row->at("key").get<std::uint64_t>();
-
-        using Boundary = JuicerCuda::Resources::DeviceSpatialDirBoundary;
-        Boundary& boundary = resources->spatialDirBoundaries[0];
+        auto& boundary = resources->dirStarts[0];
         struct Preparation {
-            FjDirBoundaryView view{};
+            FjDirStartView view{};
             bool fail = true;
             unsigned calls = 0;
         } preparation{};
@@ -1612,20 +1597,15 @@ namespace {
         std::ranges::transform(expected, candidate.get(), [](std::uint64_t word) {
             return std::bit_cast<double>(word);
         });
-        preparation.view = {
-            candidate.get(), expected.size(), component.boundaryIdentity, 9, 6, static_cast<int>(horizontal.at("weights").size() / 3), static_cast<int>(vertical.at("weights").size() / 3), horizontal.at("terminal_size").get<int>(), vertical.at("terminal_size").get<int>(), {}, {}};
-        for (std::size_t i = 0; i < 9; ++i) {
-            preparation.view.horizontal_terminal[i] = std::bit_cast<double>(horizontal.at("terminal").at(i).get<std::uint64_t>());
-            preparation.view.vertical_terminal[i] = std::bit_cast<double>(vertical.at("terminal").at(i).get<std::uint64_t>());
-        }
-        const FjHostPreparation host{&preparation, nullptr, [](void* user, const FjDirBoundaryInput* input, FjDirBoundaryView* out, FjDirBoundaryFailure* detail, FjErrorBuffer*) -> FjStatus {
+        preparation.view = {{candidate.get(), expected.size()}, component.startIdentity, 9, 6};
+        const FjHostPreparation host{&preparation, nullptr, [](void* user, const FjDirStartInput* input, FjDirStartView* out, FjDirStartFailure* detail, FjErrorBuffer*) -> FjStatus {
                                          auto& data = *static_cast<Preparation*>(user);
                                          ++data.calls;
-                                         EXPECT_EQ(input->component.boundary_identity, data.view.identity);
-                                         EXPECT_EQ(input->width, data.view.width);
+                                         EXPECT_EQ(input->identity, data.view.identity);
+                                         EXPECT_EQ(input->width, 9);
                                          EXPECT_EQ(input->height, data.view.height);
                                          if (data.fail) {
-                                             detail->reason = FJ_DIR_BOUNDARY_ALLOCATION;
+                                             detail->reason = FJ_DIR_START_ALLOCATION;
                                              return {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0};
                                          }
                                          *out = data.view;
@@ -1636,7 +1616,7 @@ namespace {
             if (!JuicerCuda::wait_for_table_uploads(*resources, stream, failure)) {
                 return false;
             }
-            const bool result = JuicerCuda::ensure_spatial_dir_boundary(*resources, boundary, component, 9, 6, stream, failure, &host);
+            const bool result = JuicerCuda::ensure_dir_starts(*resources, boundary, component, 9, 6, stream, failure, &host);
             staging = calls.lastEvent;
             JuicerCuda::Failure fence;
             EXPECT_TRUE(JuicerCuda::record_frame_use_event(*resources, stream, "direct table test", fence).succeeded()) << fence.diagnostic;
@@ -1647,12 +1627,12 @@ namespace {
         EXPECT_EQ(boundary.weights, nullptr);
         preparation.fail = false;
         const auto admitted = preparation.view;
-        preparation.view.count = std::numeric_limits<std::size_t>::max();
+        preparation.view.weights.count = std::numeric_limits<std::size_t>::max();
         EXPECT_FALSE(ensure());
         EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
         EXPECT_EQ(calls.copies, 0U);
         preparation.view = admitted;
-        preparation.view.horizontal_length = std::numeric_limits<int>::max();
+        preparation.view.width = std::numeric_limits<int>::max();
         EXPECT_FALSE(ensure());
         EXPECT_EQ(failure.status.category, FJ_STATUS_PREPARATION_FAILURE);
         EXPECT_EQ(calls.copies, 0U);
@@ -1665,12 +1645,10 @@ namespace {
         };
         ASSERT_TRUE(ensure()) << failure.diagnostic;
         ASSERT_TRUE(gate);
-        EXPECT_EQ(boundary.horizontalTerminalSize, preparation.view.horizontal_terminal_size);
-        EXPECT_EQ(boundary.verticalTerminalSize, preparation.view.vertical_terminal_size);
-        for (std::size_t i = 0; i < 9; ++i) {
-            EXPECT_EQ(std::bit_cast<std::uint64_t>(boundary.horizontalTerminalMatrix[i]), horizontal.at("terminal").at(i).get<std::uint64_t>());
-            EXPECT_EQ(std::bit_cast<std::uint64_t>(boundary.verticalTerminalMatrix[i]), vertical.at("terminal").at(i).get<std::uint64_t>());
-        }
+        EXPECT_EQ(boundary.width, 9);
+        EXPECT_EQ(boundary.height, 6);
+        EXPECT_TRUE(boundary.complete);
+        EXPECT_EQ(boundary.bytes, samples.size() * sizeof(double));
         auto* const first = boundary.weights;
         auto* const pending = staging;
         ASSERT_EQ(cudaEventQuery(pending), cudaErrorNotReady);
@@ -1684,7 +1662,7 @@ namespace {
         EXPECT_EQ(read<std::uint64_t>(boundary.weights, expected.size()), expected);
         EXPECT_FALSE(gate->timed_out());
 
-        // Begin the old boundary's last read after the replacement allocates.
+        // Begin the old pair's last read after the replacement allocates.
         // This keeps it pending through installation even with a synchronous
         // device allocator. The retirement event follows that queued read.
         gate.reset();
@@ -1692,9 +1670,9 @@ namespace {
         std::ranges::transform(expected, candidate.get(), [](std::uint64_t word) {
             return std::bit_cast<double>(word);
         });
-        component.boundaryIdentity ^= 1U;
-        preparation.view.identity = component.boundaryIdentity;
-        preparation.view.weights = candidate.get();
+        component.startIdentity ^= 1U;
+        preparation.view.identity = component.startIdentity;
+        preparation.view.weights.data = candidate.get();
         struct LastRead {
             std::optional<UploadGate>& gate;
             const double* oldWeights;
@@ -1710,7 +1688,7 @@ namespace {
         ASSERT_TRUE(ensure()) << failure.diagnostic;
         ASSERT_TRUE(gate);
         EXPECT_NE(boundary.weights, first);
-        EXPECT_EQ(boundary.derivation.identity, component.boundaryIdentity);
+        EXPECT_EQ(boundary.identity, component.startIdentity);
         EXPECT_EQ(preparation.calls, 5U);
         EXPECT_EQ(cudaStreamQuery(stream), cudaErrorNotReady);
         candidate.reset();

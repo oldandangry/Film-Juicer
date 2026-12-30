@@ -1,5 +1,9 @@
 # Capture-film DIR and density bounds
 
+The original DIR tables here apply through `4487d05f`.
+The control inputs, film bounds and file errors remain in use.
+See the [current DIR records](../../../../../../tests/dir/reference/README.md).
+
 These immutable Film-Juicer characterizations were captured from the native
 producers at `aef712df8abf620eba0247741043a00e39d3bb52`, before translation.
 `manifest.json` retains the four native configurations, input/source identities,

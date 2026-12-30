@@ -76,12 +76,18 @@ namespace Gamut {
         return value < 0.0f ? -cbrtf(-value) : cbrtf(value);
     }
 
+    template <bool RoundFirstProduct = false>
     JUICER_GAMUT_HOST_DEVICE inline void multiply_float3x3(
         const float matrix[9],
-        const float input[3],
-        float output[3]) {
-        output[0] = matrix[0] * input[0] + matrix[1] * input[1] +
-                    matrix[2] * input[2];
+        const float (&input)[3],
+        float (&output)[3]) {
+        if constexpr (RoundFirstProduct) {
+            const float first = matrix[0] * input[0];
+            output[0] = fmaf(matrix[2], input[2], fmaf(matrix[1], input[1], first));
+        } else {
+            output[0] = matrix[0] * input[0] + matrix[1] * input[1] +
+                        matrix[2] * input[2];
+        }
         output[1] = matrix[3] * input[0] + matrix[4] * input[1] +
                     matrix[5] * input[2];
         output[2] = matrix[6] * input[0] + matrix[7] * input[1] +
@@ -169,9 +175,10 @@ namespace Gamut {
         return first + lightnessFraction * (second - first);
     }
 
+    template <bool FusedScan>
     JUICER_GAMUT_HOST_DEVICE inline void compress_output_oklch(
         const OutputCompressionView& view,
-        float rgb[3]) {
+        float (&rgb)[3]) {
         float xyz[3];
         multiply_float3x3(view.nativeRgbToD65Xyz, rgb, xyz);
         float lms[3];
@@ -180,7 +187,9 @@ namespace Gamut {
         lms[1] = signed_cube_root(lms[1]);
         lms[2] = signed_cube_root(lms[2]);
         float lab[3];
-        multiply_float3x3(view.oklabLmsRootToLab, lms, lab);
+        // Fused scans round the first lightness product before the two FMAs.
+        // A one-ulp change here can change the interpolated chroma boundary.
+        multiply_float3x3<FusedScan>(view.oklabLmsRootToLab, lms, lab);
         lab[0] = output_reinhard_knee(lab[0], view.lightnessKnee);
         const float chroma = hypotf(lab[1], lab[2]);
         if (chroma > 0.0f) {

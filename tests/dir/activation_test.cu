@@ -21,6 +21,8 @@
 
 #include "Cuda/Film/DirDensity.cuh"
 #include "dir_observation.h"
+#include "record_words.h"
+#include "picture_reference.h"
 
 namespace {
     using Json = nlohmann::json;
@@ -35,33 +37,7 @@ namespace {
         return films;
     }
 
-    template <typename T>
-    std::vector<T> decode(const Json& words) {
-        using Bits = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
-        constexpr std::size_t digits = sizeof(T) * 2;
-        std::string packed;
-        if (words.is_array()) {
-            for (const auto& word : words) {
-                packed += word.get<std::string>();
-            }
-        } else {
-            packed = words.get<std::string>();
-        }
-        if (packed.empty() || packed.size() % digits) {
-            throw std::runtime_error("partial DIR table");
-        }
-        std::vector<T> result;
-        for (std::size_t i = 0; i < packed.size(); i += digits) {
-            Bits bits{};
-            const auto* start = packed.data() + i;
-            const auto parsed = std::from_chars(start, start + digits, bits, 16);
-            if (parsed.ec != std::errc{} || parsed.ptr != start + digits) {
-                throw std::runtime_error("invalid DIR table word");
-            }
-            result.push_back(std::bit_cast<T>(bits));
-        }
-        return result;
-    }
+    using JuicerTest::decode;
 
     void check_cuda(cudaError_t status) {
         if (status != cudaSuccess) {
@@ -232,6 +208,85 @@ namespace {
         EXPECT_EQ(download(flag, 1)[0], 0);
     }
 
+    // Explicit study only. The Rust search emits real table bytes and
+    // input pairs. Compute the comparison independently on each replay.
+    TEST(DirStudy, Witnesses) {
+        const auto* path = std::getenv("FJ_DIR_STUDY");
+        ASSERT_NE(path, nullptr);
+        std::ifstream input(path);
+        ASSERT_TRUE(input);
+        std::size_t visits = 0;
+        for (std::string line; std::getline(input, line);) {
+            const auto row = Json::parse(line);
+            const auto name = row.at("name").get<std::string>();
+            SCOPED_TRACE(name);
+            const auto gamma = row.at("gamma").get<float>();
+            Storage storage;
+            const Film film(storage, {row.at("axis"), row.at("normalized"), gamma}, row);
+            JuicerTest::DirReference reference;
+            reference.axis = decode<float>(row.at("axis"));
+            reference.gamma = gamma;
+            reference.recipe = 2;
+            const auto normalized = decode<float>(row.at("normalized"));
+            for (int c = 0; c < 3; ++c) {
+                auto& channel = reference.channels[c];
+                for (std::size_t i = c; i < normalized.size(); i += 3) {
+                    channel.density.push_back(normalized[i]);
+                }
+                channel.shares = decode<float>(row.at("shares").at(c));
+                channel.hold = decode<double>(row.at("hold").at(c));
+                channel.scale = decode<double>(row.at("scale").at(c));
+                for (int i = 0; i < 3; ++i) {
+                    channel.weights[i] = film.tables.weights[i][c];
+                }
+            }
+            std::vector<float> raw;
+            std::vector<float> expected[3], densities;
+            for (const auto& words : row.at("pair")) {
+                const auto point = decode<float>(words);
+                ASSERT_EQ(point.size(), 3U);
+                raw.insert(raw.end(), point.rbegin(), point.rend());
+                for (int c = 0; c < 3; ++c) {
+                    expected[c].push_back(reference.source(point.data(), c));
+                }
+            }
+            ASSERT_EQ(raw.size(), 6U);
+            auto* flag = storage.allocate<int>(1, 0);
+            JuicerCuda::DirSource planes{};
+            planes.count = 3;
+            for (int c = 0; c < 3; ++c) {
+                planes.raw[c] = storage.allocate<float>(2);
+                for (std::size_t i = 0; i < 2; ++i) {
+                    const float rgb[]{raw[3 * i + 2], raw[3 * i + 1], raw[3 * i]};
+                    densities.push_back(reference.density(rgb, c, expected[c][i]));
+                }
+            }
+            const auto* logs = storage.upload(raw, 6);
+            source_pixels<<<1, 64>>>(film, logs, planes, flag, 2, false);
+            check_cuda(cudaGetLastError());
+            for (int c = 0; c < 3; ++c) {
+                exact(planes.raw[c], expected[c]);
+            }
+            auto* result = storage.allocate<float>(6);
+            develop_pixels<<<1, 64>>>(film, logs, planes, result, flag, 2, false);
+            check_cuda(cudaGetLastError());
+            exact(result, densities);
+            ASSERT_EQ(download(flag, 1)[0], 0);
+            const auto actual = download(result, 6);
+            const auto channel = row.at("channel").get<std::size_t>();
+            const double a = actual.at(2 * channel);
+            const double b = actual.at(2 * channel + 1);
+            const double difference = row.at("slide").get<bool>() ? b - a : a - b;
+            EXPECT_EQ(difference, row.at("worst").get<double>());
+            EXPECT_LE(difference, 0.0001);
+            std::printf("device %s receiver=%zu from=%.12g to=%.12g wrong_way=%.12g\n", name.c_str(), channel, a, b, difference);
+            ++visits;
+        }
+        EXPECT_TRUE(input.eof());
+        EXPECT_GT(visits, 0U);
+        std::printf("verified %zu device witnesses\n", visits);
+    }
+
     TEST(Dir, Developments) {
         ASSERT_EQ(curves().size(), 88u);
         int complete = 0;
@@ -245,7 +300,7 @@ namespace {
     }
 
     TEST(Dir, Custom) {
-        ASSERT_EQ(records().at("custom").size(), 4u);
+        ASSERT_EQ(records().at("custom").size(), 5u);
         for (const auto& input : records().at("custom")) {
             SCOPED_TRACE(input.at("gamma").dump());
             compare_pixels({input.at("axis"), input.at("normalized"), input.at("gamma").get<float>()}, input.at("tables"), 4);

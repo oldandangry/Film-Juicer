@@ -19,7 +19,7 @@
 > [!NOTE]
 > Film-Juicer is built on **[spektrafilm](https://github.com/andreavolpato/spektrafilm)** by [Andrea Volpato](https://github.com/andreavolpato). Its photographic model, profile data and reference implementation are the foundation of this plug-in. Please consider supporting that project.
 
-Film-Juicer models how a film stock responds to light, how it develops, and how it is printed and scanned. It is under active development. Changes to the photographic model can change existing renders, so check a new version against your grade.
+Film-Juicer models how a film stock responds to light, how it develops, and how it is printed and scanned. Film-Juicer uses its own model of development inhibitor release (DIR) and its own wide diffusion filter. It is under active development. Changes to the photographic model can change existing renders, so check a new version against your grade.
 
 ## ![](docs/readme/section-mark.svg)Install
 
@@ -160,7 +160,15 @@ The Portra 400 portrait above was pulled half a stop. Try the same pull on a few
 
 The two pre-pushed Portra 800 profiles and Kodachrome 64 have fixed development. Many of the modelled responses are estimates, including all two-stop pulls.
 
+DIR uses the film curve after this change in development. It preserves the response to an even grey exposure.
+
 [Stock data, model and limitations](docs/film-processing.md)
+
+### Development tuning
+
+DIR couplers let developing layers influence one another. The stock setting uses the film's strengths. Custom strengths let you change how much each layer influences each of the others. Diffusion spreads that influence to nearby parts of the picture.
+
+Saved grades with DIR enabled can look different, including grades with no push or pull. Check colour and edge contrast at full resolution on both film scans and prints. For a comparison with the developed film alone, set the DIR amount to zero.
 
 ### Grain v2 (beta)
 

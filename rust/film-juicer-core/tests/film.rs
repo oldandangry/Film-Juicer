@@ -23,7 +23,11 @@ fn film_gamma_checks_host_precision_before_narrowing() {
     let assets = Assets::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
     let profile = assets.film("kodak_portra_400").unwrap();
     for (raw, narrowed) in [(0.05_f64, 0.05_f32), (4.0, 4.0)] {
-        assert_eq!(capture_gamma(raw).unwrap().to_bits(), narrowed.to_bits());
+        assert_eq!(capture_gamma(raw).unwrap().to_bits(), raw.to_bits());
+        assert_eq!(
+            (capture_gamma(raw).unwrap() as f32).to_bits(),
+            narrowed.to_bits()
+        );
         assert!(
             Development::new(
                 profile.clone(),

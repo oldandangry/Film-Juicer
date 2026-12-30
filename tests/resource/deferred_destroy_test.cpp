@@ -19,6 +19,7 @@
 #include <cuda_runtime.h>
 
 #include "Cuda/Diffusion/DiffusionInternals.h"
+#include "Cuda/Film/DirValues.h"
 #include "Cuda/JuicerCudaResourceOperations.h"
 #include "Cuda/Resources/ResourceInternals.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceCore.h"
@@ -1593,6 +1594,10 @@ namespace {
 } // namespace
 
 namespace JuicerCuda::ResourceOperations {
+    int dir_band_samples() noexcept {
+        return kDirBandSamples;
+    }
+
     int halation_band_samples() noexcept {
         return 65536;
     }

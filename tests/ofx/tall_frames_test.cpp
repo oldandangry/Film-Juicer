@@ -20,6 +20,8 @@
 #include "Cuda/JuicerCudaBlur.h"
 #include "production_images.h"
 #include "tall_frame_pixels.h"
+#include "dir_observation.h"
+#include "tall_spread.h"
 
 namespace {
     struct Launch {
@@ -41,6 +43,10 @@ namespace {
     thread_local cudaError_t nextSetupError = cudaSuccess;
     thread_local std::vector<float> beforeStride;
     thread_local bool simulateStop = false;
+    thread_local unsigned dirLaunches = 0;
+    thread_local unsigned rejectDir = 0;
+    thread_local unsigned reductions = 0;
+    thread_local float longestDir = 0;
     thread_local int dedicated = -1;
     thread_local bool hasCarry = false;
     thread_local cudaError_t launchError = cudaSuccess;
@@ -48,6 +54,39 @@ namespace {
 
 namespace JuicerTest {
     thread_local bool forceDedicatedFilter = false;
+
+    cudaError_t before_dir_pass(const char* stage, cudaStream_t stream) {
+        ++dirLaunches;
+        if (dirLaunches == rejectDir) {
+            return cudaErrorInvalidConfiguration;
+        }
+        reductions += std::string_view(stage) == "reduce";
+        return beginEvent ? cudaEventRecord(beginEvent, stream) : cudaSuccess;
+    }
+
+    cudaError_t after_dir_pass(const char* stage, cudaStream_t stream) {
+        if (!endEvent) {
+            return cudaSuccess;
+        }
+        cudaError_t status;
+        float ms = 0;
+        std::size_t free = 0, total = 0;
+        if ((status = cudaEventRecord(endEvent, stream)) != cudaSuccess ||
+            (status = cudaEventSynchronize(endEvent)) != cudaSuccess ||
+            (status = cudaEventElapsedTime(&ms, beginEvent, endEvent)) != cudaSuccess ||
+            (status = cudaMemGetInfo(&free, &total)) != cudaSuccess) {
+            return status;
+        }
+        if (ms > longestDir || dirLaunches == 1) {
+            std::printf("DIR peak stage=%s launch=%u free=%zu ms=%.6f\n", stage, dirLaunches, free, ms);
+            std::fflush(stdout);
+            longestDir = ms;
+        }
+        if (free <= (3ULL << 30)) {
+            return cudaErrorMemoryAllocation;
+        }
+        return ms < 50.F ? cudaSuccess : cudaErrorLaunchTimeout;
+    }
 
     void observe_filter(bool dedicatedFilter, bool carry) {
         dedicated = static_cast<int>(dedicatedFilter);
@@ -346,6 +385,9 @@ namespace {
             JuicerTest::forceDedicatedFilter = false;
             JuicerTest::calls.imageBlockRows = 65535;
             JuicerTest::calls.halationBandSamples = 65536;
+            JuicerTest::calls.dirBandSamples = JuicerCuda::kDirBandSamples;
+            JuicerTest::reset_dir_lines();
+            rejectDir = 0;
             EXPECT_EQ(cudaStreamSynchronize(nullptr), cudaSuccess);
             if (effect) {
                 EXPECT_EQ(plugin->mainEntry(kOfxActionDestroyInstance, effect, nullptr, nullptr), kOfxStatOK);
@@ -458,6 +500,30 @@ namespace {
             ASSERT_NO_FATAL_FAILURE(compare());
             host.set_value(effect, "CouplersActive", {1});
             ASSERT_NO_FATAL_FAILURE(compare({"pipeline_direct_kernel"}));
+            host.set_value(effect, "CouplersDiffusionSizeUm", {200.});
+            host.set_value(effect, "CameraFilmFormatMm", {8.});
+            ASSERT_NO_FATAL_FAILURE(compare({"dir_source_kernel"}));
+            JuicerTest::calls.imageBlockRows = 3;
+            reject = "dir_source_kernel";
+            occurrence = 2;
+            launches.clear();
+            const auto failedSource = plugin->mainEntry(kOfxImageEffectActionRender, effect, host.action_args(), nullptr);
+            reject = {};
+            EXPECT_EQ(failedSource, kOfxStatErrFatal);
+            EXPECT_EQ(launches.size(), 2U);
+            EXPECT_EQ(launchError, JuicerTest::zero_grid_status());
+            ASSERT_NO_FATAL_FAILURE(compare({"dir_source_kernel"}));
+            JuicerTest::calls.dirBandSamples = 64;
+            dirLaunches = 0;
+            rejectDir = 2;
+            const auto failedSpread = plugin->mainEntry(kOfxImageEffectActionRender, effect, host.action_args(), nullptr);
+            rejectDir = 0;
+            EXPECT_EQ(failedSpread, kOfxStatErrFatal);
+            EXPECT_EQ(dirLaunches, 2U);
+            ASSERT_NO_FATAL_FAILURE(compare({"dir_source_kernel"}));
+            JuicerTest::calls.dirBandSamples = JuicerCuda::kDirBandSamples;
+            host.set_value(effect, "CouplersDiffusionSizeUm", {0.});
+            host.set_value(effect, "CameraFilmFormatMm", {35.});
             host.set_value(effect, "HalationActive", {1});
             launchError = cudaSuccess;
             reject = "camera_film_linear_exposure_kernel";
@@ -582,7 +648,7 @@ namespace {
                 }
             }
             // Rows start at the left, columns at the last memory row.
-            for (const int band : {65536, 32749}) {
+            for (const int band : {65536, 32768, 32749}) {
                 const int step = band * scale;
                 for (int x = step; x < width; x += step) {
                     edges(x - 1, 0);
@@ -607,7 +673,12 @@ namespace {
             const std::size_t plane = static_cast<std::size_t>(width) * height * sizeof(float);
             const std::size_t image = static_cast<std::size_t>(raster.pitch) * height * sizeof(float);
             std::printf("initial free=%zu total=%zu input=%zu output=%zu comparison=%zu plane=%zu\n", free, total, image, image, image, plane);
-            ASSERT_GT(free, 3 * image + 30 * plane + (3ULL << 30));
+            const auto starts = 24ULL * (width + height);
+            const auto carry = sizeof(JuicerCuda::DirLine) * static_cast<std::size_t>(std::min(width, height));
+            const bool reduced = height == 1048562 || height == 131080 || height == 65536;
+            const auto startBudget = reduced ? 3 * starts : starts;
+            std::printf("DIR start budget=%llu carry=%zu reserve=3GiB\n", static_cast<unsigned long long>(startBudget), carry);
+            ASSERT_GT(free, 3 * image + 30 * plane + startBudget + carry + (3ULL << 30));
             ASSERT_EQ(cudaEventCreate(&beginEvent), cudaSuccess);
             ASSERT_EQ(cudaEventCreate(&endEvent), cudaSuccess);
             ASSERT_NO_FATAL_FAILURE(open(route, width, height, true));
@@ -732,6 +803,61 @@ namespace {
                     band = 65536;
                 }
             };
+            // Exercise the ten panel formats across the ten required
+            // heights and both authored bounds on the transposed scenes.
+            constexpr std::array heights{524280, 524281, 1048560, 1048561, 1048562, 2097120, 2097121, 2097122, 5592405, 5592406};
+            constexpr std::array formats{25., 36., 56., 70., 120., 11.66, 21.95, 24.89, 37.72, 70.4};
+            const auto index = std::ranges::find(heights, height) - heights.begin();
+            double mm = 35.;
+            if (index < static_cast<int>(formats.size())) {
+                mm = formats[index];
+            } else if (width == 524281) {
+                mm = 8.;
+            } else if (width == 2097121) {
+                mm = 120.;
+            }
+            host.set_value(effect, "CameraFilmFormatMm", {mm});
+            host.set_value(effect, "CouplersDiffusionSizeUm", {200.});
+            host.set_value(effect, "CouplersDiffusionTailWeight", {reduced ? 0.25 : 0.});
+            host.set_value(effect, "CouplersDiffusionTailUm", {200.});
+            Samples control;
+            auto& dirBand = JuicerTest::calls.dirBandSamples;
+            for (const int step : {32768, 32749}) {
+                dirBand = step;
+                limit = step == 32768 ? 65535U : 32749U;
+                JuicerTest::reset_dir_lines();
+                dirLaunches = reductions = 0;
+                longestDir = 0;
+                ASSERT_NO_FATAL_FAILURE(draw());
+                ASSERT_GT(dirLaunches, 0U);
+                ASSERT_EQ(reductions > 0, reduced);
+                std::printf("DIR picture %dx%d format=%.17g band=%d launches=%u reductions=%u checked=%u max_ms=%.6f\n",
+                            width,
+                            height,
+                            mm,
+                            step,
+                            dirLaunches,
+                            reductions,
+                            JuicerTest::checked_dir_lines(),
+                            longestDir);
+                if (step == 32768) {
+                    ASSERT_GT(JuicerTest::checked_dir_lines(), 0U);
+                    if (height == 131080) {
+                        ASSERT_EQ(JuicerTest::checked_dir_receivers(), 7U);
+                    }
+                    ASSERT_NO_FATAL_FAILURE(gather("DIR", control));
+                    ASSERT_EQ(cudaMemcpy(reference, images.destination, bytes, cudaMemcpyDeviceToDevice), cudaSuccess);
+                } else {
+                    Samples changed;
+                    ASSERT_NO_FATAL_FAILURE(gather("DIR", changed));
+                    ASSERT_NO_FATAL_FAILURE(same(control, changed));
+                    ASSERT_NO_FATAL_FAILURE(check(height));
+                }
+            }
+            dirBand = JuicerCuda::kDirBandSamples;
+            host.set_value(effect, "CameraFilmFormatMm", {35.});
+            host.set_value(effect, "CouplersDiffusionSizeUm", {0.});
+            host.set_value(effect, "CouplersDiffusionTailWeight", {0.});
             host.set_value(effect, "HalationActive", {1});
             host.set_value(effect, "HalationScatterAmount", {0.0});
             host.set_value(effect, "HalationReflectionSource", {1});
@@ -782,7 +908,7 @@ namespace {
         run("NegativePrintScan");
     }
 
-    INSTANTIATE_TEST_SUITE_P(Real, TallPicture, testing::Values(Extent{8, 4096}, Extent{8, 16384}, Extent{8, 65536}, Extent{8, 131070}, Extent{7, 131071}, Extent{8, 262144}, Extent{8, 524280}, Extent{7, 524281}, Extent{8, 1048560}, Extent{7, 1048561}, Extent{8, 1048562}, Extent{8, 2097120}, Extent{7, 2097121}, Extent{8, 2097122}, Extent{8, 3145728}, Extent{8, 4194304}, Extent{7, 5592405}, Extent{8, 5592406}, Extent{4096, 8}, Extent{16384, 8}, Extent{65536, 8}, Extent{131073, 8}, Extent{262144, 8}, Extent{524281, 8}, Extent{1048560, 8}, Extent{2097121, 8}), [](const auto& info) {
+    INSTANTIATE_TEST_SUITE_P(Real, TallPicture, testing::Values(Extent{8, 4096}, Extent{8, 16384}, Extent{8, 65536}, Extent{8, 131070}, Extent{7, 131071}, Extent{8, 131080}, Extent{8, 262144}, Extent{8, 524280}, Extent{7, 524281}, Extent{8, 1048560}, Extent{7, 1048561}, Extent{8, 1048562}, Extent{8, 2097120}, Extent{7, 2097121}, Extent{8, 2097122}, Extent{8, 3145728}, Extent{8, 4194304}, Extent{7, 5592405}, Extent{8, 5592406}, Extent{4096, 8}, Extent{16384, 8}, Extent{65536, 8}, Extent{131073, 8}, Extent{262144, 8}, Extent{524281, 8}, Extent{1048560, 8}, Extent{2097121, 8}), [](const auto& info) {
         return std::to_string(info.param.width) + "x" + std::to_string(info.param.height);
     });
 

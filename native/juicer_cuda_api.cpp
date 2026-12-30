@@ -1,5 +1,8 @@
 #include "juicer_cuda_api.h"
 #include "juicer_cuda_owner.h"
+#if defined(JUICER_TEST_SEAMS)
+#include "picture_probe.h"
+#endif
 #include "juicer_cuda_prepared.h"
 
 #include <algorithm>
@@ -471,6 +474,7 @@ FjRenderOutcome fj_cuda_render(FjCuda* cuda, const FjCudaContext* context, const
 #if defined(JUICER_TEST_SEAMS)
         // Observe Rust's selection before the native gate.
         JuicerTest::before_render_admission(cuda, context, submission);
+        JuicerTest::observe_dir_tables(prepared);
 #endif
         JuicerCuda::PendingContextLossRecovery recovery;
         std::string diagnostic;

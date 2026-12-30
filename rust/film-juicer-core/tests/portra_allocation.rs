@@ -28,6 +28,7 @@ mod allocation_fault {
 
     struct FaultAllocator;
     static FAIL_ALIGNMENT: AtomicUsize = AtomicUsize::new(0);
+    static SKIP_MATCHES: AtomicUsize = AtomicUsize::new(0);
     static FAIL_SIZE: AtomicUsize = AtomicUsize::new(0);
 
     // SAFETY: Successful allocations and all deallocations use System with the
@@ -35,6 +36,10 @@ mod allocation_fault {
     unsafe impl GlobalAlloc for FaultAllocator {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             if layout.align() == FAIL_ALIGNMENT.load(Ordering::Relaxed)
+                && layout.size() == FAIL_SIZE.load(Ordering::Relaxed)
+                && SKIP_MATCHES
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_sub(1))
+                    .is_err()
                 && FAIL_SIZE
                     .compare_exchange(layout.size(), 0, Ordering::Relaxed, Ordering::Relaxed)
                     .is_ok()
@@ -57,6 +62,11 @@ mod allocation_fault {
     // A path buffer can have the same size as the owner. Match alignment too.
     // This binary runs one test so no other test can consume the armed fault.
     pub fn fail_once<T>(layout: Layout, operation: impl FnOnce() -> T) -> T {
+        fail_after(layout, 0, operation)
+    }
+
+    pub fn fail_after<T>(layout: Layout, matches: usize, operation: impl FnOnce() -> T) -> T {
+        SKIP_MATCHES.store(matches, Ordering::Relaxed);
         let size = layout.size();
         FAIL_ALIGNMENT.store(layout.align(), Ordering::Relaxed);
         FAIL_SIZE.store(size, Ordering::Relaxed);
@@ -155,6 +165,36 @@ fn portra_allocation_failure_preserves_cache_and_retry() {
         assert_ne!(current.development().hash(), original);
         assert!(current.development().density_curves_layers().is_some());
         assert_eq!(normal.development().hash(), original);
+        // Isolate the DIR allocator from development, including the second
+        // and third columns of each table. Retry against the same film.
+        use film::dir::{self, starts};
+        let build = || {
+            dir::Recipe::new(
+                current.development(),
+                dir::capture_defaults(true, true),
+                1.0,
+            )
+        };
+        let expected = build().unwrap();
+        for layout in [
+            Layout::array::<f32>(256).unwrap(),
+            Layout::array::<f64>(256).unwrap(),
+            Layout::array::<f64>(4097).unwrap(),
+        ] {
+            for matches in 0..3 {
+                assert!(matches!(
+                    allocation_fault::fail_after(layout, matches, build),
+                    Err(dir::Error::Allocation)
+                ));
+                assert_eq!(build().unwrap().tables(), expected.tables());
+            }
+        }
+        let request = starts::Request::new(3.0, 13, 17).unwrap();
+        assert_eq!(
+            fail_once(Layout::array::<[f64; 3]>(30).unwrap(), || request.weights()),
+            Err(starts::Error::Allocation)
+        );
+        assert_eq!(request.weights().unwrap().len(), 30);
     }
     let old_table = assets.grain_v2_table(&bank, 0.25).unwrap();
 

@@ -28,7 +28,6 @@
 #include "Cuda/Diffusion/JuicerCudaDiffusionResources.h"
 #include "Cuda/JuicerCudaPayloads.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceCore.h"
-#include "JuicerDirBoundary.h"
 #include "RenderValues.h"
 
 struct FjHostPreparation;
@@ -202,8 +201,8 @@ namespace JuicerCuda {
             std::size_t slots = 0;
         };
 
-        // One lease per distinct allocation used by any of the 19 Gaussian slots.
-        using GaussianFrameUses = std::array<std::shared_ptr<const GaussianAllocation>, 19>;
+        // One lease per distinct allocation used by any of the 15 Gaussian slots.
+        using GaussianFrameUses = std::array<std::shared_ptr<const GaussianAllocation>, 15>;
 
         struct PendingFrameUseEvent {
             RetiredEvent event;
@@ -254,17 +253,24 @@ namespace JuicerCuda {
             float sigma = 0.0f;
         };
 
-        struct DeviceSpatialDirBoundary {
+        struct DirStarts {
             bool complete = false;
             double* weights = nullptr;
             std::size_t bytes = 0;
-            int horizontalLength = 0;
-            int verticalLength = 0;
-            int horizontalTerminalSize = 0;
-            int verticalTerminalSize = 0;
-            std::array<double, 9> horizontalTerminalMatrix{};
-            std::array<double, 9> verticalTerminalMatrix{};
-            JuicerDirBoundary::Derivation derivation{};
+            double sigmaPixels = 0;
+            int width = 0;
+            int height = 0;
+            std::uint64_t identity = 0;
+        };
+
+        // A failed resize may replace one array before its peers. Keep each
+        // physical length until the owning allocation is retired.
+        struct DirReceiver {
+            float* shares = nullptr;
+            double* scale = nullptr;
+            double* hold = nullptr;
+            int shareCount = 0;
+            int scaleCount = 0;
         };
 
         struct DeviceOpticsScratch {
@@ -422,9 +428,7 @@ namespace JuicerCuda {
         DeviceCurve densB;
         DeviceCurve densG;
         DeviceCurve densR;
-        DeviceCurve dirDensB;
-        DeviceCurve dirDensG;
-        DeviceCurve dirDensR;
+        std::array<DirReceiver, 3> dirReceivers{};
         DeviceCurve sensB;
         DeviceCurve sensG;
         DeviceCurve sensR;
@@ -461,8 +465,7 @@ namespace JuicerCuda {
 
         DeviceOpticsScratch scannerScratch;
         DeviceSpatialDirScratch spatialDirScratch;
-        std::array<DeviceGaussianKernel, 4> spatialDirKernels{};
-        std::array<DeviceSpatialDirBoundary, 4> spatialDirBoundaries{};
+        std::array<DirStarts, 4> dirStarts{};
         DeviceGaussianKernel grainDyeKernel[3][3];
 
         // Four-byte scalar and fixed-array state follows the aligned resource owners.
@@ -606,29 +609,22 @@ namespace JuicerCuda {
         Resources::GaussianFrameUses& frameUses;
     };
 
-    bool ensure_spatial_dir_kernel(
-        Resources& resources,
-        GaussianBinding binding,
-        int radius,
-        float sigma,
-        Failure& outError,
-        const FjHostPreparation* hostPreparation = nullptr);
     bool clear_gaussian_kernel_binding(
         Resources& resources,
         Resources::DeviceGaussianKernel& kernel,
         Failure& outError);
-    bool ensure_spatial_dir_boundary(
+    bool ensure_dir_starts(
         Resources& resources,
-        Resources::DeviceSpatialDirBoundary& boundary,
-        const Spektrafilm::DirGaussianComponentPlan& component,
+        Resources::DirStarts& starts,
+        const Spektrafilm::DirSlot& slot,
         int width,
         int height,
         void* cudaStreamOpaque,
         Failure& outError,
         const FjHostPreparation* hostPreparation);
-    bool clear_spatial_dir_boundary_binding(
+    bool clear_dir_starts(
         Resources& resources,
-        Resources::DeviceSpatialDirBoundary& boundary,
+        Resources::DirStarts& starts,
         void* cudaStreamOpaque,
         Failure& outError);
     bool ensure_gaussian_kernel(

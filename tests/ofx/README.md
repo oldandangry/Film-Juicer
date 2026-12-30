@@ -3,10 +3,19 @@
 The linked host cases call the production discovery shim, Rust action dispatcher
 and native CUDA owner. The [production render probe](../ffi/production-ofx-render.cpp)
 loads the staged module and its resources. It compares guarded Direct and Print
-output against the selected `fixtures/spectral-v1/ordinary-${preset}.json` and
+output against the selected `fixtures/spectral-v1/dir-3c/ordinary-${preset}.json` and
 exercises edited Print and Grain v2 thumbnail returns, post-enqueue cancellation,
 and exactly-once release of both acquired images. The Grain v2 staged cases use
 the natural OFX instance seed.
+
+The ordinary files directly under `spectral-v1` describe the previous DIR
+through `4487d05f`. The `dir-3c` rows use the same four 7 × 5 inputs.
+Both linked Debug builds repeated the pictures cold and warm. The
+[independent evaluation](../dir/picture_reference.cpp) checked source,
+arrival and final film words before scanning or printing. Each system
+uses its own Debug rows for both presets with the existing comparison
+limits. The SHA-256 values in the preset files cover the compact, sorted
+JSON rows object.
 
 Use the [test guide](../README.md) for the host and serialized GPU selections.
 The [tagged OFX guide](https://github.com/oldandangry/Film-Juicer/blob/archive/spectral-cutover-2026-11/tests/ofx/README.md)

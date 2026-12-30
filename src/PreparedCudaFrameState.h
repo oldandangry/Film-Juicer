@@ -86,7 +86,8 @@ namespace JuicerProcess {
         JuicerCuda::Resources::DeviceGaussianKernel scannerLensBlur{};
         JuicerCuda::Resources::DeviceGaussianKernel scannerUnsharp{};
         JuicerCuda::Resources::DeviceGaussianKernel scannerGlare{};
-        std::array<JuicerCuda::Resources::DeviceGaussianKernel, 4> spatialDirKernels{};
+        void* dirCarry = nullptr;
+        int dirBandSamples = 0;
         WorkspaceDerivation requestedWorkspace;
         ScanErrorFrameStage scanErrorStage{};
         HighlightBoostFrameStage highlightBoostStage{};

@@ -17,7 +17,7 @@ else()
     set(JUICER_TEST_PRESET_NAME "linux-${JUICER_TEST_CONFIGURATION}")
 endif()
 set(JUICER_ORDINARY_FIXTURE
-    "${CMAKE_CURRENT_SOURCE_DIR}/ofx/fixtures/spectral-v1/ordinary-${JUICER_TEST_PRESET_NAME}.json")
+    "${CMAKE_CURRENT_SOURCE_DIR}/ofx/fixtures/spectral-v1/dir-3c/ordinary-${JUICER_TEST_PRESET_NAME}.json")
 set(JUICER_TEST_ARTIFACT_ROOT
     "${JUICER_TEST_ROOT}/out/validation/${JUICER_TEST_PRESET_NAME}")
 include("${CMAKE_CURRENT_SOURCE_DIR}/ResourceStaging.cmake")
@@ -355,6 +355,12 @@ juicer_add_staged_test(Ffi.Gpu.PortraPrintDiffusion
         "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.PortraPrintDiffusion PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+juicer_add_staged_test(Ofx.Gpu.DirControls
+    COMMAND JuicerProductionPreparedRenderProbe --dir-controls
+        "${JUICER_STAGED_MODULE}"
+        "${JUICER_TEST_ARTIFACT_ROOT}")
+set_tests_properties(Ofx.Gpu.DirControls PROPERTIES
+    LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 juicer_add_staged_test(Ofx.Gpu.FilmProcessing
     COMMAND JuicerProductionPreparedRenderProbe --film-processing
         "${JUICER_STAGED_MODULE}"
@@ -437,7 +443,7 @@ target_link_libraries(JuicerScannerSpectralTests PRIVATE
 add_test(NAME Scanner.Gpu.PreGlareXyz COMMAND JuicerScannerSpectralTests --gtest_fail_if_no_test_selected)
 set_tests_properties(Scanner.Gpu.PreGlareXyz PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
-add_executable(JuicerDirTests dir/activation_test.cu
+add_executable(JuicerDirTests dir/activation_test.cu dir/picture_reference.cpp
     "${JUICER_TEST_ROOT}/src/Cuda/Film/DirSpread.cu")
 target_include_directories(JuicerDirTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/dir")
 target_compile_definitions(JuicerDirTests PRIVATE JUICER_DIR_SPREAD_TESTS=1
@@ -459,6 +465,9 @@ set_tests_properties(Film.Gpu.Dir Film.Gpu.DirSpread PROPERTIES
     LABELS "gpu;reference" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
 add_executable(JuicerTallFrameTests
+    "${JUICER_TEST_ROOT}/src/Cuda/Film/DirSource.cu"
+    "${JUICER_TEST_ROOT}/src/Cuda/Film/DirSpread.cu"
+    dir/tall_spread.cpp
     "${JUICER_TEST_ROOT}/src/PreparedCudaFrame.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Film/FilmDevelop.cu"
     "${JUICER_TEST_ROOT}/src/Cuda/Film/JuicerCudaScatterHalation.cu"
@@ -472,8 +481,8 @@ add_executable(JuicerTallFrameTests
     "${JUICER_TEST_ROOT}/src/Cuda/Scan/SpectralScan.cu"
     resource/observed_operations.cpp ofx/instance_host.cpp ofx/production_images.cpp
     ofx/tall_frames_test.cpp ofx/tall_frame_pixels.cu scanner/halation_test.cpp scanner/halation_bands_test.cpp)
-target_include_directories(JuicerTallFrameTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/scanner")
-target_compile_definitions(JuicerTallFrameTests PRIVATE JUICER_TALL_FRAME_TESTS=1)
+target_include_directories(JuicerTallFrameTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/dir" "${CMAKE_CURRENT_SOURCE_DIR}/scanner")
+target_compile_definitions(JuicerTallFrameTests PRIVATE JUICER_TALL_FRAME_TESTS=1 JUICER_DIR_SPREAD_TESTS=1)
 target_link_libraries(JuicerTallFrameTests PRIVATE
     juicer_core film_juicer_rust juicer_test_dependencies juicer_ofx_headers CUDA::cuda_driver
     GTest::gtest juicer_host_gtest_main)
@@ -493,7 +502,7 @@ add_test(NAME Ofx.Gpu.TallFrames.Halation.Bands COMMAND JuicerTallFrameTests
     --gtest_filter=HalationBands.Stop:HalationBands.Small --gtest_fail_if_no_test_selected)
 set_tests_properties(Ofx.Gpu.TallFrames.Halation.Bands PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 foreach(route IN ITEMS Direct Print)
-    foreach(extent IN ITEMS 8x131070 7x131071 8x524280 7x524281 8x1048560 7x1048561 8x1048562
+    foreach(extent IN ITEMS 8x131070 7x131071 8x131080 8x524280 7x524281 8x1048560 7x1048561 8x1048562
             8x2097120 7x2097121 8x2097122 7x5592405 8x5592406 524281x8 2097121x8)
         add_test(NAME Ofx.Gpu.TallFrames.${route}.${extent}
             COMMAND JuicerTallFrameTests --gtest_filter=Real/TallPicture.${route}/${extent} --gtest_fail_if_no_test_selected)
@@ -516,8 +525,11 @@ add_executable(JuicerScannerRouteTests
     "${JUICER_TEST_ROOT}/src/Cuda/Resources/PinnedUploadPool.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/JuicerCudaFilmPayloads.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Executor/FilmStages.cpp"
-    "${JUICER_TEST_ROOT}/src/Cuda/Film/SpatialDir.cu"
+    "${JUICER_TEST_ROOT}/src/Cuda/Film/DirSource.cu"
+    "${JUICER_TEST_ROOT}/src/Cuda/Film/DirSpread.cu"
     "${JUICER_TEST_ROOT}/src/Cuda/Film/JuicerCudaScatterHalation.cu"
+    "${JUICER_TEST_ROOT}/src/Cuda/Film/FilmDevelop.cu"
+    dir/picture_reference.cpp dir/picture_test.cpp
     scanner/halation_test.cpp
     "${JUICER_TEST_ROOT}/src/Cuda/Executor/ScanStages.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Diffusion/DiffusionCache.cpp"
@@ -528,13 +540,15 @@ add_executable(JuicerScannerRouteTests
     "${JUICER_TEST_ROOT}/src/PreparedCudaFrameViews.cpp"
     scanner/routes_test.cpp scanner/post_effects_test.cpp resource/allocation_fault.cpp resource/observed_operations.cpp
     ofx/cancellation_test.cpp ofx/instance_host.cpp ofx/production_images.cpp)
-target_include_directories(JuicerScannerRouteTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/scanner" "${CMAKE_CURRENT_SOURCE_DIR}/resource")
+if(NOT MSVC)
+    set_property(SOURCE dir/picture_reference.cpp dir/tall_spread.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+endif()
+target_include_directories(JuicerScannerRouteTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/dir" "${CMAKE_CURRENT_SOURCE_DIR}/scanner" "${CMAKE_CURRENT_SOURCE_DIR}/resource")
 target_compile_definitions(JuicerScannerRouteTests PRIVATE
     JUICER_FAILURE_TEST_SEAMS=1
     JUICER_TEST_SEAMS=1
-    JUICER_DIR_LAYOUT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/scanner/dir-layouts.json"
-    JUICER_DIR_BOUNDARY_PAYLOAD="${CMAKE_CURRENT_SOURCE_DIR}/dir/boundary-fixtures/native-payload.json"
-    JUICER_DIR_HALF_GRID_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/scanner/dir-half-grid.json"
+    JUICER_DIR_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/dir/reference"
+    JUICER_DIR_LAYOUT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/dir/reference/layouts.json"
     JUICER_DIFFUSION_FRAME_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/diffusion/frame-fixtures/native-payload.json")
 target_link_libraries(JuicerScannerRouteTests PRIVATE
     juicer_core film_juicer_rust juicer_test_dependencies juicer_ofx_headers CUDA::cuda_driver
@@ -571,7 +585,8 @@ add_executable(JuicerPinnedUploadTests
 target_compile_definitions(JuicerPinnedUploadTests PRIVATE
     JUICER_TEST_PRESET_NAME="${JUICER_TEST_PRESET_NAME}"
     JUICER_PREFLASH_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/print/preflash-fixtures"
-    JUICER_DIR_BOUNDARY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/dir/boundary-fixtures/${JUICER_TEST_PRESET_NAME}.json")
+    JUICER_DIR_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/dir/reference"
+    JUICER_DIR_LAYOUT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/dir/reference/layouts.json")
 target_link_libraries(JuicerPinnedUploadTests PRIVATE
     juicer_core film_juicer_rust juicer_test_dependencies CUDA::cuda_driver GTest::gtest juicer_host_gtest_main)
 add_test(NAME Resource.Gpu.PinnedUpload COMMAND JuicerPinnedUploadTests --gtest_fail_if_no_test_selected)

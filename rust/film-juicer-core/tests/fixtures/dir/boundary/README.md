@@ -1,5 +1,9 @@
 # Reflected spatial-DIR boundary fixtures
 
+The original DIR boundary weights here apply through `4487d05f`.
+The files remain as historical evidence.
+See the [current DIR records](../../../../../../tests/dir/reference/README.md).
+
 These are Film-Juicer characterizations of the native reflected-YVV boundary
 producer, not spektrafilm pixel references. Ordinary tests never regenerate them.
 The manifest records four native Debug/Release contexts, source/compiler/link

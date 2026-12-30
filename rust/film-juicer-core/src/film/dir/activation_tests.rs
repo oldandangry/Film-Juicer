@@ -74,9 +74,12 @@ fn check_tables(tables: &Tables, expected: &Value) {
             check_doubles(hold, &full[i]);
         }
         let scale = &tables.scale[i];
-        assert!(scale.windows(2).all(|p| p[0] < p[1]));
         let independent = doubles(&expected["scale"][i]);
         assert_eq!(scale.len(), independent.len());
+        for (pair, reference) in scale.windows(2).zip(independent.windows(2)) {
+            assert!(pair[0] <= pair[1]);
+            assert_eq!(pair[0] == pair[1], reference[0] == reference[1]);
+        }
         for (k, (&a, b)) in scale.iter().zip(independent).enumerate() {
             assert!((a - b).abs() <= 1e-14, "receiver {i} scale[{k}] {a} vs {b}");
         }
@@ -129,7 +132,9 @@ fn post_development_tables() {
         };
         let film = develop(&assets, r["stock"].as_str().unwrap(), stops, route);
         let tables = Tables::new(&film, stock_settings(r)).unwrap().unwrap();
-        check_tables(&tables, &expected["stock"][i]);
+        let recipe = super::Recipe::new(&film, super::capture_defaults(true, true), 1.0).unwrap();
+        assert_eq!(recipe.tables(), Some(&tables));
+        check_tables(recipe.tables().unwrap(), &expected["stock"][i]);
     }
 }
 
@@ -182,7 +187,13 @@ fn reversal(
             &inputs["normalized"][curve],
         );
         let t = Tables::new(&film, settings).unwrap().unwrap();
-        check_tables(&t, &expected["reversals"][index]);
+        let mut controls = super::capture_defaults(true, true);
+        controls.amount = settings.amount;
+        controls.inhibition_same_layer = multiplier;
+        controls.inhibition_interlayer = multiplier;
+        let recipe = super::Recipe::new(&film, controls, 1.0).unwrap();
+        assert_eq!(recipe.tables(), Some(&t));
+        check_tables(recipe.tables().unwrap(), &expected["reversals"][index]);
         assert!(t.scale[channel][knot + 1] > t.scale[channel][knot]);
         assert!(t.hold[channel][4096] > 0.0);
         if let Some(key) = direct {
@@ -229,7 +240,7 @@ reversal_cases! {
 fn custom_controls_idle_receivers_and_overflow() {
     let expected = reference("activation.json");
     let cases = expected["custom"].as_array().unwrap();
-    assert_eq!(cases.len(), 4);
+    assert_eq!(cases.len(), 5);
     for row in cases {
         let axis = words(&row["axis"]);
         let flat = words(&row["normalized"]);

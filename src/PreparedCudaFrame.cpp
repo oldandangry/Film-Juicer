@@ -61,24 +61,7 @@ namespace JuicerProcess {
                    a.cachedLogRawPlanes == b.cachedLogRawPlanes;
         }
 
-        bool spatial_dir_descriptor_has_strict_yvv(
-            const Spektrafilm::SpatialDirDescriptor& descriptor) noexcept {
-            if (descriptor.scratchTier != Spektrafilm::DirScratchTier::Tier1IChannels ||
-                descriptor.targetScratchTier != Spektrafilm::DirScratchTier::Tier2) {
-                return false;
-            }
-            for (int component = 0; component < descriptor.filterPlan.componentCount; ++component) {
-                const Spektrafilm::DirGaussianComponentPlan& plan =
-                    descriptor.filterPlan.components[static_cast<std::size_t>(component)];
-                if (plan.weight > 0.0f &&
-                    plan.referenceOperator == Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        Spektrafilm::DirScratchPlaneRoles strict_yvv_low_scratch_plane_roles() noexcept {
+        Spektrafilm::DirScratchPlaneRoles wide_dir_low_scratch_plane_roles() noexcept {
             Spektrafilm::DirScratchPlaneRoles roles{};
             roles.rawCorrectionPlanes = 3;
             roles.filteredCorrectionPlanes = 3;
@@ -87,7 +70,7 @@ namespace JuicerProcess {
             return roles;
         }
 
-        Spektrafilm::DirScratchPlaneRoles strict_yvv_single_temp_sequential_plane_roles() noexcept {
+        Spektrafilm::DirScratchPlaneRoles wide_dir_single_temp_sequential_plane_roles() noexcept {
             Spektrafilm::DirScratchPlaneRoles roles{};
             roles.rawCorrectionPlanes = 3;
             roles.filteredCorrectionPlanes = 3;
@@ -96,7 +79,7 @@ namespace JuicerProcess {
             return roles;
         }
 
-        Spektrafilm::DirScratchPlaneRoles strict_yvv_component_streamed_plane_roles() noexcept {
+        Spektrafilm::DirScratchPlaneRoles wide_dir_component_streamed_plane_roles() noexcept {
             Spektrafilm::DirScratchPlaneRoles roles{};
             roles.rawCorrectionPlanes = 1;
             roles.filteredCorrectionPlanes = 3;
@@ -105,7 +88,7 @@ namespace JuicerProcess {
             return roles;
         }
 
-        Spektrafilm::DirScratchPlaneRoles strict_yvv_cached_lograw_alias_plane_roles() noexcept {
+        Spektrafilm::DirScratchPlaneRoles wide_dir_cached_lograw_alias_plane_roles() noexcept {
             Spektrafilm::DirScratchPlaneRoles roles{};
             roles.rawCorrectionPlanes = 3;
             roles.filteredCorrectionPlanes = 3;
@@ -114,13 +97,13 @@ namespace JuicerProcess {
             return roles;
         }
 
-        Spektrafilm::DirScratchPlaneRoles strict_yvv_cached_lograw_bg_alias_plane_roles() noexcept {
-            Spektrafilm::DirScratchPlaneRoles roles = strict_yvv_cached_lograw_alias_plane_roles();
+        Spektrafilm::DirScratchPlaneRoles wide_dir_cached_lograw_bg_alias_plane_roles() noexcept {
+            Spektrafilm::DirScratchPlaneRoles roles = wide_dir_cached_lograw_alias_plane_roles();
             roles.cachedLogRawPlanes = 2;
             return roles;
         }
 
-        std::optional<WorkspaceLayout> strict_yvv_workspace_candidate(
+        std::optional<WorkspaceLayout> wide_dir_workspace_candidate(
             const WorkspaceLayout& base, Spektrafilm::DirScratchTier buildTier, const Spektrafilm::DirScratchPlaneRoles& buildRoles, Spektrafilm::DirScratchTier targetTier, const Spektrafilm::DirScratchPlaneRoles& targetRoles) noexcept {
             return base.with_dir_layout({buildTier, buildRoles}, {targetTier, targetRoles});
         }
@@ -133,34 +116,34 @@ namespace JuicerProcess {
         }
 
 #if JUICER_DIAGNOSTICS_COMPILED
-        const char* strict_yvv_candidate_label(
+        const char* wide_dir_candidate_label(
             const Spektrafilm::DirScratchPlaneRoles& roles) noexcept {
             if (roles.rawCorrectionPlanes == 3 &&
                 roles.filterTempPlanes == 3 &&
                 roles.cachedLogRawPlanes == 3) {
-                return "strict_yvv_channels_aliased_forward_cached_lograw";
+                return "wide_dir_channels_aliased_forward_cached_lograw";
             }
             if (roles.rawCorrectionPlanes == 3 &&
                 roles.filterTempPlanes == 3 &&
                 roles.cachedLogRawPlanes == 2) {
-                return "strict_yvv_channels_aliased_forward_cached_lograw_bg";
+                return "wide_dir_channels_aliased_forward_cached_lograw_bg";
             }
             if (roles.rawCorrectionPlanes == 3 &&
                 roles.filterTempPlanes == 3 &&
                 roles.cachedLogRawPlanes == 0) {
-                return "strict_yvv_channels_aliased_forward";
+                return "wide_dir_channels_aliased_forward";
             }
             if (roles.rawCorrectionPlanes == 3 &&
                 roles.filterTempPlanes == 2) {
-                return "strict_yvv_low_scratch_pair";
+                return "wide_dir_low_scratch_pair";
             }
             if (roles.rawCorrectionPlanes == 3 &&
                 roles.filterTempPlanes == 1) {
-                return "strict_yvv_single_temp_sequential";
+                return "wide_dir_single_temp_sequential";
             }
             if (roles.rawCorrectionPlanes == 1 &&
                 roles.filterTempPlanes == 1) {
-                return "strict_yvv_component_streamed";
+                return "wide_dir_component_streamed";
             }
             return "unknown";
         }
@@ -195,7 +178,7 @@ namespace JuicerProcess {
             msg += descriptor.traceRouteLabel ? descriptor.traceRouteLabel : "unknown";
             append_dir_tiers(msg, descriptor.scratchTier, descriptor.targetScratchTier);
             msg += " scratch_source=pending component_count=";
-            msg += std::to_string(descriptor.filterPlan.componentCount);
+            msg += std::to_string(descriptor.slots.size());
             append_dir_plane_roles(msg, "", descriptor.planeRoles);
             append_dir_plane_roles(msg, "target_", descriptor.targetPlaneRoles);
             const auto appendExtent = [&](const char* field, const Spektrafilm::DirFrameExtent& extent) {
@@ -203,9 +186,7 @@ namespace JuicerProcess {
                 msg += std::to_string(extent.x) + "," + std::to_string(extent.y) + "," +
                        std::to_string(extent.width) + "x" + std::to_string(extent.height);
             };
-            appendExtent(" render_extent=", descriptor.renderExtent);
             appendExtent(" full_frame_extent=", descriptor.fullFrameExtent);
-            appendExtent(" filter_domain_extent=", descriptor.filterDomainExtent);
             JTRACE("DIR_DESCRIPTOR", msg);
         }
 
@@ -215,8 +196,8 @@ namespace JuicerProcess {
             msg += std::to_string(descriptorHash);
             msg += " candidate_index=";
             msg += std::to_string(index);
-            msg += " strict_yvv_shape=";
-            msg += strict_yvv_candidate_label(allocation.spatialDirPlaneRoles);
+            msg += " wide_dir_shape=";
+            msg += wide_dir_candidate_label(allocation.spatialDirPlaneRoles);
             append_dir_tiers(msg, allocation.spatialDirScratchTier, allocation.spatialDirTargetScratchTier);
             append_dir_plane_roles(msg, "", allocation.spatialDirPlaneRoles);
             append_dir_plane_roles(msg, "target_", allocation.spatialDirTargetPlaneRoles);
@@ -229,8 +210,8 @@ namespace JuicerProcess {
             msg += std::to_string(descriptorHash);
             msg += " scratch_source=retained scratch_tier=";
             msg += Spektrafilm::to_cstr(allocation.spatialDirScratchTier);
-            msg += " strict_yvv_shape=";
-            msg += strict_yvv_candidate_label(allocation.spatialDirPlaneRoles);
+            msg += " wide_dir_shape=";
+            msg += wide_dir_candidate_label(allocation.spatialDirPlaneRoles);
             append_dir_plane_roles(msg, "", allocation.spatialDirPlaneRoles);
             JTRACE("DIR_DESCRIPTOR", msg);
         }
@@ -1541,9 +1522,7 @@ namespace JuicerProcess {
             }
             return false;
         }
-        if (descriptor.hash == 0 || descriptor.dirRecipeHash == 0 ||
-            descriptor.filterPlan.componentCount <= 0 ||
-            descriptor.filterPlan.componentCount > Spektrafilm::DirFilterPlan::kMaxComponents) {
+        if (descriptor.hash == 0 || descriptor.dirRecipeHash == 0) {
             outError.diagnostic = "spatial DIR descriptor is invalid";
             return false;
         }
@@ -1592,9 +1571,30 @@ namespace JuicerProcess {
                 }
             }
         };
-        const bool strictYvv = spatial_dir_descriptor_has_strict_yvv(descriptor);
-        const auto& extent = descriptor.renderExtent;
-        const auto& filterExtent = descriptor.filterDomainExtent;
+        const bool wide = descriptor.scratchTier == Spektrafilm::DirScratchTier::Tier1IChannels;
+        const auto& extent = descriptor.fullFrameExtent;
+        _state->dirBandSamples = JuicerCuda::ResourceOperations::dir_band_samples();
+        // A single frame-owned buffer serves successive axes, parts and receivers.
+        // Each width uses the actual grid selected in Rust.
+        int lines = 0;
+        for (const auto& slot : descriptor.slots) {
+            if (!slot.part.participating || slot.part.filter != JuicerCuda::DirFilter::Wide) {
+                continue;
+            }
+            const int divisor = slot.part.reduced ? 2 : 1;
+            const int width = extent.width / divisor;
+            const int height = extent.height / divisor;
+            if (width > _state->dirBandSamples) {
+                lines = std::max(lines, height);
+            }
+            if (height > _state->dirBandSamples) {
+                lines = std::max(lines, width);
+            }
+        }
+        if (lines && !_state->allocate_device_bytes(&_state->dirCarry, static_cast<std::size_t>(lines) * sizeof(JuicerCuda::DirLine), "frame DIR line states", outError)) {
+            _state->set_failure(PreparedCudaFailureStage{"dir_carry"}, "CUDA DIR line state allocation failed");
+            return false;
+        }
         bool carrierEligible = false;
         // Successful halation preparation registers one packed allocation for
         // these exact dimensions and establishes the three checked offsets.
@@ -1606,35 +1606,30 @@ namespace JuicerProcess {
             cudaStreamOpaque == _state->producerStream &&
             (cudaStreamOpaque != reinterpret_cast<void*>(cudaStreamPerThread) ||
              _state->producerThread == std::this_thread::get_id()) &&
-            extent.x == filterExtent.x && extent.y == filterExtent.y &&
-            extent.width == filterExtent.width && extent.height == filterExtent.height &&
             extent.width == _state->scatterHalationFrameWidth && extent.height == _state->scatterHalationFrameHeight) {
-            const auto& plan = descriptor.filterPlan;
-            // The core vertical initializes all three outputs after the source
-            // build, and the active tails use the same parallel YVV operands.
-            carrierEligible = plan.components[0].weight > 0.0f &&
-                              std::all_of(plan.components.begin(), plan.components.begin() + plan.componentCount, [](const auto& component) {
-                                  return component.weight == 0.0f ||
-                                         component.referenceOperator == Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect;
+            // The core initializes each output after every source and log store.
+            carrierEligible = descriptor.slots[0].part.participating &&
+                              std::all_of(descriptor.slots.begin(), descriptor.slots.end(), [](const auto& slot) {
+                                  return !slot.part.participating || slot.part.filter == JuicerCuda::DirFilter::Wide;
                               });
         }
-        if (strictYvv) {
+        if (wide) {
             const bool aliasTarget =
                 spatial_dir_alias_target_uses_build_roles(workspace.layout());
             if (aliasTarget) {
                 const Spektrafilm::DirScratchPlaneRoles cachedLogRawBuild =
-                    strict_yvv_cached_lograw_alias_plane_roles();
+                    wide_dir_cached_lograw_alias_plane_roles();
                 const Spektrafilm::DirScratchPlaneRoles cachedLogRawTarget = cachedLogRawBuild;
-                addScratchCandidate(strict_yvv_workspace_candidate(
+                addScratchCandidate(wide_dir_workspace_candidate(
                     workspace.layout(),
                     Spektrafilm::DirScratchTier::Tier2,
                     cachedLogRawBuild,
                     Spektrafilm::DirScratchTier::Tier2,
                     cachedLogRawTarget));
                 const Spektrafilm::DirScratchPlaneRoles cachedLogRawBgBuild =
-                    strict_yvv_cached_lograw_bg_alias_plane_roles();
+                    wide_dir_cached_lograw_bg_alias_plane_roles();
                 const Spektrafilm::DirScratchPlaneRoles cachedLogRawBgTarget = cachedLogRawBgBuild;
-                addScratchCandidate(strict_yvv_workspace_candidate(
+                addScratchCandidate(wide_dir_workspace_candidate(
                     workspace.layout(),
                     Spektrafilm::DirScratchTier::Tier2,
                     cachedLogRawBgBuild,
@@ -1643,11 +1638,11 @@ namespace JuicerProcess {
             }
             addScratchCandidate(workspace.layout());
             const Spektrafilm::DirScratchPlaneRoles lowScratchBuild =
-                strict_yvv_low_scratch_plane_roles();
+                wide_dir_low_scratch_plane_roles();
             Spektrafilm::DirScratchPlaneRoles lowScratchTarget = lowScratchBuild;
             lowScratchTarget.cachedLogRawPlanes =
                 aliasTarget ? 0 : descriptor.targetPlaneRoles.cachedLogRawPlanes;
-            addScratchCandidate(strict_yvv_workspace_candidate(
+            addScratchCandidate(wide_dir_workspace_candidate(
                 workspace.layout(),
                 Spektrafilm::DirScratchTier::Tier1IChannels,
                 lowScratchBuild,
@@ -1655,11 +1650,11 @@ namespace JuicerProcess {
                 lowScratchTarget));
 
             const Spektrafilm::DirScratchPlaneRoles singleTempBuild =
-                strict_yvv_single_temp_sequential_plane_roles();
+                wide_dir_single_temp_sequential_plane_roles();
             Spektrafilm::DirScratchPlaneRoles singleTempTarget = singleTempBuild;
             singleTempTarget.cachedLogRawPlanes =
                 aliasTarget ? 0 : descriptor.targetPlaneRoles.cachedLogRawPlanes;
-            addScratchCandidate(strict_yvv_workspace_candidate(
+            addScratchCandidate(wide_dir_workspace_candidate(
                 workspace.layout(),
                 Spektrafilm::DirScratchTier::Tier1IChannels,
                 singleTempBuild,
@@ -1667,9 +1662,9 @@ namespace JuicerProcess {
                 singleTempTarget));
 
             const Spektrafilm::DirScratchPlaneRoles streamedBuild =
-                strict_yvv_component_streamed_plane_roles();
+                wide_dir_component_streamed_plane_roles();
             const Spektrafilm::DirScratchPlaneRoles streamedTarget = streamedBuild;
-            addScratchCandidate(strict_yvv_workspace_candidate(
+            addScratchCandidate(wide_dir_workspace_candidate(
                 workspace.layout(),
                 Spektrafilm::DirScratchTier::Tier1IChannels,
                 streamedBuild,
@@ -1709,7 +1704,7 @@ namespace JuicerProcess {
             // The lease stabilizes the inventory. Only Grain v2 can take temp C
             // on its own when the carrier is unavailable.
             const bool useCarrier = carrierEligible && !_state->resources->spatialDirScratch.has_owned_filtered_plane();
-            if (strictYvv && reuse != DirWorkspaceReuse::None && (!combinedOnly || useCarrier)) {
+            if (wide && reuse != DirWorkspaceReuse::None && (!combinedOnly || useCarrier)) {
                 candidate = candidate.with_dir_glare_blur();
                 if (useCarrier) {
                     candidate = candidate.with_halation_carrier_dir_filtered();
@@ -1762,76 +1757,18 @@ namespace JuicerProcess {
             trace_dir_admission(descriptor.hash, *admittedLayout);
         }
 #endif
-        for (int slot = 0;
-             slot < Spektrafilm::DirFilterPlan::kMaxComponents;
-             ++slot) {
-            const bool componentPresent =
-                slot < descriptor.filterPlan.componentCount;
-            const Spektrafilm::DirGaussianComponentPlan& component =
-                descriptor.filterPlan.components[static_cast<std::size_t>(slot)];
-            const bool activeFir =
-                componentPresent && component.weight > 0.0f &&
-                component.referenceOperator ==
-                    Spektrafilm::DirReferenceOperator::SpektrafilmSmallFirReflect;
-            const bool activeIir =
-                componentPresent && component.weight > 0.0f &&
-                component.referenceOperator ==
-                    Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect;
-            if (!activeFir) {
-                if (!JuicerCuda::clear_gaussian_kernel_binding(
-                        *_state->resources,
-                        _state->resources
-                            ->spatialDirKernels[static_cast<std::size_t>(slot)],
-                        outError)) {
-                    _state->set_failure(
-                        PreparedCudaFailureStage{
-                            "command_clear_spatial_dir_kernel"},
-                        "CUDA spatial DIR kernel binding clear failed");
-                    return false;
-                }
-            } else {
-                if (!JuicerCuda::ensure_spatial_dir_kernel(
-                        *_state->resources,
-                        {_state->resources->spatialDirKernels[static_cast<std::size_t>(slot)],
-                         _state->spatialDirKernels[static_cast<std::size_t>(slot)],
-                         _state->gaussianUses},
-                        component.radius,
-                        component.sigmaPixels,
-                        outError,
-                        hostPreparation)) {
-                    _state->set_failure(
-                        PreparedCudaFailureStage{"command_ensure_spatial_dir_kernel"},
-                        "CUDA spatial DIR kernel upload failed");
-                    return false;
-                }
-            }
-            if (!activeIir) {
-                if (!JuicerCuda::clear_spatial_dir_boundary_binding(
-                        *_state->resources,
-                        _state->resources
-                            ->spatialDirBoundaries[static_cast<std::size_t>(slot)],
-                        cudaStreamOpaque,
-                        outError)) {
-                    _state->set_failure(
-                        PreparedCudaFailureStage{
-                            "command_clear_spatial_dir_boundary"},
-                        "CUDA spatial DIR boundary binding clear failed");
-                    return false;
-                }
-            } else if (!JuicerCuda::ensure_spatial_dir_boundary(
-                           *_state->resources,
-                           _state->resources
-                               ->spatialDirBoundaries[static_cast<std::size_t>(slot)],
-                           component,
-                           descriptor.filterDomainExtent.width / (component.halfGrid ? 2 : 1),
-                           descriptor.filterDomainExtent.height / (component.halfGrid ? 2 : 1),
-                           cudaStreamOpaque,
-                           outError,
-                           hostPreparation)) {
-                _state->set_failure(
-                    PreparedCudaFailureStage{
-                        "command_ensure_spatial_dir_boundary"},
-                    "CUDA spatial DIR reflected-boundary preparation failed");
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::probe_dir_starts(*_state->resources, hostPreparation, static_cast<cudaStream_t>(cudaStreamOpaque));
+#endif
+        for (std::size_t i = 0; i < descriptor.slots.size(); ++i) {
+            const auto& slot = descriptor.slots[i];
+            auto& starts = _state->resources->dirStarts[i];
+            const int divisor = slot.part.reduced ? 2 : 1;
+            const bool ready = slot.part.participating && slot.part.filter == JuicerCuda::DirFilter::Wide
+                                   ? JuicerCuda::ensure_dir_starts(*_state->resources, starts, slot, extent.width / divisor, extent.height / divisor, cudaStreamOpaque, outError, hostPreparation)
+                                   : JuicerCuda::clear_dir_starts(*_state->resources, starts, cudaStreamOpaque, outError);
+            if (!ready) {
+                _state->set_failure(PreparedCudaFailureStage{"dir_starts"}, "CUDA DIR start preparation failed");
                 return false;
             }
         }
@@ -2860,15 +2797,6 @@ namespace JuicerProcess {
             recordFailure("prepare_scanner_post_effects", "CUDA scanner post-effect preparation failed");
             frame.abort();
             return frame;
-        }
-        if (!request.spatialDirDescriptor || request.spatialDirDescriptor->hash == 0) {
-            for (auto& slot : frame._state->resources->spatialDirKernels) {
-                if (!JuicerCuda::clear_gaussian_kernel_binding(*frame._state->resources, slot, outError)) {
-                    recordFailure("clear_spatial_dir_kernel", "CUDA spatial DIR kernel binding clear failed");
-                    frame.abort();
-                    return frame;
-                }
-            }
         }
         if (!frame._state->allocate_scan_error_stage(outError)) {
             recordFailure(

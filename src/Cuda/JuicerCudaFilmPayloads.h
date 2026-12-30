@@ -41,9 +41,7 @@ namespace JuicerCuda {
         DeviceCurveView normalizedDensB{};
         DeviceCurveView normalizedDensG{};
         DeviceCurveView normalizedDensR{};
-        DeviceCurveView dirDensB{};
-        DeviceCurveView dirDensG{};
-        DeviceCurveView dirDensR{};
+        DirTables dir{};
         const float* tablesIllum = nullptr;
         int tablesK = 0;
         const float* filmTcLut = nullptr;
@@ -76,14 +74,8 @@ namespace JuicerCuda {
         std::uint64_t densityCurvesHash = 0;
         std::size_t densitySampleCount = 0;
         std::array<float, 3> gammaRgb{};
-        DirNonlinearMode dirMode = DirNonlinearMode::Inactive;
-        std::array<std::array<float, 3>, 3> dirMatrixRgb{};
-        std::array<float, 3> densityMaxRgb{};
-        std::array<float, 3> densityRefRgb{};
-        std::array<float, 3> donorKRgb{};
-        std::array<float, 3> receiverCRefRgb{};
-        std::array<float, 3> receiverKrRgb{};
-        std::uint64_t dirAxesHash = 0;
+        bool dirActive = false;
+        std::array<std::array<float, 3>, 3> dirWeights{};
         std::uint64_t dirHash = 0;
     };
 

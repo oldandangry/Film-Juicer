@@ -126,6 +126,14 @@ fn assert_processing_defaults(actual: &FilmProcessingDefaults, expected: &Value)
             "gamma_interlayer_b_to_rg",
             actual.gamma_interlayer_b_to_rg.as_slice(),
         ),
+    ] {
+        assert_eq!(
+            bits(samples.iter().map(|&v| v as f32)),
+            expected_bits(&expected[name]),
+            "{name}"
+        );
+    }
+    for (name, samples) in [
         (
             "halation_first_sigma_um",
             actual.halation_first_sigma_um.as_slice(),

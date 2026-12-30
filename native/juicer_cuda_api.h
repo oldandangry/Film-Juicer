@@ -72,6 +72,12 @@ typedef struct FjFloatSpan {
     size_t count;
 } FjFloatSpan;
 
+/* Immutable through the enclosing native call, in elements of double. */
+typedef struct FjDoubleSpan {
+    const double* data;
+    size_t count;
+} FjDoubleSpan;
+
 typedef struct FjByteSpan {
     /* uint8_t[count]; each containing field specifies shape/order and its
      * producer/consumer. Borrowed and immutable until native-call return. */
@@ -274,22 +280,14 @@ typedef struct FjFilmDevelopment {
     uint64_t hash;
 } FjFilmDevelopment;
 
-#define FJ_DIR_INACTIVE 0U
-#define FJ_DIR_NEGATIVE_DONOR_LANGMUIR 1U
-#define FJ_DIR_POSITIVE_RECEIVER_LANGMUIR 2U
+/* Developed film order, R/G/B donors and receivers (C/M/Y density).
+ * Active spans borrow the Rust recipe for this call. Inactive spans are empty. */
 typedef struct FjDirCouplers {
-    uint32_t mode;       /* FJ_DIR_*; inactive means no compensated spans. */
-    float matrix_rgb[9]; /* [donor RGB][receiver RGB]; packer maps to BGR. */
-    float density_max_rgb[3];
-    float density_ref_rgb[3];
-    float donor_k_rgb[3];
-    float receiver_c_ref_rgb[3];
-    float receiver_kr_rgb[3];
-    /* Three float[N] spans, [RGB][sample], compensated log10 exposure axes.
-     * Held Rust state -> focused DIR curve upload (B/G/R split).
-     * Empty when inactive; expires at native-call return. */
-    FjFloatSpan compensated_axes_rgb[3];
-    uint64_t compensated_axes_hash;
+    uint32_t active;
+    float weights[3][3];
+    FjFloatSpan shares[3]; /* N samples at the finished log exposures. */
+    FjDoubleSpan scale[3]; /* N log exposures for the same finished densities. */
+    FjDoubleSpan hold[3];  /* 4097 log exposure offsets per receiver. */
     uint64_t hash;
 } FjDirCouplers;
 
@@ -492,37 +490,32 @@ typedef struct FjOptics {
     FjHighlightBoost highlight_boost;
 } FjOptics;
 
-#define FJ_DIR_OPERATOR_NONE 0U
-#define FJ_DIR_OPERATOR_IDENTITY 1U
-#define FJ_DIR_OPERATOR_FIR_REFLECT 2U
-#define FJ_DIR_OPERATOR_YVV_REFLECT 3U
-/* Tails only. Sigma and coefficients use the half grid. Radius is zero. */
-#define FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT 4U
-typedef struct FjDirGaussian {
-    float sigma_px; /* Samples on the operator's grid. */
-    float weight;
-    int32_t radius;              /* FIR taps per side. Full-grid YVV retains nominal support. */
-    uint32_t reference_operator; /* FJ_DIR_OPERATOR_* */
-    double feedforward;
-    double feedback[3];
-    double normalization_denominator;
-    double feedforward_numerator;
-    double feedback_numerators[3];
-    double boundary_truncation_accuracy;
-    double boundary_certification_tolerance;
-    uint32_t boundary_derivation_version;
-    uint64_t boundary_identity; /* Nonzero only for a weighted YVV operator. */
-} FjDirGaussian;
+#define FJ_DIR_IDENTITY 0U
+#define FJ_DIR_SHORT 1U
+#define FJ_DIR_WIDE 2U
 
-/* Resolved host operator only. Scratch tiers, roles, aliases and allocation
- * choices are deliberately absent; they remain native execution policy. */
+typedef struct FjDirPart {
+    uint32_t participating;
+    uint32_t reduced;
+    uint32_t filter; /* FJ_DIR_IDENTITY, FJ_DIR_SHORT or FJ_DIR_WIDE */
+    int32_t reach;
+    double sigma_px; /* On the selected grid. */
+    double share;
+    float factor;
+    float weights[19]; /* From -reach to +reach. */
+    double step[3];    /* Slow, pull, drag. */
+    double turn[9];    /* Row-major, on average, speed, place. */
+    uint64_t start_identity;
+} FjDirPart;
+
+/* Scratch roles and aliases belong to native execution. */
 typedef struct FjSpatialDir {
-    FjExtent render_extent;
+    uint32_t active;
     FjExtent full_frame_extent;
-    FjExtent filter_domain_extent;
-    size_t component_count; /* 0..4 initialized entries in components. */
-    FjDirGaussian components[4];
+    double pixel_size_um;
     uint64_t recipe_hash;
+    uint64_t hash;
+    FjDirPart parts[4]; /* Core followed by three tails, including idle slots. */
 } FjSpatialDir;
 
 #define FJ_GRAIN_ACTIVE 1U
@@ -839,52 +832,35 @@ typedef struct FjGaussianKernelFailure {
     uint32_t reason;
 } FjGaussianKernelFailure;
 
-#define FJ_DIR_BOUNDARY_NONE 0U
-#define FJ_DIR_BOUNDARY_RAW 1U
-#define FJ_DIR_BOUNDARY_REQUEST 2U
-#define FJ_DIR_BOUNDARY_AXIS_SIZE 3U
-#define FJ_DIR_BOUNDARY_POLICY 4U
-#define FJ_DIR_BOUNDARY_CAUSAL_SINGULAR 5U
-#define FJ_DIR_BOUNDARY_NONFINITE_WEIGHTS 6U
-#define FJ_DIR_BOUNDARY_CAUSAL_CERTIFICATION 7U
-#define FJ_DIR_BOUNDARY_TAIL_ESCAPE 8U
-#define FJ_DIR_BOUNDARY_TERMINAL_SINGULAR 9U
-#define FJ_DIR_BOUNDARY_TERMINAL_CERTIFICATION 10U
-#define FJ_DIR_BOUNDARY_STORAGE_SIZE 11U
-#define FJ_DIR_BOUNDARY_ALLOCATION 12U
-#define FJ_DIR_BOUNDARY_PANIC 13U
-#define FJ_DIR_BOUNDARY_NO_AXIS 0U
-#define FJ_DIR_BOUNDARY_HORIZONTAL 1U
-#define FJ_DIR_BOUNDARY_VERTICAL 2U
-#define FJ_DIR_BOUNDARY_NO_ROW 3U
-typedef struct FjDirBoundaryInput {
-    FjDirGaussian component;
-    int32_t width, height; /* Sample counts on the already resolved YVV grid. */
-} FjDirBoundaryInput;
-typedef struct FjDirBoundaryView {
-    const double* weights;
-    size_t count;
+#define FJ_DIR_START_NONE 0U
+#define FJ_DIR_START_RAW 1U
+#define FJ_DIR_START_REQUEST 2U
+#define FJ_DIR_START_RESULT 3U
+#define FJ_DIR_START_ALLOCATION 4U
+#define FJ_DIR_START_PANIC 5U
+
+typedef struct FjDirStartInput {
+    double sigma_px;
+    int32_t width, height; /* Sample counts on the executing grid. */
     uint64_t identity;
-    int32_t width, height, horizontal_length, vertical_length;
-    int32_t horizontal_terminal_size, vertical_terminal_size;
-    double horizontal_terminal[9], vertical_terminal[9];
-} FjDirBoundaryView;
-typedef struct FjDirBoundaryFailure {
-    uint32_t reason, axis, row;
-    int32_t length;
-    float sigma_px;
-    double sum, tolerance;
-} FjDirBoundaryFailure;
-/* Invoke serially on the render thread. Returned views borrow the outer
- * fj_cuda_render, including across later callback invocations. Weights are
- * horizontal then vertical, three rows per axis. Each terminal matrix uses its
- * terminal-size stride. Native stages every queued host read before return. */
-typedef FjStatus (*FjDirBoundaryQuery)(void*, const FjDirBoundaryInput*, FjDirBoundaryView*, FjDirBoundaryFailure*, FjErrorBuffer*);
+} FjDirStartInput;
+typedef struct FjDirStartView {
+    FjDoubleSpan weights;
+    uint64_t identity;
+    int32_t width, height;
+} FjDirStartView;
+typedef struct FjDirStartFailure {
+    uint32_t reason;
+} FjDirStartFailure;
+/* Invoke serially on the render thread. Three doubles per sample,
+ * horizontal then vertical. The view borrows the outer fj_cuda_render
+ * across later callbacks. Native copies all queued reads before return. */
+typedef FjStatus (*FjDirStartQuery)(void*, const FjDirStartInput*, FjDirStartView*, FjDirStartFailure*, FjErrorBuffer*);
 typedef FjStatus (*FjGaussianQuery)(void*, const FjGaussianKernelInput*, FjGaussianKernelView*, FjGaussianKernelFailure*, FjErrorBuffer*);
 typedef struct FjHostPreparation {
     void* user;
     FjGaussianQuery gaussian;
-    FjDirBoundaryQuery dir_boundary;
+    FjDirStartQuery dir_start;
 } FjHostPreparation;
 
 /* Native metadata only: no resource path, host Assets or CUDA device discovery.

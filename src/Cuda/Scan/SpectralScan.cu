@@ -19,11 +19,19 @@
 
 using JuicerCuda::FocusedScannerPostEffectOptions;
 
+#if defined(JUICER_TEST_SEAMS)
+cudaError_t JuicerTest::observe_scan(DirPicture value) {
+    return cudaMemcpyToSymbol(picture, &value, sizeof(value));
+}
+#endif
+
 namespace {
 
 
     static_assert(std::is_standard_layout_v<JuicerCuda::ScannerSpectra>);
     static_assert(std::is_trivially_copyable_v<JuicerCuda::ScannerSpectra>);
+    static_assert(sizeof(JuicerCuda::DirTables) == 112);
+    static_assert(alignof(JuicerCuda::DirTables) == 8);
     static_assert(sizeof(JuicerCuda::ScannerWavelength) == 28);
     static_assert(sizeof(JuicerCuda::ScannerSpectra) == 2272);
     static_assert(alignof(JuicerCuda::ScannerSpectra) == 4);
@@ -42,7 +50,7 @@ namespace {
     static_assert(scan_parameter_bytes<JuicerCuda::FilmScanRunParams, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
     static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
     static_assert(scan_parameter_bytes<JuicerCuda::FilmScanRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
-    static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() == 3624);
+    static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() == 3544);
 
     using JuicerCuda::apply_output_encoding_device;
     using JuicerCuda::compute_capture_film_density_device;
@@ -65,6 +73,7 @@ namespace {
         return matrices;
     }();
 
+    template <bool FusedScan>
     __device__ __forceinline__ bool apply_output_gamut_compression_device(
         const JuicerCuda::ScanColorPayload& color,
         double rgb[3]) {
@@ -92,7 +101,7 @@ namespace {
             {color.outputGamutChromaKnee[0],
              color.outputGamutChromaKnee[1],
              color.outputGamutChromaKnee[2]}};
-        Gamut::compress_output_oklch(view, compressed);
+        Gamut::compress_output_oklch<FusedScan>(view, compressed);
         if (!isfinite(compressed[0]) || !isfinite(compressed[1]) ||
             !isfinite(compressed[2])) {
             return false;
@@ -131,6 +140,7 @@ namespace {
             static_cast<double>(m9[8]) * v3[2];
     }
 
+    template <bool FusedScan>
     __device__ bool scanner_xyz_to_rgb(
         const JuicerCuda::ScanStagePayload& scan,
         const float* glarePercent,
@@ -159,7 +169,7 @@ namespace {
         mat3_mul_vec_double_device(scan.scanColor.cat02, xyz, adapted);
         mat3_mul_vec_double_device(scan.scanColor.xyzToRgb, adapted, rgb);
         return isfinite(rgb[0]) && isfinite(rgb[1]) && isfinite(rgb[2]) &&
-               apply_output_gamut_compression_device(scan.scanColor, rgb);
+               apply_output_gamut_compression_device<FusedScan>(scan.scanColor, rgb);
     }
 
     template <bool FromCarrier, typename Params>
@@ -206,11 +216,8 @@ namespace {
         }
 
         float D_cmy[3] = {0.0f, 0.0f, 0.0f};
-        if (!compute_capture_film_density_device<FromCarrier>(params, x, y, input, D_cmy)) {
-            return;
-        }
-
         const std::size_t idx = yIndex * static_cast<std::size_t>(params.width) + xIndex;
+        compute_capture_film_density_device<FromCarrier>(params, idx, input, D_cmy);
 
         if constexpr (requires { params.printExpose; params.printDevelop; }) {
             float* cyan = nullptr;
@@ -222,7 +229,7 @@ namespace {
         const bool success = JuicerCuda::spectral_xyz(spectra, D_cmy, xyz);
         const bool writeScratch = scan.linearRgbR && scan.linearRgbG && scan.linearRgbB;
         float scratch[3];
-        if (!success || !scanner_xyz_to_rgb(scan, scan.glarePercent, idx, xyz, rgbOut) ||
+        if (!success || !scanner_xyz_to_rgb<true>(scan, scan.glarePercent, idx, xyz, rgbOut) ||
             (writeScratch && !narrow_scan_rgb_device(rgbOut, scratch))) {
             signal_scan_error_device(scan.scanErrorFlag);
             if (writeScratch) {
@@ -330,7 +337,7 @@ namespace {
         float* outB) {
         double rgbOut[3];
         float scratch[3];
-        if (!success || !scanner_xyz_to_rgb(scan, glarePercent, idx, xyz, rgbOut) ||
+        if (!success || !scanner_xyz_to_rgb<false>(scan, glarePercent, idx, xyz, rgbOut) ||
             !narrow_scan_rgb_device(rgbOut, scratch)) {
             signal_scan_error_device(scan.scanErrorFlag);
             outR[idx] = 0.0F;

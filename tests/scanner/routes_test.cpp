@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -40,6 +41,8 @@
 #include "../resource/observed_operations.h"
 #include "../ffi/failure_points.h"
 #include "dir_layout_observation.h"
+#include "../dir/picture_probe.h"
+#include "../dir/record_words.h"
 
 #include "Cuda/Diffusion/DiffusionInternals.h"
 #include "Cuda/JuicerCudaExecutor.h"
@@ -49,7 +52,6 @@
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
 #include "Cuda/Resources/ResourceInternals.h"
 #include "Hash.h"
-#include "JuicerDirBoundary.h"
 #include "Logging.h"
 #include "ProcessRoot.h"
 #include "juicer_cuda_api.h"
@@ -115,8 +117,8 @@ namespace JuicerTest {
     };
 
     struct CertifiedBoundary {
-        FjDirBoundaryInput request{};
-        FjDirBoundaryView view{};
+        FjDirPart part{};
+        FjDirStartView view{};
         std::vector<double> weights;
     };
 
@@ -129,15 +131,14 @@ namespace JuicerTest {
         unsigned gaussianRequests = 0;
         bool reused = false;
         JuicerCuda::Resources* resources = nullptr;
-        std::uint64_t axes = 0;
         std::uint64_t recipe = 0;
         std::uint64_t preparedRecipe = 0;
         std::uint64_t spreadOwner = 0;
         std::uint64_t descriptor = 0;
-        const float* weights = nullptr;
-        std::array<const float*, 6> prepared{};
-        std::array<const float*, 6> payload{};
-        JuicerCuda::DirMode mode = JuicerCuda::DirMode::Inactive;
+        std::array<float, 19> weights{};
+        std::array<const void*, 9> prepared{};
+        std::array<const void*, 9> payload{};
+        bool active = false;
         unsigned initializations = 0;
         unsigned completions = 0;
         unsigned combined = 0;
@@ -162,12 +163,12 @@ namespace JuicerTest {
             unsigned count = 0;
             void (*beforeAllocate)(JuicerCuda::Resources&, void*) = nullptr;
         } trackedAllocation;
-        FjDirBoundaryView boundary{};
-        FjDirBoundaryView replacement{};
-        std::array<JuicerCuda::SpatialDirFilterSpec, 4> boundFilters{};
+        FjDirStartView boundary{};
+        FjDirStartView replacement{};
+        std::array<JuicerCuda::DirPart, 4> boundFilters{};
         bool checkInactiveTables = false;
         bool checkedInactiveTables = false;
-        std::optional<double> boundaryAccuracy;
+        std::optional<double> startSigma;
         unsigned boundaryCalls = 0;
         bool forceSequentialHalfGrid = false;
         unsigned halfGridDownsamples = 0;
@@ -216,8 +217,8 @@ namespace JuicerTest {
         unsigned halationFilterAllocations = 0;
         unsigned finalLayouts = 0;
         unsigned builds = 0;
-        unsigned fullGridYvvGroups = 0;
-        unsigned halfGridYvvGroups = 0;
+        unsigned fullGridWidePasses = 0;
+        unsigned halfGridWidePasses = 0;
         JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView buildScratch{};
         JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView finalScratch{};
         int availableRawPlanes = 0;
@@ -487,8 +488,11 @@ namespace JuicerTest {
             EXPECT_FALSE(print.active || print.preflashActive || print.mainIlluminant || print.preflashIlluminant);
             const auto& density = print.filmDensityTables;
             EXPECT_FALSE(density.epsC || density.epsM || density.epsY || density.baseDensityMin);
-            for (const auto& curve : {print.printSensC, print.printSensM, print.printSensY, print.printDcC, print.printDcM, print.printDcY, focused.film.dirDensB, focused.film.dirDensG, focused.film.dirDensR}) {
+            for (const auto& curve : {print.printSensC, print.printSensM, print.printSensY, print.printDcC, print.printDcM, print.printDcY}) {
                 EXPECT_FALSE(curve.x || curve.y);
+            }
+            for (int i = 0; i < 3; ++i) {
+                EXPECT_FALSE(focused.film.dir.shares[i] || focused.film.dir.hold[i] || focused.film.dir.scale[i]);
             }
             EXPECT_FALSE(grain.active || grain.staticNoise.stbn || grain.staticNoise.wangTiles || grain.staticNoise.wangLut);
             EXPECT_FALSE(focused.outputGamutCmax || focused.outputGamutTransform);
@@ -600,13 +604,18 @@ namespace JuicerTest {
     void observe_dir_payload(const JuicerCuda::FilmPayloadInput& input, const JuicerCuda::FilmPreparedView& prepared, const JuicerCuda::FilmPayloadPack& payload) noexcept {
         if (auto* const binding = dir_bindings()) {
             ++binding->payloads;
-            binding->axes = input.dirAxesHash;
             binding->recipe = input.dirHash;
             binding->preparedRecipe = prepared.dirCouplersHash;
             const auto& film = payload.filmDevelop;
-            binding->mode = film.dir.mode;
-            binding->prepared = {prepared.dirDensB.x, prepared.dirDensB.y, prepared.dirDensG.x, prepared.dirDensG.y, prepared.dirDensR.x, prepared.dirDensR.y};
-            binding->payload = {film.dirDensB.x, film.dirDensB.y, film.dirDensG.x, film.dirDensG.y, film.dirDensR.x, film.dirDensR.y};
+            binding->active = film.dir.active != 0;
+            for (std::size_t i = 0; i < 3; ++i) {
+                binding->prepared[i] = prepared.dir.shares[i];
+                binding->prepared[3 + i] = prepared.dir.scale[i];
+                binding->prepared[6 + i] = prepared.dir.hold[i];
+                binding->payload[i] = film.dir.shares[i];
+                binding->payload[3 + i] = film.dir.scale[i];
+                binding->payload[6 + i] = film.dir.hold[i];
+            }
         }
     }
 
@@ -642,10 +651,13 @@ namespace JuicerTest {
                 // Before filtering, development or even the next streamed channel.
                 int bits = 0;
                 sample_dir_flag(flag, stream, bits);
-                if (channel <= 0) {
+                if (channel == 0) {
+                    EXPECT_EQ(bits, 0);
+                } else if (channel <= 1) {
                     binding->sourceBits = bits;
+                } else {
+                    EXPECT_EQ(bits, binding->sourceBits);
                 }
-                EXPECT_EQ(bits, binding->sourceBits);
             }
         }
     }
@@ -664,12 +676,11 @@ namespace JuicerTest {
         if (auto* const binding = dir_bindings()) {
             binding->spreadOwner = descriptor.dirRecipeHash;
             binding->descriptor = boundHash;
-            binding->weights = request.gaussian.kernel;
+            std::copy_n(request.parts[0].weights, 19, binding->weights.begin());
         }
         if (dirObservation) {
             ++dirObservation->builds;
-            dirObservation->boundFilters[0] = request.gaussian;
-            std::ranges::copy(request.tails, dirObservation->boundFilters.begin() + 1);
+            std::ranges::copy(request.parts, dirObservation->boundFilters.begin());
         }
     }
 
@@ -684,15 +695,15 @@ namespace JuicerTest {
         }
     }
 
-    void observe_yvv_group(YvvScratchCapacity capacity, YvvGrid grid) noexcept {
+    void observe_wide_receiver(DirScratchCapacity capacity, DirGrid grid) noexcept {
         if (!dirObservation) {
             return;
         }
         auto& observation = *dirObservation;
-        if (grid == YvvGrid::Half) {
-            ++observation.halfGridYvvGroups;
+        if (grid == DirGrid::Half) {
+            ++observation.halfGridWidePasses;
         } else {
-            ++observation.fullGridYvvGroups;
+            ++observation.fullGridWidePasses;
         }
         observation.availableRawPlanes = capacity.rawPlanes;
         observation.availableTempPlanes = capacity.tempPlanes;
@@ -852,7 +863,7 @@ namespace JuicerProcess::TestSupport {
             frameOwner->filmComplete = frameOwner->outputGamutComplete = true;
             frameOwner->printFilmDensityComplete = frameOwner->printProfileComplete = true;
             frameOwner->printMainComplete = frameOwner->printPreflashComplete = true;
-            for (auto& boundary : frameOwner->spatialDirBoundaries) {
+            for (auto& boundary : frameOwner->dirStarts) {
                 boundary.complete = true;
             }
             grainOwner->noiseComplete = true;
@@ -869,7 +880,7 @@ namespace JuicerProcess::TestSupport {
             EXPECT_EQ(call.root()._cudaContextResources.erase(key), 1U);
             EXPECT_TRUE(frameOwner->filmComplete && frameOwner->outputGamutComplete && frameOwner->printFilmDensityComplete &&
                         frameOwner->printProfileComplete && frameOwner->printMainComplete && frameOwner->printPreflashComplete && grainOwner->noiseComplete);
-            for (const auto& boundary : frameOwner->spatialDirBoundaries) {
+            for (const auto& boundary : frameOwner->dirStarts) {
                 EXPECT_TRUE(boundary.complete);
             }
         }
@@ -1364,42 +1375,40 @@ namespace {
         return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
     }
 
-    FjStatus dir_boundary(void*, const FjDirBoundaryInput* input, FjDirBoundaryView* output, FjDirBoundaryFailure* failure, FjErrorBuffer*) {
+    FjStatus dir_start(void*, const FjDirStartInput* input, FjDirStartView* output, FjDirStartFailure* failure, FjErrorBuffer*) {
         auto* const observation = JuicerTest::dirObservation;
         if (observation) {
             ++observation->boundaryCalls;
         }
         if (observation && input && !observation->certifiedBoundaries.empty()) {
-            // The decoder carries halfGrid separately. The provider sees YVV on the local grid.
-            const auto requested = JuicerDirBoundary::derivation(*input);
             for (const auto& boundary : observation->certifiedBoundaries) {
-                if (requested == JuicerDirBoundary::derivation(boundary.request) &&
-                    input->component.sigma_px == boundary.request.component.sigma_px &&
-                    input->component.reference_operator == FJ_DIR_OPERATOR_YVV_REFLECT && input->component.radius == 0) {
+                if (input->identity == boundary.part.start_identity &&
+                    input->sigma_px == boundary.part.sigma_px &&
+                    input->width == boundary.view.width && input->height == boundary.view.height) {
                     *output = boundary.view;
                     *failure = {};
                     return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
                 }
             }
-        } else if (observation && input && observation->replacement.weights &&
-                   observation->replacement.identity == input->component.boundary_identity &&
+        } else if (observation && input && observation->replacement.weights.data &&
+                   observation->replacement.identity == input->identity &&
                    observation->replacement.width == input->width && observation->replacement.height == input->height) {
             *output = observation->replacement;
             *failure = {};
             return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
-        } else if (observation && input && observation->boundary.identity == input->component.boundary_identity &&
+        } else if (observation && input && observation->boundary.identity == input->identity &&
                    observation->boundary.width == input->width && observation->boundary.height == input->height &&
-                   (!observation->boundaryAccuracy ||
-                    *observation->boundaryAccuracy == input->component.boundary_truncation_accuracy)) {
+                   (!observation->startSigma ||
+                    *observation->startSigma == input->sigma_px)) {
             *output = observation->boundary;
             *failure = {};
             if (observation->invalidBoundary) {
-                output->weights = nullptr;
+                output->weights.data = nullptr;
             }
             return {FJ_STATUS_SUCCESS, FJ_API_NONE, 0};
         }
         *failure = {};
-        failure->reason = FJ_DIR_BOUNDARY_REQUEST;
+        failure->reason = FJ_DIR_START_REQUEST;
         return {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
     }
 
@@ -1409,8 +1418,16 @@ namespace {
         std::array<float, 243> spectralRgb{};
         std::array<float, 2> axis{-6.F, 6.F};
         std::array<float, 6> filmCurves{}, paperCurves{};
+        // A linear share and hold make the displacement independently
+        // calculable from incident and arriving light in these binding tests.
+        std::array<float, 2> shares{0.F, 1.F};
+        std::array<double, 2> scale{-6., 6.};
+        std::array<double, 4097> hold{};
 
         explicit Input(bool varying = false) {
+            for (std::size_t i = 0; i < hold.size(); ++i) {
+                hold[i] = static_cast<double>(i) / 1024.;
+            }
             light.fill(1.F);
             spectralRgb.fill(1.F);
             std::ranges::copy(kFilmDensity, filmCurves.begin());
@@ -1489,29 +1506,29 @@ namespace {
             }
             if (schedule != Schedule::Source) {
                 auto& dir = value.dir_couplers;
-                dir.mode = positive ? FJ_DIR_POSITIVE_RECEIVER_LANGMUIR : FJ_DIR_NEGATIVE_DONOR_LANGMUIR;
-                std::ranges::fill(dir.density_max_rgb, 2.F);
-                std::ranges::fill(dir.density_ref_rgb, 1.F);
-                std::ranges::fill(dir.donor_k_rgb, 1.F);
-                std::ranges::fill(dir.receiver_kr_rgb, 1.F);
-                if (coupling) {
-                    for (std::size_t channel = 0; channel < 3; ++channel) {
-                        dir.matrix_rgb[4 * channel] = kDirStrength[channel];
-                        dir.receiver_c_ref_rgb[channel] = 0.5F;
-                    }
+                dir.active = 1;
+                for (std::size_t channel = 0; channel < 3; ++channel) {
+                    dir.weights[channel][channel] = coupling ? kDirStrength[channel] : 0.F;
+                    dir.shares[channel] = span(shares);
+                    dir.scale[channel] = {scale.data(), scale.size()};
+                    dir.hold[channel] = {hold.data(), hold.size()};
                 }
-                std::ranges::fill(dir.compensated_axes_rgb, span(axis));
-                dir.compensated_axes_hash = 15;
                 dir.hash = 16;
                 auto& spatial = value.spatial_dir;
+                spatial.active = 1;
                 spatial.recipe_hash = dir.hash;
-                spatial.render_extent = spatial.full_frame_extent = spatial.filter_domain_extent = {0, 0, kWidth, kHeight};
-                spatial.component_count = 1;
-                auto& filter = spatial.components[0];
-                filter.reference_operator = FJ_DIR_OPERATOR_FIR_REFLECT;
-                filter.sigma_px = 0.5F;
-                filter.radius = 1;
-                filter.weight = 1.F;
+                spatial.full_frame_extent = {0, 0, kWidth, kHeight};
+                spatial.pixel_size_um = 1000;
+                spatial.hash = 17;
+                auto& filter = spatial.parts[0];
+                filter.participating = 1;
+                filter.filter = FJ_DIR_SHORT;
+                filter.sigma_px = 0.5;
+                filter.reach = 1;
+                filter.share = 1;
+                filter.factor = 1.F;
+                filter.weights[0] = filter.weights[2] = 0.25F;
+                filter.weights[1] = 0.5F;
             }
             if (schedule == Schedule::Planes) {
                 // A film density consumer forces materialization even with spatial DIR.
@@ -1629,7 +1646,7 @@ namespace {
                 diagnostic.assign(text.data(), error.length);
                 return {inspected, 0, {}};
             }
-            const FjHostPreparation host{this, gaussian, dir_boundary};
+            const FjHostPreparation host{this, gaussian, dir_start};
             const auto outcome = fj_cuda_render(owner, &context, &frame, &selected, &value, &host, abort, &error);
             diagnostic.assign(text.data(), error.length);
             return outcome;
@@ -1841,6 +1858,94 @@ namespace {
         std::array<float, kFrameWords> pixels{};
     };
 
+    class SharedPlace : public ProductionScan {
+    protected:
+        void TearDown() override {
+            if (stream) {
+                EXPECT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                EXPECT_EQ(JuicerTest::observe_development({}), cudaSuccess);
+                EXPECT_EQ(JuicerTest::observe_scan({}), cudaSuccess);
+            }
+            EXPECT_EQ(cudaFree(samples), cudaSuccess);
+            ProductionScan::TearDown();
+        }
+
+        JuicerTest::DirPixel* samples = nullptr;
+    };
+
+    TEST_F(SharedPlace, GreyAndLastDensityThroughResidency) {
+        using JuicerTest::decode;
+        const auto input = nlohmann::json::parse(std::ifstream(JUICER_DIR_REFERENCE "/activation.json")).at("custom").at(4);
+        const auto axis = decode<float>(input.at("axis"));
+        const auto density = decode<float>(input.at("normalized"));
+        const auto& tables = input.at("tables");
+        const auto weights = decode<float>(tables.at("weights"));
+        ASSERT_EQ(axis.size(), 5U);
+        ASSERT_EQ(density.size(), 15U);
+        std::array<std::vector<double>, 3> scale, hold;
+        std::array<std::vector<float>, 3> shares;
+        std::vector<float> raw;
+        for (const auto x : axis) {
+            raw.insert(raw.end(), 3, x);
+        }
+        // At knot 2 this green exposure subtracts a positive hold too small
+        // to move the double query off the tie. It must return knot 3.
+        raw.insert(raw.end(), {axis[2], 3e-20F, 1.F});
+        using Readings = std::array<JuicerTest::DirPixel, 6>;
+        ASSERT_EQ(cudaMalloc(&samples, sizeof(Readings)), cudaSuccess);
+        ASSERT_EQ(cudaMemcpy(densityStage, raw.data(), raw.size() * sizeof(float), cudaMemcpyHostToDevice), cudaSuccess);
+        for (const auto observe : {JuicerTest::observe_development, JuicerTest::observe_scan}) {
+            ASSERT_EQ(observe({densityStage, samples, 6}), cudaSuccess);
+        }
+        const Input backing;
+        std::uint64_t id = 0;
+        for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
+            auto prepared = backing.prepared(route, Schedule::Source);
+            prepared.film_development.log_exposure = {axis.data(), axis.size()};
+            prepared.film_development.density_rgb = {density.data(), density.size()};
+            auto& dir = prepared.dir_couplers;
+            const auto draw = [&](Readings& result) {
+                ASSERT_EQ(cudaMemsetAsync(samples, 0xff, sizeof(Readings), stream), cudaSuccess);
+                ASSERT_EQ(render(prepared, ++id).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                ASSERT_EQ(cudaMemcpy(result.data(), samples, sizeof(Readings), cudaMemcpyDeviceToHost), cudaSuccess);
+            };
+            Readings off{};
+            ASSERT_NO_FATAL_FAILURE(draw(off));
+            dir.active = 1;
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                shares[channel] = decode<float>(tables.at("shares").at(channel));
+                scale[channel] = decode<double>(tables.at("scale").at(channel));
+                hold[channel] = decode<double>(tables.at("hold").at(channel));
+                dir.shares[channel] = {shares[channel].data(), shares[channel].size()};
+                dir.scale[channel] = {scale[channel].data(), scale[channel].size()};
+                dir.hold[channel] = {hold[channel].data(), hold[channel].size()};
+                for (std::size_t receiver = 0; receiver < 3; ++receiver) {
+                    dir.weights[channel][receiver] = weights.at(channel * 3 + receiver);
+                }
+            }
+            ASSERT_EQ(scale[0].at(2), scale[0].at(3));
+            dir.hash = 81;
+            ++prepared.recipe_hash;
+            --dir.scale[0].count;
+            ASSERT_NE(render(prepared, ++id).status.category, FJ_STATUS_SUCCESS);
+            ++dir.scale[0].count;
+            scale[0][3] = 0.;
+            ASSERT_NE(render(prepared, ++id).status.category, FJ_STATUS_SUCCESS);
+            scale[0][3] = scale[0][2];
+            for (int repeat = 0; repeat < 2; ++repeat) {
+                Readings active{};
+                ASSERT_NO_FATAL_FAILURE(draw(active));
+                for (std::size_t i = 0; i < axis.size(); ++i) {
+                    ASSERT_EQ(std::memcmp(off[i].density, density.data() + 3 * i, 3 * sizeof(float)), 0);
+                    ASSERT_EQ(std::memcmp(active[i].density, off[i].density, 3 * sizeof(float)), 0);
+                }
+                ASSERT_EQ(off.back().density[0], density[6]);
+                ASSERT_EQ(active.back().density[0], density[9]);
+            }
+        }
+    }
+
     TEST_F(ProductionScan, ExposedFilmAndPaperDevelopment) {
         compare_development(false);
         compare_development(true);
@@ -1954,7 +2059,6 @@ namespace {
         std::uint64_t id = 1;
         for (std::uint32_t route = 0; route <= FJ_ROUTE_POSITIVE_PRINT; ++route) {
             const bool paper = (route & 1U) != 0;
-            const bool positive = (route & 2U) != 0;
             for (const auto schedule : {Schedule::Source, Schedule::Planes, Schedule::FusedDir}) {
                 SCOPED_TRACE(testing::Message() << "route=" << route << " schedule=" << static_cast<int>(schedule));
                 auto prepared = backing.prepared(route, schedule, true);
@@ -1964,16 +2068,7 @@ namespace {
                 std::array<float, 3> density{};
                 for (std::size_t channel = 0; channel < density.size(); ++channel) {
                     const double uncoupled = kFilmDensity[channel] + kFilmSlope * filmLogExposure;
-                    double correction = 0.;
-                    if (schedule != Schedule::Source) {
-                        if (positive) {
-                            const auto matrixOutput = kDirStrength[channel] * (2. - uncoupled);
-                            correction = 1.5 * matrixOutput / (1. + matrixOutput);
-                        } else {
-                            correction = kDirStrength[channel] * 2. * uncoupled / (1. + uncoupled);
-                        }
-                    }
-                    density[channel] = static_cast<float>(uncoupled - kFilmSlope * correction);
+                    density[channel] = static_cast<float>(uncoupled);
                 }
                 if (paper) {
                     // Every print wavelength sees the sum of the three dye
@@ -2005,8 +2100,9 @@ namespace {
         for (const bool dir : {false, true}) {
             auto producer = backing.prepared(FJ_ROUTE_POSITIVE_DIRECT, Schedule::FusedDir);
             if (dir) {
-                producer.dir_couplers.receiver_c_ref_rgb[1] = 0.1F;
-                producer.dir_couplers.receiver_kr_rgb[1] = 0.F;
+                for (auto& donor : producer.dir_couplers.weights) {
+                    donor[1] = std::numeric_limits<float>::max();
+                }
             } else {
                 producer.scanner_spectra.inverse_y_normalization = std::numeric_limits<float>::infinity();
             }
@@ -2155,8 +2251,7 @@ namespace {
             return kFilmDensity[channel] + kFilmSlope * std::log10(243. * exposure(x));
         };
         const auto local = [&](int x, std::size_t channel) {
-            const auto density = uncoupled(x, channel);
-            return kDirStrength[channel] * 2. * density / (1. + density);
+            return kDirStrength[channel] * (std::log10(243. * exposure(x)) + 6.) / 12.;
         };
         for (int y = 0; y < kHeight; ++y) {
             const auto row = std::span(actual).subspan(static_cast<std::size_t>(y) * kPitch, kPitch);
@@ -2166,11 +2261,11 @@ namespace {
                     const auto filtered = 0.25 * local(std::max(x - 1, 0), channel) +
                                           0.5 * local(x, channel) +
                                           0.25 * local(std::min(x + 1, kWidth - 1), channel);
-                    const auto expected = uncoupled(x, channel) - kFilmSlope * filtered;
+                    const auto expected = uncoupled(x, channel) + 4. * kFilmSlope * (local(x, channel) - filtered);
                     const auto measured = -std::log10(std::sqrt(static_cast<double>(row[index + channel])) - 1e-10);
                     EXPECT_NEAR(measured, expected, 5e-5) << x << ' ' << y << ' ' << channel;
                     if (x == 2 || x == 3) {
-                        const auto unfiltered = uncoupled(x, channel) - kFilmSlope * local(x, channel);
+                        const auto unfiltered = uncoupled(x, channel);
                         EXPECT_GT(std::abs(measured - unfiltered), 1e-3) << x << ' ' << y << ' ' << channel;
                     }
                 }
@@ -2227,7 +2322,7 @@ namespace {
             unsigned downsampleLaunches;
         };
         static constexpr std::array kHalfGridLayouts{
-            HalfGridLayout{"", 3, 3, 1},
+            HalfGridLayout{"", 3, 3, 3},
             HalfGridLayout{"spatial DIR filterTempC", 3, 2, 3},
             HalfGridLayout{"spatial DIR filterTempM", 3, 1, 3},
             HalfGridLayout{"spatial DIR rawCorrectionM", 1, 1, 3},
@@ -2280,40 +2375,44 @@ namespace {
             }
             auto& spatial = input.spatial_dir;
             const auto& bounds = frame.full_frame_extent;
-            spatial.render_extent = spatial.full_frame_extent = spatial.filter_domain_extent =
+            spatial.full_frame_extent =
                 {bounds.x1, bounds.y1, bounds.x2 - bounds.x1, bounds.y2 - bounds.y1};
-            auto& filter = spatial.components[0];
-            filter.reference_operator = FJ_DIR_OPERATOR_YVV_REFLECT;
-            filter.sigma_px = fixture.at("sigma").get<float>();
-            filter.radius = 9;
-            const auto coefficients = fixture.at("coefficients").get<std::array<double, 9>>();
-            filter.feedforward = coefficients[0];
-            std::copy_n(coefficients.begin() + 1, 3, filter.feedback);
-            filter.normalization_denominator = coefficients[4];
-            filter.feedforward_numerator = coefficients[5];
-            std::copy_n(coefficients.begin() + 6, 3, filter.feedback_numerators);
-            filter.boundary_truncation_accuracy = 1e-12;
-            filter.boundary_certification_tolerance = 1e-10;
-            filter.boundary_derivation_version = 1;
-            filter.boundary_identity = reference.at("boundary_key").get<std::uint64_t>();
-            boundaryWeights = reference.at("weights").get<std::vector<double>>();
-            auto& view = observation.boundary;
-            view.weights = boundaryWeights.data();
-            view.count = boundaryWeights.size();
-            view.identity = filter.boundary_identity;
-            view.width = spatial.full_frame_extent.width;
-            view.height = spatial.full_frame_extent.height;
-            view.horizontal_length = reference.at("horizontal_length").get<int>();
-            view.vertical_length = reference.at("vertical_length").get<int>();
-            view.horizontal_terminal_size = view.vertical_terminal_size = 3;
-            reference.at("horizontal_terminal").get_to(view.horizontal_terminal);
-            reference.at("vertical_terminal").get_to(view.vertical_terminal);
+            const auto& record = wide_filter(fixture, reference.at("width").get<int>(), reference.at("height").get<int>(), 3.);
+            spatial.parts[0] = bind_filter(record, observation.boundary, boundaryWeights, false);
+            observation.startSigma = spatial.parts[0].sigma_px;
             return input;
         }
 
-        static Json half_grid_fixture() {
-            std::ifstream file(JUICER_DIR_HALF_GRID_FIXTURE);
-            return Json::parse(file);
+        static const Json& wide_filter(const Json& records, int width, int height, double sigma) {
+            for (const auto& filter : records.at("filters")) {
+                if (filter.at("width") == width && filter.at("height") == height && filter.at("sigma") == sigma) {
+                    return filter;
+                }
+            }
+            throw std::runtime_error("missing DIR start pair");
+        }
+
+        static FjDirPart bind_filter(const Json& record, FjDirStartView& view, std::vector<double>& weights, bool reduced) {
+            FjDirPart part{};
+            part.filter = FJ_DIR_WIDE;
+            part.participating = 1;
+            part.reduced = reduced;
+            part.sigma_px = record.at("sigma").get<double>();
+            part.share = 1;
+            part.factor = 1;
+            record.at("step").get_to(part.step);
+            record.at("turn").get_to(part.turn);
+            view.width = record.at("width").get<int>();
+            view.height = record.at("height").get<int>();
+            view.identity = part.start_identity = Hash::hash_uint64_values(
+                {1, std::bit_cast<std::uint64_t>(part.sigma_px), static_cast<std::uint64_t>(view.width), static_cast<std::uint64_t>(view.height)});
+            weights = record.at("starts").get<std::vector<double>>();
+            view.weights = {weights.data(), weights.size()};
+            return part;
+        }
+
+        [[nodiscard]] const Json& half_grid_fixture() const {
+            return fixture;
         }
 
         void set_half_grid_frame(int width, int height, bool contrastStep = false) {
@@ -2374,22 +2473,23 @@ namespace {
             const auto schedule = route == FJ_ROUTE_NEGATIVE_PRINT ? Schedule::Planes : Schedule::FusedDir;
             auto input = backing.prepared(route, schedule, true);
             input.scanner_correction = {0, 1.F, 0.F, 1.F};
-            input.dir_couplers.matrix_rgb[0] = -kDirStrength[0];
+            input.dir_couplers.weights[0][0] = -kDirStrength[0];
             const auto& bounds = frame.full_frame_extent;
             auto& spatial = input.spatial_dir;
-            spatial.render_extent = spatial.full_frame_extent = spatial.filter_domain_extent =
+            spatial.full_frame_extent =
                 {bounds.x1, bounds.y1, bounds.x2 - bounds.x1, bounds.y2 - bounds.y1};
             if (schedule == Schedule::Planes) {
-                input.effects.render_extent = input.effects.full_frame_extent = spatial.render_extent;
+                input.effects.render_extent = input.effects.full_frame_extent = spatial.full_frame_extent;
                 input.effects.session_seed = frame.session_seed;
                 input.effects.clip_token = frame.clip_token;
             }
-            spatial.component_count = accumulation == DirAccumulation::IdentityOnly ? 1 : 4;
-            for (auto& f : spatial.components) {
+            for (auto& f : spatial.parts) {
                 f = {};
-                f.reference_operator = FJ_DIR_OPERATOR_IDENTITY;
             }
-            spatial.components[0].weight = accumulation == DirAccumulation::First ? 0.F : 0.625F;
+            auto& core = spatial.parts[0];
+            core.participating = accumulation != DirAccumulation::First;
+            core.share = core.participating ? 0.625 : 0.;
+            core.factor = core.participating ? 1.F : 0.F;
             return input;
         }
 
@@ -2399,97 +2499,29 @@ namespace {
                 return input;
             }
             auto& spatial = input.spatial_dir;
-            const auto extent = spatial.render_extent.width;
-            const int samples = reduced ? extent / 2 : extent;
-            const auto& reference = fixtures.at("cases").at(static_cast<std::size_t>(samples - 8));
-            auto& tail = spatial.components[3];
-            tail.reference_operator = reduced ? FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT : FJ_DIR_OPERATOR_YVV_REFLECT;
-            tail.sigma_px = fixtures.at("sigma").get<float>();
-            tail.weight = 0.375F;
-            const auto coefficients = fixtures.at("coefficients").get<std::array<double, 9>>();
-            tail.feedforward = coefficients[0];
-            std::copy_n(coefficients.begin() + 1, 3, tail.feedback);
-            tail.normalization_denominator = coefficients[4];
-            tail.feedforward_numerator = coefficients[5];
-            std::copy_n(coefficients.begin() + 6, 3, tail.feedback_numerators);
-            tail.boundary_truncation_accuracy = fixtures.at("accuracy").get<double>();
-            tail.boundary_certification_tolerance = fixtures.at("tolerance").get<double>();
-            tail.boundary_derivation_version = 1;
-            tail.boundary_identity = reference.at("key").get<std::uint64_t>();
-            observation.boundaryAccuracy = tail.boundary_truncation_accuracy;
-            const auto weights = reference.at("weights").get<std::vector<double>>();
-            boundaryWeights = weights;
-            boundaryWeights.insert(boundaryWeights.end(), weights.begin(), weights.end());
-            auto& view = observation.boundary;
-            view.weights = boundaryWeights.data();
-            view.count = boundaryWeights.size();
-            view.identity = tail.boundary_identity;
-            view.width = view.height = reference.at("extent").get<int>();
-            view.horizontal_length = view.vertical_length = samples;
-            view.horizontal_terminal_size = view.vertical_terminal_size = 3;
-            reference.at("terminal").get_to(view.horizontal_terminal);
-            reference.at("terminal").get_to(view.vertical_terminal);
+            const int samples = spatial.full_frame_extent.width / (reduced ? 2 : 1);
+            auto& tail = spatial.parts[3];
+            tail = bind_filter(wide_filter(fixtures, samples, samples, 16.), observation.boundary, boundaryWeights, reduced);
+            tail.share = 0.375;
+            observation.startSigma = tail.sigma_px;
             return input;
         }
 
         FjPreparedHostData half_grid_pair(const Json& fixtures, Observation& observation, std::uint32_t route, DirAccumulation accumulation) {
             auto input = half_grid_input(fixtures, observation, route, accumulation);
-            auto& components = input.spatial_dir.components;
+            auto& components = input.spatial_dir.parts;
             components[2] = components[3];
             // Use unequal, non-dyadic decimal weights to exercise both rounding steps.
-            components[2].weight = 0.01948995F;
-            components[3].weight -= components[2].weight;
+            components[2].share = 0.01948995F;
+            components[3].share -= components[2].share;
             return input;
         }
 
-        static void load_boundary(const Json& cases, std::string_view name, JuicerTest::CertifiedBoundary& boundary) {
-            const auto row = std::ranges::find_if(cases, [&](const Json& fixtureRow) {
-                return fixtureRow.at("input").at("name").get_ref<const std::string&>() == name;
-            });
-            ASSERT_NE(row, cases.end());
-            ASSERT_TRUE(row->at("success").get<bool>());
-            const auto& input = row->at("input");
-            const auto& component = input.at("component");
-            auto& request = boundary.request;
-            auto& filter = request.component;
-            // The fixture's grid becomes the half grid, so its coefficients need no rescaling.
-            const auto decode = [](const Json& word) {
-                return std::bit_cast<double>(word.get<std::uint64_t>());
-            };
-            filter.reference_operator = FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT;
-            filter.sigma_px = std::bit_cast<float>(component.at("sigma").get<std::uint32_t>());
-            filter.weight = std::bit_cast<float>(component.at("weight").get<std::uint32_t>());
-            filter.feedforward = decode(component.at("feedforward"));
-            filter.normalization_denominator = decode(component.at("denominator"));
-            filter.feedforward_numerator = decode(component.at("numerator"));
-            for (std::size_t i = 0; i < 3; ++i) {
-                filter.feedback[i] = decode(component.at("feedback").at(i));
-                filter.feedback_numerators[i] = decode(component.at("numerators").at(i));
-            }
-            filter.boundary_truncation_accuracy = decode(component.at("accuracy"));
-            filter.boundary_certification_tolerance = decode(component.at("tolerance"));
-            filter.boundary_derivation_version = component.at("version").get<std::uint32_t>();
-            auto& view = boundary.view;
-            view.identity = filter.boundary_identity = row->at("key").get<std::uint64_t>();
-            view.width = request.width = input.at("width").get<int>();
-            view.height = request.height = input.at("height").get<int>();
-            const auto& horizontal = row->at("horizontal");
-            const auto& vertical = row->at("vertical");
-            view.horizontal_length = horizontal.at("length").get<int>();
-            view.vertical_length = vertical.at("length").get<int>();
-            view.horizontal_terminal_size = horizontal.at("terminal_size").get<int>();
-            view.vertical_terminal_size = vertical.at("terminal_size").get<int>();
-            for (std::size_t i = 0; i < 9; ++i) {
-                view.horizontal_terminal[i] = decode(horizontal.at("terminal").at(i));
-                view.vertical_terminal[i] = decode(vertical.at("terminal").at(i));
-            }
-            for (const auto* axis : {&horizontal, &vertical}) {
-                for (const auto& word : axis->at("weights")) {
-                    boundary.weights.push_back(decode(word));
-                }
-            }
-            view.weights = boundary.weights.data();
-            view.count = boundary.weights.size();
+        void load_tail(std::size_t slot, JuicerTest::CertifiedBoundary& boundary) {
+            constexpr std::array sigmas{13.4, 38.09, 69.21};
+            constexpr std::array shares{0.00489949, 0.01948995, 0.00561056};
+            boundary.part = bind_filter(wide_filter(fixture, 64, 48, sigmas.at(slot)), boundary.view, boundary.weights, true);
+            boundary.part.share = shares.at(slot);
         }
 
         static testing::AssertionResult corrections_ready(const Observation& observation, std::size_t count) {
@@ -2514,17 +2546,10 @@ namespace {
             input.optics = halation_dir_input(backing).optics;
             auto& spatial = input.spatial_dir;
             input.optics.full_frame = spatial.full_frame_extent;
-            // Both axes exceed the fixture's truncated support. Use its recurrence
-            // and terminal matrices with a distinct host key for this grid.
-            auto& view = boundary.view;
-            view.width = boundary.request.width = spatial.render_extent.width;
-            view.height = boundary.request.height = spatial.render_extent.height;
-            auto& core = boundary.request.component;
-            core.reference_operator = FJ_DIR_OPERATOR_YVV_REFLECT;
-            core.weight = 1.F;
-            view.identity = core.boundary_identity = Hash::hash_uint64_values(
-                {257, static_cast<std::uint64_t>(view.width), static_cast<std::uint64_t>(view.height)});
-            spatial.components[0] = core;
+            const auto& grid = spatial.full_frame_extent;
+            const auto& record = wide_filter(fixture, grid.width, grid.height, 4.);
+            boundary.part = bind_filter(record, boundary.view, boundary.weights, false);
+            spatial.parts[0] = boundary.part;
             observation.observeBackingOnly = true;
             observation.certifiedBoundaries = {&boundary, 1};
             observation.useNonIdentityGaussian = true;
@@ -2596,6 +2621,13 @@ namespace {
         }
 
         FjRenderOutcome observe(FjPreparedHostData input, Observation& observation, FjAbortCallback abort = {}) {
+            double total = 0;
+            for (auto& part : input.spatial_dir.parts) {
+                if (part.share > 0) {
+                    total += part.share;
+                    part.factor = static_cast<float>(part.share / total);
+                }
+            }
             auto* const previous = std::exchange(JuicerTest::dirObservation, &observation);
             const auto outcome = render(input, ++submissionId, abort);
             JuicerTest::dirObservation = previous;
@@ -2610,7 +2642,7 @@ namespace {
             input.spatial_dir = dir.spatial_dir;
             input.spatial_dir.recipe_hash = input.dir_couplers.hash;
             if (schedule == Schedule::Planes) {
-                input.effects.render_extent = input.effects.full_frame_extent = dir.spatial_dir.render_extent;
+                input.effects.render_extent = input.effects.full_frame_extent = dir.spatial_dir.full_frame_extent;
                 input.effects.session_seed = frame.session_seed;
                 input.effects.clip_token = frame.clip_token;
             }
@@ -2629,7 +2661,7 @@ namespace {
             grain.recipe_hash = 91;
             grain.session_seed = frame.session_seed;
             grain.clip_token = frame.clip_token;
-            grain.render_extent = grain.full_frame_extent = input.spatial_dir.render_extent;
+            grain.render_extent = grain.full_frame_extent = input.spatial_dir.full_frame_extent;
             grain.pixel_size_um = frame.pixel_size_um;
             grain.pitch_px = kHeight;
             grain.sublayer_count = 1;
@@ -2813,7 +2845,7 @@ namespace {
             const auto width = reference.at("width").get<std::size_t>();
             const auto height = reference.at("height").get<std::size_t>();
             const auto logs = reference.at("log_exposure").get<std::vector<double>>();
-            const auto correction = reference.at("correction").get<std::array<std::vector<double>, 3>>();
+            const auto correction = reference.at("arrival").get<std::array<std::vector<double>, 3>>();
             const auto expected = reference.at("output").get<std::array<std::vector<double>, 3>>();
             for (std::size_t channel = 0; channel < 3; ++channel) {
                 ASSERT_EQ(observation.planes[channel].size(), logs.size());
@@ -2875,7 +2907,7 @@ namespace {
         JuicerCuda::PreparedDescriptors descriptors;
         std::string error;
         const auto decode = [&](int width, int height) {
-            return JuicerCuda::decode_prepared_descriptors(input, descriptors, error, 1000.F, {0, 0, width, height});
+            return JuicerCuda::decode_prepared_descriptors(input, descriptors, error, {0, 0, width, height});
         };
         ASSERT_TRUE(decode(8, 8)) << error;
         ASSERT_TRUE(descriptors.halation);
@@ -2909,7 +2941,7 @@ namespace {
         JuicerCuda::PreparedDescriptors descriptors;
         std::string error;
         const auto decode = [&] {
-            return JuicerCuda::decode_prepared_descriptors(input, descriptors, error, 1000.F, {0, 0, 8, 8});
+            return JuicerCuda::decode_prepared_descriptors(input, descriptors, error, {0, 0, 8, 8});
         };
         ASSERT_TRUE(decode()) << error;
         ASSERT_TRUE(descriptors.halation);
@@ -2989,7 +3021,7 @@ namespace {
         input.optics.scatter_halation.scatter_amount = 0.F;
         std::string error;
         JuicerCuda::PreparedDescriptors descriptors;
-        ASSERT_TRUE(JuicerCuda::decode_prepared_descriptors(input, descriptors, error, 1000.F, {0, 0, width, height})) << error;
+        ASSERT_TRUE(JuicerCuda::decode_prepared_descriptors(input, descriptors, error, {0, 0, width, height})) << error;
         ASSERT_TRUE(descriptors.halation);
         auto& schedule = *descriptors.halation;
         auto& red = schedule.channels[0];
@@ -3223,15 +3255,15 @@ namespace {
                     Observation observation;
                     observation.unavailablePlane = layout.unavailablePlane;
                     const auto input = half_grid_input(boundary, observation, route, accumulation);
-                    ASSERT_EQ(input.spatial_dir.components[3].reference_operator, FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT);
+                    ASSERT_EQ(input.spatial_dir.parts[3].reduced, 1U);
                     ASSERT_EQ(observe(input, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
                     EXPECT_EQ(observation.builds, 1U);
                     EXPECT_EQ(observation.finalLayouts, 1U);
                     EXPECT_EQ(observation.fusedDirScanner, fused);
                     ASSERT_TRUE(corrections_ready(observation, kPartialPixels));
                     EXPECT_EQ(observation.halfGridExtent, (std::array<unsigned, 2>{9, 9}));
-                    EXPECT_EQ(observation.halfGridYvvGroups, 1U);
-                    EXPECT_EQ(observation.fullGridYvvGroups, 0U);
+                    EXPECT_EQ(observation.halfGridWidePasses, 3U);
+                    EXPECT_EQ(observation.fullGridWidePasses, 0U);
                     EXPECT_EQ(observation.halfGridDownsamples, layout.downsampleLaunches);
                     EXPECT_EQ(observation.halfGridInitializedChannels, first ? 3U : 0U);
                     EXPECT_EQ(observation.halfGridAccumulatedChannels, first ? 0U : 3U);
@@ -3247,7 +3279,10 @@ namespace {
                             ASSERT_EQ(identity.planes[c].size(), count);
                             ASSERT_EQ(firstPlanes[c].size(), count);
                             for (std::size_t p = 0; p < count; ++p) {
-                                EXPECT_NEAR(observation.planes[c][p], identity.planes[c][p] + firstPlanes[c][p], 2e-6F);
+                                const auto previous = identity.planes[c][p];
+                                const volatile float weighted = 0.375F * (firstPlanes[c][p] - previous);
+                                const float expected = previous + weighted;
+                                ASSERT_EQ(std::bit_cast<std::uint32_t>(observation.planes[c][p]), std::bit_cast<std::uint32_t>(expected)) << p;
                             }
                         }
                     }
@@ -3266,11 +3301,12 @@ namespace {
                         for (std::size_t c = 0; c < 3; ++c) {
                             ASSERT_EQ(baseline.planes[c].size(), count);
                             for (std::size_t p = 0; p < count; ++p) {
-                                EXPECT_NEAR(observation.planes[c][p], baseline.planes[c][p], 2e-6F);
+                                ASSERT_EQ(std::bit_cast<std::uint32_t>(observation.planes[c][p]), std::bit_cast<std::uint32_t>(baseline.planes[c][p])) << p;
                             }
                         }
+                        ASSERT_EQ(outputPixels.size(), baselineOutput.size());
                         for (std::size_t i = 0; i < outputPixels.size(); ++i) {
-                            EXPECT_NEAR(outputPixels[i], baselineOutput[i], 3e-5F);
+                            ASSERT_EQ(std::bit_cast<std::uint32_t>(outputPixels[i]), std::bit_cast<std::uint32_t>(baselineOutput[i])) << i;
                         }
                     }
                 }
@@ -3284,20 +3320,17 @@ namespace {
     }
 
     TEST_F(DirLayouts, HalfGridPairKeepsDistinctFilters) {
-        std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
-        ASSERT_TRUE(file.is_open());
-        const auto payload = Json::parse(file);
         std::array<JuicerTest::CertifiedBoundary, 2> boundaries{};
-        ASSERT_NO_FATAL_FAILURE(load_boundary(payload.at("cases"), "route-0/pixel-8-2", boundaries[0]));
-        ASSERT_NO_FATAL_FAILURE(load_boundary(payload.at("cases"), "route-0/pixel-8-3", boundaries[1]));
-        const auto& first = boundaries[0].request.component;
-        const auto& second = boundaries[1].request.component;
-        ASSERT_NE(first.boundary_identity, second.boundary_identity);
+        ASSERT_NO_FATAL_FAILURE(load_tail(2U - 1, boundaries[0]));
+        ASSERT_NO_FATAL_FAILURE(load_tail(3U - 1, boundaries[1]));
+        const auto& first = boundaries[0].part;
+        const auto& second = boundaries[1].part;
+        ASSERT_NE(first.start_identity, second.start_identity);
         ASSERT_NE(first.sigma_px, second.sigma_px);
-        ASSERT_NE(first.feedforward, second.feedforward);
-        ASSERT_GT(first.weight, 0.F);
-        ASSERT_GT(second.weight, 0.F);
-        ASSERT_NE(first.weight, second.weight);
+        ASSERT_NE(first.step[0], second.step[0]);
+        ASSERT_GT(first.share, 0.F);
+        ASSERT_GT(second.share, 0.F);
+        ASSERT_NE(first.share, second.share);
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(128, 96, true));
         ASSERT_NO_FATAL_FAILURE(check_half_grid_tails(boundaries));
 
@@ -3309,16 +3342,16 @@ namespace {
             ASSERT_NO_FATAL_FAILURE(new_owner());
             ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
             auto input = half_grid_base(FJ_ROUTE_NEGATIVE_DIRECT, DirAccumulation::First);
-            auto& components = input.spatial_dir.components;
+            auto& components = input.spatial_dir.parts;
             for (std::size_t i = 0; i < 2; ++i) {
-                components[i + 2] = boundaries[slots[i]].request.component;
-                components[i + 2].weight = boundaries[i].request.component.weight;
+                components[i + 2] = boundaries[slots[i]].part;
+                components[i + 2].share = boundaries[i].part.share;
             }
             Observation result;
             result.certifiedBoundaries = boundaries;
             ASSERT_EQ(observe(input, result).status.category, FJ_STATUS_SUCCESS) << diagnostic;
             ASSERT_TRUE(corrections_ready(result, std::size_t{128} * 96));
-            EXPECT_EQ(result.halfGridDownsamples, 1U);
+            EXPECT_EQ(result.halfGridDownsamples, 3U);
             HalfGridPixels outputPixels;
             ASSERT_NO_FATAL_FAILURE(read_half_grid_output(outputPixels, true));
             if (slots == std::array{0U, 1U}) {
@@ -3348,23 +3381,20 @@ namespace {
     }
 
     TEST_F(DirLayouts, HalfGridTripleMatchesSequential) {
-        std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
-        ASSERT_TRUE(file.is_open());
-        const auto payload = Json::parse(file);
         std::array<JuicerTest::CertifiedBoundary, 3> boundaries{};
-        ASSERT_NO_FATAL_FAILURE(load_boundary(payload.at("cases"), "route-0/pixel-8-1", boundaries[0]));
-        ASSERT_NO_FATAL_FAILURE(load_boundary(payload.at("cases"), "route-0/pixel-8-2", boundaries[1]));
-        ASSERT_NO_FATAL_FAILURE(load_boundary(payload.at("cases"), "route-0/pixel-8-3", boundaries[2]));
-        const auto& first = boundaries[0].request.component;
+        ASSERT_NO_FATAL_FAILURE(load_tail(1U - 1, boundaries[0]));
+        ASSERT_NO_FATAL_FAILURE(load_tail(2U - 1, boundaries[1]));
+        ASSERT_NO_FATAL_FAILURE(load_tail(3U - 1, boundaries[2]));
+        const auto& first = boundaries[0].part;
         ASSERT_GE(first.sigma_px, 8.F);
         ASSERT_LT(first.sigma_px, 16.F);
         for (std::size_t i = 1; i < boundaries.size(); ++i) {
-            const auto& previous = boundaries[i - 1].request.component;
-            const auto& current = boundaries[i].request.component;
+            const auto& previous = boundaries[i - 1].part;
+            const auto& current = boundaries[i].part;
             ASSERT_LT(previous.sigma_px, current.sigma_px);
-            ASSERT_NE(previous.boundary_identity, current.boundary_identity);
-            ASSERT_NE(previous.feedforward, current.feedforward);
-            ASSERT_NE(previous.weight, current.weight);
+            ASSERT_NE(previous.start_identity, current.start_identity);
+            ASSERT_NE(previous.step[0], current.step[0]);
+            ASSERT_NE(previous.share, current.share);
         }
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(128, 96, true));
         ASSERT_NO_FATAL_FAILURE(check_half_grid_tails(boundaries));
@@ -3377,16 +3407,16 @@ namespace {
             ASSERT_NO_FATAL_FAILURE(new_owner());
             ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
             auto input = half_grid_base(FJ_ROUTE_NEGATIVE_DIRECT, DirAccumulation::First);
-            auto& components = input.spatial_dir.components;
-            components[1] = boundaries[firstFilter].request.component;
-            components[1].weight = first.weight;
-            components[2] = boundaries[1].request.component;
-            components[3] = boundaries[2].request.component;
+            auto& components = input.spatial_dir.parts;
+            components[1] = boundaries[firstFilter].part;
+            components[1].share = first.share;
+            components[2] = boundaries[1].part;
+            components[3] = boundaries[2].part;
             Observation result;
             result.certifiedBoundaries = boundaries;
             ASSERT_EQ(observe(input, result).status.category, FJ_STATUS_SUCCESS) << diagnostic;
             ASSERT_TRUE(corrections_ready(result, std::size_t{128} * 96));
-            EXPECT_EQ(result.halfGridDownsamples, 1U);
+            EXPECT_EQ(result.halfGridDownsamples, 3U);
             HalfGridPixels outputPixels;
             ASSERT_NO_FATAL_FAILURE(read_half_grid_output(outputPixels, true));
             if (firstFilter == 0) {
@@ -3402,90 +3432,43 @@ namespace {
     }
 
     TEST_F(DirLayouts, HalfGridOrderWithZeroWeights) {
-        const auto boundary = half_grid_fixture();
+        const auto& records = half_grid_fixture();
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
-        // Dispatch each contribution alone. A power-of-two identity weight
-        // makes its product exact even when the device contracts its add.
-        constexpr float kIdentityWeight = 0.5F;
-        const auto isolate = [&](Observation& observation, unsigned slot) {
-            ASSERT_NO_FATAL_FAILURE(new_owner());
-            ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
-            auto input = slot == 0 ? half_grid_base(FJ_ROUTE_NEGATIVE_DIRECT, DirAccumulation::IdentityOnly)
-                                   : half_grid_pair(boundary, observation, FJ_ROUTE_NEGATIVE_DIRECT, DirAccumulation::First);
-            auto& components = input.spatial_dir.components;
-            if (slot == 0) {
-                components[0].weight = kIdentityWeight;
-            } else {
-                components[3].weight = components[slot].weight;
-                components[2] = components[0];
-            }
-            ASSERT_EQ(observe(input, observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
-            ASSERT_TRUE(corrections_ready(observation, kPartialPixels));
-            EXPECT_EQ(observation.halfGridDownsamples, slot == 0 ? 0U : 1U);
-        };
-        Observation first;
-        Observation second;
         Observation identity;
-        ASSERT_NO_FATAL_FAILURE(isolate(first, 2));
-        ASSERT_NO_FATAL_FAILURE(isolate(second, 3));
-        ASSERT_NO_FATAL_FAILURE(isolate(identity, 0));
-        bool distinguishesOrder = false;
-        // An intervening identity contribution must split the group. A trailing one must still run.
-        for (const auto identitySlot : {0U, 2U, 3U}) {
-            SCOPED_TRACE(identitySlot);
-            Observation sequential;
-            Observation shared;
-            HalfGridPixels expected;
-            HalfGridPixels actual;
-            for (auto* observation : {&sequential, &shared}) {
-                ASSERT_NO_FATAL_FAILURE(new_owner());
-                ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
-                auto input = half_grid_pair(boundary, *observation, FJ_ROUTE_NEGATIVE_DIRECT, DirAccumulation::First);
-                auto& components = input.spatial_dir.components;
-                std::swap(components[1], components[2]);
-                if (identitySlot == 3) {
-                    std::swap(components[2], components[3]);
-                }
-                if (identitySlot != 0) {
-                    components[identitySlot].weight = kIdentityWeight;
-                }
-                observation->forceSequentialHalfGrid = observation == &sequential;
-                ASSERT_EQ(observe(input, *observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
-                ASSERT_TRUE(corrections_ready(*observation, kPartialPixels));
-                const bool split = observation == &sequential || identitySlot == 2;
-                EXPECT_EQ(observation->halfGridYvvGroups, split ? 2U : 1U);
-                EXPECT_EQ(observation->fullGridYvvGroups, 0U);
-                EXPECT_EQ(observation->halfGridDownsamples, split ? 2U : 1U);
-                EXPECT_EQ(observation->halfGridInitializedChannels, 3U);
-                EXPECT_EQ(observation->halfGridAccumulatedChannels, split ? 3U : 0U);
-                ASSERT_NO_FATAL_FAILURE(read_half_grid_output(observation == &sequential ? expected : actual, true));
+        Observation tail;
+        const auto route = FJ_ROUTE_NEGATIVE_DIRECT;
+        ASSERT_EQ(observe(half_grid_base(route, DirAccumulation::IdentityOnly), identity).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_EQ(observe(half_grid_input(records, tail, route, DirAccumulation::First), tail).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        ASSERT_TRUE(corrections_ready(identity, kPartialPixels));
+        ASSERT_TRUE(corrections_ready(tail, kPartialPixels));
+        // Skipped slots do not interrupt a reduced suffix. Non-reduced
+        // contributions must precede it, even when the core is absent.
+        for (const unsigned identitySlot : {0U, 1U, 2U, 3U}) {
+            Observation observed;
+            auto input = half_grid_input(records, observed, route, DirAccumulation::First);
+            auto& parts = input.spatial_dir.parts;
+            if (identitySlot == 3) {
+                std::swap(parts[1], parts[3]);
             }
-            EXPECT_EQ(shared.planes, sequential.planes);
+            parts[identitySlot].share = 0.625;
+            parts[identitySlot].participating = 1;
+            const auto outcome = observe(input, observed);
+            if (identitySlot == 3) {
+                EXPECT_EQ(outcome.status.category, FJ_STATUS_UNSUPPORTED_INPUT) << diagnostic;
+                EXPECT_EQ(observed.builds, 0U);
+                continue;
+            }
+            ASSERT_EQ(outcome.status.category, FJ_STATUS_SUCCESS) << diagnostic;
+            ASSERT_TRUE(corrections_ready(observed, kPartialPixels));
             for (std::size_t channel = 0; channel < 3; ++channel) {
                 for (std::size_t i = 0; i < kPartialPixels; ++i) {
-                    const float a = first.planes[channel][i];
-                    const float b = second.planes[channel][i];
-                    const float full = identity.planes[channel][i];
-                    const float between = (a + full) + b;
-                    const float trailing = (a + b) + full;
-                    distinguishesOrder = distinguishesOrder || between != trailing;
-                    float ordered = trailing;
-                    if (identitySlot == 0) {
-                        ordered = a + b;
-                    } else if (identitySlot == 2) {
-                        ordered = between;
-                    }
-                    for (const auto* result : {&sequential, &shared}) {
-                        ASSERT_EQ(std::bit_cast<std::uint32_t>(result->planes[channel][i]), std::bit_cast<std::uint32_t>(ordered)) << channel << " at " << i;
-                    }
+                    const float prior = identity.planes[channel][i];
+                    const float delta = tail.planes[channel][i] - prior;
+                    const float expected = prior + static_cast<float>(static_cast<double>(delta) * 0.375);
+                    EXPECT_EQ(std::bit_cast<std::uint32_t>(observed.planes[channel][i]), std::bit_cast<std::uint32_t>(expected));
                 }
             }
-            ASSERT_EQ(actual.size(), expected.size());
-            for (std::size_t i = 0; i < actual.size(); ++i) {
-                ASSERT_EQ(std::bit_cast<std::uint32_t>(actual[i]), std::bit_cast<std::uint32_t>(expected[i])) << i;
-            }
         }
-        EXPECT_TRUE(distinguishesOrder);
     }
 
     TEST_F(DirLayouts, HalfGridInterpolationRounding) {
@@ -3514,18 +3497,16 @@ namespace {
             for (const bool initialize : {true, false}) {
                 auto* const pixel = halfGridOutput.get() + 9;
                 ASSERT_EQ(cudaMemcpyAsync(pixel, &prior, sizeof(prior), cudaMemcpyHostToDevice, stream), cudaSuccess);
-                ASSERT_EQ(JuicerTest::reconstruct_half_grid_8x8(halfGridSource.get(), halfGridOutput.get(), value(0x3c9fa963), initialize, value(0x3eb6056a), triple ? value(0x3d0ee24f) : 0.F, stream), cudaSuccess);
+                ASSERT_EQ(JuicerTest::reconstruct_half_grid_8x8(halfGridSource.get(), halfGridOutput.get(), {value(0x3c9fa963), value(0x3eb6056a), triple ? value(0x3d0ee24f) : 0.F}, initialize, stream), cudaSuccess);
                 std::uint32_t word = 0;
                 ASSERT_EQ(cudaMemcpyAsync(&word, pixel, sizeof(word), cudaMemcpyDeviceToHost, stream), cudaSuccess);
                 ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
-                // Exact rational interpolation with binary32 ties-to-even gives samples 3f48a3a0 and
-                // 3f10b48e, then separately rounded products 3c7a44c4 and 3e4dc6d9.
-                // The third product is 3cc81d98. Fusing its add or reversing
-                // the last two adds with a prior gives 3e94ab4b instead.
+                // Corrected 3a blends each enlarged result into the running
+                // result with separate float subtraction, multiply and add.
                 if (triple) {
-                    EXPECT_EQ(word, initialize ? 0x3e766ed8U : 0x3e94ab4cU);
+                    EXPECT_EQ(word, initialize ? 0x3f34b3ccU : 0x3e8431bdU);
                 } else {
-                    EXPECT_EQ(word, initialize ? 0x3e5d6b25U : 0x3e882972U);
+                    EXPECT_EQ(word, initialize ? 0x3f34c10dU : 0x3e7806b6U);
                 }
             }
         }
@@ -3560,7 +3541,7 @@ namespace {
                                                         : half_grid_base(route, accumulation);
                         observation->certifiedBoundaries = boundaries;
                         for (std::size_t i = 0; i < boundaries.size(); ++i) {
-                            input.spatial_dir.components[i + 4 - tails] = boundaries[i].request.component;
+                            input.spatial_dir.parts[i + 4 - tails] = boundaries[i].part;
                         }
                         ASSERT_EQ(observe(input, *observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
                         ASSERT_TRUE(corrections_ready(*observation, static_cast<std::size_t>(width) * height));
@@ -3595,14 +3576,14 @@ namespace {
         const auto boundary = half_grid_fixture();
         constexpr auto route = FJ_ROUTE_NEGATIVE_DIRECT;
         constexpr auto first = DirAccumulation::First;
-        const auto staleKey = boundary.at("cases").at(0).at("key").get<std::uint64_t>();
+        const auto staleKey = Hash::hash_uint64_values({1, std::bit_cast<std::uint64_t>(16.), 8, 8});
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
         const auto reject = [&](Observation& observation, const FjPreparedHostData& input) {
             const auto outcome = observe(input, observation);
             EXPECT_EQ(outcome.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
             EXPECT_EQ(outcome.status.api, FJ_API_NONE);
             EXPECT_EQ(outcome.status.native_code, 0);
-            EXPECT_NE(diagnostic.find("reflected-boundary request"), std::string::npos) << diagnostic;
+            EXPECT_NE(diagnostic.find("start failure reason=2"), std::string::npos) << diagnostic;
             EXPECT_EQ(observation.boundaryCalls, 1U);
             EXPECT_EQ(observation.builds, 0U);
             EXPECT_EQ(observation.halfGridDownsamples, 0U);
@@ -3611,21 +3592,21 @@ namespace {
         };
         Observation cold;
         auto stale = half_grid_input(boundary, cold, route, first);
-        stale.spatial_dir.components[3].boundary_identity = staleKey;
+        stale.spatial_dir.parts[3].start_identity = staleKey;
         ASSERT_NO_FATAL_FAILURE(reject(cold, stale));
 
         ASSERT_NO_FATAL_FAILURE(new_owner());
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(8, 8));
         Observation prime;
         JuicerCuda::Resources* root = nullptr;
-        prime.trackedAllocation.label = "spatial DIR reflected boundary";
+        prime.trackedAllocation.label = "spatial DIR starts";
         prime.trackedAllocation.user = &root;
         prime.trackedAllocation.beforeAllocate = [](JuicerCuda::Resources& resources, void* user) {
             *static_cast<JuicerCuda::Resources**>(user) = &resources;
         };
         ASSERT_EQ(observe(half_grid_input(boundary, prime, route, first, false), prime).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         ASSERT_NE(root, nullptr);
-        auto& binding = root->spatialDirBoundaries[3];
+        auto& binding = root->dirStarts[3];
         ASSERT_NE(binding.weights, nullptr);
         const auto* original = binding.weights;
         EXPECT_EQ(prime.boundaryCalls, 1U);
@@ -3634,30 +3615,30 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(kPartialSide, kPartialSide));
         Observation warm;
         stale = half_grid_input(boundary, warm, route, first);
-        stale.spatial_dir.components[3].boundary_identity = staleKey;
+        stale.spatial_dir.parts[3].start_identity = staleKey;
         ASSERT_NO_FATAL_FAILURE(reject(warm, stale));
         EXPECT_EQ(binding.weights, original);
-        EXPECT_EQ(binding.derivation.identity, staleKey);
-        EXPECT_EQ(binding.derivation.extent, (std::array<int, 2>{8, 8}));
+        EXPECT_EQ(binding.identity, staleKey);
+        EXPECT_EQ((std::array{binding.width, binding.height}), (std::array<int, 2>{8, 8}));
 
         Observation valid;
         ASSERT_EQ(observe(half_grid_input(boundary, valid, route, first), valid).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         EXPECT_EQ(valid.boundaryCalls, 1U);
-        EXPECT_EQ(valid.halfGridDownsamples, 1U);
-        EXPECT_EQ(binding.derivation.extent, (std::array<int, 2>{9, 9}));
+        EXPECT_EQ(valid.halfGridDownsamples, 3U);
+        EXPECT_EQ((std::array{binding.width, binding.height}), (std::array<int, 2>{9, 9}));
         auto* const reduced = binding.weights;
 
         ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
-        Observation wrongAccuracy;
-        auto wrong = half_grid_input(boundary, wrongAccuracy, route, first);
-        wrong.spatial_dir.components[3].boundary_truncation_accuracy *= 2.0;
-        ASSERT_NO_FATAL_FAILURE(reject(wrongAccuracy, wrong));
+        Observation wrongSigma;
+        auto wrong = half_grid_input(boundary, wrongSigma, route, first);
+        wrong.spatial_dir.parts[3].sigma_px = std::nextafter(16., 17.);
+        ASSERT_NO_FATAL_FAILURE(reject(wrongSigma, wrong));
         EXPECT_EQ(binding.weights, reduced);
 
         Observation hit;
         ASSERT_EQ(observe(half_grid_input(boundary, hit, route, first), hit).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         EXPECT_EQ(hit.boundaryCalls, 0U);
-        EXPECT_EQ(hit.halfGridDownsamples, 1U);
+        EXPECT_EQ(hit.halfGridDownsamples, 3U);
         ASSERT_TRUE(corrections_ready(valid, kPartialPixels));
         ASSERT_TRUE(corrections_ready(hit, kPartialPixels));
         EXPECT_EQ(hit.planes, valid.planes);
@@ -3674,10 +3655,10 @@ namespace {
             ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
             Observation previous;
             auto moved = half_grid_input(boundary, previous, FJ_ROUTE_NEGATIVE_DIRECT, DirAccumulation::Add);
-            std::swap(moved.spatial_dir.components[slot], moved.spatial_dir.components[3]);
+            std::swap(moved.spatial_dir.parts[slot], moved.spatial_dir.parts[3]);
             ASSERT_EQ(observe(moved, previous).status.category, FJ_STATUS_SUCCESS) << diagnostic;
             EXPECT_EQ(previous.boundaryCalls, 1U);
-            EXPECT_EQ(previous.halfGridDownsamples, 1U);
+            EXPECT_EQ(previous.halfGridDownsamples, 3U);
             EXPECT_EQ(previous.halfGridAccumulatedChannels, 3U);
             ASSERT_TRUE(corrections_ready(last, kPartialPixels));
             ASSERT_TRUE(corrections_ready(previous, kPartialPixels));
@@ -3697,7 +3678,7 @@ namespace {
             EXPECT_EQ(outcome.status.category, FJ_STATUS_UNSUPPORTED_INPUT) << diagnostic;
             EXPECT_EQ(outcome.status.api, FJ_API_NONE);
             EXPECT_EQ(outcome.status.native_code, 0);
-            EXPECT_NE(diagnostic.find("spatial_dir.half_grid_tail"), std::string::npos) << diagnostic;
+            EXPECT_NE(diagnostic.find("spatial_dir."), std::string::npos) << diagnostic;
             EXPECT_EQ(observation.boundaryCalls, 0U);
             EXPECT_EQ(observation.builds, 0U);
             EXPECT_EQ(observation.halfGridDownsamples, 0U);
@@ -3705,35 +3686,35 @@ namespace {
             read_half_grid_output(outputPixels, false);
         };
         ASSERT_NO_FATAL_FAILURE(reject("Gaussian", [](FjSpatialDir& dir) {
-            std::swap(dir.components[0], dir.components[3]);
+            std::swap(dir.parts[0], dir.parts[3]);
         }));
         for (const auto slot : {1U, 2U, 3U}) {
             ASSERT_NO_FATAL_FAILURE(reject("below reduced threshold", [slot](FjSpatialDir& dir) {
-                std::swap(dir.components[slot], dir.components[3]);
-                dir.components[slot].sigma_px = std::nextafter(slot == 1 ? 8.F : 16.F, 0.F);
+                std::swap(dir.parts[slot], dir.parts[3]);
+                dir.parts[slot].sigma_px = std::nextafter(slot == 1 ? 8.F : 16.F, 0.F);
             }));
         }
         ASSERT_NO_FATAL_FAILURE(reject("nonzero radius", [](FjSpatialDir& dir) {
-            dir.components[3].radius = 1;
+            dir.parts[3].reach = 1;
         }));
         ASSERT_NO_FATAL_FAILURE(reject("zero weight", [](FjSpatialDir& dir) {
-            dir.components[3].weight = 0.0F;
+            dir.parts[3].share = 0.0F;
         }));
         ASSERT_NO_FATAL_FAILURE(reject("below minimum sigma", [](FjSpatialDir& dir) {
-            dir.components[3].sigma_px = 15.0F;
+            dir.parts[3].sigma_px = 15.0F;
         }));
         ASSERT_NO_FATAL_FAILURE(reject("short even axis", [](FjSpatialDir& dir) {
-            dir.filter_domain_extent.width = 6;
+            dir.full_frame_extent.width = 6;
         }));
         ASSERT_NO_FATAL_FAILURE(reject("odd axis", [](FjSpatialDir& dir) {
-            --dir.filter_domain_extent.height;
+            --dir.full_frame_extent.height;
         }));
         ASSERT_NO_FATAL_FAILURE(reject("positive infinity sigma", [](FjSpatialDir& dir) {
-            dir.components[3].sigma_px = std::numeric_limits<float>::infinity();
+            dir.parts[3].sigma_px = std::numeric_limits<float>::infinity();
         }));
         ASSERT_NO_FATAL_FAILURE(new_owner());
         ASSERT_NO_FATAL_FAILURE(reject("positive infinity weight", [](FjSpatialDir& dir) {
-            dir.components[3].weight = std::numeric_limits<float>::infinity();
+            dir.parts[3].share = std::numeric_limits<float>::infinity();
         }));
     }
 
@@ -3764,10 +3745,10 @@ namespace {
             auto prepared = tails == 1 ? half_grid_input(boundary, observation, route, first)
                                        : half_grid_pair(boundary, observation, route, first);
             if (tails == 3) {
-                auto& components = prepared.spatial_dir.components;
+                auto& components = prepared.spatial_dir.parts;
                 components[1] = components[2];
-                components[1].weight = 0.00489949F;
-                components[3].weight -= components[1].weight;
+                components[1].share = 0.00489949F;
+                components[3].share -= components[1].share;
             }
             if (reducedBounces) {
                 add_reduced_bounces(prepared);
@@ -3835,7 +3816,7 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(read_half_grid_output(outputPixels, false));
         Observation successor;
         ASSERT_EQ(observe(input(successor), successor).status.category, FJ_STATUS_SUCCESS) << diagnostic;
-        EXPECT_EQ(successor.halfGridDownsamples, 1U);
+        EXPECT_EQ(successor.halfGridDownsamples, 3U);
         ASSERT_TRUE(corrections_ready(successor, kPartialPixels));
         EXPECT_EQ(successor.planes, good.planes);
         ASSERT_NO_FATAL_FAILURE(read_half_grid_output(outputPixels, true));
@@ -4139,16 +4120,15 @@ namespace {
         const auto changed = replacement.prepared(FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir, true);
         Words first{}, second{}, actual{};
         ASSERT_NO_FATAL_FAILURE(picture(a, first, stream));
-        ASSERT_EQ(trace.copies.size(), 29U + 13U + 3U);
+        ASSERT_EQ(trace.copies.size(), 32U + 13U + 3U);
         for (std::size_t group = 0; group < 5; ++group) {
             auto b = a;
-            constexpr std::array<std::size_t, 5> counts{29, 4, 7, 1, 1};
+            constexpr std::array<std::size_t, 5> counts{32, 4, 7, 1, 1};
             const auto count = counts[group];
             if (group == 0) {
                 b.film_development = changed.film_development;
                 ++b.film_development.density_curves_hash;
                 b.dir_couplers = changed.dir_couplers;
-                ++b.dir_couplers.compensated_axes_hash;
                 ++b.dir_couplers.hash;
                 b.spatial_dir.recipe_hash = b.dir_couplers.hash;
                 with_layers(b, layerB);
@@ -4312,7 +4292,7 @@ namespace {
         EXPECT_FALSE(pending.timedOut.load());
         ASSERT_NO_FATAL_FAILURE(picture(active, actual, other));
         EXPECT_EQ(actual, expected);
-        EXPECT_EQ(trace.copies.size(), 23U);
+        EXPECT_EQ(trace.copies.size(), 23U + 3U); // Film and grain.
         EXPECT_EQ(grain.wangTilesData, tiles);
     }
 
@@ -4409,14 +4389,13 @@ namespace {
         Observation observation;
         auto a = blurred_print(reference, observation, FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir);
         const auto single = a;
-        a.spatial_dir.component_count = 4;
-        for (auto& component : a.spatial_dir.components) {
-            component = single.spatial_dir.components[0];
-            component.weight = 0.25F;
+        for (auto& component : a.spatial_dir.parts) {
+            component = single.spatial_dir.parts[0];
+            component.share = 0.25F;
         }
         // Provider B differs in both axes while retaining the same extent and finite representation.
         auto replacement = boundaryWeights;
-        const auto horizontal = 3U * static_cast<std::size_t>(observation.boundary.horizontal_length);
+        const auto horizontal = 3U * static_cast<std::size_t>(observation.boundary.width);
         ASSERT_LT(horizontal, replacement.size());
         for (auto& weight : replacement) {
             weight = std::nextafter(weight, 1.0);
@@ -4425,14 +4404,14 @@ namespace {
         ASSERT_NE(replacement[horizontal], boundaryWeights[horizontal]);
         observation.replacement = observation.boundary;
         ++observation.replacement.identity;
-        observation.replacement.weights = replacement.data();
+        observation.replacement.weights.data = replacement.data();
 
         Words first{}, actual{};
         ASSERT_NO_FATAL_FAILURE(picture(a, first, stream, &observation));
         for (std::size_t slot = 0; slot < 4; ++slot) {
             SCOPED_TRACE(slot);
             auto b = a;
-            b.spatial_dir.components[slot].boundary_identity = observation.replacement.identity;
+            b.spatial_dir.parts[slot].start_identity = observation.replacement.identity;
             Words second{};
             ASSERT_NO_FATAL_FAILURE(new_owner());
             observation.scannerViews = 0;
@@ -4443,25 +4422,24 @@ namespace {
                 observation.scannerViews = 0;
                 ASSERT_NO_FATAL_FAILURE(picture(a, actual, stream, &observation));
                 ASSERT_EQ(actual, first);
-                auto& boundary = trace.fences.front().owner->spatialDirBoundaries[slot];
+                auto& boundary = trace.fences.front().owner->dirStarts[slot];
                 const auto check = [&](const std::vector<double>& expected) {
                     ASSERT_TRUE(boundary.complete);
                     ASSERT_NE(boundary.weights, nullptr);
                     ASSERT_EQ(boundary.bytes, expected.size() * sizeof(double));
                     const auto& binding = observation.boundFilters[slot];
-                    ASSERT_EQ(binding.horizontalBoundary.initialWeights, boundary.weights);
-                    ASSERT_EQ(binding.verticalBoundary.initialWeights, boundary.weights + horizontal);
-                    ASSERT_EQ(binding.horizontalBoundary.initialWeightLength, observation.boundary.horizontal_length);
-                    ASSERT_EQ(binding.verticalBoundary.initialWeightLength, observation.boundary.vertical_length);
+                    ASSERT_EQ(binding.starts, boundary.weights);
+                    ASSERT_EQ(boundary.width, observation.boundary.width);
+                    ASSERT_EQ(boundary.height, observation.boundary.height);
                     std::vector<double> words(expected.size());
-                    ASSERT_EQ(cudaMemcpy(words.data(), binding.horizontalBoundary.initialWeights, horizontal * sizeof(double), cudaMemcpyDeviceToHost), cudaSuccess);
-                    ASSERT_EQ(cudaMemcpy(words.data() + horizontal, binding.verticalBoundary.initialWeights, (words.size() - horizontal) * sizeof(double), cudaMemcpyDeviceToHost), cudaSuccess);
+                    ASSERT_EQ(cudaMemcpy(words.data(), binding.starts, horizontal * sizeof(double), cudaMemcpyDeviceToHost), cudaSuccess);
+                    ASSERT_EQ(cudaMemcpy(words.data() + horizontal, binding.starts + horizontal, (words.size() - horizontal) * sizeof(double), cudaMemcpyDeviceToHost), cudaSuccess);
                     EXPECT_EQ(std::memcmp(words.data(), expected.data(), boundary.bytes), 0);
                 };
                 ASSERT_NO_FATAL_FAILURE(check(boundaryWeights));
                 const auto* old = boundary.weights;
                 ASSERT_NO_FATAL_FAILURE(fail_copy(b, 1, &observation));
-                EXPECT_EQ(trace.copies.back().label, "spatial DIR reflected boundary");
+                EXPECT_EQ(trace.copies.back().label, "spatial DIR starts");
                 EXPECT_EQ(boundary.weights, old);
                 EXPECT_TRUE(boundary.complete);
                 observation.boundFilters = {};
@@ -4478,8 +4456,8 @@ namespace {
         const auto& resources = *trace.fences.front().owner;
         ASSERT_NO_FATAL_FAILURE(picture(single, actual, other, &observation));
         for (std::size_t i = 1; i < 4; ++i) {
-            EXPECT_FALSE(resources.spatialDirBoundaries[i].complete);
-            EXPECT_EQ(resources.spatialDirBoundaries[i].weights, nullptr);
+            EXPECT_FALSE(resources.dirStarts[i].complete);
+            EXPECT_EQ(resources.dirStarts[i].weights, nullptr);
         }
     }
 
@@ -4490,10 +4468,9 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         Observation observation;
         auto active = blurred_print(reference, observation, FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir);
-        active.spatial_dir.component_count = 4;
-        for (auto& component : active.spatial_dir.components) {
-            component = active.spatial_dir.components[0];
-            component.weight = 0.25F;
+        for (auto& component : active.spatial_dir.parts) {
+            component = active.spatial_dir.parts[0];
+            component.share = 0.25F;
         }
         enable_legacy_grain(active);
         with_preflash(active);
@@ -4508,7 +4485,7 @@ namespace {
         instanceToken = 1;
         ASSERT_NO_FATAL_FAILURE(picture(active, expected, stream, &observation));
         const auto activeCopies = copy_labels();
-        ASSERT_EQ(activeCopies.size(), 20U + 13U + 1U + 3U + 4U);
+        ASSERT_EQ(activeCopies.size(), 23U + 13U + 1U + 3U + 4U);
         ASSERT_EQ(trace.fences.size(), 2U);
         auto& resources = *trace.fences.front().owner;
         auto& grain = *trace.fences.back().owner;
@@ -4523,7 +4500,7 @@ namespace {
             EXPECT_EQ(resources.printMainComplete, published);
             EXPECT_EQ(resources.printPreflashComplete, published);
             EXPECT_EQ(grain.noiseComplete, published);
-            for (const auto& boundary : resources.spatialDirBoundaries) {
+            for (const auto& boundary : resources.dirStarts) {
                 EXPECT_EQ(boundary.complete, published);
             }
         };
@@ -4797,9 +4774,14 @@ namespace {
         }
         ASSERT_EQ(cudaMemcpy(source, pixels.data(), sizeof(pixels), cudaMemcpyHostToDevice), cudaSuccess);
 
+        // Keep exposure chromatic even with the synthetic unit basis.
+        for (std::size_t i = 0; i < backing.spectralRgb.size(); i += 3) {
+            backing.spectralRgb[i] = 0.5F;
+            backing.spectralRgb[i + 2] = 0.25F;
+        }
         using Bindings = JuicerTest::DirBindings;
         const auto draw = [&](const FjPreparedHostData& input, Bindings& binding, Words& words, bool second) {
-            const bool active = input.dir_couplers.mode != FJ_DIR_INACTIVE;
+            const bool active = input.dir_couplers.active != 0;
             const bool spatial = input.spatial_dir.recipe_hash != 0;
             auto* const selectedStream = second ? other : stream;
             frame.stream = reinterpret_cast<std::uintptr_t>(selectedStream);
@@ -4816,11 +4798,10 @@ namespace {
             ASSERT_EQ(binding.preparations, 1U);
             ASSERT_EQ(binding.payloads, 1U);
             ASSERT_NE(binding.resources, nullptr);
-            EXPECT_EQ(binding.axes, input.dir_couplers.compensated_axes_hash);
             EXPECT_EQ(binding.recipe, input.dir_couplers.hash);
             EXPECT_EQ(binding.preparedRecipe, binding.recipe);
             EXPECT_EQ(binding.resources->filmDirHash, binding.recipe);
-            EXPECT_EQ(binding.mode, active ? JuicerCuda::DirMode::NegativeDonorLangmuir : JuicerCuda::DirMode::Inactive);
+            EXPECT_EQ(binding.active, active);
             EXPECT_EQ(binding.payload, binding.prepared);
             for (const auto* pointer : binding.payload) {
                 EXPECT_EQ(pointer != nullptr, active);
@@ -4830,7 +4811,7 @@ namespace {
             EXPECT_EQ(binding.combined, observation.builds);
             EXPECT_EQ(binding.channels, 0U);
             EXPECT_EQ(binding.spreadOwner, input.spatial_dir.recipe_hash);
-            EXPECT_EQ(binding.weights != nullptr, spatial);
+            EXPECT_TRUE(std::ranges::equal(binding.weights, input.spatial_dir.parts[0].weights));
             EXPECT_EQ(binding.initializations, 1U);
             EXPECT_EQ(binding.completions, 1U);
             if (spatial) {
@@ -4863,7 +4844,7 @@ namespace {
             cold.forceSpread = forced;
             ASSERT_NO_FATAL_FAILURE(draw(input, cold, control, false));
             EXPECT_FALSE(cold.reused);
-            EXPECT_EQ(cold.gaussianRequests, input.spatial_dir.recipe_hash ? 1U : 0U);
+            EXPECT_EQ(cold.gaussianRequests, 0U);
             for (const bool second : {false, true}) {
                 Words words{};
                 Bindings warm;
@@ -4883,6 +4864,7 @@ namespace {
         for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
             SCOPED_TRACE(route);
             auto spread = backing.prepared(route, Schedule::FusedDir, true);
+            spread.dir_couplers.weights[0][1] = 0.25F;
             spread.scanner_post = {};
             spread.print.glare_hash = 0;
             auto local = spread;
@@ -4907,31 +4889,22 @@ namespace {
                 if (raw > 1) {
                     continue;
                 }
-                // Rust's constructor tests force these two finishes. Supply the mapped
-                // ABI fields here, including the recipe owner used by the submission.
-                for (const bool axes : {true, false}) {
-                    for (const bool spatial : {true, false}) {
-                        SCOPED_TRACE(axes);
-                        SCOPED_TRACE(spatial);
-                        auto forced = spatial ? spread : local;
-                        if (axes) {
-                            forced.dir_couplers.compensated_axes_hash = mapped;
-                        } else {
-                            forced.dir_couplers.hash = mapped;
-                            if (spatial) {
-                                forced.spatial_dir.recipe_hash = mapped;
-                            }
-                        }
-                        ASSERT_NO_FATAL_FAILURE(repeat(forced, {}, actual));
-                        EXPECT_EQ(actual, spatial ? spreadWords : localWords);
+                // Bind both reserved results of the Rust constructor through reuse.
+                for (const bool spatial : {true, false}) {
+                    SCOPED_TRACE(spatial);
+                    auto forced = spatial ? spread : local;
+                    forced.dir_couplers.hash = mapped;
+                    if (spatial) {
+                        forced.spatial_dir.recipe_hash = mapped;
                     }
+                    ASSERT_NO_FATAL_FAILURE(repeat(forced, {}, actual));
+                    EXPECT_EQ(actual, spatial ? spreadWords : localWords);
                 }
             }
 
             const std::array shiftedAxis{-5.5F, 6.5F};
             auto shifted = spread;
-            std::ranges::fill(shifted.dir_couplers.compensated_axes_rgb, span(shiftedAxis));
-            shifted.dir_couplers.compensated_axes_hash = 18;
+            shifted.film_development.log_exposure = span(shiftedAxis);
             shifted.dir_couplers.hash = shifted.spatial_dir.recipe_hash = 19;
             Words shiftedWords{};
             ASSERT_NO_FATAL_FAILURE(repeat(shifted, {}, shiftedWords));
@@ -4994,8 +4967,9 @@ namespace {
                 reporter.film_profile_key = {"reporting-film", 14};
                 reporter.film_profile_asset_version = 42;
                 reporter.dir_couplers.hash = reporter.spatial_dir.recipe_hash = 37;
+                reporter.spatial_dir.hash = 38; // A new recipe changes the Rust spread hash too.
                 const auto& bounds = frame.full_frame_extent;
-                reporter.spatial_dir.render_extent = reporter.spatial_dir.full_frame_extent = reporter.spatial_dir.filter_domain_extent =
+                reporter.spatial_dir.full_frame_extent =
                     {bounds.x1, bounds.y1, bounds.x2 - bounds.x1, bounds.y2 - bounds.y1};
                 const auto valid = [&](Words& words) {
                     ASSERT_NO_FATAL_FAILURE(reset());
@@ -5026,10 +5000,12 @@ namespace {
                     sourceObservation.unavailablePlane = "spatial DIR rawCorrectionM";
                     producer.spatial_dir = prepared(reference, true, sourceObservation).spatial_dir;
                 } else {
-                    producer.spatial_dir.render_extent = producer.spatial_dir.full_frame_extent = producer.spatial_dir.filter_domain_extent = reporter.spatial_dir.render_extent;
+                    producer.spatial_dir.full_frame_extent = reporter.spatial_dir.full_frame_extent;
                 }
-                // The green receiver sum alone is invalid in compute_dir_corrections_device.
-                producer.dir_couplers.matrix_rgb[4] = std::numeric_limits<float>::quiet_NaN();
+                // All inputs are finite. Only the green receiver sum overflows.
+                for (auto& donor : producer.dir_couplers.weights) {
+                    donor[1] = std::numeric_limits<float>::max();
+                }
                 const auto reads = JuicerTest::calls.scanErrorReadbacks;
                 ASSERT_EQ(observe(producer, sourceObservation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
                 const auto producingId = submissionId;
@@ -5079,7 +5055,7 @@ namespace {
         }
     }
 
-    TEST_F(DirLayouts, ReflectedYvvAcrossLayouts) {
+    TEST_F(DirLayouts, WideAcrossLayouts) {
         struct Layout {
             std::string_view unavailablePlane;
             int raw;
@@ -5100,8 +5076,8 @@ namespace {
                 observation.unavailablePlane = unavailable;
                 ASSERT_EQ(observe(prepared(reference, true, observation), observation).status.category, FJ_STATUS_SUCCESS) << diagnostic;
                 ASSERT_EQ(observation.builds, 1u);
-                ASSERT_EQ(observation.fullGridYvvGroups, 1U);
-                EXPECT_EQ(observation.halfGridYvvGroups, 0U);
+                ASSERT_EQ(observation.fullGridWidePasses, 3U);
+                EXPECT_EQ(observation.halfGridWidePasses, 0U);
                 EXPECT_EQ(observation.availableRawPlanes, raw);
                 EXPECT_EQ(observation.availableTempPlanes, temp);
                 EXPECT_EQ(observation.cachedPlanes, cache);
@@ -5211,20 +5187,46 @@ namespace {
 
     TEST_F(DirLayouts, LargePrintSharesFourPlanes) {
         using JuicerCuda::ResourceManager::DirFilteredStorage;
-        std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
         JuicerTest::CertifiedBoundary boundary;
-        ASSERT_NO_FATAL_FAILURE(load_boundary(Json::parse(file).at("cases"), "literal-257x129", boundary));
         frame.session_seed = 0x984f2b76;
-        constexpr int height = 540;
-        for (const int width : {7672, 7680}) {
+        struct Raster {
+            int width;
+            int height;
+            bool sharedFirst;
+        };
+        std::vector<Raster> cases{{7672, 540, false}, {7680, 540, false}};
+        // An explicit measurement supplies one additional paired-start record.
+        // Leave the two normal coverage cases in place on every invocation.
+        const auto* path = std::getenv("FJ_DIR_PRINT_GRID");
+        if (path) {
+            auto record = Json::parse(std::ifstream(path));
+            const auto width = record.at("width").get<int>();
+            const auto height = record.at("height").get<int>();
+            ASSERT_GE(std::min(width, height), 8);
+            ASSERT_LE(std::max(width, height), 8850);
+            ASSERT_LE(width * height, 8850 * 5520);
+            ASSERT_EQ(record.at("sigma"), 4.);
+            ASSERT_EQ(record.at("starts").size(), 3U * (static_cast<std::size_t>(width) + height));
+            fixture.at("filters").push_back(std::move(record));
+            cases.push_back({width, height, false});
+            cases.push_back({width, height, true});
+        }
+        for (const auto& [width, height, sharedFirst] : cases) {
             SCOPED_TRACE(width);
-            const bool large = width == 7680;
+            SCOPED_TRACE(height);
+            const bool large = std::max(width, height) >= 7680 || width * height >= 33177600;
+            std::size_t free = 0;
+            std::size_t total = 0;
+            if (path) {
+                ASSERT_EQ(cudaMemGetInfo(&free, &total), cudaSuccess);
+                ASSERT_GT(free, (std::size_t{3} << 30) + std::size_t{112} * width * height);
+            }
             const auto planeBytes = static_cast<std::size_t>(width) * height * sizeof(float);
             ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(width, height, true));
-            HalfGridPixels dedicated;
+            HalfGridPixels first;
             JuicerCuda::DeviceLedgerSnapshot control;
             std::array<std::size_t, 4> commands{};
-            for (const bool forceDedicated : {true, false}) {
+            for (const bool forceDedicated : {!sharedFirst, sharedFirst}) {
                 ASSERT_NO_FATAL_FAILURE(new_owner());
                 ASSERT_NO_FATAL_FAILURE(reset_half_grid_output());
                 GaussianObservations probe;
@@ -5241,7 +5243,9 @@ namespace {
                     return std::array{calls.copies, calls.copyBytes, calls.synchronizations, calls.scanErrorReadbacks};
                 };
                 const auto before = counts();
+                const auto start = std::chrono::steady_clock::now();
                 const auto result = observe(input, observation);
+                const auto returned = std::chrono::steady_clock::now();
                 ASSERT_EQ(result.status.category, FJ_STATUS_SUCCESS) << diagnostic;
                 EXPECT_EQ(result.flags, FJ_RENDER_ADMITTED);
                 ASSERT_NE(current.generation, 0U);
@@ -5276,20 +5280,33 @@ namespace {
                 for (std::size_t i = 0; i < delta.size(); ++i) {
                     delta[i] -= before[i];
                 }
+                ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                const auto ended = std::chrono::steady_clock::now();
+                using Milliseconds = std::chrono::duration<double, std::milli>;
+                std::printf("Print %dx%d sharedFirst=%d dedicated=%d return_ms=%.6f complete_ms=%.6f free_before=%zu\n",
+                            width,
+                            height,
+                            sharedFirst,
+                            forceDedicated,
+                            Milliseconds(returned - start).count(),
+                            Milliseconds(ended - start).count(),
+                            free);
                 HalfGridPixels output;
                 ASSERT_NO_FATAL_FAILURE(read_half_grid_output(output, true));
-                if (forceDedicated) {
-                    dedicated = std::move(output);
+                if (first.empty()) {
+                    first = std::move(output);
                     control = current.live;
                     commands = delta;
                 } else {
                     EXPECT_EQ(delta, commands);
-                    EXPECT_EQ(control.chargedBytes, current.live.chargedBytes + (large ? 4 * planeBytes : 0));
-                    EXPECT_EQ(control.recordCount, current.live.recordCount + (large ? 4 : 0));
-                    ASSERT_EQ(output.size(), dedicated.size());
-                    EXPECT_EQ(std::memcmp(output.data(), dedicated.data(), output.size() * sizeof(float)), 0);
+                    const auto& dedicated = forceDedicated ? current.live : control;
+                    const auto& normal = forceDedicated ? control : current.live;
+                    EXPECT_EQ(dedicated.chargedBytes, normal.chargedBytes + (large ? 4 * planeBytes : 0));
+                    EXPECT_EQ(dedicated.recordCount, normal.recordCount + (large ? 4 : 0));
+                    ASSERT_EQ(output.size(), first.size());
+                    EXPECT_EQ(std::memcmp(output.data(), first.data(), output.size() * sizeof(float)), 0);
                 }
-                std::printf("Print %d dedicated=%d lease=%llu live=%llu tail=%llu records=%llu words=%zu\n", width, forceDedicated, static_cast<unsigned long long>(current.generation), static_cast<unsigned long long>(current.live.chargedBytes), static_cast<unsigned long long>(tail.chargedBytes), static_cast<unsigned long long>(current.live.recordCount), dedicated.size());
+                std::printf("Print %d dedicated=%d lease=%llu live=%llu tail=%llu records=%llu words=%zu\n", width, forceDedicated, static_cast<unsigned long long>(current.generation), static_cast<unsigned long long>(current.live.chargedBytes), static_cast<unsigned long long>(tail.chargedBytes), static_cast<unsigned long long>(current.live.recordCount), first.size());
                 ASSERT_NO_FATAL_FAILURE(new_owner());
                 EXPECT_EQ(ledger->snapshot().chargedBytes, 0U);
             }
@@ -5298,9 +5315,7 @@ namespace {
 
     TEST_F(DirLayouts, GrainOffPrintResizeRetention) {
         using JuicerCuda::ResourceManager::DirFilteredStorage;
-        std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
         JuicerTest::CertifiedBoundary boundary;
-        ASSERT_NO_FATAL_FAILURE(load_boundary(Json::parse(file).at("cases"), "literal-257x129", boundary));
         struct Raster {
             int width;
             int height;
@@ -5334,15 +5349,13 @@ namespace {
     }
 
     TEST_F(DirLayouts, MixedPrintKeepsDedicatedStorage) {
-        std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
         JuicerTest::CertifiedBoundary boundary;
-        ASSERT_NO_FATAL_FAILURE(load_boundary(Json::parse(file).at("cases"), "literal-257x129", boundary));
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(7680, 540, true));
         Observation mixed;
         auto input = thin_print(boundary, mixed);
-        input.spatial_dir.component_count = 2;
-        input.spatial_dir.components[0].weight = 0.75F;
-        input.spatial_dir.components[1].weight = 0.25F;
+        input.spatial_dir.parts[0].share = 0.75F;
+        input.spatial_dir.parts[1].share = 0.25F;
+        input.spatial_dir.parts[1].participating = 1;
         ASSERT_EQ(observe(input, mixed).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         EXPECT_EQ(mixed.finalScratch.filteredStorage, JuicerCuda::ResourceManager::DirFilteredStorage::Dedicated);
         EXPECT_NE(mixed.glareBlur, nullptr);
@@ -5353,9 +5366,7 @@ namespace {
     TEST_F(DirLayouts, GrainOffPrintAbortRecovery) {
         using JuicerCuda::ResourceManager::DirFilteredStorage;
         using JuicerTest::DirPlaneFault;
-        std::ifstream file(JUICER_DIR_BOUNDARY_PAYLOAD);
         JuicerTest::CertifiedBoundary boundary;
-        ASSERT_NO_FATAL_FAILURE(load_boundary(Json::parse(file).at("cases"), "literal-257x129", boundary));
         ASSERT_NO_FATAL_FAILURE(set_half_grid_frame(7680, 540, true));
         Observation control;
         control.dedicatedGlareBlur = true;
@@ -7082,23 +7093,56 @@ namespace {
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         Observation boundaryFailure;
         auto input = prepared(reference, true, boundaryFailure);
-        input.spatial_dir.components[0].feedforward += 0.125;
+        input.spatial_dir.parts[0].step[0] += 0.125;
         boundaryFailure.invalidBoundary = true;
         const auto first = observe(input, boundaryFailure);
         EXPECT_EQ(first.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
-        EXPECT_NE(diagnostic.find("reflected-boundary"), std::string::npos) << diagnostic;
+        EXPECT_NE(diagnostic.find("start result"), std::string::npos) << diagnostic;
         EXPECT_EQ(boundaryFailure.builds, 0u);
 
         Observation badSum;
         input = prepared(reference, true, badSum);
-        input.spatial_dir.components[0].feedforward += 0.125;
+        input.spatial_dir.parts[0].step[0] = std::numeric_limits<double>::quiet_NaN();
         const auto second = observe(input, badSum);
-        EXPECT_EQ(second.status.category, FJ_STATUS_CUDA_FAILURE) << diagnostic;
-        EXPECT_EQ(second.status.native_code, cudaErrorInvalidValue);
-        EXPECT_EQ(badSum.builds, 1u);
-        EXPECT_EQ(badSum.fullGridYvvGroups, 0U);
-        EXPECT_EQ(badSum.halfGridYvvGroups, 0U);
+        EXPECT_EQ(second.status.category, FJ_STATUS_UNSUPPORTED_INPUT) << diagnostic;
+        EXPECT_EQ(second.status.native_code, 0);
+        EXPECT_EQ(badSum.builds, 0u);
+        EXPECT_EQ(badSum.fullGridWidePasses, 0U);
+        EXPECT_EQ(badSum.halfGridWidePasses, 0U);
 
+        Observation valid;
+        ASSERT_EQ(observe(prepared(reference, true, valid), valid).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+        Words words{};
+        ASSERT_NO_FATAL_FAILURE(compare_layout(reference, valid, words));
+    }
+
+    TEST_F(DirLayouts, RejectsIncompleteDirTablesBeforeLaunch) {
+        const auto& reference = fixture.at("cases").at(0);
+        ASSERT_NO_FATAL_FAILURE(set_frame(reference));
+        for (int c = 0; c < 3; ++c) {
+            for (int field = 0; field < 5; ++field) {
+                SCOPED_TRACE(c);
+                SCOPED_TRACE(field);
+                Observation observation;
+                auto input = prepared(reference, true, observation);
+                auto& dir = input.dir_couplers;
+                if (field == 0) {
+                    --dir.shares[c].count;
+                } else if (field == 1) {
+                    ++dir.scale[c].count;
+                } else if (field == 2) {
+                    --dir.hold[c].count;
+                } else if (field == 3) {
+                    const auto address = reinterpret_cast<std::uintptr_t>(dir.scale[c].data);
+                    dir.scale[c].data = reinterpret_cast<const double*>(address + 1);
+                } else {
+                    dir.hold[c].data = nullptr;
+                }
+                const auto outcome = observe(input, observation);
+                EXPECT_EQ(outcome.status.category, FJ_STATUS_UNSUPPORTED_INPUT) << diagnostic;
+                EXPECT_EQ(observation.builds, 0u);
+            }
+        }
         Observation valid;
         ASSERT_EQ(observe(prepared(reference, true, valid), valid).status.category, FJ_STATUS_SUCCESS) << diagnostic;
         Words words{};
@@ -7111,7 +7155,7 @@ namespace {
         Observation observation;
         auto input = prepared(reference, true, observation);
         --frame.render_window.x2;
-        --input.spatial_dir.render_extent.width;
+        --input.spatial_dir.full_frame_extent.width;
         const auto outcome = observe(input, observation);
         EXPECT_EQ(outcome.status.category, FJ_STATUS_UNSUPPORTED_INPUT) << diagnostic;
         EXPECT_NE(diagnostic.find("spatial_dir.frame"), std::string::npos) << diagnostic;
@@ -8844,7 +8888,7 @@ namespace {
                 input.dir_couplers = {};
                 input.spatial_dir = {};
             } else {
-                input.spatial_dir.components[0].sigma_px = dirSigma;
+                input.spatial_dir.parts[0].sigma_px = dirSigma;
             }
             if (legacy) {
                 input.noise = {{noise.data(), noise.size()}, 1, 1, 1, {noise.data(), noise.size()}, {noise.data(), noise.size()}, 1, 1, 1, 1};
@@ -8866,7 +8910,7 @@ namespace {
                 grain.correlation[0] = fine > 0.F ? FjGrainGaussian{fine, 1, 95} : FjGrainGaussian{};
                 grain.correlation[1] = mid > 0.F ? FjGrainGaussian{mid, 1, 95} : FjGrainGaussian{};
             }
-            const std::array expectedSlots{lens, dirSigma, fine, mid};
+            const std::array expectedSlots{lens, fine, mid};
             const auto key = [](float sigma) {
                 return (std::uint64_t{1} << 32u) | std::bit_cast<std::uint32_t>(sigma);
             };
@@ -8890,7 +8934,7 @@ namespace {
             EXPECT_EQ(resources.ownerContextKey.contextOpaque, context);
             EXPECT_FALSE(resources.contextInvalidatedByProvenLoss);
             EXPECT_TRUE(resources.pendingFrameUseEvents.empty());
-            const std::array slots{resources.scannerLensBlurKernel, resources.spatialDirKernels[0], resources.grainBlurKernel, resources.grainBlurKernelMid};
+            const std::array slots{resources.scannerLensBlurKernel, resources.grainBlurKernel, resources.grainBlurKernelMid};
             for (std::size_t index = 0; index < slots.size(); ++index) {
                 EXPECT_EQ(slots[index].sigma, expectedSlots[index]);
                 EXPECT_EQ(slots[index].radius, expectedSlots[index] > 0.F ? 1 : 0);
@@ -8901,9 +8945,6 @@ namespace {
                 }
             }
             EXPECT_FALSE(resources.scannerUnsharpKernel.weights || resources.scannerGlareKernel.weights || resources.grainBlurKernelCoarse.weights);
-            for (std::size_t index = 1; index < resources.spatialDirKernels.size(); ++index) {
-                EXPECT_EQ(resources.spatialDirKernels[index].weights, nullptr);
-            }
             for (const auto& layer : resources.grainDyeKernel) {
                 for (const auto& slot : layer) {
                     EXPECT_EQ(slot.weights, nullptr);
@@ -9258,7 +9299,7 @@ namespace {
         effects.gate_scratch = std::bit_cast<FjScratch>(gateScratch);
         JuicerCuda::PreparedDescriptors descriptors;
         std::string error;
-        ASSERT_TRUE(JuicerCuda::decode_prepared_descriptors(input, descriptors, error, 1000.F, {0, 0, kWidth, kHeight})) << error;
+        ASSERT_TRUE(JuicerCuda::decode_prepared_descriptors(input, descriptors, error, {0, 0, kWidth, kHeight})) << error;
         ASSERT_TRUE(descriptors.effects);
         JuicerCuda::FilmDefectsPayload payload{};
         JuicerCuda::GateWeavePayload weave{};
@@ -9539,8 +9580,9 @@ namespace {
     TEST_F(ProductionScan, DeferredDirProducerOnWaitFailure) {
         const Input backing;
         auto producer = backing.prepared(FJ_ROUTE_POSITIVE_DIRECT, Schedule::FusedDir);
-        producer.dir_couplers.receiver_c_ref_rgb[1] = 0.1F;
-        producer.dir_couplers.receiver_kr_rgb[1] = 0.F;
+        for (auto& donor : producer.dir_couplers.weights) {
+            donor[1] = std::numeric_limits<float>::max();
+        }
         frame.flags = 0;
         frame.stream = 0;
         ASSERT_EQ(render(producer, 1).status.category, FJ_STATUS_SUCCESS) << diagnostic;

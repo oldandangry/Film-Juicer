@@ -10,7 +10,6 @@
 #include "SpectralData.h"
 #include "GamutCompression.h"
 #include "Scanner.h"
-#include "JuicerDirBoundary.h"
 #include "juicer_host_preparation.h"
 
 #include "Logging.h"

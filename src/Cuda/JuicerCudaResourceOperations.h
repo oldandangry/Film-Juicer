@@ -31,6 +31,7 @@ namespace JuicerCuda {
         Failure& outError) noexcept;
 
     namespace ResourceOperations {
+        int dir_band_samples() noexcept;
         int halation_band_samples() noexcept;
         unsigned image_block_rows() noexcept;
         enum class MeterLaunch : std::uint8_t {

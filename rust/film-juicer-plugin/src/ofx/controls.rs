@@ -232,20 +232,20 @@ fn capture_dir(
     if !active {
         return Ok(dir);
     }
-    let narrow = |field: DirField, raw| field.narrow(raw).map_err(invalid_diagnostic);
-    dir.amount = narrow(DirField::Amount, controls.double(ParamId::CouplersAmount)?)?;
+    let checked = |field: DirField, raw| field.checked(raw).map_err(invalid_diagnostic);
+    dir.amount = checked(DirField::Amount, controls.double(ParamId::CouplersAmount)?)?;
     if dir.amount == 0.0 {
         return Ok(dir);
     }
-    dir.inhibition_same_layer = narrow(
+    dir.inhibition_same_layer = checked(
         DirField::InhibitionSame,
         controls.double(ParamId::CouplersInhibitionSameLayer)?,
     )?;
-    dir.inhibition_interlayer = narrow(
+    dir.inhibition_interlayer = checked(
         DirField::InhibitionInter,
         controls.double(ParamId::CouplersInhibitionInterlayer)?,
     )?;
-    dir.diffusion_size_um = narrow(
+    dir.diffusion_size_um = checked(
         DirField::DiffusionCoreUm,
         controls.double(ParamId::CouplersDiffusionSizeUm)?,
     )?;
@@ -255,12 +255,12 @@ fn capture_dir(
         let g = controls.double2(ParamId::CouplersGammaInterlayerGToRb)?;
         let b = controls.double2(ParamId::CouplersGammaInterlayerBToRg)?;
         for (dst, value) in dir.gamma_same_layer_rgb.iter_mut().zip(same) {
-            *dst = narrow(DirField::GammaSame, value)?;
+            *dst = checked(DirField::GammaSame, value)?;
         }
         for i in 0..2 {
-            dir.gamma_interlayer_r_to_gb[i] = narrow(DirField::GammaRToGb, r[i])?;
-            dir.gamma_interlayer_g_to_rb[i] = narrow(DirField::GammaGToRb, g[i])?;
-            dir.gamma_interlayer_b_to_rg[i] = narrow(DirField::GammaBToRg, b[i])?;
+            dir.gamma_interlayer_r_to_gb[i] = checked(DirField::GammaRToGb, r[i])?;
+            dir.gamma_interlayer_g_to_rb[i] = checked(DirField::GammaGToRb, g[i])?;
+            dir.gamma_interlayer_b_to_rg[i] = checked(DirField::GammaBToRg, b[i])?;
         }
     }
     let (name, field, destination) = if positive {
@@ -277,15 +277,15 @@ fn capture_dir(
         )
     };
     for (dst, value) in destination.iter_mut().zip(controls.double3(name)?) {
-        *dst = narrow(field, value)?;
+        *dst = checked(field, value)?;
     }
     if dir.diffusion_size_um > 0.0 {
-        dir.diffusion_tail_weight = narrow(
+        dir.diffusion_tail_weight = checked(
             DirField::DiffusionTailWeight,
             controls.double(ParamId::CouplersDiffusionTailWeight)?,
         )?;
         if dir.diffusion_tail_weight > 0.0 {
-            dir.diffusion_tail_um = narrow(
+            dir.diffusion_tail_um = checked(
                 DirField::DiffusionTailUm,
                 controls.double(ParamId::CouplersDiffusionTailUm)?,
             )?;
@@ -654,19 +654,25 @@ fn apply_dir_defaults(controls: &Controls<'_>) -> Result<(), Status> {
     if let Some(defaults) = controls.film_defaults(&key)? {
         controls.set_double3(
             ParamId::CouplersGammaSameLayerRgb,
-            defaults.gamma_samelayer_rgb.map(f64::from),
+            defaults.gamma_samelayer_rgb.map(|v| f64::from(v as f32)),
         )?;
         controls.set_double2(
             ParamId::CouplersGammaInterlayerRToGb,
-            defaults.gamma_interlayer_r_to_gb.map(f64::from),
+            defaults
+                .gamma_interlayer_r_to_gb
+                .map(|v| f64::from(v as f32)),
         )?;
         controls.set_double2(
             ParamId::CouplersGammaInterlayerGToRb,
-            defaults.gamma_interlayer_g_to_rb.map(f64::from),
+            defaults
+                .gamma_interlayer_g_to_rb
+                .map(|v| f64::from(v as f32)),
         )?;
         controls.set_double2(
             ParamId::CouplersGammaInterlayerBToRg,
-            defaults.gamma_interlayer_b_to_rg.map(f64::from),
+            defaults
+                .gamma_interlayer_b_to_rg
+                .map(|v| f64::from(v as f32)),
         )?;
     }
     Ok(())

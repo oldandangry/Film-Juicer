@@ -483,10 +483,14 @@ namespace JuicerProcess {
         view.film.normalizedDensB = {resources.densB.x, resources.densB.y, resources.densB.n, resources.densB.domainBegin, resources.densB.domainEnd};
         view.film.normalizedDensG = {resources.densG.x, resources.densG.y, resources.densG.n, resources.densG.domainBegin, resources.densG.domainEnd};
         view.film.normalizedDensR = {resources.densR.x, resources.densR.y, resources.densR.n, resources.densR.domainBegin, resources.densR.domainEnd};
-        if (resources.filmDirHash != 0) {
-            view.film.dirDensB = {resources.dirDensB.x, resources.dirDensB.y, resources.dirDensB.n, resources.dirDensB.domainBegin, resources.dirDensB.domainEnd};
-            view.film.dirDensG = {resources.dirDensG.x, resources.dirDensG.y, resources.dirDensG.n, resources.dirDensG.domainBegin, resources.dirDensG.domainEnd};
-            view.film.dirDensR = {resources.dirDensR.x, resources.dirDensR.y, resources.dirDensR.n, resources.dirDensR.domainBegin, resources.dirDensR.domainEnd};
+        if (resources.filmComplete && resources.filmDirHash != 0) {
+            view.film.dir.active = 1;
+            for (std::size_t i = 0; i < resources.dirReceivers.size(); ++i) {
+                const auto& receiver = resources.dirReceivers[i];
+                view.film.dir.shares[i] = receiver.shares;
+                view.film.dir.scale[i] = receiver.scale;
+                view.film.dir.hold[i] = receiver.hold;
+            }
         }
         view.film.tablesIllum = resources.tablesIllum;
         view.film.tablesK = resources.tablesK;
@@ -676,64 +680,27 @@ namespace JuicerProcess {
             _state->spatialDirDescriptor.hash != descriptorHash) {
             return view;
         }
-        const auto& kernels = _state->spatialDirKernels;
-        const auto& boundaries = _state->resources->spatialDirBoundaries;
-        const Spektrafilm::DirFilterPlan& filterPlan =
-            _state->spatialDirDescriptor.filterPlan;
-        view.gaussian = {
-            kernels[0].weights,
-            kernels[0].radius,
-            filterPlan.components[0].sigmaPixels};
-        for (int slot = 0; slot < 3; ++slot) {
-            const int component = slot + 1;
-            view.exponential[slot] = {
-                kernels[static_cast<std::size_t>(component)].weights,
-                kernels[static_cast<std::size_t>(component)].radius,
-                component < filterPlan.componentCount
-                    ? filterPlan.components[static_cast<std::size_t>(component)].sigmaPixels
-                    : 0.0f};
-        }
+        const auto& descriptor = _state->spatialDirDescriptor;
         view.descriptorHash = descriptorHash;
-        view.active = true;
-        for (int slot = 0;
-             slot < _state->spatialDirDescriptor.filterPlan.componentCount;
-             ++slot) {
-            const Spektrafilm::DirGaussianComponentPlan& component =
-                _state->spatialDirDescriptor.filterPlan.components[static_cast<std::size_t>(slot)];
-            if (component.weight > 0.0f &&
-                component.referenceOperator ==
-                    Spektrafilm::DirReferenceOperator::SpektrafilmSmallFirReflect) {
-                const auto& kernel = kernels[static_cast<std::size_t>(slot)];
-                view.active = view.active && kernel.weights &&
-                              kernel.radius == component.radius;
-            } else if (component.weight > 0.0f &&
-                       component.referenceOperator ==
-                           Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect) {
-                const auto& boundary = boundaries[static_cast<std::size_t>(slot)];
-                if (!boundary.complete) {
+        view.carry = static_cast<JuicerCuda::DirLine*>(_state->dirCarry);
+        view.bandSamples = _state->dirBandSamples;
+        for (std::size_t i = 0; i < descriptor.slots.size(); ++i) {
+            const auto& slot = descriptor.slots[i];
+            auto& part = view.parts[i];
+            part = slot.part;
+            if (part.participating && part.filter == JuicerCuda::DirFilter::Wide) {
+                const auto& starts = _state->resources->dirStarts[i];
+                const int divisor = part.reduced ? 2 : 1;
+                if (!starts.complete || !starts.weights || starts.identity != slot.startIdentity ||
+                    starts.sigmaPixels != slot.sigmaPixels ||
+                    starts.width != descriptor.fullFrameExtent.width / divisor ||
+                    starts.height != descriptor.fullFrameExtent.height / divisor) {
                     return {};
                 }
-                auto& boundaryView = view.boundaries[static_cast<std::size_t>(slot)];
-                boundaryView.horizontalWeights = boundary.weights;
-                boundaryView.verticalWeights =
-                    boundary.weights
-                        ? boundary.weights +
-                              static_cast<std::ptrdiff_t>(3 * boundary.horizontalLength)
-                        : nullptr;
-                boundaryView.horizontalLength = boundary.horizontalLength;
-                boundaryView.verticalLength = boundary.verticalLength;
-                boundaryView.horizontalTerminalSize = boundary.horizontalTerminalSize;
-                boundaryView.verticalTerminalSize = boundary.verticalTerminalSize;
-                boundaryView.horizontalTerminalMatrix =
-                    boundary.horizontalTerminalMatrix;
-                boundaryView.verticalTerminalMatrix = boundary.verticalTerminalMatrix;
-                view.active = view.active && boundary.weights &&
-                              boundary.horizontalLength > 0 &&
-                              boundary.verticalLength > 0 &&
-                              boundary.horizontalTerminalSize > 0 &&
-                              boundary.verticalTerminalSize > 0;
+                part.starts = starts.weights;
             }
         }
+        view.active = true;
         return view;
     }
 

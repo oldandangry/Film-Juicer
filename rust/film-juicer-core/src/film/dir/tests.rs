@@ -17,46 +17,21 @@ fn active_hash_encoding() {
     )
     .unwrap();
     let controls = dir::capture_defaults(true, true);
-    let build = || dir::Recipe::new(&development, controls).unwrap();
+    let build = || dir::Recipe::new(&development, controls, 1.0).unwrap();
     let ordinary = build();
-    let axes = ordinary.compensated_axes_hash();
-    assert!(axes > 3);
-    // Serialize the negative-film v3 input independently, including both tail fields.
-    let recipe_word = |raw: u64| {
-        let mut bytes = 3_u64.to_le_bytes().to_vec();
-        bytes.extend([0, 1]);
-        for row in ordinary.matrix_rgb().iter().chain([
-            ordinary.density_max_rgb(),
-            ordinary.density_ref_rgb(),
-            ordinary.donor_k_rgb(),
-            ordinary.receiver_c_ref_rgb(),
-            ordinary.receiver_kr_rgb(),
-        ]) {
-            bytes.extend(row.iter().flat_map(|v| v.to_le_bytes()));
-        }
-        bytes.extend(raw.to_le_bytes());
-        bytes.extend(controls.diffusion_size_um.to_le_bytes());
-        bytes.extend(controls.diffusion_tail_weight.to_le_bytes());
-        bytes.extend(controls.diffusion_tail_um.to_le_bytes());
-        crate::hash::bytes(&bytes)
-    };
-    assert_eq!(ordinary.hash(), recipe_word(axes));
+    assert!(ordinary.hash() > 3);
     for (raw, stored) in [(0, 2), (1, 3), (2, 2), (3, 3), (u64::MAX, u64::MAX)] {
-        let corrected = force(Finish::Axes, raw, build);
-        assert_eq!(corrected.compensated_axes_hash(), stored);
-        assert_eq!(corrected.hash(), recipe_word(raw));
-        assert_eq!(
-            corrected.compensated_axes_rgb(),
-            ordinary.compensated_axes_rgb()
-        );
         let recipe = force(Finish::Recipe, raw, build);
         assert_eq!(recipe.hash(), stored);
-        assert_eq!(recipe.compensated_axes_hash(), axes);
+        assert_eq!(
+            recipe.tables().unwrap().scale,
+            ordinary.tables().unwrap().scale
+        );
     }
 }
 
 #[test]
-fn matrix_and_axis_error_order() {
+fn controls_and_axis_error_order() {
     let resources = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/film/development/synthetic/duplicates");
     let duplicate_assets = Assets::new(resources);
@@ -70,17 +45,11 @@ fn matrix_and_axis_error_order() {
     )
     .unwrap();
     let controls = dir::capture_defaults(true, false);
-    let mut matrix = controls;
-    matrix.gamma_same_layer_rgb[0] = f32::INFINITY;
+    assert!(dir::DirField::GammaSame.checked(f64::INFINITY).is_err());
+    assert!(dir::DirField::DonorK.checked(0.0).is_err());
+    assert!(dir::DirField::Amount.checked(-1.0).is_err());
     assert!(matches!(
-        dir::Recipe::new(&duplicate, matrix),
-        Err(dir::Error::Matrix)
-    ));
-
-    let mut bad_k = controls;
-    bad_k.langmuir_donor_k_rgb[0] = 0.0;
-    assert!(matches!(
-        dir::Recipe::new(&duplicate, bad_k),
+        dir::Recipe::new(&duplicate, controls, 1.0),
         Err(dir::Error::LogExposure { sample: 1 })
     ));
 }
