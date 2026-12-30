@@ -23,6 +23,7 @@ const sleepWidth = 137, eclipseRadius = 185;
   const page = $(".page");
   const home = !!$(".landing-hero");
   const manual = !!$(".manual-index");
+  const chapter = !!$(".chapter-head-inner");
   const stocks = !!$(".register-hero");
   const releases = !!$("[data-release-index]");
   const sheet = !!$(".sheet");
@@ -60,8 +61,10 @@ const sleepWidth = 137, eclipseRadius = 185;
     } else if (releases) {
       ends.h1 = endOfText("h1");
     }
-    if (manual) {
-      anchors.push(".manual-index", ".chapter-lede");
+    if (manual || chapter) {
+      anchors.push(".chapter-lede");
+      if (manual) anchors.push(".manual-index");
+      else anchors.push("h1", ".chapter-layout");
       for (const q of ["h1", ".kicker", ".chapter-lede"]) ends[q] = endOfText(q);
     }
     for (const q of anchors) {
@@ -108,7 +111,7 @@ const sleepWidth = 137, eclipseRadius = 185;
   canvas.className = "illustration";
   canvas.setAttribute("aria-hidden", "true");
   const plates = {};
-  const remaining = new Set(home ? ["sleep", "descent", "imago", "witness"] : manual ? ["sleep"] : []);
+  const remaining = new Set(home ? ["sleep", "descent", "imago", "chamber"] : manual ? ["sleep"] : []);
   const nearby = new Set();
   let worker, pending = {}, stopped = false, loading = 0;
   let layout, drawing, displayed, regions, canRedraw = sheet;
@@ -309,7 +312,7 @@ const sleepWidth = 137, eclipseRadius = 185;
     loading++;
     const image = new Image();
     image.fetchPriority = priority;
-    const file = name === "owl" ? "owl.webp" : name + ".png";
+    const file = name + (name === "owl" || name === "chamber" ? ".webp" : ".png");
     image.src = new URL("../plates/" + file + script.search, script);
     try {
       await image.decode();
@@ -336,7 +339,7 @@ const sleepWidth = 137, eclipseRadius = 185;
       stop();
       return;
     }
-    const first = manual ? "owl" : home ? "breath" : stocks ? "imago" : releases ? "descent" : "witness";
+    const first = manual ? "owl" : home ? "breath" : stocks ? "imago" : releases ? "descent" : "chamber";
     if (!sheet) request(first);
     if (window.Worker && window.OffscreenCanvas && window.createImageBitmap &&
         window.ImageBitmapRenderingContext) {
@@ -373,18 +376,18 @@ function plateRegions(layout) {
   }
   if (!layout.home) return {};
   const photo = box(".comparison");
-  const {cx, cy, er, dy, descentSize, my, mothSize, ey, eyeSize} = homeGeometry(layout);
+  const {cx, cy, er, dy, descentSize, my, mothSize, ey, eyeRadius} = homeGeometry(layout);
   const half = er / eclipseRadius * sleepWidth / 2;
   const inset = half + 12;
   const covered = cx - inset > photo.x && cx + inset < photo.r && cy - inset > photo.y && cy + inset < photo.b;
   // Conservative vertical bounds in drawing units. Imago is 404 × 202
-  // and tilts by up to 0.153 radians. Witness is 262 × 87 1/3.
+  // and tilts by up to 0.153 radians. The Chamber is a square plate.
   return {
     breath: {top: 0, bottom: photo.y},
     sleep: {top: cy - half, bottom: cy + half, covered},
     descent: {top: dy - 1, bottom: dy + 230 * descentSize},
     imago: {top: my - 132 * mothSize, bottom: my + 132 * mothSize},
-    witness: {top: ey - 44 * eyeSize, bottom: ey + 44 * eyeSize},
+    chamber: {top: ey - eyeRadius, bottom: ey + eyeRadius},
   };
 }
 
@@ -425,12 +428,19 @@ function homeGeometry(layout) {
   const my = pageWidth < 601 ? box("#stocks-title").y - 10 :
       pageWidth < 1101       ? wall + 120 * mothSize :
                                wall + (stocks.y - wall) * 0.46;
-  const eyeSize =
-      min(1.12, (releases.y - stocks.b - 8) / 107, (contentRight - endOfText("#notes-title")) / 284);
-  const ex = pageWidth < 735 ? contentRight - 137 * eyeSize :
-                               contentLeft + (contentRight - contentLeft) * 0.546,
-        ey = (stocks.b + releases.y) * 0.5;
-  return {columns, ceiling, cx, cy, er, dx, dy, descentSize, mx, my, mothSize, ex, ey, eyeSize};
+  // The cutaway and its two flanking lenses scale independently. When
+  // the title fills its row the eye sits in the clear band above it.
+  const titleEnd = endOfText("#notes-title");
+  const spaceRight = contentRight - titleEnd, gap = releases.y - stocks.b;
+  const stacked = spaceRight < 102;
+  const lensScale = max(0.18, min(1.12, (gap - 8) / 107, spaceRight / 284));
+  const eyeRadius = stacked ? min(25, gap * 0.19) : min(gap * 0.365, (spaceRight - 13) / 2.68);
+  const rim = eyeRadius * 1.34;
+  const ex = stacked ? contentRight - 50 :
+      pageWidth < 735 ? max(titleEnd + rim + 12, contentRight - max(rim + 2, 137 * lensScale)) :
+                        max(contentLeft + (contentRight - contentLeft) * 0.546, titleEnd + rim + 15);
+  const ey = stocks.b + (stacked ? 36 : gap * 0.5);
+  return {columns, ceiling, cx, cy, er, dx, dy, descentSize, mx, my, mothSize, ex, ey, lensScale, eyeRadius};
 }
 
 function drawPage(canvas, layout, plates) {
@@ -978,7 +988,7 @@ function drawPage(canvas, layout, plates) {
   }
 
   // An engraved ocellus. The pale crescent is cut from the same two
-  // circles as the small phases on either side of Witness.
+  // circles as the small phases on either side of the Chamber.
   function ocellus(x, y, r) {
     beginTransform(x, y, r / 23);
     disc(0, 0, 27, paper, ink, 1.18);
@@ -1432,7 +1442,7 @@ function drawPage(canvas, layout, plates) {
 
   // Inside the stock register the light passes through its own negative.
   // Two opposed cones use the same pair of chords. The seven phases are
-  // read back, much smaller, at the sides of Witness.
+  // read back, much smaller, at the sides of the Chamber.
   function transit(x, y, r) {
     beginTransform(x, y, r / 145);
     orbits(0, 0, 145, -0.5, 5, false);
@@ -1468,24 +1478,154 @@ function drawPage(canvas, layout, plates) {
     endTransform();
   }
 
-  function witness(x, y, s) {
-    beginTransform(x, y, s);
-    wash(0, 0, 274, 114, straw, 0.42);
-    orbits(0, 0, 62, -PI, PI, false);
-    drawPath("M-128 0Q0 -102 128 0Q0 102 -128 0Z", paper, ink, 1.37);
-    stroke("M-121 0Q0 -84 121 0Q0 84 -121 0Z M-95 0H95 M0 -120V120", warm, 0.83);
-    ocellus(0, 0, 31);
+  // The Chamber. Fourteen coffers on each arc leave a port on the optical
+  // axis. The lens section under the engraving completes the path while the
+  // plate is still loading on Home.
+  function chamberDial(r, fine) {
+    beginTransform(0, 0, r / 115);
+    const weight = fine ? 1 : 1.47;
+    disc(0, 0, 119, pearl, ink, 1.88);
+    disc(0, 0, 115.5, straw, gold, 1.16);
+    for (const angle of [PI, 0]) {
+      beginTransform(0, 0, 1, angle);
+      const a = 0.217, b = PI - a, pitch = (b - a) / 14;
+      for (const [d, color, width] of [[121.5, gold, 1.95], [125, ink, 1.24], [139, green, 1.9], [143, warm, 0.95]]) {
+        arc(0, 0, d, a, b, color, width * weight);
+      }
+      for (let j = 0; j < 14; j++) {
+        beginTransform(0, 0, 1, a + pitch * (j + 0.5) - PI / 2);
+        drawPath("M-10.55 126L-11.7 138H11.7L10.55 126Z",
+                 j % 3 === 0 ? moss : j % 3 === 1 ? straw : pearl, ink, 1.17 * weight);
+        drawPath("M-7 128L-7.5 135.7H7.5L7 128Z", j % 3 === 0 ? mist : paper, green, 0.78 * weight);
+        if (fine) stroke("M7 128H-7L-7.5 136", ink, 1.28);
+        endTransform();
+      }
+      divisions(0, 0, 144, a, b, fine ? 112 : 70, 5.6, etch, 1.04 * weight);
+      divisions(0, 0, 144, a, b, 14, 9.3, ink, 1.69);
+      for (const side of [-1, 1]) {
+        beginTransform(0, 0, 1, side * pitch * 4);
+        drawPath("M0 119L-7 140L0 162L7 140Z", green, ink, 1.36);
+        lozenge(0, 140, 4, 10, straw);
+        pin(0, 159, 3.8, gold);
+        endTransform();
+      }
+      stroke("M0 110V164M-8 157H8", green, 1.35);
+      lozenge(0, 139, 6.1, 14.4, green);
+      pin(0, 156, 3.4, warm);
+      endTransform();
+    }
+    disc(0, 0, 111, paper, contour, 1.42);
+    drawPath("M-97 -52Q-141 0 -97 52Q-54 0 -97 -52Z", mist, ink, 1.52);
+    drawPath("M-8 -47Q-47 0 -8 47Q28 0 -8 -47Z", alpha(straw, 0.73), ink, 1.86);
+    for (let i = -5; i <= 5; i++) {
+      trace([[-114, i * 5.2], [-78, 0], [-8, -i * 7.9], [38, 0], [96, i * 6]], i % 2 ? green : gold, 1.1);
+    }
+    pin(-78, 0, 4.2, ink);
+    arc(0, 0, 102, -0.64, 0.64, green, 2);
+    divisions(0, 0, 102, -0.63, 0.63, 42, -5, warm, 1.08);
+    plate("chamber", 0, 0, 230, 0.985);
+    endTransform();
+  }
+
+  function chamber(x, y, scale, radius) {
+    // Match the two lens trains to the nearest line of type. Their outer
+    // pins end at 565 units with the lunar phases or 330 without them.
+    let left = x - contentLeft - 4;
+    const right = contentRight - x - 4;
+    for (const [a, b, w, h] of layout.clear) {
+      if (b > y + scale * 44 || b + h < y - scale * 44 || a + w >= x) continue;
+      left = min(left, x - (a + w) - (small ? 5 : 12));
+    }
+    const reach = min(left, right);
+    const fit = (space, length) => min(space / length, (space - 1.77 * radius) / (length - 122));
+    const withPhases = fit(reach, 565), lensOnly = fit(reach, 330);
+    const minimum = min(0.55, scale * 0.68);
+    const pairedLenses = withPhases < minimum && lensOnly >= minimum;
+    if (pairedLenses) scale = min(scale, lensOnly);
+    else if (withPhases >= minimum) scale = min(scale, withPhases);
+
+    beginTransform(x, y, scale);
+    const r = radius / scale;
+    // The rays meet at 122 units. Shift that point out for a larger eye.
+    const shift = max(0, 1.77 * r - 122);
+    wash(0, 0, 278, r * 2.7, straw, 0.39);
     for (const side of [-1, 1]) {
       beginTransform(0, 0, 1, 0, 1, side);
+      const space = side < 0 ? left : right;
+      const phases = !pairedLenses && fit(space, 565) >= scale;
+      const lens = phases || fit(space, 330) >= scale - 0.0001;
+      if (!lens && space < (shift + 126) * scale) {
+        const edge = min(shift + 119, max(1.23 * r, space / scale - 4));
+        for (let i = -3; i <= 3; i++) {
+          rule(0.91 * r, i * 0.082 * r, edge, 0, i === 0 ? gold : green, i ? 1.06 : 1.75);
+        }
+        lozenge(r * 1.135, 0, 0.115 * r, 0.056 * r, side < 0 ? straw : green);
+        pin(edge, 0, 3.8, green);
+        endTransform();
+        continue;
+      }
+      context.translate(shift, 0);
+      const rim = r - shift, span = 122 - rim;
+      // The two edges of the pierced leaf return to the same focus.
+      for (const flip of [-1, 1]) {
+        beginTransform(0, 0);
+        context.scale(1, flip);
+        const joint = rim + span * 0.49;
+        const leaf = new Path2D();
+        leaf.moveTo(rim - 0.43 * r, r * 0.92);
+        leaf.bezierCurveTo(rim + 0.08 * r, r * 1.03, joint, 0.25 * r, 122, 0);
+        leaf.bezierCurveTo(joint, 0.47 * r, rim + 0.04 * r, 1.26 * r, rim - 0.52 * r, 1.07 * r);
+        leaf.closePath();
+        drawPath(leaf, alpha(flip < 0 ? straw : mist, 0.58), green, 0.93);
+        const vein = new Path2D();
+        vein.moveTo(rim - 0.46 * r, r * 0.985);
+        vein.bezierCurveTo(rim + 0.075 * r, r * 1.12, joint, 0.35 * r, 122, 0);
+        stroke(vein, warm, 0.64);
+        const bearing = rim + 0.43 * span;
+        trace([[rim - 0.33 * r, 1.14 * r], [rim - 0.087 * r, 1.14 * r], [bearing, 0.59 * r], [112, 0.59 * r]], etch, 0.74);
+        trace([[bearing, 0.59 * r], [bearing + 0.136 * r, 0.454 * r], [110, 0.454 * r], [122, 0]], thread, 0.69);
+        pin(bearing, 0.59 * r, 2.32, green);
+        lozenge(112, 0.59 * r, 4.6, 1.8, flip === 1 ? straw : gold);
+        endTransform();
+      }
+
+      // Register the left rays with the pupil and the right rays with
+      // the projected temple in the cutaway.
+      const ray = (h) => {
+        const beam = new Path2D();
+        const rise = h * r * (side < 0 ? 0.013 : 0.0095);
+        beam.moveTo(r * (side < 0 ? 0.70 : 0.61) - shift, 0);
+        beam.lineTo(rim - 0.08 * r, rise);
+        beam.bezierCurveTo(rim + span * 0.23, rise * 1.04, 99, h * 0.18, 122, 0);
+        return beam;
+      };
+      if (!lens) {
+        for (let i = -5; i <= 5; i++) {
+          stroke(ray(i * 6.58), i % 2 ? warm : green, i === 0 ? 1.2 : 0.81);
+        }
+        pin(122, 0, 4.2, green);
+        const end = min(211, space / scale - shift - 6);
+        if (end > 142) {
+          rule(127, 0, end, 0, green, 1.04);
+          lozenge((end + 122) * 0.5, 0, (end - 122) * 0.27, 3, gold);
+          pin(end, 0, 2.1, ink);
+        }
+        endTransform();
+        continue;
+      }
+      if (!phases) {
+        context.save();
+        const bounds = new Path2D();
+        bounds.rect(-2 * r, -2 * r, 2 * r + 321, 4 * r);
+        context.clip(bounds);
+      }
       // The caustic at the corner of the eye opens into a second,
       // much smaller, set of refracted rays.
       drawPath("M122 0Q176 -11 227 -32L321 0L227 32Q176 11 122 0Z", alpha(straw, 0.26));
       const fine = new Path2D();
       for (let j = -7; j <= 7; j++) {
         const h = j * 4.7;
-        const beam = new Path2D();
-        beam.moveTo(32, h * 1.58);
-        beam.bezierCurveTo(89, h * 1.24, 95, h * 0.21, 122, 0);
+        const beam = ray(h);
         beam.bezierCurveTo(149, -h * 0.21, 186, -h * 0.5, 227, -h);
         beam.lineTo(321, 0);
         beam.lineTo(386, h * 0.34);
@@ -1526,9 +1666,18 @@ function drawPage(canvas, layout, plates) {
       pin(558, 0, 3.8, green);
       rule(564, 0, 823, 0, linear(564, 0, 823, 0, [0, warm], [1, alpha(ink, 0)]), 0.93);
       dust(120, 0, 101, 57, 34);
+      if (!phases) {
+        context.restore();
+        rule(321, -46, 321, 46, ink, 1.12);
+        for (const flip of [-1, 1]) {
+          lozenge(321, flip * 32, 3.8, 8.5, flip < 0 ? straw : gold);
+          pin(321, flip * 46, 2.4, green);
+        }
+        pin(321, 0, 5, gold);
+      }
       endTransform();
     }
-    plate("witness", 0, 0, 262, 0.92);
+    chamberDial(r, radius > 61);
     endTransform();
   }
 
@@ -1536,7 +1685,7 @@ function drawPage(canvas, layout, plates) {
     const photo = box(".comparison"), modules = box(".landing-modules");
     const stages = box(".chain-card"), stocks = box(".stock-pictures");
     const foot = box(".site-foot");
-    const {columns, ceiling, cx, cy, er, dx, dy, descentSize, mx, my, mothSize, ex, ey, eyeSize} =
+    const {columns, ceiling, cx, cy, er, dx, dy, descentSize, mx, my, mothSize, ex, ey, lensScale, eyeRadius} =
         homeGeometry(layout);
     let size, x, y;
     if (columns) {
@@ -1596,7 +1745,7 @@ function drawPage(canvas, layout, plates) {
     bundle(moonX, axis, ex, ey, moonR * 0.62, -69, 0.58);
     transit(moonX, axis, moonR);
     imago(mx, my, mothSize, columns ? -0.153 : -0.1);
-    // The final weight hangs from the optical centre of Witness.
+    // The final weight hangs from the optical centre of the Chamber.
     const scale = clamp((endY - ey) / 302, 0.48, 1.05);
     for (const side of [-1, 1]) {
       beginTransform(ex, ey, scale, 0, 0.86, side);
@@ -1610,7 +1759,7 @@ function drawPage(canvas, layout, plates) {
       pin(42, h - 28, 3.75);
       endTransform();
     }
-    witness(ex, ey, eyeSize);
+    chamber(ex, ey, lensScale, eyeRadius);
     sun(ex, endY, 10.7);
     dust(ex, endY, 81, 31, 43);
     margins(22, foot.y);
@@ -1854,11 +2003,25 @@ function drawPage(canvas, layout, plates) {
       bundle(mid, top + 260 * z, pageWidth * 0.53, foot.y, 177, 154, 0.54);
       descent(mid, top, z);
     } else {
-      const z = narrow ? 0.43 : s;
-      const eyeY = y + 65 * z;
-      witness(x, eyeY, z);
-      lozenge(x, eyeY + 105 * z, 3.5 * z, 10 * z, green);
-      pin(x, eyeY + 120 * z, 2.44 * z, warm);
+      // Choose the largest inscribed dial beside the introduction, title
+      // or chapter label, keeping the chapter's original line breaks.
+      const top = box(".site-head").b + 3;
+      const title = endOfText("h1"), label = endOfText(".kicker");
+      const spaces = [
+        [max(title, endOfText(".chapter-lede")), box(".chapter-layout").y - 36],
+        [title, box(".chapter-lede").y - 15],
+        [label, box("h1").y - 5],
+      ];
+      let radius = 0, eyeX, eyeY;
+      for (const [text, bottom] of spaces) {
+        const start = max(text, label) + (narrow ? 12 : 24);
+        const fit = min(82, (contentRight - start - 4) / 2.7, (bottom - top) / 2.72);
+        if (fit <= radius) continue;
+        radius = fit;
+        eyeX = clamp(x, start + radius * 1.34, contentRight - radius * 1.34 - 3);
+        eyeY = (top + bottom) * 0.5;
+      }
+      if (radius > 0) chamber(eyeX, eyeY, narrow ? 0.43 : s, radius);
     }
     if (!sheet) {
       const px = pageWidth * 0.55;
