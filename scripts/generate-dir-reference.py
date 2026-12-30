@@ -524,6 +524,58 @@ def develop_reference(record, **controls):
     return prepare(axis, samples, record["positive"], record["strengths"], **controls)
 
 
+def adjacent(x, direction):
+    """Next binary32 value on either side of a finite knot."""
+    if x == 0:
+        return direction * 2.0**-149
+    bits = int.from_bytes(FLOAT.pack(x), "big")
+    bits += direction if x > 0 else -direction
+    return FLOAT.unpack(bits.to_bytes(4, "big"))[0]
+
+
+def reader_grid(record):
+    axis = develop_reference(record, amount=0).axis
+    targets = [x for knot in axis for x in (adjacent(knot, -1), knot, adjacent(knot, 1))]
+    targets.extend(f32((a + b) / 2) for a, b in pairwise(axis))
+    # A target is not always reachable. Index the actual rounded product.
+    positions = {}
+    queries = []
+    for gamma in (0.05, 0.5, 1.0, 1.375, 4.0):
+        film = develop_reference(record, amount=0, gamma=gamma)
+        raw = [f32(x / film.gamma) for x in targets]
+        indices = [positions.setdefault(x, len(positions)) for x in film.grade(raw)]
+        queries.append(
+            {"gamma": FLOAT.pack(film.gamma).hex(), "raw": b"".join(map(FLOAT.pack, raw)).hex(), "indices": indices}
+        )
+    return queries, list(positions)
+
+
+def reader_records(records):
+    grids = {}
+    curves = []
+    for record in records:
+        axis = tuple(record["axis"])
+        if axis not in grids:
+            queries, positions = reader_grid(record)
+            grids[axis] = (len(grids), queries, positions)
+        index, _, positions = grids[axis]
+        film = develop_reference(record, amount=0)
+        densities = (read(film.axis, column, x) for x in positions for column in film.densities)
+        curves.append(
+            {
+                "stock": record["stock"],
+                "stops": record["stops"],
+                "grid": index,
+                "cmy": b"".join(map(FLOAT.pack, densities)).hex(),
+            }
+        )
+    shared = [
+        {"axis": "".join(axis), "graded": b"".join(map(FLOAT.pack, positions)).hex(), "queries": queries}
+        for axis, (_, queries, positions) in grids.items()
+    ]
+    return (json.dumps({"grids": shared, "curves": curves}, indent=2) + "\n").encode()
+
+
 def examples():
     # Green sends to red only. With unit maxima, both films have H(1) close
     # to 3/16 but the slide saturates at the receiver instead of the donor.
@@ -556,6 +608,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="verify the inputs and small examples without writing")
     mode.add_argument("--output", type=Path, help="write the examples to a new file, refusing to replace any file")
+    mode.add_argument("--reader-output", type=Path, help="write the finished film readings to a new file")
     args = parser.parse_args()
     try:
         records = load_curves(REFERENCE / "curves.json")
@@ -575,7 +628,13 @@ def main():
                     direct = [read(film.axis, column, x) for column in film.densities]
                     if struct.pack(">3f", *grey) != struct.pack(">3f", *direct):
                         raise ValueError(f"{record['stock']} {record['stops']}: grey differs at {x}")
-            print(f"Verified {len(records)} finished curves and the DIR examples")
+            path = REFERENCE / "reader.json"
+            if path.read_text(encoding="utf-8").encode() != reader_records(records):
+                raise ValueError(f"{path}: finished film readings differ")
+            print(f"Verified {len(records)} finished curves, their readings and the DIR examples")
+        elif args.reader_output:
+            with args.reader_output.open("xb") as output:
+                output.write(reader_records(records))
         else:
             with args.output.open("xb") as output:
                 output.write(generated)

@@ -289,6 +289,17 @@ order without a GPU. `Ofx.Gpu.FrameAndPrintEdits` runs the staged probe with
 `--frame-and-print-edits` and checks the first wide-halation picture after
 reopening. `Ffi.Gpu.ProductionPreparedRender` runs the probe with `--summary`.
 
+### Finished film with DIR off
+
+`Profile.Gpu.NativeSafety` runs the [finished film readings](dir/reference/README.md#finished-film-readings)
+in every GPU selection. It compares both device samplers with the independent
+reference on all 88 curves, isolates the three changed results on custom curves
+and launches production development from source RGB and camera-linear planes.
+Run it with `-R '^Profile\.Gpu\.NativeSafety$'` on a built tree. The reference
+is checked in. The GPU test needs no Python generation or external profiles.
+Keep `Scanner.Gpu.Routes` and `Scanner.Gpu.DirLayouts` for selected exposure
+axes, active DIR and cached, mixed and recomputed inputs.
+
 ### DIR identities and source faults
 
 The default core tests force the two active Rust finishes and check the raw
@@ -586,7 +597,7 @@ same-file alias check.
 | Area | Test and fixture owners |
 | --- | --- |
 | Rust model, publication and assets | [Core tests](../rust/film-juicer-core/tests), [core fixtures](../rust/film-juicer-core/tests/fixtures) and unit tests beside their source owners. |
-| DIR photographic reference | [Finished curves and hand calculations](dir/reference/README.md), [Python checks](tooling/test_generate_dir_reference.py) and the [core film test](../rust/film-juicer-core/src/film.rs) `dir_reference_development`. |
+| DIR photographic reference | [Finished curves and hand calculations](dir/reference/README.md), [Python checks](tooling/test_generate_dir_reference.py), the [core film test](../rust/film-juicer-core/src/film.rs) `dir_reference_development` and [device readings](profile/native_cuda_safety_test.cu). |
 | ABI, value preparation and owner lifetime | [ABI and bindings](../docs/ffi.md) and [native FFI cases](ffi). |
 | OFX host callbacks, production renders and recovery | [OFX host fixtures](ofx/README.md), [production staged probe](ffi/production-ofx-render.cpp), and the staged frame and Print edit cases. |
 | Grain v2 Full and proxy sampling | [Optical aperture cases](grain/film_apertures_test.cpp), [Portra 400 tables](grain/portra-table-fixtures) and independent tables and probes for [Portra 160](grain/portra-160-reference), [Portra 800](grain/portra-800-reference), [Portra 800 Push 1](grain/portra-800-push1-reference), [Portra 800 Push 2](grain/portra-800-push2-reference), [Gold](grain/gold-reference), [Ektar](grain/ektar-reference), [C200](grain/c200-reference), [Pro 400H](grain/pro-400h-reference), [X-Tra 400](grain/xtra-400-reference), [Ultramax 400](grain/ultramax-400-reference), [Verita 200D](grain/verita-200d-reference), [Vision3 50D](grain/vision3-50d-reference), [Vision3 200T](grain/vision3-200t-reference), [Vision3 250D](grain/vision3-250d-reference), [Vision3 500T](grain/vision3-500t-reference), [Provia 100F](grain/provia-100f-reference), [Ektachrome 100](grain/ektachrome-100-reference), [Kodachrome 64](grain/kodachrome-64-reference) and [Velvia 100](grain/velvia-100-reference). |

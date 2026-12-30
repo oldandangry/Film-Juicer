@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "Cuda/Film/FilmTables.cuh"
 #include "Cuda/JuicerCudaPayloads.h"
 #include "juicer_cuda_api.h"
 
@@ -646,6 +647,13 @@ static __device__ __forceinline__ void compute_logE_from_film_raw_device(
     const JuicerCuda::FilmDevelopPayload& develop = params.filmDevelop;
 
     compute_logE_raw_from_film_raw_device(params, filmRaw, outputs.logERaw);
+
+    if (develop.dir.mode == JuicerCuda::DirMode::Inactive) {
+        outputs.layerPre[0] = JuicerCuda::read_finished_film(develop.densB, outputs.logERaw[0], develop.gammaFactorB).density;
+        outputs.layerPre[1] = JuicerCuda::read_finished_film(develop.densG, outputs.logERaw[1], develop.gammaFactorG).density;
+        outputs.layerPre[2] = JuicerCuda::read_finished_film(develop.densR, outputs.logERaw[2], develop.gammaFactorR).density;
+        return;
+    }
 
     outputs.logESanitized[0] = sanitize_inf_logE_for_curve_device(outputs.logERaw[0], develop.densB);
     outputs.logESanitized[1] = sanitize_inf_logE_for_curve_device(outputs.logERaw[1], develop.densG);
