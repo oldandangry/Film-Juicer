@@ -144,6 +144,59 @@ shares, the weights and each RGB mix step to binary32. Hold interpolation
 uses a separate binary64 subtraction, multiplication and addition. The
 last interpolation step for film samples is fused to the table precision.
 
+## Compounding, spread and the fractional developments
+
+[reversals.json](reversals.json) fixes 21 historical reversal requests.
+The 15 distinct developments are captured from PR 5 (`1a77e279`).
+Use `hundredths / 100` in binary64, Link off, layers enabled, gamma 1,
+the named negative stock and both Direct and Print. Take the normal
+axis and decimal stock strengths from `curves.json`. Read the normalized
+CMY words from the developed film in the order above. Each zero-based
+`curve` indexes one packed string, numbered in order of first use.
+The [Rust tests](../../../rust/film-juicer-core/src/film/dir/activation_tests.rs)
+check the entire development on each route and pin the case order and
+original intervals separately. Widen the binary32 Amount word exactly,
+use the decimal multiplier for both controls and leave the knees at 1.
+
+[activation.json](activation.json) follows the input order in each group.
+`stock` covers all 88 approved developments. `reversals` probes both
+ends of the named interval, both adjacent floats at each end and 15
+interior points. Each probe samples grey and a colour that changes the
+named layer. `custom` includes both polarities, an idle receiver, a
+nonmonotone donor, the hold subtraction witness and an overflowing
+binary32 scale. The full scale remains binary64.
+
+Packed words are most significant digit first. Shares are donor RGB
+planes and weights are donor rows by receiver column. Scales and holds
+are receiver columns. Pixel records give raw RGB log exposures, mixed
+shares and developed densities in RGB layer order. The examples, selected
+stocks and reversal ramps include complete tables for device comparisons.
+The hold digests cover all 4,097 binary64 words per receiver. Each digest
+uses FNV-1a 64 over the little-endian bytes of successive words.
+
+`spread` gives the full dimensions, format in mm, physical widths in µm
+and tail weight. It records the executing width, share, grid, update
+factor and applicable coefficients for each slot. Each wide part has
+three step coefficients, nine row-major turn weights and a digest over
+horizontal then vertical starts, three doubles per position. Small
+grids also keep the starts and top-first source and result pixels.
+Micrometre-pitch synthetic grids isolate the filter thresholds.
+
+The Windows Python 3.13 calculation supplied the records. The check
+compares independently prepared scales within 1e−14 absolute because
+the system `expm1` functions differ. It checks every other recorded word
+exactly. A device using the same tables must match every result bit.
+The 0.0001 D limit applies only to protected rounding reversals in real
+film tests. It is never a table or pixel comparison tolerance.
+
+Run the check commands above and the focused Rust tests below. The
+second command is only for approved maintenance and requires a new path.
+
+```sh
+cargo nextest run --locked -p film-juicer-core --release -E 'test(film::dir::activation_tests::)'
+python3.13 -B -S scripts/generate-dir-reference.py --activation-output proposed-activation.json
+```
+
 ## Attribution
 
 Spektrafilm profiles © 2026 Andrea Volpato. Film-Juicer sampled, normalized

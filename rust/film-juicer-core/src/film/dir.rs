@@ -3,6 +3,15 @@
 pub mod frame;
 pub mod boundary;
 
+#[cfg(test)]
+mod compounding;
+#[cfg(test)]
+mod spread;
+#[cfg(test)]
+mod starts;
+#[cfg(test)]
+mod activation_tests;
+
 use std::fmt;
 
 use crate::hash;

@@ -340,6 +340,35 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(dir_ref.examples(), expected)
         self.assertEqual(dir_ref.examples(), expected)
 
+    def test_activation_inputs_and_exclusive_output(self):
+        records = dir_ref.load_curves(dir_ref.REFERENCE / "curves.json")
+        inputs = json.loads((dir_ref.REFERENCE / "reversals.json").read_bytes())
+        with self.assertRaisesRegex(ValueError, "incomplete reversal"):
+            list(dir_ref.reversal_inputs(records, dict(inputs, cases=inputs["cases"][1:])))
+        inputs["normalized"][0] = inputs["normalized"][0][8:]
+        with self.assertRaisesRegex(ValueError, "fractional development"):
+            list(dir_ref.reversal_inputs(records, inputs))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "activation.json"
+            command = [sys.executable, "-B", "-S", str(SCRIPT), "--activation-output", str(path)]
+            subprocess.run(command, check=True, capture_output=True)
+            dir_ref.verify_activation(path.read_bytes(), (dir_ref.REFERENCE / path.name).read_bytes())
+            path.write_bytes(b"keep")
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            self.assertEqual(path.read_bytes(), b"keep")
+
+    def test_only_independent_scales_have_an_allowance(self):
+        def case(scale, hold):
+            entry = {"scale": [struct.pack(">d", scale).hex()], "hold": [struct.pack(">d", hold).hex()]}
+            return json.dumps({"stock": [entry], "reversals": [], "custom": []})
+
+        one = case(1.0, 1.0)
+        dir_ref.verify_activation(case(math.nextafter(1.0, 2.0), 1.0), one)
+        with self.assertRaisesRegex(ValueError, "scale differs"):
+            dir_ref.verify_activation(case(1.0 + 2e-14, 1.0), one)
+        with self.assertRaisesRegex(ValueError, "tables"):
+            dir_ref.verify_activation(case(1.0, math.nextafter(1.0, 2.0)), one)
+
     def test_wrong_word_missing_and_duplicate_case(self):
         records = dir_ref.load_curves(dir_ref.REFERENCE / "curves.json")
         with tempfile.TemporaryDirectory() as directory:

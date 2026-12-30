@@ -603,12 +603,224 @@ def examples():
     return (json.dumps(results, indent=2) + "\n").encode()
 
 
+def packed(values, code="f"):
+    return struct.pack(f">{len(values)}{code}", *values).hex()
+
+
+def digest(values, code):
+    # FNV-1a on little-endian words, independently of the Rust hash module.
+    result = 0xCBF29CE484222325
+    for byte in struct.pack(f"<{len(values)}{code}", *values):
+        result = ((result ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return f"{result:016x}"
+
+
+def pixel_words(film, raw):
+    graded = film.grade(raw)
+    return dict(raw=packed(raw), source=packed(film.source(graded)), density=packed(film.density(graded)))
+
+
+def table_words(film, complete, probes):
+    weights = [w for row in zip(*(receiver.weights for receiver in film.receivers), strict=True) for w in row]
+    sample = dict(
+        weights=packed(weights),
+        shares=[packed(column) for column in film.shares],
+        scale=[packed(receiver.scale, "d") for receiver in film.receivers],
+        hold_digest=[digest(receiver.hold, "d") for receiver in film.receivers],
+        pixels=[pixel_words(film, raw) for raw in probes],
+    )
+    if complete:
+        sample["hold"] = [packed(receiver.hold, "d") for receiver in film.receivers]
+    return sample
+
+
+def reversal_inputs(records, inputs):
+    normal = {v["stock"]: v for v in records if int(v["stops"], 16) == 0}
+    if len(inputs["cases"]) != 21 or len(inputs["normalized"]) != 15:
+        raise ValueError("incomplete reversal inputs")
+    for case in inputs["cases"]:
+        base = normal[case["stock"]]
+        words = inputs["normalized"][case["curve"]]
+        if len(words) != 8 * len(base["normalized"]):
+            raise ValueError("incomplete fractional development")
+        curve = dict(base, normalized=[words[i : i + 8] for i in range(0, len(words), 8)])
+        amount = FLOAT.unpack(bytes.fromhex(case["amount"]))[0]
+        multiplier = case["multiplier"]
+        film = develop_reference(curve, amount=amount, same=multiplier, inter=multiplier)
+        channel, knot = case["channel"], case["knot"]
+        a, b = film.axis[knot : knot + 2]
+        positions = [adjacent(a, -1), a, adjacent(a, 1)]
+        positions.extend(f32(a + (b - a) * i / 16) for i in range(1, 16))
+        positions.extend([adjacent(b, -1), b, adjacent(b, 1)])
+        probes = []
+        for x in positions:
+            probes.append([x] * 3)
+            coloured = [film.axis[i] for i in (97, 52, 136)]
+            coloured[channel] = x
+            probes.append(coloured)
+        yield table_words(film, True, probes)
+
+
+def custom_inputs():
+    maximum = float.fromhex("0x1.fffffep127")
+    green = [[0.0] * 3, [0.25, 0.0, 0.0], [0.0] * 3]
+    strengths = [[4.0, 0.25, 0.0], [0.125, 3.0, 0.0], [0.5, 1.0, 0.0]]
+    samples = [[0, 0, 0], [0.7, 0.1, 0.4], [0.65, 0, 0.5], [1, 1, 1]]
+    for slide, gamma in ((True, 4.0), (False, 0.05)):
+        yield (
+            [-2.0, -0.75, 0.0, 1.5],
+            samples[::-1] if slide else samples,
+            slide,
+            strengths,
+            gamma,
+            2.0,
+            [0.1, maximum, 2.0],
+        )
+    yield [-1, 0, 1], [[0, 0, 0], [0, 1, 0], [1, 1, 1]], False, green, 1.0, 1.0, [1.0] * 3
+    yield (
+        [-3e38, 0, 1e-10, 1],
+        [[0, 0, 0], [0.5, 0, 0.5], [1, 1, 1], [1.5, 1, 1.5]],
+        False,
+        [[0, 0, 0], [1, 0, 0], [0, 0, 0]],
+        1.0,
+        1.0,
+        [1.0] * 3,
+    )
+
+
+def filter_words(part, width, height):
+    sigma = part.sigma_px / 2 if part.reduced else part.sigma_px
+    result = dict(
+        sigma=packed([sigma], "d"),
+        share=packed([part.share], "d"),
+        reduced=part.reduced,
+        factor=packed([part.factor or 0.0]),
+    )
+    if part.factor is None:
+        return result
+    if sigma < 3.0:
+        result["short"] = packed(short_weights(sigma))
+    else:
+        q = 0.98711 * sigma - 0.96330
+        size = DECAY * DECAY + FREQUENCY * FREQUENCY
+        divisor = (DECAY + q) * (DECAY + q) + FREQUENCY * FREQUENCY
+        result["step"] = packed([DECAY / (DECAY + q), size / divisor, (size + 2 * DECAY * q) / divisor], "d")
+        result["turn"] = packed([v for row in wide_turn(q) for v in row], "d")
+        lengths = [n // 2 if part.reduced else n for n in (width, height)]
+        starts = [v for n in lengths for row in wide_start(q, n) for v in row]
+        result["start_digest"] = digest(starts, "d")
+        if max(lengths) <= 64:
+            result["starts"] = packed(starts, "d")
+    return result
+
+
+def spread_records():
+    # Small grids use 1 micrometre pixels to place each threshold exactly.
+    cases = [
+        (1, 1, 0, 0, 1),
+        (1, 9, 3, 0, 0),
+        (13, 1, 2, 0, 0),
+        (9, 7, 1e-80, 0, 0.5),
+        (11, 9, 3.0, 7.0, 0.03),
+        (8, 8, 2.0, 4.0, 0.2),
+        (10, 8, 2.9999999999999996, 12, 0.3),
+        (16, 10, 5, 22, 0.03),
+        (8, 12, 4, 42, 0.25),
+        (10, 8, 2, 42, 1),
+        (8, 10, 1, 0, 1),
+        (12, 10, 1, 42, 1e-60),
+        (6, 8, 4, 42, 1),
+        (10, 9, 4, 42, 1),
+        (10, 8, 3, float.fromhex("0x1.fffffep127"), 0.03),
+    ]
+    for threshold, ratio in ((16, 0.5360), (32, 1.5236), (32, 2.7684)):
+        edge = threshold / ratio
+        cases.extend((10, 8, 2, t, 0.03) for t in (math.nextafter(edge, 0), edge, math.nextafter(edge, math.inf)))
+    cases.extend(
+        [
+            (3840, 2160, 20, 17.94680362299816, 0.03),
+            (3840, 2160, 20, 105.35568077830756, 0.03),
+            (7680, 4320, 200, float.fromhex("0x1.fffffep127"), 1),
+        ]
+    )
+    for width, height, core, tail, weight in cases:
+        mm = 35.0 if width == 3840 else 8.0 if width == 7680 else max(width, height) / 1000
+        parts = spread_plan(width, height, mm, core, tail, weight)
+        row = dict(
+            width=width,
+            height=height,
+            film_mm=mm,
+            core=core,
+            tail=tail,
+            weight=weight,
+            parts=[filter_words(part, width, height) for part in parts],
+        )
+        if max(width, height) <= 64:
+            plane = [[f32(((x * 13 + y * 7 + x * y * 3) % 37) / 36) for x in range(width)] for y in range(height)]
+            row["source"] = packed([v for line in plane for v in line])
+            row["arrival"] = packed([v for line in spread(plane, parts) for v in line])
+        yield row
+
+
+def activation_records(records):
+    stock = []
+    for record in records:
+        film = develop_reference(record)
+        full = record["stock"] in ("fujifilm_velvia_100", "kodak_portra_400", "fujifilm_provia_100f") and int(
+            record["stops"], 16
+        ) in (0, 0x4000000000000000)
+        probes = [[film.axis[i] for i in (17, 125, 121)], [-0.25, 0.5, -1.5], [0.375] * 3]
+        stock.append(table_words(film, full, probes))
+    cases = json.loads((REFERENCE / "reversals.json").read_bytes())
+    custom = []
+    for axis, samples, slide, strengths, gamma, amount, knee in custom_inputs():
+        film = prepare(axis, samples, slide, strengths, gamma=gamma, amount=amount, knee=knee)
+        probes = [[2**-56, -0.5 + 2**-24, 0.0], [0.0, 1.0, 0.0], [-0.625] * 3, [-math.inf, 0.1, math.inf]]
+        custom.append(
+            dict(
+                axis=packed(film.axis),
+                normalized=packed([v for row in samples for v in row]),
+                slide=slide,
+                strengths=strengths,
+                gamma=gamma,
+                amount=amount,
+                knee=knee,
+                tables=table_words(film, True, probes),
+            )
+        )
+    result = dict(
+        stock=stock, reversals=list(reversal_inputs(records, cases)), custom=custom, spread=list(spread_records())
+    )
+    return (json.dumps(result, indent=2) + "\n").encode()
+
+
+def verify_activation(generated, recorded):
+    """Only independent expm1 calculations can use the scale allowance."""
+    if generated == recorded:
+        return
+    actual, expected = json.loads(generated), json.loads(recorded)
+    for group in ("stock", "reversals", "custom"):
+        for i, (left, right) in enumerate(zip(actual[group], expected[group], strict=True)):
+            if group == "custom":
+                left, right = left["tables"], right["tables"]
+            for a, b in zip(left.pop("scale"), right.pop("scale"), strict=True):
+                fmt = f">{len(a) // 16}d"
+                if len(a) != len(b):
+                    raise ValueError(f"{group} {i}: scale length differs")
+                values = zip(struct.unpack(fmt, bytes.fromhex(a)), struct.unpack(fmt, bytes.fromhex(b)), strict=True)
+                if not all(abs(x - y) <= 1e-14 for x, y in values):
+                    raise ValueError(f"{group} {i}: independently prepared scale differs")
+    if actual != expected:
+        raise ValueError("DIR tables, pixels or spread differ")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="verify the inputs and small examples without writing")
     mode.add_argument("--output", type=Path, help="write the examples to a new file, refusing to replace any file")
     mode.add_argument("--reader-output", type=Path, help="write the finished film readings to a new file")
+    mode.add_argument("--activation-output", type=Path, help="write the DIR tables, pixels and spread to a new file")
     args = parser.parse_args()
     try:
         records = load_curves(REFERENCE / "curves.json")
@@ -631,7 +843,14 @@ def main():
             path = REFERENCE / "reader.json"
             if path.read_text(encoding="utf-8").encode() != reader_records(records):
                 raise ValueError(f"{path}: finished film readings differ")
-            print(f"Verified {len(records)} finished curves, their readings and the DIR examples")
+            path = REFERENCE / "activation.json"
+            verify_activation(activation_records(records), path.read_bytes())
+            print(
+                f"Verified {len(records)} finished curves, readings, DIR examples, tables, pixels, reversals and spread"
+            )
+        elif args.activation_output:
+            with args.activation_output.open("xb") as output:
+                output.write(activation_records(records))
         elif args.reader_output:
             with args.reader_output.open("xb") as output:
                 output.write(reader_records(records))
