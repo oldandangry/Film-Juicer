@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <charconv>
@@ -148,7 +149,8 @@ namespace {
         x.upload(batch.axis);
         y.upload(batch.samples);
         raw.upload(batch.raw);
-        require_cuda(cudaMemset(out.data(), 0xff, 4 * batch.raw.size_bytes()));
+        // A missing store must not satisfy an expected NaN, including in the old sampler lane.
+        require_cuda(cudaMemset(out.data(), 0xa5, 4 * batch.raw.size_bytes()));
         const int size = static_cast<int>(batch.axis.size());
         const JuicerCuda::DeviceCurveView curve{x.data(), y.data(), size, batch.begin, batch.end < 0 ? size - 1 : batch.end};
         const auto count = static_cast<unsigned>(batch.raw.size());
@@ -320,18 +322,13 @@ namespace {
         check({std::array{0.0f, 0x1p-148f}, std::array{0.0f, 1.0f}, std::array{0x1p-149f}, 1.0f}, std::array{0.5f});
     }
 
-    TEST(ProfileCudaSafety, SourceAndCameraReadFinishedFilmBeforeScanAndPrint) {
-        require_cuda(cudaSetDevice(0));
+    void check_source_and_camera(const JuicerCuda::FilmDevelopPayload& film, const auto& check) {
         constexpr float kBright = std::numeric_limits<float>::max();
         constexpr std::array kSource{5.0f, 50.0f, 500.0f, 1e20f, 1e20f, 1e20f, kBright, kBright, kBright};
-        DeviceFloats source(9), basis(9), light(3), axis(3), cyan(3), magenta(3), yellow(3);
+        DeviceFloats source(9), basis(9), light(3);
         source.upload(kSource);
         basis.upload(std::array{1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f});
         light.upload(std::array{1.0f, 1.0f, 1.0f});
-        axis.upload(std::array{0.0f, 1.0f, 2.0f});
-        cyan.upload(std::array{0.0f, 0.5f, 1.0f});
-        magenta.upload(std::array{0.0f, 1.0f, 2.0f});
-        yellow.upload(std::array{0.0f, 2.0f, 4.0f});
         JuicerCuda::FilmScanRunParams direct{};
         direct.width = 3;
         direct.height = 1;
@@ -348,20 +345,42 @@ namespace {
         reconstruction.sensR = {nullptr, basis.data(), 3, 0, 2};
         reconstruction.sensG = {nullptr, basis.data() + 3, 3, 0, 2};
         reconstruction.sensB = {nullptr, basis.data() + 6, 3, 0, 2};
-        auto& film = direct.filmDevelop;
-        film.densR = {axis.data(), cyan.data(), 3, 0, 2};
-        film.densG = {axis.data(), magenta.data(), 3, 0, 2};
-        film.densB = {axis.data(), yellow.data(), 3, 0, 2};
-        film.gammaFactorR = film.gammaFactorG = film.gammaFactorB = 0.5f;
+        direct.filmDevelop = film;
         const DeviceFloats red(3), green(3), blue(3), c(3), m(3), y(3);
         const JuicerCuda::CameraFilmLinearExposurePlanes planes{red.data(), green.data(), blue.data(), 3};
         require_cuda(juicer_cuda_camera_film_linear_exposure(&direct, planes, nullptr));
         ASSERT_EQ(red.download().back(), kBright);
-        const auto check = [&](float last) {
-            EXPECT_EQ(c.download(), (std::vector{0.25f, 1.0f, last}));
-            EXPECT_EQ(m.download(), (std::vector{1.0f, 2.0f, 2 * last}));
-            EXPECT_EQ(y.download(), (std::vector{3.0f, 4.0f, 4 * last}));
+        const auto clear = [&] {
+            for (const auto* plane : {&c, &m, &y}) {
+                require_cuda(cudaMemset(plane->data(), 0xff, 3 * sizeof(float)));
+            }
         };
+        const auto exercise = [&](const auto& run, const char* route) {
+            SCOPED_TRACE(route);
+            clear();
+            require_cuda(juicer_cuda_capture_density(&run, c.data(), m.data(), y.data(), nullptr));
+            check(c, m, y);
+            SCOPED_TRACE("camera-linear");
+            clear();
+            require_cuda(juicer_cuda_capture_density_from_camera_film_linear(&run, planes, c.data(), m.data(), y.data(), nullptr));
+            check(c, m, y);
+        };
+        exercise(direct, "Direct");
+        exercise(JuicerCuda::PrintPipelineRunParams{direct, {}, {}}, "Print");
+    }
+
+    TEST(ProfileCudaSafety, SourceAndCameraReadFinishedFilmBeforeScanAndPrint) {
+        require_cuda(cudaSetDevice(0));
+        DeviceFloats axis(3), cyan(3), magenta(3), yellow(3);
+        axis.upload(std::array{0.0f, 1.0f, 2.0f});
+        cyan.upload(std::array{0.0f, 0.5f, 1.0f});
+        magenta.upload(std::array{0.0f, 1.0f, 2.0f});
+        yellow.upload(std::array{0.0f, 2.0f, 4.0f});
+        JuicerCuda::FilmDevelopPayload film{};
+        film.densR = {axis.data(), cyan.data(), 3, 0, 2};
+        film.densG = {axis.data(), magenta.data(), 3, 0, 2};
+        film.densB = {axis.data(), yellow.data(), 3, 0, 2};
+        film.gammaFactorR = film.gammaFactorG = film.gammaFactorB = 0.5f;
         for (const bool active : {false, true}) {
             if (active) {
                 // Zero spatial width still uses the active, pre-gamma infinity replacement.
@@ -373,23 +392,79 @@ namespace {
                 film.dirDensG = film.densG;
                 film.dirDensB = film.densB;
             }
-            const JuicerCuda::PrintPipelineRunParams print{direct, {}, {}};
-            const auto exercise = [&](const auto& run) {
+            check_source_and_camera(film, [active](const DeviceFloats& c, const DeviceFloats& m, const DeviceFloats& y) {
                 const float last = active ? 0.5f : 1.0f;
-                const auto clear = [&] {
-                    for (const auto* plane : {&c, &m, &y}) {
-                        require_cuda(cudaMemset(plane->data(), 0xff, 3 * sizeof(float)));
-                    }
-                };
-                clear();
-                require_cuda(juicer_cuda_capture_density(&run, c.data(), m.data(), y.data(), nullptr));
-                check(last);
-                clear();
-                require_cuda(juicer_cuda_capture_density_from_camera_film_linear(&run, planes, c.data(), m.data(), y.data(), nullptr));
-                check(last);
-            };
-            exercise(direct);
-            exercise(print);
+                EXPECT_EQ(c.download(), (std::vector{0.25f, 1.0f, last}));
+                EXPECT_EQ(m.download(), (std::vector{1.0f, 2.0f, 2 * last}));
+                EXPECT_EQ(y.download(), (std::vector{3.0f, 4.0f, 4 * last}));
+            });
+        }
+    }
+
+    TEST(ProfileCudaSafety, PositiveInfinityWithNegativeUpperKnot) {
+        require_cuda(cudaSetDevice(0));
+        constexpr int kRows = 74;
+        constexpr float kGamma = 4.0f;
+        constexpr std::array kExpected{0x3e21c1c5U, 0x3e52d052U, 0x3e94f76bU};
+        const auto inputs = nlohmann::json::parse(std::ifstream(JUICER_DIR_REFERENCE "/curves.json"));
+        const auto portra = std::find_if(inputs.begin(), inputs.end(), [](const nlohmann::json& curve) {
+            return curve.at("stock") == "kodak_portra_400" && curve.at("stops") == "0000000000000000";
+        });
+        ASSERT_NE(portra, inputs.end());
+        std::array<float, kRows> axis{};
+        std::array<std::array<float, kRows>, 3> samples{};
+        for (std::size_t row = 0; row < axis.size(); ++row) {
+            axis[row] = decode_word(portra->at("axis").at(row).get<std::string>());
+            for (std::size_t channel = 0; channel < samples.size(); ++channel) {
+                samples[channel][row] = decode_word(portra->at("normalized").at(3 * row + channel).get<std::string>());
+            }
+        }
+        // Replacing positive infinity before gamma used to carry the upper knot below the first.
+        ASSERT_TRUE(std::isfinite(axis.back()));
+        ASSERT_LT(axis.back() * kGamma, axis.front());
+        for (std::size_t channel = 0; channel < samples.size(); ++channel) {
+            SCOPED_TRACE(channel);
+            const auto actual = read_film({axis, samples[channel], std::array{std::numeric_limits<float>::infinity()}, kGamma});
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(actual[0].previous), 0U);
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(actual[0].graded), 0x7f800000U);
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(actual[0].density), kExpected[channel]);
+        }
+
+        DeviceFloats x(kRows), cyan(kRows), magenta(kRows), yellow(kRows);
+        x.upload(axis);
+        cyan.upload(samples[0]);
+        magenta.upload(samples[1]);
+        yellow.upload(samples[2]);
+        JuicerCuda::FilmDevelopPayload film{};
+        film.densR = {x.data(), cyan.data(), kRows, 0, kRows - 1};
+        film.densG = {x.data(), magenta.data(), kRows, 0, kRows - 1};
+        film.densB = {x.data(), yellow.data(), kRows, 0, kRows - 1};
+        film.gammaFactorR = film.gammaFactorG = film.gammaFactorB = kGamma;
+        check_source_and_camera(film, [&](const DeviceFloats& c, const DeviceFloats& m, const DeviceFloats& y) {
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(c.download()[2]), kExpected[0]);
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(m.download()[2]), kExpected[1]);
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(y.download()[2]), kExpected[2]);
+        });
+    }
+
+    TEST(ProfileCudaSafety, PositiveInfinityWithInfiniteKnots) {
+        require_cuda(cudaSetDevice(0));
+        constexpr float kInf = std::numeric_limits<float>::infinity();
+        constexpr std::array kExpected{0x3ffed8e4U, 0x3fe5f794U, 0x400a7ab8U};
+        const auto profile = nlohmann::json::parse(std::ifstream(JUICER_DIR_REFERENCE "/../../../rust/film-juicer-core/tests/fixtures/film/dir/synthetic/infinities/profiles/kodak_portra_400.json"));
+        const auto& data = profile.at("data");
+        const auto axis = data.at("log_exposure").get<std::array<float, 2>>();
+        ASSERT_EQ(axis, (std::array{-kInf, kInf}));
+        const auto& amplitudes = data.at("density_curves_model").at("amplitudes");
+        for (std::size_t channel = 0; channel < kExpected.size(); ++channel) {
+            SCOPED_TRACE(channel);
+            // At ordered infinities each negative layer contributes zero, then its full amplitude.
+            const auto layers = amplitudes.at(channel).get<std::array<float, 3>>();
+            const std::array samples{0.0f, layers[0] + layers[1] + layers[2]};
+            const auto actual = read_film({axis, samples, std::array{kInf}, 1.0f});
+            EXPECT_TRUE(std::isnan(actual[0].previous));
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(actual[0].graded), 0x7f800000U);
+            EXPECT_EQ(std::bit_cast<std::uint32_t>(actual[0].density), kExpected[channel]);
         }
     }
 
