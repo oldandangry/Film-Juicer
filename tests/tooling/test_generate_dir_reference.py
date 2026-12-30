@@ -216,6 +216,16 @@ class SpreadTests(unittest.TestCase):
                 image = dir_ref.spread(plane, plan)
                 self.assertEqual(words([image[0][0], image[2][6], image[4][3], image[-1][-1]]), expected)
 
+    def test_identity_adds_zero_only_with_an_active_core(self):
+        strengths = [[4.0 if i == j else 0.0 for j in range(3)] for i in range(3)]
+        for zero, sign in ((-0.0, "80000000"), (0.0, "00000000")):
+            film = dir_ref.prepare([0, 1, 2], [[zero] * 3, [0.0] * 3, [1.0] * 3], False, strengths)
+            source = film.source(film.grade([0.0] * 3))
+            self.assertEqual(words(source), [sign] * 3)
+            for core, expected in ((0.0, sign), (20.0, "00000000")):
+                plan = dir_ref.spread_plan(1, 1, 35.0, core, 200.0, 0.0)
+                self.assertEqual(words([dir_ref.spread([[s]], plan)[0][0] for s in source]), [expected] * 3)
+
     def test_zero_width_zero_core_share_and_tiny_share(self):
         plane = [[0.25, 1.0, 0.0]]
         self.assertEqual(dir_ref.spread(plane, dir_ref.spread_plan(3, 1, 0.003, 0.0, 20.0, 1.0)), plane)

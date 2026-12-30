@@ -437,6 +437,27 @@ target_link_libraries(JuicerScannerSpectralTests PRIVATE
 add_test(NAME Scanner.Gpu.PreGlareXyz COMMAND JuicerScannerSpectralTests --gtest_fail_if_no_test_selected)
 set_tests_properties(Scanner.Gpu.PreGlareXyz PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
+add_executable(JuicerDirTests dir/activation_test.cu
+    "${JUICER_TEST_ROOT}/src/Cuda/Film/DirSpread.cu")
+target_include_directories(JuicerDirTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/dir")
+target_compile_definitions(JuicerDirTests PRIVATE JUICER_DIR_SPREAD_TESTS=1
+    JUICER_DIR_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/dir/reference")
+target_link_libraries(JuicerDirTests PRIVATE juicer_core film_juicer_rust
+    juicer_cuda_resource_operations juicer_test_dependencies GTest::gtest juicer_host_gtest_main)
+if(WIN32)
+    target_link_libraries(JuicerDirTests PRIVATE CUDA::cudart)
+else()
+    target_link_libraries(JuicerDirTests PRIVATE CUDA::cudart_static)
+endif()
+set_target_properties(JuicerDirTests PROPERTIES LINKER_LANGUAGE CXX
+    RUNTIME_OUTPUT_DIRECTORY "${JUICER_TEST_BINARY_DIR}")
+add_test(NAME Film.Gpu.Dir COMMAND JuicerDirTests
+    --gtest_filter=Dir.*:Reversals/* --gtest_fail_if_no_test_selected)
+add_test(NAME Film.Gpu.DirSpread COMMAND JuicerDirTests
+    --gtest_filter=DirSpread.* --gtest_fail_if_no_test_selected)
+set_tests_properties(Film.Gpu.Dir Film.Gpu.DirSpread PROPERTIES
+    LABELS "gpu;reference" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+
 add_executable(JuicerTallFrameTests
     "${JUICER_TEST_ROOT}/src/PreparedCudaFrame.cpp"
     "${JUICER_TEST_ROOT}/src/Cuda/Film/FilmDevelop.cu"

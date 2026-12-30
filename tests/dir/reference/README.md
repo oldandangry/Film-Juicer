@@ -197,6 +197,16 @@ cargo nextest run --locked -p film-juicer-core --release -E 'test(film::dir::act
 python3.13 -B -S scripts/generate-dir-reference.py --activation-output proposed-activation.json
 ```
 
+Build `JuicerDirTests` and select `^Film\.Gpu\.(Dir|DirSpread)$` with CTest.
+The first selection checks the mixed shares for all 88 inputs. For every
+complete table it also checks the final densities with local and supplied
+arrivals. Each fractional case has a named ramp with 42 grey and colour
+probes. The second selection checks all 23 active small pictures, repeating
+the wide sweeps whole and in bands of one and seven samples. Device memory
+starts with the bottom row. Stored reference pictures start with the top.
+The separate `DirPilot.Sweeps` measurement uses synthetic starting weights
+and requires a guarded run.
+
 ## Attribution
 
 Spektrafilm profiles © 2026 Andrea Volpato. Film-Juicer sampled, normalized
