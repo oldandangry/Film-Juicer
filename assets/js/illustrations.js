@@ -4,13 +4,36 @@
 
 const sleepWidth = 137, eclipseRadius = 185;
 
+// The size of each master in pixels and its stored reductions. A canvas
+// averages a plate down in halves before it samples. A reduction draws the
+// same pixels as the master where it is itself drawn at half size or less.
+const masters = {
+  breath: {width: 1122, height: 1402, reductions: [2]},
+  chamber: {width: 1254, height: 1254, reductions: [2, 4]},
+  descent: {width: 1942, height: 809, reductions: [2, 4]},
+  imago: {width: 1774, height: 887, reductions: [2, 4]},
+  owl: {width: 1171, height: 1343, reductions: []},
+  sleep: {width: 1254, height: 1254, reductions: [2, 4]},
+};
+
 (() => {
   if (typeof document === "undefined") {
     const plates = {};
     const surface = new OffscreenCanvas(1, 1);
+    let layout, masks;
     self.onmessage = ({data}) => {
-      Object.assign(plates, data.images);
-      drawPage(surface, data.layout, plates);
+      // Home sends a new layout ahead of its plates. The masks need only
+      // the layout, so they can be ready when the first plate arrives.
+      if (data.layout) {
+        layout = data.layout;
+        masks = layout.home ? clearance(layout, {willReadFrequently: true}) : null;
+      }
+      if (!data.images) return;
+      for (const [name, image] of Object.entries(data.images)) {
+        plates[name]?.close();
+        plates[name] = image;
+      }
+      drawPage(surface, layout, plates, masks);
       const frame = surface.transferToImageBitmap();
       self.postMessage(frame, [frame]);
     };
@@ -19,6 +42,7 @@ const sleepWidth = 137, eclipseRadius = 185;
 
   const $ = (selector) => document.querySelector(selector);
   const script = new URL(document.currentScript.src);
+  const {min, max} = Math;
   const screenPaper = matchMedia("screen and (forced-colors: none)");
   const page = $(".page");
   const home = !!$(".landing-hero");
@@ -103,7 +127,7 @@ const sleepWidth = 137, eclipseRadius = 185;
       const {x, y, w, h} = box(el);
       clear.push([x - 4, y - 4, w + 8, h + 8, 6]);
     }
-    return {width, height, density: devicePixelRatio, home, manual, stocks, releases, sheet, boxes, ends, blocks, clear};
+    return {width, height, density: devicePixelRatio, home, manual, chapter, stocks, releases, sheet, boxes, ends, blocks, clear};
   }
 
   const canvas = document.createElement("canvas");
@@ -111,10 +135,13 @@ const sleepWidth = 137, eclipseRadius = 185;
   canvas.className = "illustration";
   canvas.setAttribute("aria-hidden", "true");
   const plates = {};
-  const remaining = new Set(home ? ["sleep", "descent", "imago", "chamber"] : manual ? ["sleep"] : []);
-  const nearby = new Set();
+  const names = home ? ["breath", "sleep", "descent", "imago", "chamber"] : manual ? ["owl", "sleep"] :
+      stocks ? ["imago"] : releases ? ["descent"] : sheet ? [] : ["chamber"];
+  // The reduction last requested and last decoded for each plate.
+  const requested = {}, decoded = {};
+  const remaining = new Set(), nearby = new Set();
   let worker, pending = {}, stopped = false, loading = 0;
-  let layout, drawing, displayed, regions, canRedraw = sheet;
+  let layout, posted, drawing, displayed, regions, canRedraw = sheet;
   let resizeTimer, animationFrame, idleTimer;
   let quietAt = 0, pendingSince = null, firstAttempt = null;
   let sampleTop = 0, sampleTime = 0, sweepingUntil = 0;
@@ -161,6 +188,14 @@ const sleepWidth = 137, eclipseRadius = 185;
         if (!canvas.hidden) canvas.hidden = true;
         layout = measure(width, height);
         regions = plateRegions(layout);
+        // A covered plate waits until a resize uncovers it. A larger
+        // drawing or a denser screen can need a finer copy.
+        remaining.clear();
+        nearby.clear();
+        for (const name of names) {
+          if (!regions[name]?.covered && !(requested[name] <= reduction(name))) remaining.add(name);
+        }
+        if (home && worker) worker.postMessage({layout: posted = layout});
       }
       if (displayed === layout && canvas.hidden) canvas.hidden = false;
       schedule();
@@ -230,7 +265,7 @@ const sleepWidth = 137, eclipseRadius = 185;
       sampleTop = top;
     }
     for (const area of Object.values(regions)) {
-      if (!area.covered && area.top < bottom && area.bottom > top) {
+      if (area.top < bottom && area.bottom > top) {
         area.entered ??= now;
       } else {
         area.entered = null;
@@ -244,13 +279,10 @@ const sleepWidth = 137, eclipseRadius = 185;
       const margin = home && moving ? Math.max(600, innerHeight) : 600;
       for (const name of remaining) {
         const area = regions[name];
-        if (area.top < bottom + margin && area.bottom > top - margin) nearby.add(name);
+        if (area && area.top < bottom + margin && area.bottom > top - margin) nearby.add(name);
         if (wanted(name) || (!loading && area.entered != null)) request(name, "auto");
       }
-      if (!loading && nearby.size) {
-        const next = [...nearby].find((name) => !regions[name].covered);
-        request(next ?? nearby.values().next().value);
-      }
+      if (!loading && nearby.size) request(nearby.values().next().value);
       if (moving && remaining.size) idleTimer = setTimeout(schedule, quietAt - now);
     }
 
@@ -292,7 +324,8 @@ const sleepWidth = 137, eclipseRadius = 185;
       canRedraw = true;
       pendingSince = null;
       if (worker) {
-        worker.postMessage({layout, images: pending}, Object.values(pending));
+        const change = layout === posted ? null : posted = layout;
+        worker.postMessage({layout: change, images: pending}, Object.values(pending));
         pending = {};
       } else {
         Object.assign(plates, pending);
@@ -306,27 +339,40 @@ const sleepWidth = 137, eclipseRadius = 185;
     }
   }
 
+  // The smallest stored copy that draws the same pixels at this size.
+  function reduction(name) {
+    const {width, reductions} = masters[name];
+    // Reading the page width can force a layout ahead of the first request.
+    if (!reductions.length) return 1;
+    const density = min(max(1.65, devicePixelRatio), 2);
+    const scale = plateWidth(name, document.documentElement.clientWidth, layout) * density / width;
+    return reductions.findLast((n) => scale * n <= 0.5) ?? 1;
+  }
+
   async function request(name, priority = "low") {
     remaining.delete(name);
     nearby.delete(name);
     loading++;
+    const size = requested[name] = reduction(name);
     const image = new Image();
     image.fetchPriority = priority;
-    const file = name + (name === "owl" || name === "chamber" ? ".webp" : ".png");
-    image.src = new URL("../plates/" + file + script.search, script);
+    image.src = new URL(`../plates/${name}${size > 1 ? "-" + size : ""}.webp${script.search}`, script);
     try {
       await image.decode();
       if (stopped) return;
       const plate = worker ? await createImageBitmap(image) : image;
-      if (stopped) {
+      // After a resize the finer copy can arrive before the coarser one.
+      if (stopped || decoded[name] < size) {
         if (worker) plate.close();
         return;
       }
+      if (worker) pending[name]?.close();
+      decoded[name] = size;
       pending[name] = plate;
       pendingSince ??= performance.now();
     } catch (error) {
       console.warn("Could not load illustration plate " + name, error);
-      if (!home && !manual) stop();
+      if (!home && !manual && !decoded[name]) stop();
     } finally {
       loading--;
       schedule();
@@ -339,8 +385,7 @@ const sleepWidth = 137, eclipseRadius = 185;
       stop();
       return;
     }
-    const first = manual ? "owl" : home ? "breath" : stocks ? "imago" : releases ? "descent" : "chamber";
-    if (!sheet) request(first);
+    if (names.length) request(names[0]);
     if (window.Worker && window.OffscreenCanvas && window.createImageBitmap &&
         window.ImageBitmapRenderingContext) {
       try {
@@ -368,27 +413,82 @@ const sleepWidth = 137, eclipseRadius = 185;
   }
 })();
 
+// The width of a plate on the page in CSS pixels. The first request does
+// not wait for type, so estimate from the window until the text is measured.
+function plateWidth(name, pageWidth, layout) {
+  const {min, max} = Math;
+  if (layout?.home) {
+    const {breathSize, er, descentSize, mothSize, eyeRadius} = homeGeometry(layout);
+    return {
+      breath: 314 * breathSize,
+      sleep: er / eclipseRadius * sleepWidth,
+      descent: 550 * descentSize,
+      imago: 404 * mothSize,
+      chamber: 2 * eyeRadius,
+    }[name];
+  }
+  if (layout?.chapter) return 2 * chapterEye(layout).radius;
+  const narrow = pageWidth <= 640, span = min(1, pageWidth / 1300);
+  return {
+    breath: 314 * (pageWidth > 535 ? 1.08 : 0.435),
+    sleep: 110 * max(0.37, span) / eclipseRadius * sleepWidth,
+    descent: 550 * (narrow ? 0.255 : 0.94 * span),
+    imago: 404 * (narrow ? 0.32 : 0.83 * span),
+    chamber: 2 * (narrow ? 50 : 82),
+  }[name];
+}
+
 function plateRegions(layout) {
   const box = (selector) => layout.boxes[selector];
+  // The sleeper is a disc. Behind one opaque card or photograph, with room
+  // for its soft edge, the mask removes every pixel of the plate.
+  const sleeper = (x, y, radius) => {
+    const half = radius / eclipseRadius * sleepWidth / 2, inset = half + 12;
+    const covered = layout.blocks.some((b) => !b.fade && x - inset > b.x && x + inset < b.r &&
+                                              y - inset > b.y && y + inset < b.b);
+    return {top: y - half, bottom: y + half, covered};
+  };
   if (layout.manual) {
-    const y = box(".site-foot").y - 148;
-    return {owl: {top: 0, bottom: box(".manual-index").y}, sleep: {top: y - 41, bottom: y + 41}};
+    const {x, y, radius} = manualEclipse(layout);
+    return {owl: {top: 0, bottom: box(".manual-index").y}, sleep: sleeper(x, y, radius)};
   }
   if (!layout.home) return {};
   const photo = box(".comparison");
   const {cx, cy, er, dy, descentSize, my, mothSize, ey, eyeRadius} = homeGeometry(layout);
-  const half = er / eclipseRadius * sleepWidth / 2;
-  const inset = half + 12;
-  const covered = cx - inset > photo.x && cx + inset < photo.r && cy - inset > photo.y && cy + inset < photo.b;
   // Conservative vertical bounds in drawing units. Imago is 404 × 202
   // and tilts by up to 0.153 radians. The Chamber is a square plate.
   return {
     breath: {top: 0, bottom: photo.y},
-    sleep: {top: cy - half, bottom: cy + half, covered},
+    sleep: sleeper(cx, cy, er),
     descent: {top: dy - 1, bottom: dy + 230 * descentSize},
     imago: {top: my - 132 * mothSize, bottom: my + 132 * mothSize},
     chamber: {top: ey - eyeRadius, bottom: ey + eyeRadius},
   };
+}
+
+// Choose the largest inscribed dial beside the introduction, title or
+// chapter label, keeping the chapter's original line breaks.
+function chapterEye({width, boxes, ends}) {
+  const {min, max} = Math;
+  const contentRight = width - boxes[".site-head"].x, top = boxes[".site-head"].b + 3;
+  const title = ends.h1, label = ends[".kicker"];
+  const eye = {radius: 0};
+  for (const [text, bottom] of [
+    [max(title, ends[".chapter-lede"]), boxes[".chapter-layout"].y - 36],
+    [title, boxes[".chapter-lede"].y - 15],
+    [label, boxes.h1.y - 5],
+  ]) {
+    const start = max(text, label) + (width <= 640 ? 12 : 24);
+    const radius = min(82, (contentRight - start - 4) / 2.7, (bottom - top) / 2.72);
+    if (radius > eye.radius) Object.assign(eye, {radius, start, eyeY: (top + bottom) * 0.5});
+  }
+  return eye;
+}
+
+function manualEclipse(layout) {
+  const left = layout.boxes[".site-head"].x, span = layout.width - 2 * left;
+  return {x: left + span * 0.4, y: layout.boxes[".site-foot"].y - 148,
+          radius: 110 * Math.min(1, Math.max(0.37, span / 1300))};
 }
 
 // The request queue and the drawing use the same positions, including
@@ -403,6 +503,15 @@ function homeGeometry(layout) {
   const stages = box(".chain-card"), stocks = box(".stock-pictures"), releases = box(".release-cards");
   const columns = modules.y < photo.y;
   const ceiling = max(photo.b, modules.b);
+  const clamp = (x, a, b) => min(b, max(a, x));
+  const head = box(".site-head").b + 6;
+  const breathSize = columns ? clamp((modules.x - endOfText("h1")) / 358, 0.55, 1.08) :
+      pageWidth > 535        ? clamp((pageWidth - endOfText("h1") - contentLeft) / 379, 0.39, 0.99) :
+                               clamp((contentRight - endOfText(".kicker")) / 344, 0.305, 0.435);
+  const breathX = columns ? modules.x - 264 * breathSize :
+      pageWidth > 535     ? contentRight - 269 * breathSize :
+                            contentRight - 288 * breathSize;
+  const breathY = columns ? max(head, box("h1").y - 99 * breathSize) : head;
   const cx = contentLeft + (contentRight - contentLeft) * 0.51, cy = (photo.y + ceiling) * 0.5;
   const er = min(232, (ceiling - photo.y) * 0.31, (contentRight - contentLeft) * 0.202);
   const space = contentRight - endOfText(".chain-lede");
@@ -440,10 +549,74 @@ function homeGeometry(layout) {
       pageWidth < 735 ? max(titleEnd + rim + 12, contentRight - max(rim + 2, 137 * lensScale)) :
                         max(contentLeft + (contentRight - contentLeft) * 0.546, titleEnd + rim + 15);
   const ey = stocks.b + (stacked ? 36 : gap * 0.5);
-  return {columns, ceiling, cx, cy, er, dx, dy, descentSize, mx, my, mothSize, ex, ey, lensScale, eyeRadius};
+  return {columns, ceiling, breathX, breathY, breathSize, cx, cy, er, dx, dy, descentSize, mx, my, mothSize, ex, ey, lensScale, eyeRadius};
 }
 
-function drawPage(canvas, layout, plates) {
+// Text clearance follows the actual glyph lines even if a fallback font wraps.
+// Photographs and card interiors should read like solid sheets of paper.
+// Both are alpha masks at 0.65 of a CSS pixel or smaller.
+function clearance(layout, raster) {
+  const {min, ceil} = Math;
+  const {width, height, home, boxes, ends} = layout;
+  const small = width < 641, scale = min(0.65, 6200 / height);
+  const surface = () => {
+    const mask = typeof document === "undefined" ? new OffscreenCanvas(1, 1) : document.createElement("canvas");
+    mask.width = ceil(width * scale);
+    mask.height = ceil(height * scale);
+    return mask.getContext("2d", raster);
+  };
+  const protect = (g, x, y, w, h, r = 0) => {
+    g.beginPath();
+    g.roundRect(x, y, w, h, r);
+    g.fill();
+  };
+  const cards = surface();
+  cards.scale(scale, scale);
+  for (const {x, y, w, h, fade} of layout.blocks) {
+    if (fade) {
+      const edge = cards.createLinearGradient(0, y - 54, 0, y);
+      edge.addColorStop(0, "#0000");
+      edge.addColorStop(1, "#000");
+      cards.fillStyle = edge;
+      cards.fillRect(x - 9, y - 54, w + 18, h + 64);
+      cards.fillStyle = "#000";
+    } else {
+      protect(cards, x + 1, y + 1, w - 2, h - 2, 10);
+    }
+  }
+  const type = surface();
+  type.scale(scale, scale);
+  for (const rect of layout.clear) protect(type, ...rect);
+  if (home && width < 1390) {
+    // When the introduction wraps across her shoulder, let the engraving
+    // dissolve into the page in one piece instead of leaving a cut-out.
+    const left = boxes[".site-head"].x;
+    const lead = boxes[".lede"], headline = boxes.h1, ruler = boxes[".ruler"];
+    const start = width < 536 ? headline.y - 7 : lead.y - 1;
+    const rightEdge = boxes[".comparison"].r;
+    if (width < 536 ||
+        (ends[".lede"] > rightEdge - 193 &&
+         ends[".lede"] > rightEdge - 273 * min(1, (rightEdge - ends.h1 + 24) / 358))) {
+      protect(type, left, start, rightEdge - left + 9, ruler.b - start, 9);
+    }
+  }
+  const soft = surface();
+  for (const [radius, amount] of [[small ? 17 : 47, 0.78], [small ? 7 : 19, 0.96], [small ? 2 : 6, 0.96]]) {
+    soft.filter = "blur(" + (radius * scale) + "px)";
+    soft.globalAlpha = amount;
+    soft.drawImage(type.canvas, 0, 0);
+  }
+  checkContext(type);
+  return [cards, soft];
+}
+
+// A lost 2D context can silently drop draws. Check after the last use,
+// before resizing a temporary surface or handing off the finished frame.
+function checkContext(ctx) {
+  if (ctx.isContextLost?.()) throw new Error("Page illustration lost its drawing context.");
+}
+
+function drawPage(canvas, layout, plates, masks) {
   const {PI, sin, cos, sqrt, abs, min, max, floor, round, atan2, hypot} = Math;
   const tau = PI * 2;
   const {width: pageWidth, height: pageHeight, home, boxes, ends} = layout;
@@ -571,7 +744,7 @@ function drawPage(canvas, layout, plates) {
     const image = plates[name];
     if (!image) return;
     beginTransform(x, y, 1, angle, opacity);
-    const h = width * image.height / image.width;
+    const h = width * masters[name].height / masters[name].width;
     context.drawImage(image, -width / 2, -h / 2, width, h);
     endTransform();
   }
@@ -1685,24 +1858,8 @@ function drawPage(canvas, layout, plates) {
     const photo = box(".comparison"), modules = box(".landing-modules");
     const stages = box(".chain-card"), stocks = box(".stock-pictures");
     const foot = box(".site-foot");
-    const {columns, ceiling, cx, cy, er, dx, dy, descentSize, mx, my, mothSize, ex, ey, lensScale, eyeRadius} =
-        homeGeometry(layout);
-    let size, x, y;
-    if (columns) {
-      const right = endOfText("h1");
-      size = clamp((modules.x - right) / 358, 0.55, 1.08);
-      x = modules.x - 264 * size;
-      y = max(box(".site-head").b + 6, box("h1").y - 99 * size);
-    } else if (pageWidth > 535) {
-      size = clamp((pageWidth - endOfText("h1") - contentLeft) / 379, 0.39, 0.99);
-      x = contentRight - 269 * size;
-      y = box(".site-head").b + 6;
-    } else {
-      size = clamp((contentRight - endOfText(".kicker")) / 344, 0.305, 0.435);
-      x = contentRight - 288 * size;
-      y = box(".site-head").b + 6;
-    }
-
+    const {columns, ceiling, breathX: x, breathY: y, breathSize: size, cx, cy, er, dx, dy, descentSize,
+           mx, my, mothSize, ex, ey, lensScale, eyeRadius} = homeGeometry(layout);
     const hx = contentLeft + (contentRight - contentLeft) * 0.42, hy = stages.y + stages.h * 0.52;
     const axis = stocks.y + stocks.h * 0.55;
     const endY = foot.y - (small ? 58 : 66);
@@ -1945,7 +2102,7 @@ function drawPage(canvas, layout, plates) {
     endTransform();
   }
 
-  function manualOwl(foot) {
+  function manualOwl() {
     const span = contentRight - contentLeft;
     const lede = box(".chapter-lede");
     const title = endOfText("h1"), label = endOfText(".kicker"), text = endOfText(".chapter-lede");
@@ -1956,7 +2113,7 @@ function drawPage(canvas, layout, plates) {
     // the broader wing opens into the space beside the shorter title.
     const available = max(0, min(1.09, (bottom - top) / 340, (contentRight - title - 12) / 240,
                                  (contentRight - label - 12) / 209));
-    const bottomX = contentLeft + span * 0.4;
+    const sleeper = manualEclipse(layout);
     const x = beside ? max(contentLeft + span * 0.724, (text + contentRight) / 2) :
                        min(contentRight - 126 * available,
                            max(contentLeft + span * 0.715, (max(label, title) + contentRight) / 2));
@@ -1968,11 +2125,11 @@ function drawPage(canvas, layout, plates) {
       const compact = min(left, right) < 195;
       // The short setting closes at the perch so the lede has clear paper.
       if (beside) {
-        bundle(x - (compact ? 110 : 150) * s, y + perchY * s, bottomX, foot.y - 148, 88 * s, -64, 0.55);
+        bundle(x - (compact ? 110 : 150) * s, y + perchY * s, sleeper.x, sleeper.y, 88 * s, -64, 0.55);
       }
       noctua(x, y, s, compact, left, right);
     }
-    eclipse(bottomX, foot.y - 148, 110 * clamp(span / 1300, 0.37, 1));
+    eclipse(sleeper.x, sleeper.y, sleeper.radius);
   }
 
   function inside() {
@@ -1989,7 +2146,7 @@ function drawPage(canvas, layout, plates) {
       sun(pageWidth * 0.54, 18, 11);
       plume(pageWidth * 0.54, 18, s, 0.35);
     } else if (layout.manual) {
-      manualOwl(foot);
+      manualOwl();
     } else if (layout.stocks) {
       const mid = narrow ? x : pageWidth <= 920 ? contentRight - 151 * s : pageWidth * 0.55;
       const z = narrow ? 0.32 : s * 0.83;
@@ -2003,24 +2160,8 @@ function drawPage(canvas, layout, plates) {
       bundle(mid, top + 260 * z, pageWidth * 0.53, foot.y, 177, 154, 0.54);
       descent(mid, top, z);
     } else {
-      // Choose the largest inscribed dial beside the introduction, title
-      // or chapter label, keeping the chapter's original line breaks.
-      const top = box(".site-head").b + 3;
-      const title = endOfText("h1"), label = endOfText(".kicker");
-      const spaces = [
-        [max(title, endOfText(".chapter-lede")), box(".chapter-layout").y - 36],
-        [title, box(".chapter-lede").y - 15],
-        [label, box("h1").y - 5],
-      ];
-      let radius = 0, eyeX, eyeY;
-      for (const [text, bottom] of spaces) {
-        const start = max(text, label) + (narrow ? 12 : 24);
-        const fit = min(82, (contentRight - start - 4) / 2.7, (bottom - top) / 2.72);
-        if (fit <= radius) continue;
-        radius = fit;
-        eyeX = clamp(x, start + radius * 1.34, contentRight - radius * 1.34 - 3);
-        eyeY = (top + bottom) * 0.5;
-      }
+      const {radius, start, eyeY} = chapterEye(layout);
+      const eyeX = clamp(x, start + radius * 1.34, contentRight - radius * 1.34 - 3);
       if (radius > 0) chamber(eyeX, eyeY, narrow ? 0.43 : s, radius);
     }
     if (!sheet) {
@@ -2034,68 +2175,16 @@ function drawPage(canvas, layout, plates) {
   }
 
 
-  // A lost 2D context can silently drop draws. Check after the last use,
-  // before resizing a temporary surface or handing off the finished frame.
-  function checkContext(ctx) {
-    if (ctx.isContextLost?.()) throw new Error("Page illustration lost its drawing context.");
-  }
-
-  // Text clearance follows the actual glyph lines even if a fallback font wraps.
-  // Photographs and card interiors should read like solid sheets of paper.
   function reserve() {
-    const scale = min(0.65, 6200 / pageHeight);
-    const mask = surface();
-    mask.width = Math.ceil(pageWidth * scale);
-    mask.height = Math.ceil(pageHeight * scale);
-    const g = mask.getContext("2d", raster);
-    g.scale(scale, scale);
-    const protect = (x, y, w, h, r = 0) => {
-      g.beginPath();
-      g.roundRect(x, y, w, h, r);
-      g.fill();
-    };
+    masks ??= clearance(layout, raster);
     context.save();
     context.globalCompositeOperation = "destination-out";
-    // These are alpha masks at 0.65 scale or smaller. Use the cheaper
-    // enlargement here only. restore() keeps plates and grain at high.
+    // Use the cheaper enlargement for the masks only. restore() keeps
+    // plates and grain at high.
     if (separate) context.imageSmoothingQuality = "medium";
-    for (const {x, y, w, h, fade} of layout.blocks) {
-      if (fade) {
-        g.fillStyle = linear(0, y - 54, 0, y, [0, "#0000"], [1, "#000"]);
-        g.fillRect(x - 9, y - 54, w + 18, h + 64);
-        g.fillStyle = "#000";
-      } else {
-        protect(x + 1, y + 1, w - 2, h - 2, 10);
-      }
-    }
-    context.drawImage(mask, 0, 0, pageWidth, pageHeight);
-    g.clearRect(0, 0, pageWidth, pageHeight);
-    for (const rect of layout.clear) protect(...rect);
-    if (home && pageWidth < 1390) {
-      // When the introduction wraps across her shoulder, let the engraving
-      // dissolve into the page in one piece instead of leaving a cut-out.
-      const lead = box(".lede"), headline = box("h1"), ruler = box(".ruler");
-      const start = pageWidth < 536 ? headline.y - 7 : lead.y - 1;
-      const rightEdge = box(".comparison").r;
-      if (pageWidth < 536 ||
-          (endOfText(".lede") > rightEdge - 193 &&
-           endOfText(".lede") > rightEdge - 273 * min(1, (rightEdge - endOfText("h1") + 24) / 358))) {
-        protect(contentLeft, start, rightEdge - contentLeft + 9, ruler.b - start, 9);
-      }
-    }
-    const blur = surface();
-    blur.width = mask.width;
-    blur.height = mask.height;
-    const soft = blur.getContext("2d", raster);
-    for (const [radius, amount] of [[small ? 17 : 47, 0.78], [small ? 7 : 19, 0.96], [small ? 2 : 6, 0.96]]) {
-      soft.filter = "blur(" + (radius * scale) + "px)";
-      soft.globalAlpha = amount;
-      soft.drawImage(mask, 0, 0);
-    }
-    context.drawImage(blur, 0, 0, pageWidth, pageHeight);
+    for (const mask of masks) context.drawImage(mask.canvas, 0, 0, pageWidth, pageHeight);
     context.restore();
-    checkContext(g);
-    checkContext(soft);
+    masks.forEach(checkContext);
   }
 
   function grain() {
