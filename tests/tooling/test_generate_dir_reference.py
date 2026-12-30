@@ -262,6 +262,50 @@ class SpreadTests(unittest.TestCase):
 
 
 class RecordTests(unittest.TestCase):
+    def test_reader_midpoint_distinguishes_fused_interpolation(self):
+        record = dir_ref.load_curves(dir_ref.REFERENCE / "curves.json")[0]
+        self.assertEqual((record["stock"], int(record["stops"], 16)), ("fujifilm_c200", 0))
+        film = dir_ref.develop_reference(record, amount=0)
+        a, b = film.axis[40:42]
+        low, high = film.densities[0][40:42]
+        x = f32((a + b) / 2)
+        t = f32(f32(x - a) / f32(b - a))
+        separate = f32(low + f32(t * f32(high - low)))
+        fused = dir_ref.read(film.axis, film.densities[0], x)
+        self.assertEqual(words([x, separate, fused]), ["bff1b1b4", "3d83f884", "3d83f885"])
+
+    def test_reader_reaches_adjacent_words_and_rounds_nonunit_gamma(self):
+        record = dir_ref.load_curves(dir_ref.REFERENCE / "curves.json")[0]
+        queries, positions = dir_ref.reader_grid(record)
+        axis = dir_ref.develop_reference(record, amount=0).axis
+        self.assertEqual(len(queries), 5)
+        for query in queries:
+            gamma = struct.unpack(">f", bytes.fromhex(query["gamma"]))[0]
+            raw = struct.unpack(">1023f", bytes.fromhex(query["raw"]))
+            graded = [positions[i] for i in query["indices"]]
+            self.assertEqual(words(graded), words(f32(x * gamma) for x in raw))
+            if gamma == 1:
+                self.assertEqual(words(raw[1:768:3]), record["axis"])
+                for knot, below, above in zip(axis, raw[:768:3], raw[2:768:3], strict=True):
+                    self.assertLess(below, knot)
+                    self.assertGreater(above, knot)
+                    for x in (below, above):
+                        self.assertEqual(abs(int(words([x])[0], 16) - int(words([knot])[0], 16)), 1)
+            if gamma == f32(0.05):
+                self.assertNotEqual(words(graded[1:768:3]), record["axis"])
+
+    def test_reader_output_is_reproducible_and_exclusive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "reader.json"
+            command = [sys.executable, "-B", "-S", str(SCRIPT), "--reader-output", str(path)]
+            subprocess.run(command, check=True, capture_output=True)
+            self.assertEqual(
+                path.read_bytes(), (dir_ref.REFERENCE / "reader.json").read_text(encoding="utf-8").encode()
+            )
+            path.write_bytes(b"keep")
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            self.assertEqual(path.read_bytes(), b"keep")
+
     def test_pixel_inputs_round_to_binary32(self):
         records = dir_ref.load_curves(dir_ref.REFERENCE / "curves.json")
         normal = next(r for r in records if r["stock"] == "fujifilm_c200" and int(r["stops"], 16) == 0)

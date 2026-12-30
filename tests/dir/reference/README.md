@@ -59,7 +59,7 @@ python3.13 -B -m unittest discover -v -s tests/tooling -p test_generate_dir_refe
 cargo nextest run --locked -p film-juicer-core --release -E 'test(dir_reference_development) | test(processing_)'
 ```
 
-The first command verifies the input digest, compares the small examples
+The first command verifies the input digest, compares the small examples and film readings
 and checks scale order and exact grey at every knot on all 88 curves.
 Routine Python tests exercise individual numerical cases. Neither the Python
 nor the Rust tests regenerate checked-in files.
@@ -71,6 +71,43 @@ calculation and the existing file before considering a change.
 
 ```sh
 python3.13 -B -S scripts/generate-dir-reference.py --output proposed-examples.json
+```
+
+## Finished film readings
+
+[reader.json](reader.json) uses the same stock and exact stops as the
+input records. The three grids share queries between films with identical
+axis words. Each packed string lists binary32 words in the order above.
+For each axis take the previous float, the knot and the next float at all
+256 positions, followed by the 255 midpoints rounded to binary32.
+For each of 0.05, 0.5, 1, 1.375 and 4, round gamma to binary32, divide
+each target by gamma and round to binary32 to get the raw log exposure.
+Multiply once using `Film.grade`. Each zero-based index selects the actual
+rounded product from `graded`, in order of first occurrence. Of 450,120
+queries, 26,542 land beside their target. Unit gamma reaches all targets.
+
+For each film and distinct graded position, `read` on the finished axis
+with `scale=False` supplies one CMY triple in `cmy`. These 312,438 words
+cover 1,350,360 device readings. For example, on unpushed C200, interval
+40 (zero-based), the first column at midpoint `bff1b1b4` gives `3d83f885`.
+Rounding the product before the add would give `3d83f884`.
+
+The [GPU test](../../profile/native_cuda_safety_test.cu) checks the graded
+word and both device results. The old sampler remains in use for active
+DIR and paper. Separate constructed cases isolate the differences.
+
+| Input | Previous film word | Finished film word |
+| --- | --- | --- |
+| Positive infinity on the 0 to 2 unit ramp, gamma 0.5 | `3f000000` | `3f800000` |
+| Midpoint between −3e38 and +3e38 on a unit ramp | `00000000` | `3f000000` |
+| −2⁻²⁶ on the asymmetric final interval, fraction rounded to 1 | `3f800004` | `3f800003` |
+
+For explicit maintenance after approval, reproduce the record in a new
+file. The [check command](#check-the-calculation) compares the checked-in
+record without writing it.
+
+```sh
+python3.13 -B -S scripts/generate-dir-reference.py --reader-output proposed-reader.json
 ```
 
 ## Hand calculation

@@ -258,6 +258,8 @@ set_target_properties(JuicerScratchRequestTests PROPERTIES
 juicer_add_host_test(Resource.Host.ScratchRequest JuicerScratchRequestTests --gtest_fail_if_no_test_selected)
 
 add_executable(JuicerProfileCudaSafetyTests profile/native_cuda_safety_test.cu)
+target_compile_definitions(JuicerProfileCudaSafetyTests PRIVATE
+    JUICER_DIR_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/dir/reference")
 target_link_libraries(JuicerProfileCudaSafetyTests PRIVATE juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_test_dependencies GTest::gtest juicer_host_gtest_main)
 if(WIN32)
     target_link_libraries(JuicerProfileCudaSafetyTests PRIVATE CUDA::cudart)
