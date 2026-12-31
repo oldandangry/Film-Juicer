@@ -5,8 +5,8 @@
 
 namespace JuicerTest {
     // Tall-picture tests read the input before the in-place column sweep.
-    cudaError_t capture_dir_lines(int width, int height, const float* source, cudaStream_t stream);
-    cudaError_t compare_dir_lines(bool columns, int width, int height, const JuicerCuda::DirPart& part, const float* result, cudaStream_t stream);
+    cudaError_t capture_dir_lines(int lane, int width, int height, const float* source, cudaStream_t stream);
+    cudaError_t compare_dir_lines(int lane, bool columns, int width, int height, const JuicerCuda::DirPart& part, const float* result, cudaStream_t stream);
     void reset_dir_lines();
     unsigned checked_dir_lines();
     unsigned checked_dir_receivers();

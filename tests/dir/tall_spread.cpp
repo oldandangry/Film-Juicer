@@ -11,7 +11,8 @@
 #include <gtest/gtest.h>
 
 namespace {
-    thread_local std::vector<float> original;
+    // At most three simultaneous tails for each of the three receivers.
+    thread_local std::array<std::vector<float>, 9> originals;
     constinit thread_local unsigned checked = 0;
 
     template <typename T>
@@ -70,7 +71,7 @@ namespace {
 
     thread_local TallMix mix;
 
-    void reduce_source() {
+    void reduce_source(const std::vector<float>& original) {
         mix.tails = 0;
         mix.arrival.clear();
         mix.reduced.resize(kHalf * kRows);
@@ -130,7 +131,9 @@ namespace {
 namespace JuicerTest {
     void reset_dir_lines() {
         checked = 0;
-        original.clear();
+        for (auto& original : originals) {
+            original.clear();
+        }
         mix = {};
     }
 
@@ -158,15 +161,16 @@ namespace JuicerTest {
         return cudaSuccess;
     }
 
-    cudaError_t capture_dir_lines(int width, int height, const float* source, cudaStream_t stream) {
-        return read(original, source, static_cast<std::size_t>(width) * height, stream);
+    cudaError_t capture_dir_lines(int lane, int width, int height, const float* source, cudaStream_t stream) {
+        return read(originals[lane], source, static_cast<std::size_t>(width) * height, stream);
     }
 
-    cudaError_t compare_dir_lines(bool columns, int width, int height, const JuicerCuda::DirPart& part, const float* result, cudaStream_t stream) {
+    cudaError_t compare_dir_lines(int lane, bool columns, int width, int height, const JuicerCuda::DirPart& part, const float* result, cudaStream_t stream) {
+        const auto& original = originals[lane];
         const bool core = width == kWidth && height == kHeight;
         const bool reduced = width == kHalf && height == kRows;
         if (!columns && core) {
-            reduce_source();
+            reduce_source(original);
         }
         if (!columns && reduced && !matches(mix.reduced, original, kHalf)) {
             return cudaErrorInvalidValue;

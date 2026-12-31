@@ -24,27 +24,74 @@ namespace JuicerCuda {
         return {flag, 1u << (2 - receiver)};
     }
 
+    struct DirInterval {
+        int left;
+        int right;
+        float fraction;
+    };
+
+    __device__ inline long long dir_magnitude_bits(double value) {
+        return __double_as_longlong(value) & 0x7fffffffffffffffLL;
+    }
+
+    __device__ inline bool dir_finite(double value) {
+        return (__double2hiint(value) & 0x7ff00000) != 0x7ff00000;
+    }
+
+    // Integer keys avoid repeated FP64 comparisons. Negating the magnitude bits for negative
+    // doubles preserves order and gives both zeros the same key. Reject NaNs first.
+    template <typename Axis>
+    __device__ inline auto dir_order(Axis value) {
+        if constexpr (std::is_same_v<Axis, double>) {
+            return __double_as_longlong(value) < 0 ? -dir_magnitude_bits(value) : dir_magnitude_bits(value);
+        } else {
+            return value;
+        }
+    }
+
+    template <typename Axis>
+    __device__ inline bool dir_ordered(Axis value) {
+        if constexpr (std::is_same_v<Axis, double>) {
+            return dir_magnitude_bits(value) <= 0x7ff0000000000000LL;
+        } else {
+            return !isnan(value);
+        }
+    }
+
     // Both x and S use a float interpolation fraction. A query on S keeps its
     // double position through the search and both differences.
-    template <typename Axis, typename Sample>
-    __device__ inline Sample read_dir(const Axis* axis, const Sample* samples, int count, Axis position) {
-        if (isnan(position)) {
-            return nanf("");
+    template <typename Axis>
+    __device__ inline DirInterval locate_dir(const Axis* axis, int count, Axis position) {
+        if (!dir_ordered(position)) {
+            return {-1, -1, 0};
         }
+        // Native float comparisons already reject unordered knots.
+        const auto comparable = [](Axis knot) {
+            return std::is_same_v<Axis, float> || dir_ordered(knot);
+        };
+        const auto key = dir_order(position);
         int left = 0;
         int right = count - 1;
-        if (position <= axis[left]) {
-            return samples[left];
+        if (comparable(axis[left]) && key <= dir_order(axis[left])) {
+            return {left, left, 1};
         }
-        if (position >= axis[right]) {
-            return samples[right];
+        if (comparable(axis[right]) && key >= dir_order(axis[right])) {
+            return {right, right, 1};
         }
         while (right - left > 1) {
             const int mid = left + (right - left) / 2;
-            if (position < axis[mid]) {
+            if (comparable(axis[mid]) && key < dir_order(axis[mid])) {
                 right = mid;
             } else {
                 left = mid;
+            }
+        }
+        if constexpr (std::is_same_v<Axis, float>) {
+            // The film differences round once to float. Keep the wide fallback for exceptional gaps.
+            const float first = axis[left];
+            const float gap = __fsub_rn(axis[right], first);
+            if (gap >= FLT_MIN && isfinite(gap)) {
+                return {left, right, __fdiv_rn(__fsub_rn(position, first), gap)};
             }
         }
         const double start = axis[left];
@@ -56,6 +103,15 @@ namespace JuicerCuda {
             fraction = __fdiv_rn(__double2float_rn(distance), gap);
         } else if (!isinf(span)) {
             fraction = __double2float_rn(__ddiv_rn(distance, span));
+        }
+        return {left, right, fraction};
+    }
+
+    template <typename Sample>
+    __device__ inline Sample read_dir(DirInterval interval, const Sample* samples) {
+        const auto [left, right, fraction] = interval;
+        if (left < 0) {
+            return nanf("");
         }
         const Sample high = samples[right];
         if (fraction == 1.0f) {
@@ -74,12 +130,14 @@ namespace JuicerCuda {
             fault.check(false);
             return nan("");
         }
-        const double offset = __dmul_rn(fminf(1, fmaxf(0, share)), 4096.0);
+        // Scaling by a power of two and removing the integer part are exact on [0, 4096].
+        const float offset = __fmul_rn(fminf(1, fmaxf(0, share)), 4096.0f);
         const int index = min(static_cast<int>(offset), 4095);
+        const float fraction = __fsub_rn(offset, static_cast<float>(index));
         const double low = table[index];
         const double delta = __dsub_rn(table[index + 1], low);
-        const double hold = __dadd_rn(low, __dmul_rn(__dsub_rn(offset, index), delta));
-        fault.check(isfinite(hold));
+        const double hold = __dadd_rn(low, __dmul_rn(fraction, delta));
+        fault.check(dir_finite(hold));
         return hold;
     }
 
@@ -103,7 +161,7 @@ namespace JuicerCuda {
     __device__ inline void dir_donors(const DirFilm& film, const DirTables& tables, const float gradedRgb[3], float donor[3], int* flag) {
 #pragma unroll
         for (int i = 0; i < 3; ++i) {
-            donor[i] = read_dir(film.axis, tables.shares[i], film.count, gradedRgb[i]);
+            donor[i] = read_dir(locate_dir(film.axis, film.count, gradedRgb[i]), tables.shares[i]);
             dir_fault(flag, i).check(isfinite(donor[i]));
         }
     }
@@ -136,32 +194,34 @@ namespace JuicerCuda {
 
     __device__ inline float dir_density(const DirFilm& film, int receiver, const DirTables& tables, float graded, int* flag, float arrival) {
         const DirFault fault = dir_fault(flag, receiver);
+        // Search once for the three grey shares and the density or scale lookup at this graded exposure.
+        const DirInterval interval = locate_dir(film.axis, film.count, graded);
         float donor[3];
 #pragma unroll
         for (int i = 0; i < 3; ++i) {
-            donor[i] = read_dir(film.axis, tables.shares[i], film.count, graded);
+            donor[i] = read_dir(interval, tables.shares[i]);
             fault.check(isfinite(donor[i]));
         }
         const float grey = mix_dir(tables, receiver, donor, fault);
         const double greyHold = dir_hold(tables.hold[receiver], grey, fault);
         const double arrivingHold = dir_hold(tables.hold[receiver], arrival, fault);
         const double difference = __dsub_rn(greyHold, arrivingHold);
-        if (!isfinite(difference)) {
+        if (!dir_finite(difference)) {
             fault.check(false);
             return nanf("");
         }
         const float* density = film.density[receiver];
         float result;
-        if (difference == 0) {
-            result = read_dir(film.axis, density, film.count, graded);
+        if (dir_magnitude_bits(difference) == 0) {
+            result = read_dir(interval, density);
         } else {
             const double* scale = tables.scale[receiver];
-            const double position = __dadd_rn(read_dir(film.axis, scale, film.count, graded), difference);
-            if (!isfinite(position)) {
+            const double position = __dadd_rn(read_dir(interval, scale), difference);
+            if (!dir_finite(position)) {
                 fault.check(false);
                 return nanf("");
             }
-            result = read_dir(scale, density, film.count, position);
+            result = read_dir(locate_dir(scale, film.count, position), density);
         }
         fault.check(isfinite(result));
         return result;

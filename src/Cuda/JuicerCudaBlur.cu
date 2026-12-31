@@ -1,12 +1,27 @@
 #include "Cuda/ImageLaunch.cuh"
 #include "Cuda/JuicerCudaBlur.h"
 
+#include <type_traits>
+
 #include "Cuda/JuicerCudaBlur.cuh"
 #include "Cuda/JuicerCudaDeviceHelpers.cuh"
 
 namespace JuicerCuda {
     namespace {
-        template <typename Accumulator>
+        constexpr int kFiveTapRadius = 2;
+
+        template <typename Storage>
+        __device__ __forceinline__ Storage* blur_shared_samples() {
+            if constexpr (std::is_same_v<Storage, double>) {
+                extern __shared__ double doubleSamples[];
+                return doubleSamples;
+            } else {
+                extern __shared__ float floatSamples[];
+                return floatSamples;
+            }
+        }
+
+        template <typename Accumulator, typename Storage = float>
         __global__ void optics_blur_horizontal_kernel(
             const float* JUICER_RESTRICT in,
             float* out,
@@ -22,16 +37,15 @@ namespace JuicerCuda {
             const std::size_t kLen = 2U * radiusCount + 1U;
             const std::size_t tileW = static_cast<std::size_t>(blockDim.x) + 2U * radiusCount;
 
-            extern __shared__ float horizontalShared[];
-            float* sWeights = horizontalShared;
-            float* sTile = horizontalShared + kLen;
+            auto* sWeights = blur_shared_samples<Storage>();
+            auto* sTile = sWeights + kLen;
 
             const std::size_t tid = static_cast<std::size_t>(threadIdx.y) * static_cast<std::size_t>(blockDim.x) + static_cast<std::size_t>(threadIdx.x);
             const std::size_t tcount = static_cast<std::size_t>(blockDim.x) * static_cast<std::size_t>(blockDim.y);
             const std::size_t yLocal = static_cast<std::size_t>(threadIdx.y);
 
             for (std::size_t i = tid; i < kLen; i += tcount) {
-                sWeights[i] = k[i];
+                sWeights[i] = static_cast<Storage>(k[i]);
             }
             __syncthreads();
 
@@ -50,7 +64,7 @@ namespace JuicerCuda {
                         for (std::size_t i = static_cast<std::size_t>(threadIdx.x); i < tileW; i += static_cast<std::size_t>(blockDim.x)) {
                             const std::int64_t xLoad = static_cast<std::int64_t>(blockX) + static_cast<std::int64_t>(i) - static_cast<std::int64_t>(radius);
                             const int xx = reflect_index_half_sample_wide_device(xLoad, width);
-                            sTile[yLocal * tileW + i] = in[rowBase + static_cast<size_t>(xx)];
+                            sTile[yLocal * tileW + i] = static_cast<Storage>(in[rowBase + static_cast<size_t>(xx)]);
                         }
                     }
 
@@ -61,8 +75,8 @@ namespace JuicerCuda {
                         const std::size_t tileRow = static_cast<std::size_t>(threadIdx.y) * tileW;
                         for (std::size_t kernelOffset = 0; kernelOffset < kLen; ++kernelOffset) {
                             const std::size_t tileX = static_cast<std::size_t>(threadIdx.x) + kernelOffset;
-                            const float v = sTile[tileRow + tileX];
-                            const float w = sWeights[kernelOffset];
+                            const Storage v = sTile[tileRow + tileX];
+                            const Storage w = sWeights[kernelOffset];
                             acc += static_cast<Accumulator>(v) *
                                    static_cast<Accumulator>(w);
                         }
@@ -76,6 +90,7 @@ namespace JuicerCuda {
             }
         }
 
+        template <typename Storage>
         __global__ void optics_blur_vertical_kernel(
             const float* JUICER_RESTRICT in,
             float* out,
@@ -92,16 +107,15 @@ namespace JuicerCuda {
             const std::size_t tileW = static_cast<std::size_t>(blockDim.x);
             const std::size_t tileH = static_cast<std::size_t>(blockDim.y) + 2U * radiusCount;
 
-            extern __shared__ float verticalShared[];
-            float* sWeights = verticalShared;
-            float* sTile = verticalShared + kLen;
+            auto* sWeights = blur_shared_samples<Storage>();
+            auto* sTile = sWeights + kLen;
 
             const std::size_t tid = static_cast<std::size_t>(threadIdx.y) * static_cast<std::size_t>(blockDim.x) + static_cast<std::size_t>(threadIdx.x);
             const std::size_t tcount = static_cast<std::size_t>(blockDim.x) * static_cast<std::size_t>(blockDim.y);
             const std::size_t xLocal = static_cast<std::size_t>(threadIdx.x);
 
             for (std::size_t i = tid; i < kLen; i += tcount) {
-                sWeights[i] = k[i];
+                sWeights[i] = static_cast<Storage>(k[i]);
             }
             __syncthreads();
 
@@ -120,7 +134,7 @@ namespace JuicerCuda {
                             const std::int64_t yLoad = static_cast<std::int64_t>(blockY) + static_cast<std::int64_t>(i) - static_cast<std::int64_t>(radius);
                             const int yy = reflect_index_half_sample_wide_device(yLoad, height);
                             sTile[i * tileW + xLocal] =
-                                in[static_cast<std::size_t>(yy) * widthCount + xLoad];
+                                static_cast<Storage>(in[static_cast<std::size_t>(yy) * widthCount + xLoad]);
                         }
                     }
 
@@ -130,8 +144,8 @@ namespace JuicerCuda {
                         double acc = 0.0;
                         for (std::size_t kernelOffset = 0; kernelOffset < kLen; ++kernelOffset) {
                             const std::size_t tileY = static_cast<std::size_t>(threadIdx.y) + kernelOffset;
-                            const float v = sTile[tileY * tileW + xLocal];
-                            const float w = sWeights[kernelOffset];
+                            const Storage v = sTile[tileY * tileW + xLocal];
+                            const Storage w = sWeights[kernelOffset];
                             acc += static_cast<double>(v) * static_cast<double>(w);
                         }
 
@@ -148,17 +162,19 @@ namespace JuicerCuda {
 
     cudaError_t launch_horizontal_blur(BlurPass pass, BlurLaunch launch, BlurPrecision precision) {
         const auto kernelLength = 2 * static_cast<std::size_t>(pass.radius) + 1;
-        const auto sharedBytes = (kernelLength +
-                                  static_cast<std::size_t>(launch.threads.y) * (launch.threads.x + 2 * pass.radius)) *
-                                 sizeof(float);
+        const auto samples = kernelLength + static_cast<std::size_t>(launch.threads.y) * (launch.threads.x + 2 * pass.radius);
 #if defined(JUICER_TALL_FRAME_TESTS)
         JuicerTest::observe_output({pass.output, static_cast<std::size_t>(pass.width), pass.width, pass.height, true});
 #endif
-        if (precision == BlurPrecision::Float) {
-            return JuicerCuda::launch_strided({launch.blocks, launch.threads, sharedBytes, launch.stream}, optics_blur_horizontal_kernel<float>, pass.input, pass.output, pass.width, pass.height, pass.weights, pass.radius);
-        } else {
-            return JuicerCuda::launch_strided({launch.blocks, launch.threads, sharedBytes, launch.stream}, optics_blur_horizontal_kernel<double>, pass.input, pass.output, pass.width, pass.height, pass.weights, pass.radius);
+        // For five-tap double sums, widen samples and weights once on load. Larger filters
+        // keep float tiles to limit shared memory. Each pass still writes Float32.
+        const bool widen = precision == BlurPrecision::Double && pass.radius == kFiveTapRadius;
+        const auto sharedBytes = samples * (widen ? sizeof(double) : sizeof(float));
+        auto kernel = precision == BlurPrecision::Float ? optics_blur_horizontal_kernel<float> : optics_blur_horizontal_kernel<double>;
+        if (widen) {
+            kernel = optics_blur_horizontal_kernel<double, double>;
         }
+        return JuicerCuda::launch_strided({launch.blocks, launch.threads, sharedBytes, launch.stream}, kernel, pass.input, pass.output, pass.width, pass.height, pass.weights, pass.radius);
     }
 
     cudaError_t blur_plane_in_place(BlurPass pass, BlurLaunch launch) {
@@ -170,13 +186,14 @@ namespace JuicerCuda {
             return status;
         }
         const auto kernelLength = 2 * static_cast<std::size_t>(pass.radius) + 1;
-        const auto sharedBytes = (kernelLength +
-                                  static_cast<std::size_t>(launch.threads.x) * (launch.threads.y + 2 * pass.radius)) *
-                                 sizeof(float);
+        const bool widen = pass.radius == kFiveTapRadius;
+        const auto samples = kernelLength + static_cast<std::size_t>(launch.threads.x) * (launch.threads.y + 2 * pass.radius);
+        const auto sharedBytes = samples * (widen ? sizeof(double) : sizeof(float));
 #if defined(JUICER_TALL_FRAME_TESTS)
         JuicerTest::observe_output({pass.input, static_cast<std::size_t>(pass.width), pass.width, pass.height, true});
 #endif
-        return JuicerCuda::launch_strided({launch.blocks, launch.threads, sharedBytes, launch.stream}, optics_blur_vertical_kernel, pass.output, pass.input, pass.width, pass.height, pass.weights, pass.radius);
+        const auto kernel = widen ? optics_blur_vertical_kernel<double> : optics_blur_vertical_kernel<float>;
+        return JuicerCuda::launch_strided({launch.blocks, launch.threads, sharedBytes, launch.stream}, kernel, pass.output, pass.input, pass.width, pass.height, pass.weights, pass.radius);
     }
 
 } // namespace JuicerCuda

@@ -3682,6 +3682,9 @@ namespace {
         host.set_property(host.action_args(), kOfxPropTime, {37.375});
         const auto warmSource = initial_source(warmTest);
         (void)run_pass(driver, lifecycle, host, effect, warmTest, {warmSource}, device);
+        // The first pass retires the large Print frame's DIR tables. Let the
+        // next pass collect them after stream completion, before closing the gate.
+        (void)run_pass(driver, lifecycle, host, effect, warmTest, {warmSource}, device);
         {
             StreamGate gate(device.stream);
             require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatOK,

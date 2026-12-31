@@ -117,6 +117,7 @@ extern "C" cudaError_t juicer_cuda_build_spatial_dir(
                                  {p.logRawB, p.logRawG, p.logRawR},
                                  0,
                                  single ? 1 : 3};
+    JuicerCuda::DirPlanes receivers[3]{};
     for (int receiver = 0; receiver < 3; ++receiver) {
         if (single || !receiver) {
             source.first = receiver;
@@ -134,10 +135,12 @@ extern "C" cudaError_t juicer_cuda_build_spatial_dir(
             }
         }
 #endif
-        const auto* raw = source.raw[single ? 0 : receiver];
-        if (const auto status = JuicerCuda::spread_dir(spread, receiver, {raw, work[receiver % workCount], results[receiver]}); status != cudaSuccess) {
-            return status;
+        receivers[receiver] = {source.raw[single ? 0 : receiver], work[receiver % workCount], results[receiver]};
+        if (workCount < 3) {
+            if (const auto status = JuicerCuda::spread_dir(spread, receiver, receivers[receiver]); status != cudaSuccess) {
+                return status;
+            }
         }
     }
-    return cudaSuccess;
+    return workCount == 3 ? JuicerCuda::spread_dir(spread, receivers) : cudaSuccess;
 }

@@ -453,6 +453,7 @@ namespace {
         int work;
         int logs;
         bool borrowed;
+        bool grouped = false;
     };
 
     std::vector<float> render_layout(const Json& row, Layout layout, int band, bool uniform) {
@@ -492,9 +493,16 @@ namespace {
             source.first = first;
             source_pixels<<<(count + 63) / 64, 64>>>(film, layout.borrowed ? carrier : light, source, spread.fault, count, layout.borrowed);
             check_cuda(cudaGetLastError());
+            JuicerCuda::DirPlanes receivers[3]{};
             for (int k = 0; k < layout.raw; ++k) {
                 const int receiver = first + k;
-                check_cuda(JuicerCuda::spread_dir(spread, receiver, {source.raw[k], work + (receiver % layout.work) * planeSize, carrier + receiver * planeSize}));
+                receivers[k] = {source.raw[k], work + (receiver % layout.work) * planeSize, carrier + receiver * planeSize};
+                if (!layout.grouped) {
+                    check_cuda(JuicerCuda::spread_dir(spread, receiver, receivers[k]));
+                }
+            }
+            if (layout.grouped) {
+                check_cuda(JuicerCuda::spread_dir(spread, receivers));
             }
         }
         auto result = download(carrier, 3ULL * count);
@@ -539,6 +547,17 @@ namespace {
                     ASSERT_EQ(actual.size(), expected.size());
                     for (std::size_t i = 0; i < expected.size(); ++i) {
                         ASSERT_EQ(std::bit_cast<unsigned>(actual[i]), std::bit_cast<unsigned>(expected[i])) << i;
+                    }
+                    if (layout.work == 3) {
+                        auto grouped = layout;
+                        grouped.grouped = true;
+                        for (const int band : {64, 7}) {
+                            const auto together = render_layout(row, grouped, band, uniform);
+                            ASSERT_EQ(together.size(), expected.size());
+                            for (std::size_t i = 0; i < expected.size(); ++i) {
+                                ASSERT_EQ(std::bit_cast<unsigned>(together[i]), std::bit_cast<unsigned>(expected[i])) << i;
+                            }
+                        }
                     }
                 }
             }
@@ -625,6 +644,107 @@ namespace {
         Observe& operator=(const Observe&) = delete;
     };
 
+    TEST(DirSpread, ReceiverFaults) {
+        const auto& row = records().at("spread").at(1);
+        const auto source = bottom_up(row, "source");
+        for (int mask = 0; mask <= 7; ++mask) {
+            SCOPED_TRACE(mask);
+            Storage storage;
+            const auto spread = plan(storage, row, 64);
+            JuicerCuda::DirPlanes receivers[3]{};
+            for (int i = 0; i < 3; ++i) {
+                auto* raw = storage.upload(source, source.size());
+                if (mask & (4 >> i)) {
+                    check_cuda(cudaMemset(raw, 255, sizeof(float)));
+                }
+                receivers[i] = {raw, storage.allocate<float>(source.size()), storage.allocate<float>(source.size())};
+            }
+            Observation probe{};
+            probe.flag = spread.fault;
+            if (mask) {
+                probe.refuse = 2;
+            } else {
+                probe.poisonAfter = 1;
+                probe.poison = receivers[1].work;
+            }
+            const Observe observe(probe);
+            const auto status = JuicerCuda::spread_dir(spread, receivers);
+            EXPECT_EQ(probe.launches, 2);
+            EXPECT_EQ(status, mask ? cudaErrorInvalidConfiguration : cudaSuccess);
+            EXPECT_EQ(probe.first, mask ? "rows" : "columns");
+            EXPECT_EQ(probe.fault, mask ? 0x100 | (mask << 9) : 0x500);
+        }
+    }
+
+    TEST(DirSpread, ParallelTails) {
+        // Three reductions, one row and one column launch, three enlargements.
+        const auto& row = records().at("spread").at(9);
+        const auto source = bottom_up(row, "source");
+        const auto count = source.size();
+        for (int receiver = 0; receiver < 3; ++receiver) {
+            for (int quarter = 0; quarter <= 3; ++quarter) {
+                SCOPED_TRACE(receiver);
+                SCOPED_TRACE(quarter);
+                Storage storage;
+                const auto spread = plan(storage, row, 64);
+                JuicerCuda::DirPlanes receivers[3]{};
+                for (auto& plane : receivers) {
+                    plane = {storage.upload(source, count), storage.allocate<float>(count), storage.allocate<float>(count)};
+                }
+                Observation probe{};
+                probe.flag = spread.fault;
+                // Poison Q0 before rows, or one of the three results before
+                // columns. Refuse the launch following the first observation.
+                probe.poisonAfter = quarter == 0 ? 3 : 4;
+                probe.poison = receivers[receiver].work + quarter * (count / 4);
+                probe.refuse = probe.poisonAfter + 2;
+                const Observe observe(probe);
+                EXPECT_EQ(JuicerCuda::spread_dir(spread, receivers), cudaErrorInvalidConfiguration);
+                EXPECT_EQ(probe.launches, probe.refuse);
+                EXPECT_EQ(probe.first, quarter == 0 ? "rows" : "columns");
+                EXPECT_EQ(probe.fault, 0x100 | (0x800 >> receiver));
+            }
+        }
+    }
+
+    TEST(DirSpread, TailEnlargement) {
+        // A wide core, tails alone, and a short core with zero-rounded factors.
+        for (const auto& [index, coreLaunches] : std::array<std::array<int, 2>, 3>{{{8, 2}, {9, 0}, {11, 6}}}) {
+            SCOPED_TRACE(index);
+            const auto& row = records().at("spread").at(index);
+            const auto source = bottom_up(row, "source");
+            const auto expected = bottom_up(row, "arrival");
+            const auto count = source.size();
+            const int columns = coreLaunches + 5;
+            for (int receiver = 0; receiver < 3; ++receiver) {
+                SCOPED_TRACE(receiver);
+                for (const int quarter : {3, 2, 0}) {
+                    SCOPED_TRACE(quarter);
+                    Storage storage;
+                    const auto spread = plan(storage, row, 64);
+                    JuicerCuda::DirPlanes receivers[3]{};
+                    for (auto& plane : receivers) {
+                        plane = {storage.upload(source, count), storage.allocate<float>(count), storage.allocate<float>(count)};
+                    }
+                    Observation probe{};
+                    probe.flag = spread.fault;
+                    probe.poisonAfter = columns;
+                    probe.poison = receivers[receiver].work + quarter * (count / 4);
+                    probe.refuse = columns + receiver + 2;
+                    const Observe observe(probe);
+                    const auto status = JuicerCuda::spread_dir(spread, receivers);
+                    EXPECT_EQ(status, receiver == 2 ? cudaSuccess : cudaErrorInvalidConfiguration);
+                    EXPECT_EQ(probe.launches, receiver == 2 ? columns + 3 : probe.refuse);
+                    EXPECT_EQ(probe.first, "enlarge");
+                    EXPECT_EQ(probe.fault, 0x100 | (0x800 >> receiver));
+                    for (int i = 0; i < receiver; ++i) {
+                        exact(receivers[i].arrival, expected);
+                    }
+                }
+            }
+        }
+    }
+
     TEST(DirSpread, LocalFaults) {
         struct Injection {
             int row;
@@ -678,6 +798,135 @@ namespace {
             EXPECT_EQ(probe.fault, 0x500);
             EXPECT_EQ(probe.launches, test.row == 2 ? test.first : test.first + 1);
             EXPECT_EQ(status, test.row == 2 ? cudaSuccess : cudaErrorInvalidConfiguration);
+        }
+    }
+
+    TEST(DirSpread, CutoffFaults) {
+        const auto layouts = Json::parse(std::ifstream(JUICER_DIR_REFERENCE "/layouts.json"));
+        const auto& filter = layouts.at("filters").at(12);
+        const int width = filter.at("width").get<int>();
+        const int height = filter.at("height").get<int>();
+        const auto starts = filter.at("starts").get<std::vector<double>>();
+        ASSERT_EQ(starts.size(), 3ULL * (width + height));
+        JuicerCuda::DirPart part{};
+        part.participating = true;
+        part.filter = JuicerCuda::DirFilter::Wide;
+        filter.at("step").get_to(part.step);
+        filter.at("turn").get_to(part.turn);
+        // The 640 x 360 filter at sigma 4 drops terms from index 140 on both axes.
+        constexpr int omitted = 140;
+        ASSERT_EQ(std::ceil(40.0 / part.step[0]), omitted);
+        ASSERT_GT(std::min(width, height), omitted + 1);
+        for (const bool reduced : {false, true}) {
+            SCOPED_TRACE(reduced ? "three tails" : "core");
+            Storage storage;
+            JuicerCuda::DirSpread spread{};
+            spread.width = reduced ? 2 * width : width;
+            spread.height = reduced ? 2 * height : height;
+            spread.bandSamples = JuicerCuda::kDirBandSamples;
+            spread.fault = storage.allocate<int>(1, 0);
+            part.reduced = reduced;
+            part.factor = 1;
+            auto* table = storage.upload(starts, starts.size());
+            part.starts = table;
+            if (reduced) {
+                // Only the middle tail has a damaged table. All receivers share it.
+                spread.parts[2] = part;
+                spread.parts[2].factor = 0.5f;
+                part.starts = storage.upload(starts, starts.size());
+                spread.parts[1] = part;
+                spread.parts[3] = part;
+                spread.parts[3].factor = 0.25f;
+            } else {
+                spread.parts[0] = part;
+            }
+            const auto count = static_cast<std::size_t>(spread.width) * spread.height;
+            // Keep a known flat result and vary the other receivers along each axis.
+            std::vector<float> samples(count, 0.5f);
+            JuicerCuda::DirPlanes receivers[3]{};
+            for (int i = 0; i < 3; ++i) {
+                if (i != 0) {
+                    for (std::size_t k = 0; k < count; ++k) {
+                        const auto position = i == 1 ? k % spread.width : k / spread.width;
+                        samples[k] = static_cast<float>(position % 53) / 52;
+                    }
+                }
+                receivers[i] = {storage.upload(samples, count), storage.allocate<float>(count), storage.allocate<float>(count)};
+            }
+            const auto reset = [&] {
+                check_cuda(cudaMemset(spread.fault, 0, sizeof(int)));
+                for (const auto& plane : receivers) {
+                    check_cuda(cudaMemset(plane.work, 255, count * sizeof(float)));
+                    check_cuda(cudaMemset(plane.arrival, 255, count * sizeof(float)));
+                }
+            };
+            reset();
+            check_cuda(JuicerCuda::spread_dir(spread, receivers));
+            ASSERT_EQ(download(spread.fault, 1)[0], 0);
+            const std::vector<float> expected[]{std::vector<float>(count, 0.5f), download(receivers[1].arrival, count), download(receivers[2].arrival, count)};
+            exact(receivers[0].arrival, expected[0]);
+            for (const int i : {1, 2}) {
+                ASSERT_TRUE(complete_arrival(expected[i]));
+                ASSERT_NE(expected[i].front(), expected[i].back());
+            }
+            const auto checkArrivals = [&] {
+                for (int i = 0; i < 3; ++i) {
+                    SCOPED_TRACE(i);
+                    exact(receivers[i].arrival, expected[i]);
+                }
+            };
+            for (const bool columns : {false, true}) {
+                const char* stage = columns ? "columns" : "rows";
+                SCOPED_TRACE(stage);
+                const int guard = 3 * ((columns ? width : 0) + omitted);
+                ASSERT_LE(std::abs(starts.at(guard)), std::exp(-40.0));
+                const int pass = (reduced ? 3 : 0) + (columns ? 2 : 1);
+                const int launches = reduced ? 8 : 2;
+                // Last included speed, the guard, then five words read only by the full sum.
+                for (const int offset : {-2, 0, 1, 2, 3, 4, 5}) {
+                    const int word = guard + offset;
+                    SCOPED_TRACE(testing::Message() << "index=" << word / 3 - (columns ? width : 0) << " component=" << word % 3);
+                    const double nan = std::numeric_limits<double>::quiet_NaN();
+                    check_cuda(cudaMemcpy(table + word, &nan, sizeof(double), cudaMemcpyHostToDevice));
+                    for (const bool full : {false, true}) {
+                        if (full && offset <= 0) {
+                            continue;
+                        }
+                        SCOPED_TRACE(full ? "forced full sum" : "original guard");
+                        if (full) {
+                            // Force the full sum without changing the injected word or any pixel.
+                            const double weight = 1.0;
+                            check_cuda(cudaMemcpy(table + guard, &weight, sizeof(double), cudaMemcpyHostToDevice));
+                        }
+                        const bool consumed = offset <= 0 || full;
+                        for (const bool refuse : {false, true}) {
+                            if (refuse && pass == launches) {
+                                continue;
+                            }
+                            SCOPED_TRACE(refuse ? "refused successor" : "complete");
+                            reset();
+                            Observation probe{};
+                            probe.flag = spread.fault;
+                            probe.refuse = refuse ? pass + 1 : 0;
+                            const Observe observe(probe);
+                            const auto status = JuicerCuda::spread_dir(spread, receivers);
+                            ASSERT_EQ(status, refuse ? cudaErrorInvalidConfiguration : cudaSuccess);
+                            ASSERT_EQ(probe.launches, refuse ? probe.refuse : launches);
+                            ASSERT_EQ(download(spread.fault, 1)[0], probe.fault);
+                            EXPECT_EQ(probe.fault, consumed ? 0xf00 : 0);
+                            EXPECT_EQ(probe.first, consumed ? stage : "");
+                            if (!consumed && !refuse) {
+                                checkArrivals();
+                            }
+                        }
+                    }
+                    check_cuda(cudaMemcpy(table, starts.data(), starts.size() * sizeof(double), cudaMemcpyHostToDevice));
+                }
+                reset();
+                check_cuda(JuicerCuda::spread_dir(spread, receivers));
+                EXPECT_EQ(download(spread.fault, 1)[0], 0);
+                checkArrivals();
+            }
         }
     }
 

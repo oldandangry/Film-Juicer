@@ -77,13 +77,13 @@ namespace {
         float amount = 0.0f;
     };
 
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) The operands name the pixel, blur sum and sharpening amount at both call sites.
-    __device__ __forceinline__ float unsharp_value(float source, double blurredSum, float amount) {
+    template <typename BlurSum>
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) The operands name the pixel, blur sum and sharpening amount in both kernels.
+    __device__ __forceinline__ float unsharp_value(double source, BlurSum blurredSum, float amount) {
         const float blurred = (isfinite(blurredSum) && !isnan(blurredSum)) ? static_cast<float>(blurredSum) : 0.0f;
-        const double v0 = static_cast<double>(source);
         const double vb = static_cast<double>(blurred);
         const double a = static_cast<double>(amount);
-        const double outV = v0 + a * (v0 - vb);
+        const double outV = source + a * (source - vb);
         return (isfinite(outV) && !isnan(outV)) ? static_cast<float>(outV) : 0.0f;
     }
 
@@ -164,21 +164,22 @@ namespace {
             }
             const auto idx = static_cast<std::size_t>(y) * input.width + static_cast<std::size_t>(x);
             // Staging widened this centre sample exactly. The guard uses its original Float32 value.
-            const float source = static_cast<float>(sourceTile[tileY + radius][localX + radius]);
+            const double source = sourceTile[tileY + radius][localX + radius];
 
             // For finite results, the five FP32 FMAs differ from the FP64 sum rounded to FP32 by less than 2^106.
             // Allow for that error and the sharpening gain before narrowing the blur and the output.
             constexpr float blurErrorBound = 0x1p106f;
-            const float magnitude = fmaxf(blurErrorBound, fmaxf(fabsf(acc), fabsf(source)));
-            double sum = static_cast<double>(acc);
+            const float magnitude = fmaxf(blurErrorBound, fmaxf(fabsf(acc), fabsf(static_cast<float>(source))));
             if (__fmaf_rn(magnitude, input.amount, magnitude) >= 0x1p126f) {
-                sum = 0.0;
+                double sum = 0.0;
 #pragma unroll
                 for (int tap = 0; tap < tapCount; ++tap) {
                     sum = __fma_rn(static_cast<double>(horizontal[tileY + tap][localX]), static_cast<double>(weights[tap]), sum);
                 }
+                input.output[idx] = unsharp_value(source, sum, input.amount);
+            } else {
+                input.output[idx] = unsharp_value(source, acc, input.amount);
             }
-            input.output[idx] = unsharp_value(source, sum, input.amount);
         }
     }
 
@@ -241,7 +242,7 @@ namespace {
                         acc += static_cast<double>(v) * static_cast<double>(w);
                     }
                     const std::size_t idx = y * widthCount + x;
-                    inOut[idx] = unsharp_value(inOut[idx], acc, input.amount);
+                    inOut[idx] = unsharp_value(static_cast<double>(inOut[idx]), acc, input.amount);
                 }
 
                 __syncthreads();

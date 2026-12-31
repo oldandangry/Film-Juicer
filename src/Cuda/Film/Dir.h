@@ -16,4 +16,6 @@ namespace JuicerCuda {
     };
 
     cudaError_t spread_dir(const DirSpread& spread, int receiver, DirPlanes planes);
+    // Three independent raw, work and arrival planes, in C/M/Y order.
+    cudaError_t spread_dir(const DirSpread& spread, const DirPlanes (&receivers)[3]);
 } // namespace JuicerCuda

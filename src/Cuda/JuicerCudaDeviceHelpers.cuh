@@ -624,32 +624,31 @@ static __device__ __forceinline__ float density_to_light_sample_agx_device(float
     return isnan(transmitted) ? 0.0f : transmitted;
 }
 
+struct PrintWavelength {
+    float4 dyeAndBaseDensity;
+    float4 sensitivityAndIlluminant;
+};
+
+static __host__ __device__ inline bool valid_print_spectrum(const JuicerCuda::PrintExposePayload& expose) {
+    const int count = expose.printIllumK;
+    return count > 0 && expose.printIllumFiltered && expose.negTables.K == count &&
+           expose.negTables.epsC && expose.negTables.epsM && expose.negTables.epsY &&
+           expose.negTables.baseDensityMin && expose.printSensC.y &&
+           expose.printSensM.y && expose.printSensY.y &&
+           expose.printSensC.n >= count && expose.printSensM.n >= count && expose.printSensY.n >= count;
+}
+
+template <bool ShareSpectrum = false>
 static __device__ __forceinline__ bool print_spectral_integrate_device(
     const JuicerCuda::PrintExposePayload& expose,
     const float D_cmy[3],
-    float rawPrint[3]) {
+    float rawPrint[3],
+    const PrintWavelength* spectrum = nullptr) {
     if (!D_cmy || !rawPrint) {
         return false;
     }
 
-    const int K = expose.printIllumK;
-    if (K <= 0 || !expose.printIllumFiltered) {
-        rawPrint[0] = rawPrint[1] = rawPrint[2] = 0.0f;
-        return false;
-    }
-
-    const int negK = expose.negTables.K;
-    if (negK != K || !expose.negTables.epsC || !expose.negTables.epsM || !expose.negTables.epsY ||
-        !expose.negTables.baseDensityMin) {
-        rawPrint[0] = rawPrint[1] = rawPrint[2] = 0.0f;
-        return false;
-    }
-
-    if (!expose.printSensC.y || !expose.printSensM.y || !expose.printSensY.y) {
-        rawPrint[0] = rawPrint[1] = rawPrint[2] = 0.0f;
-        return false;
-    }
-    if (expose.printSensC.n < K || expose.printSensM.n < K || expose.printSensY.n < K) {
+    if (!ShareSpectrum && !valid_print_spectrum(expose)) {
         rawPrint[0] = rawPrint[1] = rawPrint[2] = 0.0f;
         return false;
     }
@@ -657,35 +656,51 @@ static __device__ __forceinline__ bool print_spectral_integrate_device(
     float accumC = 0.0f;
     float accumM = 0.0f;
     float accumY = 0.0f;
-    for (int i = 0; i < K; ++i) {
-        const float sC = ldg_f(expose.printSensC.y + i);
-        const float sM = ldg_f(expose.printSensM.y + i);
-        const float sY = ldg_f(expose.printSensY.y + i);
+    for (int i = 0; i < expose.printIllumK; ++i) {
+        float4 sensitivity;
+        if constexpr (ShareSpectrum) {
+            sensitivity = spectrum[i].sensitivityAndIlluminant;
+        } else {
+            sensitivity.x = ldg_f(expose.printSensC.y + i);
+            sensitivity.y = ldg_f(expose.printSensM.y + i);
+            sensitivity.z = ldg_f(expose.printSensY.y + i);
+        }
 
-        const bool activeC = !isnan(sC);
-        const bool activeM = !isnan(sM);
-        const bool activeY = !isnan(sY);
+        const bool activeC = !isnan(sensitivity.x);
+        const bool activeM = !isnan(sensitivity.y);
+        const bool activeY = !isnan(sensitivity.z);
         if (!activeC && !activeM && !activeY) {
             continue;
         }
 
-        const float baseD = ldg_f(expose.negTables.baseDensityMin + i);
-        const float densitySpectral =
-            D_cmy[0] * ldg_f(expose.negTables.epsC + i) +
-            D_cmy[1] * ldg_f(expose.negTables.epsM + i) +
-            D_cmy[2] * ldg_f(expose.negTables.epsY + i) +
-            baseD;
+        float densitySpectral;
+        if constexpr (ShareSpectrum) {
+            const float4 density = spectrum[i].dyeAndBaseDensity;
+            // Vector loads can make the compiler round cyan first. Match scalar Print by
+            // rounding magenta first, fusing cyan then yellow and adding the base separately.
+            const float magenta = __fmul_rn(D_cmy[1], density.y);
+            const float cyanMagenta = __fmaf_rn(D_cmy[0], density.x, magenta);
+            densitySpectral = __fadd_rn(__fmaf_rn(D_cmy[2], density.z, cyanMagenta), density.w);
+        } else {
+            const float baseD = ldg_f(expose.negTables.baseDensityMin + i);
+            densitySpectral =
+                D_cmy[0] * ldg_f(expose.negTables.epsC + i) +
+                D_cmy[1] * ldg_f(expose.negTables.epsM + i) +
+                D_cmy[2] * ldg_f(expose.negTables.epsY + i) +
+                baseD;
+            sensitivity.w = ldg_f(expose.printIllumFiltered + i);
+        }
 
-        const float e = density_to_light_sample_agx_device(densitySpectral, ldg_f(expose.printIllumFiltered + i));
+        const float e = density_to_light_sample_agx_device(densitySpectral, sensitivity.w);
 
         if (activeC) {
-            accumC += e * sC;
+            accumC += e * sensitivity.x;
         }
         if (activeM) {
-            accumM += e * sM;
+            accumM += e * sensitivity.y;
         }
         if (activeY) {
-            accumY += e * sY;
+            accumY += e * sensitivity.z;
         }
     }
 
@@ -807,18 +822,20 @@ static __device__ __forceinline__ void print_sample_density_curves_device(
     D_cmy[2] = sample_density_at_logE_device(develop.printDcY, logPrint[2], 1.0f);
 }
 
+template <bool ShareSpectrum = false>
 static __device__ __forceinline__ void apply_print_pipeline_device(
     const JuicerCuda::PrintExposePayload& expose,
     const JuicerCuda::PrintDevelopPayload& develop,
     float D_cmy[3],
     float filmTransmittance,
-    [[maybe_unused]] float* capturedCyan = nullptr) {
+    [[maybe_unused]] float* capturedCyan = nullptr,
+    const PrintWavelength* spectrum = nullptr) {
     if (!expose.active || !D_cmy) {
         return;
     }
 
     float rawPrint[3] = {0.0f, 0.0f, 0.0f};
-    if (!print_spectral_integrate_device(expose, D_cmy, rawPrint)) {
+    if (!print_spectral_integrate_device<ShareSpectrum>(expose, D_cmy, rawPrint, spectrum)) {
         D_cmy[0] = D_cmy[1] = D_cmy[2] = 0.0f;
         return;
     }

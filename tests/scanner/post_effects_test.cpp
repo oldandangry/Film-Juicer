@@ -188,7 +188,7 @@ namespace {
             int lensRadius = 0;
         };
         constexpr std::array cases{
-            SharpeningCase{0, 0.7F}, SharpeningCase{1, 0.7F}, SharpeningCase{2, 0.7F}, SharpeningCase{3, 0.7F}, SharpeningCase{2, 0.0F}, SharpeningCase{2, 0.7F, 1}};
+            SharpeningCase{0, 0.7F}, SharpeningCase{1, 0.7F}, SharpeningCase{2, 0.7F}, SharpeningCase{3, 0.7F}, SharpeningCase{2, 0.0F}, SharpeningCase{2, 0.7F, 1}, SharpeningCase{0, 0.0F, 2}, SharpeningCase{2, 0.7F, 2}};
         constexpr std::array kernel{0.011123F, 0.107691F, 0.244349F, 0.428579F, 0.133531F, 0.051935F, 0.022792F};
         const auto reflect = [](int coordinate, int extent) {
             const int period = 2 * extent;
@@ -208,7 +208,7 @@ namespace {
             const std::size_t rgbaWords = 4 * pixels;
             std::vector<float> source(rgbaWords);
             std::vector<float> planes(3 * pixels);
-            std::vector<float> lensPlanes(planes.size());
+            std::vector<float> lensPlane(pixels);
             std::vector<float> actualPlanes(planes.size());
             std::vector<float> actual(rgbaWords);
             std::vector<float> horizontal(pixels);
@@ -225,7 +225,7 @@ namespace {
             }
 
             float* device = nullptr;
-            ASSERT_EQ(cudaMalloc(&device, (3 * rgbaWords + kernel.size()) * sizeof(float)), cudaSuccess);
+            ASSERT_EQ(cudaMalloc(&device, (3 * rgbaWords + kernel.size()) * sizeof(float) + sizeof(int)), cudaSuccess);
             const std::unique_ptr<float, decltype(&cudaFree)> allocation(device, cudaFree);
             float* detachedScratch = nullptr;
             if (width > 32) {
@@ -245,6 +245,7 @@ namespace {
             params.width = width;
             params.height = height;
             params.nComponents = 4;
+            params.scanStage.scanErrorFlag = reinterpret_cast<int*>(weights + kernel.size());
             params.scanStage.scanColor.encoding.inputIsOutputSpace = 1;
             params.scanStage.scanColor.encoding.applyCctfEncoding = 0;
 
@@ -252,25 +253,25 @@ namespace {
             for (const auto& [radius, amount, lensRadius] : cases) {
                 SCOPED_TRACE(::testing::Message() << width << "x" << height << ", radius " << radius << ", amount " << amount << ", lens radius " << lensRadius);
                 const bool enabled = radius > 0 && amount > 0.0F;
-                const auto blur = [&](const auto& sample, auto sum) {
+                const auto blur = [&](int reach, const auto& sample, auto sum) {
                     using Accumulator = decltype(sum);
-                    for (int tap = 0; tap <= 2 * radius; ++tap) {
-                        sum = std::fma(static_cast<Accumulator>(sample(tap - radius)),
+                    for (int tap = 0; tap <= 2 * reach; ++tap) {
+                        sum = std::fma(static_cast<Accumulator>(sample(tap - reach)),
                                        static_cast<Accumulator>(kernel[static_cast<std::size_t>(tap)]),
                                        sum);
                     }
                     return floatResult(sum);
                 };
-                if (lensRadius > 0) {
-                    ASSERT_EQ(cudaMemcpy(device, planes.data(), planes.size() * sizeof(float), cudaMemcpyHostToDevice), cudaSuccess);
-                    ASSERT_EQ(juicer_cuda_focused_scanner_post_output(
-                                  &params, rgb, scratch, weights, lensRadius, nullptr, 0, 0.0F, nullptr, nullptr, nullptr, 0, 0, nullptr),
-                              cudaSuccess);
-                    ASSERT_EQ(cudaMemcpy(lensPlanes.data(), device, lensPlanes.size() * sizeof(float), cudaMemcpyDeviceToHost), cudaSuccess);
-                }
+                const int initialFlag = lensRadius > 0 && enabled ? 1 : 0;
+                ASSERT_EQ(cudaMemcpy(params.scanStage.scanErrorFlag, &initialFlag, sizeof(int), cudaMemcpyHostToDevice), cudaSuccess);
                 ASSERT_EQ(cudaMemcpy(device, planes.data(), planes.size() * sizeof(float), cudaMemcpyHostToDevice), cudaSuccess);
+                if (lensRadius > 0 && !enabled) {
+                    ASSERT_EQ(juicer_cuda_focused_scanner_post_output(
+                                  &params, rgb, nullptr, weights, lensRadius, nullptr, 0, 0.0F, nullptr, nullptr, nullptr, 0, 0, nullptr),
+                              cudaErrorInvalidValue);
+                }
                 ASSERT_EQ(juicer_cuda_focused_scanner_post_output(
-                              &params, rgb, enabled ? scratch : nullptr, weights, lensRadius, weights, radius, amount, nullptr, nullptr, nullptr, 0, 0, nullptr),
+                              &params, rgb, enabled || lensRadius > 0 ? scratch : nullptr, weights, lensRadius, weights, radius, amount, nullptr, nullptr, nullptr, 0, 0, nullptr),
                           cudaSuccess);
                 // The expected layout comes from the workspace contract, independently of the encode pointers.
                 const auto destinations = enabled && radius == 2 ? std::array{scratch, device, device + pixels} : std::array{device, device + pixels, device + 2 * pixels};
@@ -278,29 +279,48 @@ namespace {
                     ASSERT_EQ(cudaMemcpy(actualPlanes.data() + channel * pixels, destinations[channel], pixels * sizeof(float), cudaMemcpyDeviceToHost), cudaSuccess);
                 }
                 ASSERT_EQ(cudaMemcpy(actual.data(), deviceOutput, rgbaWords * sizeof(float), cudaMemcpyDeviceToHost), cudaSuccess);
+                int flag = -1;
+                ASSERT_EQ(cudaMemcpy(&flag, params.scanStage.scanErrorFlag, sizeof(int), cudaMemcpyDeviceToHost), cudaSuccess);
+                EXPECT_EQ(flag, initialFlag);
 
+                const auto blurHorizontal = [&](const float* plane, int reach) {
+                    for (int y = 0; y < height; ++y) {
+                        for (int x = 0; x < width; ++x) {
+                            const auto sample = [&](int offset) {
+                                return plane[index(reflect(x + offset, width), y)];
+                            };
+                            horizontal[index(x, y)] = blur(reach, sample, 0.0);
+                        }
+                    }
+                };
+                const auto blurVertical = [&](int reach, auto sum, int x, int y) {
+                    const auto sample = [&](int offset) {
+                        return horizontal[index(x, reflect(y + offset, height))];
+                    };
+                    return blur(reach, sample, sum);
+                };
                 for (std::size_t channel = 0; channel < 3; ++channel) {
-                    const float* original = (lensRadius > 0 ? lensPlanes.data() : planes.data()) + channel * pixels;
-                    if (enabled) {
+                    const float* original = planes.data() + channel * pixels;
+                    if (lensRadius > 0) {
+                        // Lens blur accumulates both axes in double and stores a float between passes.
+                        blurHorizontal(original, lensRadius);
                         for (int y = 0; y < height; ++y) {
                             for (int x = 0; x < width; ++x) {
-                                const auto sample = [&](int offset) {
-                                    return original[index(reflect(x + offset, width), y)];
-                                };
-                                horizontal[index(x, y)] = blur(sample, 0.0);
+                                lensPlane[index(x, y)] = blurVertical(lensRadius, 0.0, x, y);
                             }
                         }
+                        original = lensPlane.data();
+                    }
+                    if (enabled) {
+                        blurHorizontal(original, radius);
                     }
                     for (int y = 0; y < height; ++y) {
                         for (int x = 0; x < width; ++x) {
                             const auto pixel = index(x, y);
                             float value = original[pixel];
                             if (enabled) {
-                                const auto vertical = [&](int offset) {
-                                    return horizontal[index(x, reflect(y + offset, height))];
-                                };
-                                // Only the five-tap vertical pass rounds each FMA to Float32.
-                                const float blurred = radius == 2 ? blur(vertical, 0.0F) : blur(vertical, 0.0);
+                                // Only five-tap unsharp rounds each vertical FMA to Float32.
+                                const float blurred = radius == 2 ? blurVertical(radius, 0.0F, x, y) : blurVertical(radius, 0.0, x, y);
                                 const double v0 = static_cast<double>(value);
                                 value = floatResult(std::fma(static_cast<double>(amount),
                                                              v0 - static_cast<double>(blurred),
