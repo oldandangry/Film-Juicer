@@ -79,6 +79,10 @@ namespace {
 
 namespace JuicerCuda::ResourceOperations {
     using JuicerTest::calls;
+    int dir_band_samples() noexcept {
+        return calls.dirBandSamples;
+    }
+
     int halation_band_samples() noexcept {
         return calls.halationBandSamples;
     }

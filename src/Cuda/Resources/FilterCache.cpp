@@ -10,7 +10,6 @@
 #include "SpectralData.h"
 #include "GamutCompression.h"
 #include "Scanner.h"
-#include "JuicerDirBoundary.h"
 #include "juicer_host_preparation.h"
 
 #include "Logging.h"
@@ -49,7 +48,6 @@ namespace JuicerCuda {
                 kernel = {};
             }
         }
-        resources.spatialDirKernels = {};
         resources.gaussianKernelCache.clear();
         resources.gaussianAllocations.clear();
     }
@@ -232,73 +230,80 @@ namespace JuicerCuda {
         return success;
     }
 
-    bool ensure_spatial_dir_kernel(
+    bool ensure_dir_starts(
         Resources& resources,
-        GaussianBinding binding,
-        int radius,
-        float sigma,
-        Failure& outError,
-        const FjHostPreparation* hostPreparation) {
-        outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
-        constexpr int kMaxRadius = 2048;
-        if (!std::isfinite(sigma) || sigma <= 0.0f || radius <= 0 || radius > kMaxRadius) {
-            outError.diagnostic = "spatial DIR kernel radius exceeds prepared-frame limit";
-            return false;
-        }
-        return ensure_cached_gaussian_kernel(
-            resources,
-            binding,
-            radius,
-            sigma,
-            "spatial DIR kernel",
-            outError,
-            hostPreparation);
-    }
-
-    bool ensure_spatial_dir_boundary(
-        Resources& resources,
-        Resources::DeviceSpatialDirBoundary& boundary,
-        const Spektrafilm::DirGaussianComponentPlan& component,
+        Resources::DirStarts& starts,
+        const Spektrafilm::DirSlot& slot,
         int width,
         int height,
         void* cudaStreamOpaque,
         Failure& outError,
         const FjHostPreparation* hostPreparation) {
         outError = {};
-        if (component.referenceOperator !=
-                Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect ||
-            !(component.weight > 0.0f) || component.boundaryIdentity == 0 || width <= 0 || height <= 0) {
-            outError.diagnostic = "spatial DIR reflected-boundary request is invalid";
+        if (!slot.part.participating || slot.part.filter != DirFilter::Wide ||
+            !std::isfinite(slot.sigmaPixels) || slot.sigmaPixels < 3 || width <= 0 || height <= 0) {
+            outError.diagnostic = "spatial DIR start request is invalid";
             return false;
         }
-        const auto input = JuicerDirBoundary::project_input(component, {width, height});
-        const auto derivation = JuicerDirBoundary::derivation(input);
+        const FjDirStartInput input{slot.sigmaPixels, width, height, slot.startIdentity};
+        const auto ready = [&] {
+            return starts.complete && starts.weights && starts.width == width && starts.height == height &&
+                   starts.sigmaPixels == slot.sigmaPixels && starts.identity == slot.startIdentity;
+        };
         {
             const std::lock_guard<std::mutex> lock(resources.m);
             if (!validate_resource_owner_locked(resources, outError) ||
                 !reap_retire_queue_checked_locked(resources, outError)) {
                 return false;
             }
-            if (boundary.complete && boundary.weights && boundary.derivation == derivation) {
+            if (ready()) {
                 return true;
             }
         }
 
-        FjDirBoundaryView view{};
-        if (!JuicerDirBoundary::prepare(hostPreparation, input, view, outError)) {
+        if (!hostPreparation || !hostPreparation->dir_start) {
+            outError.diagnostic = "missing spatial DIR start callback";
             return false;
         }
-        // prepare admitted both lengths, their combined count and the entire
-        // double span. Keep one allocation and one publication for both axes.
-        const std::size_t bytes = view.count * sizeof(double);
+        FjDirStartView view{};
+        FjDirStartFailure failure{};
+        std::array<char, 256> diagnostic{};
+        FjErrorBuffer error{diagnostic.data(), diagnostic.size(), 0};
+        const auto status = hostPreparation->dir_start(hostPreparation->user, &input, &view, &failure, &error);
+        constexpr std::array categories{
+            FJ_STATUS_SUCCESS, FJ_STATUS_UNSUPPORTED_INPUT, FJ_STATUS_PREPARATION_FAILURE, FJ_STATUS_PREPARATION_FAILURE, FJ_STATUS_ALLOCATION_FAILURE, FJ_STATUS_INTERNAL_FAILURE};
+        if (failure.reason >= categories.size() || status.api != FJ_API_NONE || status.native_code != 0 ||
+            status.category != categories[failure.reason]) {
+            outError.diagnostic = "invalid spatial DIR start status";
+            return false;
+        }
+        if (status.category != FJ_STATUS_SUCCESS) {
+            outError.status = status;
+            outError.diagnostic = "spatial DIR start failure reason=" + std::to_string(failure.reason);
+            return false;
+        }
+        // Positive int32 lengths bound the sum, triple count and bytes on both x64 targets.
+        static_assert(sizeof(std::size_t) == 8);
+        const auto count = (static_cast<std::size_t>(width) + static_cast<std::size_t>(height)) * 3u;
+        const auto bytes = count * sizeof(double);
+        const auto address = reinterpret_cast<std::uintptr_t>(view.weights.data);
+        if (view.width != width || view.height != height || view.identity != input.identity ||
+            !address || address % alignof(double) || view.weights.count != count ||
+            address > std::numeric_limits<std::uintptr_t>::max() - bytes ||
+            !std::all_of(view.weights.data, view.weights.data + count, [](double v) {
+                return std::isfinite(v);
+            })) {
+            outError.diagnostic = "invalid spatial DIR start result";
+            return false;
+        }
         void* candidateRaw = nullptr;
         if (!alloc_and_upload_bytes(
                 resources,
                 candidateRaw,
-                view.weights,
+                view.weights.data,
                 bytes,
                 cudaStreamOpaque,
-                {"alloc_and_upload_bytes", "spatial DIR reflected boundary"},
+                {"alloc_and_upload_bytes", "spatial DIR starts"},
                 outError)) {
             return false;
         }
@@ -309,30 +314,27 @@ namespace JuicerCuda {
             const std::lock_guard<std::mutex> lock(resources.m);
             if (validate_resource_owner_locked(resources, outError) &&
                 reap_retire_queue_checked_locked(resources, outError)) {
-                if (boundary.complete && boundary.weights && boundary.derivation == derivation) {
+                if (ready()) {
                     keepCandidate = false;
                     success = true;
                 } else {
-                    boundary.complete = false;
-                    if (!boundary.weights ||
+                    starts.complete = false;
+                    if (!starts.weights ||
                         retire_ptr_locked(
                             resources,
-                            boundary.weights,
-                            boundary.bytes,
+                            starts.weights,
+                            starts.bytes,
                             Resources::RetireKind::DeviceFree,
                             cudaStreamOpaque,
-                            "spatial DIR reflected boundary",
+                            "spatial DIR starts",
                             outError)) {
-                        boundary.weights = static_cast<double*>(candidateRaw);
-                        boundary.bytes = bytes;
-                        boundary.horizontalLength = view.horizontal_length;
-                        boundary.verticalLength = view.vertical_length;
-                        boundary.horizontalTerminalSize = view.horizontal_terminal_size;
-                        boundary.verticalTerminalSize = view.vertical_terminal_size;
-                        std::copy_n(view.horizontal_terminal, boundary.horizontalTerminalMatrix.size(), boundary.horizontalTerminalMatrix.begin());
-                        std::copy_n(view.vertical_terminal, boundary.verticalTerminalMatrix.size(), boundary.verticalTerminalMatrix.begin());
-                        boundary.derivation = derivation;
-                        boundary.complete = true;
+                        starts.weights = static_cast<double*>(candidateRaw);
+                        starts.bytes = bytes;
+                        starts.width = width;
+                        starts.height = height;
+                        starts.sigmaPixels = input.sigma_px;
+                        starts.identity = input.identity;
+                        starts.complete = true;
                         keepCandidate = true;
                         success = true;
                     }
@@ -349,9 +351,9 @@ namespace JuicerCuda {
         return success;
     }
 
-    bool clear_spatial_dir_boundary_binding(
+    bool clear_dir_starts(
         Resources& resources,
-        Resources::DeviceSpatialDirBoundary& boundary,
+        Resources::DirStarts& starts,
         void* cudaStreamOpaque,
         Failure& outError) {
         outError = {};
@@ -360,19 +362,19 @@ namespace JuicerCuda {
             !reap_retire_queue_checked_locked(resources, outError)) {
             return false;
         }
-        boundary.complete = false;
-        if (boundary.weights &&
+        starts.complete = false;
+        if (starts.weights &&
             !retire_ptr_locked(
                 resources,
-                boundary.weights,
-                boundary.bytes,
+                starts.weights,
+                starts.bytes,
                 Resources::RetireKind::DeviceFree,
                 cudaStreamOpaque,
-                "spatial DIR reflected boundary clear",
+                "spatial DIR starts clear",
                 outError)) {
             return false;
         }
-        boundary = Resources::DeviceSpatialDirBoundary{};
+        starts = Resources::DirStarts{};
         return true;
     }
 

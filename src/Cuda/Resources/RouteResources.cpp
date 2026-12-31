@@ -11,7 +11,6 @@
 #include "SpectralData.h"
 #include "GamutCompression.h"
 #include "Scanner.h"
-#include "JuicerDirBoundary.h"
 #include "juicer_host_preparation.h"
 
 #include "Logging.h"
@@ -507,15 +506,10 @@ namespace JuicerCuda {
               resources.densityCurvesLayers[2][2])) &&
             (wantDensityLayers || !resources.hasDensityCurvesLayers) &&
             (!dirCouplers.active ||
-             (resources.dirDensB.x && resources.dirDensG.x && resources.dirDensR.x)) &&
-            (tcMethod || resources.tablesIllum) &&
-            ((tcMethod &&
-              resources.filmTcLut &&
-              resources.filmTcLutExtent == Spectral::kFilmTcLutExtent &&
-              resources.filmTcLutKeyHash == filmRaw.tcLutHash &&
-              !resources.mallettBasis) ||
-             (filmRaw.rgbToRawMethod == Spektrafilm::RgbToRawMethod::Mallett2019 &&
-              resources.mallettBasis && !resources.filmTcLut));
+             std::all_of(resources.dirReceivers.begin(), resources.dirReceivers.end(), [](const auto& receiver) {
+                 return receiver.shares && receiver.scale && receiver.hold;
+             })) &&
+            (tcMethod || resources.tablesIllum) && ((tcMethod && resources.filmTcLut && resources.filmTcLutExtent == Spectral::kFilmTcLutExtent && resources.filmTcLutKeyHash == filmRaw.tcLutHash && !resources.mallettBasis) || (filmRaw.rgbToRawMethod == Spektrafilm::RgbToRawMethod::Mallett2019 && resources.mallettBasis && !resources.filmTcLut));
 #if defined(JUICER_TEST_SEAMS)
         JuicerTest::observe_dir_resources(resources, coreAlreadyPrepared);
 #endif
@@ -614,28 +608,48 @@ namespace JuicerCuda {
         }
 
         resources.filmDirHash = 0;
-        if (dirCouplers.active) {
-            if (dirCouplers.hash == 0 ||
-                dirCouplers.compensatedDensityCurveAxesHash == 0 ||
-                std::any_of(
-                    dirCouplers.compensatedDensityCurveAxesRgb.begin(),
-                    dirCouplers.compensatedDensityCurveAxesRgb.end(),
-                    [&](const auto& axis) {
-                        return axis.size() != filmDevelop.logExposure.size();
-                    })) {
+        const int n = static_cast<int>(densitySampleCount);
+        for (std::size_t index = 0; index < resources.dirReceivers.size(); ++index) {
+            auto& receiver = resources.dirReceivers[index];
+            if (!dirCouplers.active) {
+                const auto retire = [&](auto*& data, int count) {
+                    if (data && !retire_ptr_locked(resources, data, static_cast<std::size_t>(count) * sizeof(*data), Resources::RetireKind::DeviceFree, cudaStreamOpaque, "disabled film DIR", outError)) {
+                        return false;
+                    }
+                    data = nullptr;
+                    return true;
+                };
+                if (!retire(receiver.shares, receiver.shareCount) || !retire(receiver.scale, receiver.scaleCount) || !retire(receiver.hold, 4097)) {
+                    return false;
+                }
+                receiver = {};
+                continue;
+            }
+
+            const auto shares = dirCouplers.shares[index];
+            const auto scale = dirCouplers.scale[index];
+            const auto hold = dirCouplers.hold[index];
+            const auto finite = [](auto x) {
+                return std::isfinite(x);
+            };
+            // A donor can double back. A shared place on S keeps the last
+            // interior sample, while the original exposure axis stays strict.
+            if (dirCouplers.hash < 2 || shares.size() != densitySampleCount || scale.size() != densitySampleCount ||
+                hold.size() != 4097 || !std::all_of(shares.begin(), shares.end(), finite) ||
+                !std::all_of(scale.begin(), scale.end(), finite) || !std::all_of(hold.begin(), hold.end(), finite) ||
+                std::adjacent_find(scale.begin(), scale.end(), std::greater<>()) != scale.end()) {
                 outError.diagnostic = "focused film DIR resource descriptor mismatch";
                 return false;
             }
-            const auto& compensatedLogExposureRgb = dirCouplers.compensatedDensityCurveAxesRgb;
-            if (!upload_curve_locked(resources, resources.filmComplete, resources.dirDensB, {compensatedLogExposureRgb[2], densB}, cudaStreamOpaque, lock, "focused film DIR densB", outError) ||
-                !upload_curve_locked(resources, resources.filmComplete, resources.dirDensG, {compensatedLogExposureRgb[1], densG}, cudaStreamOpaque, lock, "focused film DIR densG", outError) ||
-                !upload_curve_locked(resources, resources.filmComplete, resources.dirDensR, {compensatedLogExposureRgb[0], densR}, cudaStreamOpaque, lock, "focused film DIR densR", outError)) {
+            if (!upload_array_locked(resources, receiver.shares, receiver.shareCount, shares.data(), n, cudaStreamOpaque, lock, "focused film DIR shares", outError)) {
                 return false;
             }
-        } else {
-            if (!retire_curve_locked(resources, resources.dirDensB, cudaStreamOpaque, "disabled focused film DIR densB", outError) ||
-                !retire_curve_locked(resources, resources.dirDensG, cudaStreamOpaque, "disabled focused film DIR densG", outError) ||
-                !retire_curve_locked(resources, resources.dirDensR, cudaStreamOpaque, "disabled focused film DIR densR", outError)) {
+            receiver.shareCount = n;
+            if (!upload_array_locked(resources, receiver.scale, receiver.scaleCount, scale.data(), n, cudaStreamOpaque, lock, "focused film DIR scale", outError)) {
+                return false;
+            }
+            receiver.scaleCount = n;
+            if (!upload_array_locked(resources, receiver.hold, 4097, hold.data(), 4097, cudaStreamOpaque, lock, "focused film DIR hold", outError)) {
                 return false;
             }
         }

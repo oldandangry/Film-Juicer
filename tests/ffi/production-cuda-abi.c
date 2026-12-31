@@ -34,9 +34,9 @@ _Static_assert(_Generic(&fj_cuda_destroy, FjStatus (*)(FjCuda*, FjErrorBuffer*):
 _Static_assert(_Generic(&fj_cuda_check_terminal, FjStatus (*)(FjCuda*, FjErrorBuffer*): 1, default: 0), "check-terminal signature");
 _Static_assert(_Generic(&fj_cuda_trace_startup, void (*)(FjStringView): 1, default: 0), "startup trace signature");
 
-typedef FjStatus (*DirQuery)(void*, const FjDirBoundaryInput*, FjDirBoundaryView*, FjDirBoundaryFailure*, FjErrorBuffer*);
+typedef FjStatus (*DirQuery)(void*, const FjDirStartInput*, FjDirStartView*, FjDirStartFailure*, FjErrorBuffer*);
 typedef FjStatus (*GaussianQuery)(void*, const FjGaussianKernelInput*, FjGaussianKernelView*, FjGaussianKernelFailure*, FjErrorBuffer*);
-_Static_assert(_Generic(((FjHostPreparation*)0)->dir_boundary, DirQuery: 1, default: 0), "DIR query signature");
+_Static_assert(_Generic(((FjHostPreparation*)0)->dir_start, DirQuery: 1, default: 0), "DIR query signature");
 _Static_assert(_Generic(((FjHostPreparation*)0)->gaussian, GaussianQuery: 1, default: 0), "Gaussian query signature");
 _Static_assert(_Generic(&fj_cuda_retire_context, FjStatus (*)(FjCuda*, const FjCudaRetirement*, FjErrorBuffer*): 1, default: 0), "retirement signature");
 _Static_assert(_Generic(&fj_cuda_metering, FjStatus (*)(const FjRect*, uint32_t, FjAutoExposure*, FjErrorBuffer*): 1, default: 0), "metering signature");

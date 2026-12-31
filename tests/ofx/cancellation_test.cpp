@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -10,10 +11,12 @@
 #include <cstring>
 #include <functional>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -23,6 +26,9 @@
 #include "../resource/observed_operations.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceManager.h"
 #include "ProcessRoot.h"
+#include "Cuda/Resources/ResourceInternals.h"
+#include "dir_layout_observation.h"
+#include "Hash.h"
 #include "juicer_cuda_api.h"
 #include "juicer_cuda_owner.h"
 #include "juicer_ofx_api.h"
@@ -32,7 +38,14 @@
 #include "Cuda/JuicerCudaExecutor.h"
 
 namespace {
+    thread_local std::function<void(JuicerCuda::Resources&, const FjHostPreparation*, cudaStream_t)> startProbe;
     thread_local std::function<void(const JuicerCuda::ScatterHalationPreparedView&, cudaStream_t)> firstRedBounce;
+} // namespace
+
+void JuicerTest::probe_dir_starts(JuicerCuda::Resources& resources, const FjHostPreparation* host, cudaStream_t stream) {
+    if (startProbe) {
+        startProbe(resources, host, stream);
+    }
 }
 
 void JuicerTest::observe_first_red_bounce(const JuicerCuda::ScatterHalationPreparedView& view, cudaStream_t stream) {
@@ -337,6 +350,143 @@ namespace {
         const std::vector<float> canaries = std::vector<float>(source.size(), kDestinationCanary);
         bool loaded = false;
     };
+
+    TEST_F(ImplicitStreamOfx, PackedDirStartUploads) {
+        host.set_value(effect, "CouplersActive", {1});
+        host.set_value(effect, "CouplersDiffusionSizeUm", {20.});
+        auto* const change = host.change_args({kOfxChangeUserEdited, kOfxTypeParameter, "CouplersActive"});
+        ASSERT_EQ(plugin->mainEntry(kOfxActionInstanceChanged, effect, change, nullptr), kOfxStatReplyDefault);
+
+        unsigned probes = 0;
+        startProbe = [&](JuicerCuda::Resources& resources, const FjHostPreparation* preparation, cudaStream_t stream) {
+            ++probes;
+            ASSERT_TRUE(preparation && preparation->dir_start);
+            std::size_t logical = 9 * sizeof(float);
+            for (const auto& tables : resources.dirReceivers) {
+                ASSERT_TRUE(tables.shares && tables.scale && tables.hold);
+                ASSERT_EQ(tables.shareCount, 256);
+                ASSERT_EQ(tables.scaleCount, 256);
+                logical += 256 * sizeof(float) + (256 + 4097) * sizeof(double);
+            }
+            EXPECT_EQ(logical, 107580U);
+
+            // Exercise the admitted frame's Rust backing with a table-only grid.
+            struct Queries {
+                const FjHostPreparation* host = nullptr;
+                FjDirStartView last{};
+                unsigned count = 0;
+            } queries{preparation};
+            const FjHostPreparation forwarded{&queries, nullptr, [](void* user, const FjDirStartInput* input, FjDirStartView* view, FjDirStartFailure* failure, FjErrorBuffer* error) {
+                                                  auto& state = *static_cast<Queries*>(user);
+                                                  ++state.count;
+                                                  const auto status = state.host->dir_start(state.host->user, input, view, failure, error);
+                                                  state.last = *view;
+                                                  return status;
+                                              }};
+            JuicerCuda::StagedHostUpload occupied;
+            JuicerCuda::Failure error;
+            const auto key = resources.ownerContextKey;
+            {
+                const std::vector<std::uint8_t> data(64U << 20, 0x71);
+                ASSERT_TRUE(JuicerCuda::stage_host_to_device_copy({key.deviceId, key.contextOpaque, resources.contextEpoch},
+                                                                  {"test", "DIR occupancy"},
+                                                                  data.data(),
+                                                                  data.size(),
+                                                                  occupied,
+                                                                  error))
+                    << error.diagnostic;
+            }
+            auto& starts = resources.dirStarts[0];
+            Spektrafilm::DirSlot slot;
+            slot.part.filter = JuicerCuda::DirFilter::Wide;
+            slot.part.participating = true;
+            slot.sigmaPixels = 3.;
+            constexpr std::size_t kPiece = 16U << 20;
+            unsigned requests = 0;
+            cudaStream_t retry = nullptr;
+            ASSERT_EQ(cudaStreamCreateWithFlags(&retry, cudaStreamNonBlocking), cudaSuccess);
+            const std::unique_ptr<std::remove_pointer_t<cudaStream_t>, decltype(&cudaStreamDestroy)> retryStream(retry, cudaStreamDestroy);
+            ASSERT_NE(retry, stream);
+            for (const auto piece : {1U, 5U, 9U}) {
+                SCOPED_TRACE(piece);
+                for (const auto& [height, reject] : {std::pair{5592397, 0U}, std::pair{5592398, piece}, std::pair{5592398, 0U}}) {
+                    SCOPED_TRACE(height);
+                    auto* const lane = reject ? stream : retryStream.get();
+                    // The admitted Rust frame retains each successful callback's backing.
+                    const auto previous = queries.last;
+                    slot.startIdentity = Hash::hash_uint64_values({1, std::bit_cast<std::uint64_t>(3.), 8, static_cast<std::uint64_t>(height)});
+                    const auto before = starts;
+                    const auto bind = [&] {
+                        return JuicerCuda::ensure_dir_starts(resources, starts, slot, 8, height, lane, error, &forwarded);
+                    };
+                    JuicerTest::UploadTrace trace;
+                    trace.rejectCopy = reject;
+                    JuicerTest::calls.uploads = &trace;
+                    const auto success = bind();
+                    JuicerTest::calls.uploads = nullptr;
+                    ++requests;
+                    ASSERT_EQ(queries.count, requests);
+                    ASSERT_EQ(cudaStreamSynchronize(lane), cudaSuccess);
+                    if (reject) {
+                        ASSERT_FALSE(success);
+                        ASSERT_TRUE(trace.fired);
+                        ASSERT_EQ(trace.count, piece - 1);
+                        ASSERT_EQ(error.status.native_code, cudaErrorInvalidValue);
+                        ASSERT_TRUE(starts.complete);
+                        ASSERT_EQ(starts.weights, before.weights);
+                        ASSERT_EQ(starts.identity, before.identity);
+                        ASSERT_EQ(starts.width, before.width);
+                        ASSERT_EQ(starts.height, before.height);
+                        ASSERT_EQ(starts.bytes, before.bytes);
+                        ASSERT_EQ(starts.sigmaPixels, before.sigmaPixels);
+                        auto retained = slot;
+                        retained.startIdentity = before.identity;
+                        ASSERT_TRUE(JuicerCuda::ensure_dir_starts(resources, starts, retained, 8, before.height, retry, error, &forwarded)) << error.diagnostic;
+                        ASSERT_EQ(queries.count, requests);
+                        ASSERT_EQ(starts.weights, before.weights);
+                        ASSERT_EQ(previous.weights.count * sizeof(double), before.bytes);
+                        std::vector<std::uint8_t> prior(before.bytes);
+                        ASSERT_EQ(cudaMemcpy(prior.data(), starts.weights, before.bytes, cudaMemcpyDeviceToHost), cudaSuccess);
+                        ASSERT_EQ(std::memcmp(prior.data(), previous.weights.data, before.bytes), 0);
+                        std::printf("DIR starts refused piece %u after %zu copies, retained %zu bytes\n", piece, trace.count, before.bytes);
+                        continue;
+                    }
+                    ASSERT_TRUE(success) << error.diagnostic;
+                    const bool high = height == 5592398;
+                    const std::size_t total = high ? 134217744U : 134217720U;
+                    ASSERT_TRUE(starts.complete);
+                    ASSERT_EQ(starts.identity, slot.startIdentity);
+                    ASSERT_EQ(starts.width, 8);
+                    ASSERT_EQ(starts.height, height);
+                    ASSERT_EQ(starts.bytes, total);
+                    ASSERT_EQ(queries.last.weights.count * sizeof(double), total);
+                    ASSERT_EQ(trace.count, high ? 9U : 8U);
+                    for (std::size_t i = 0; i < trace.count; ++i) {
+                        const auto& copy = trace.copies[i];
+                        EXPECT_EQ(copy.destination, reinterpret_cast<std::uint8_t*>(starts.weights) + i * kPiece);
+                        EXPECT_EQ(copy.bytes, std::min(kPiece, total - i * kPiece));
+                        EXPECT_EQ(copy.stream, lane);
+                        EXPECT_NE(copy.event, nullptr);
+                        EXPECT_GT(copy.record, 0U);
+                    }
+                    EXPECT_EQ(trace.copies[trace.count - 1].bytes, high ? 16U : 16777208U);
+                    const auto* device = starts.weights;
+                    ASSERT_TRUE(bind());
+                    EXPECT_EQ(queries.count, requests);
+                    EXPECT_EQ(starts.weights, device);
+                    std::vector<std::uint8_t> actual(total);
+                    ASSERT_EQ(cudaMemcpy(actual.data(), device, total, cudaMemcpyDeviceToHost), cudaSuccess);
+                    ASSERT_EQ(std::memcmp(actual.data(), queries.last.weights.data, total), 0);
+                    std::printf("DIR starts verified %zu bytes in %zu copies, final %zu bytes\n", total, trace.count, trace.copies[trace.count - 1].bytes);
+                }
+            }
+            ASSERT_TRUE(JuicerCuda::clear_dir_starts(resources, starts, stream, error)) << error.diagnostic;
+        };
+        std::vector<float> output(source.size());
+        render_and_read(kOfxStatOK, output);
+        startProbe = {};
+        EXPECT_EQ(probes, 1U);
+    }
 
     enum class RenderFault : std::uint8_t {
         Scanner,

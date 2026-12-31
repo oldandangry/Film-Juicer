@@ -47,7 +47,7 @@ pub struct Params {
     pub auto_exposure_enabled: bool,
     pub meter: Meter,
     pub manual_exposure_ev: f32,
-    pub film_format_long_edge_mm: f32,
+    pub film_format_long_edge_mm: f64,
     pub filter_override: bool,
     pub uv: [f64; 3],
     pub ir: [f64; 3],
@@ -126,7 +126,7 @@ pub struct Recipe {
     auto_exposure_enabled: bool,
     meter: Meter,
     manual_exposure_ev: f32,
-    film_format_long_edge_mm: f32,
+    film_format_long_edge_mm: f64,
     band_pass_active: bool,
     uv: [f32; 3],
     ir: [f32; 3],
@@ -365,7 +365,10 @@ impl Recipe {
         );
         hash_float_bits(
             &mut h,
-            &[self.manual_exposure_ev, self.film_format_long_edge_mm],
+            &[
+                self.manual_exposure_ev,
+                self.film_format_long_edge_mm as f32,
+            ],
         );
         hash::update_bytes(&mut h, &[u8::from(self.band_pass_active)]);
         hash_float_bits(&mut h, &self.uv);
@@ -405,7 +408,7 @@ impl Recipe {
     pub fn manual_exposure_ev(&self) -> f32 {
         self.manual_exposure_ev
     }
-    pub fn film_format_long_edge_mm(&self) -> f32 {
+    pub fn film_format_long_edge_mm(&self) -> f64 {
         self.film_format_long_edge_mm
     }
     pub fn band_pass_active(&self) -> bool {
@@ -455,7 +458,7 @@ impl Recipe {
     }
 }
 
-pub fn film_format_mm(raw: f64) -> Result<f32, &'static str> {
+pub fn film_format_mm(raw: f64) -> Result<f64, &'static str> {
     if !raw.is_finite() {
         Err("InvalidAuthoredControl component=camera field=film_format_mm reason=non_finite")
     } else if raw < 8.0 {
@@ -463,7 +466,7 @@ pub fn film_format_mm(raw: f64) -> Result<f32, &'static str> {
     } else if raw > 120.0 {
         Err("InvalidAuthoredControl component=camera field=film_format_mm reason=above_maximum")
     } else {
-        Ok(raw as f32)
+        Ok(raw)
     }
 }
 

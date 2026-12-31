@@ -216,6 +216,16 @@ class SpreadTests(unittest.TestCase):
                 image = dir_ref.spread(plane, plan)
                 self.assertEqual(words([image[0][0], image[2][6], image[4][3], image[-1][-1]]), expected)
 
+    def test_identity_adds_zero_only_with_an_active_core(self):
+        strengths = [[4.0 if i == j else 0.0 for j in range(3)] for i in range(3)]
+        for zero, sign in ((-0.0, "80000000"), (0.0, "00000000")):
+            film = dir_ref.prepare([0, 1, 2], [[zero] * 3, [0.0] * 3, [1.0] * 3], False, strengths)
+            source = film.source(film.grade([0.0] * 3))
+            self.assertEqual(words(source), [sign] * 3)
+            for core, expected in ((0.0, sign), (20.0, "00000000")):
+                plan = dir_ref.spread_plan(1, 1, 35.0, core, 200.0, 0.0)
+                self.assertEqual(words([dir_ref.spread([[s]], plan)[0][0] for s in source]), [expected] * 3)
+
     def test_zero_width_zero_core_share_and_tiny_share(self):
         plane = [[0.25, 1.0, 0.0]]
         self.assertEqual(dir_ref.spread(plane, dir_ref.spread_plan(3, 1, 0.003, 0.0, 20.0, 1.0)), plane)
@@ -339,6 +349,35 @@ class RecordTests(unittest.TestCase):
         expected = path.read_text(encoding="utf-8").encode()
         self.assertEqual(dir_ref.examples(), expected)
         self.assertEqual(dir_ref.examples(), expected)
+
+    def test_activation_inputs_and_exclusive_output(self):
+        records = dir_ref.load_curves(dir_ref.REFERENCE / "curves.json")
+        inputs = json.loads((dir_ref.REFERENCE / "reversals.json").read_bytes())
+        with self.assertRaisesRegex(ValueError, "incomplete reversal"):
+            list(dir_ref.reversal_inputs(records, dict(inputs, cases=inputs["cases"][1:])))
+        inputs["normalized"][0] = inputs["normalized"][0][8:]
+        with self.assertRaisesRegex(ValueError, "fractional development"):
+            list(dir_ref.reversal_inputs(records, inputs))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "activation.json"
+            command = [sys.executable, "-B", "-S", str(SCRIPT), "--activation-output", str(path)]
+            subprocess.run(command, check=True, capture_output=True)
+            dir_ref.verify_activation(path.read_bytes(), (dir_ref.REFERENCE / path.name).read_bytes())
+            path.write_bytes(b"keep")
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            self.assertEqual(path.read_bytes(), b"keep")
+
+    def test_only_independent_scales_have_an_allowance(self):
+        def case(scale, hold):
+            entry = {"scale": [struct.pack(">d", scale).hex()], "hold": [struct.pack(">d", hold).hex()]}
+            return json.dumps({"stock": [entry], "reversals": [], "custom": []})
+
+        one = case(1.0, 1.0)
+        dir_ref.verify_activation(case(math.nextafter(1.0, 2.0), 1.0), one)
+        with self.assertRaisesRegex(ValueError, "scale differs"):
+            dir_ref.verify_activation(case(1.0 + 2e-14, 1.0), one)
+        with self.assertRaisesRegex(ValueError, "tables"):
+            dir_ref.verify_activation(case(1.0, math.nextafter(1.0, 2.0)), one)
 
     def test_wrong_word_missing_and_duplicate_case(self):
         records = dir_ref.load_curves(dir_ref.REFERENCE / "curves.json")

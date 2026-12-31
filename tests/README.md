@@ -302,8 +302,17 @@ axes, active DIR and cached, mixed and recomputed inputs.
 
 ### DIR identities and source faults
 
-The default core tests force the two active Rust finishes and check the raw
-axes word in the recipe. For DIR construction, projection or submission
+The core tests force the recipe finish. They also check
+[the independent tables and pictures](dir/reference/README.md) for all 88
+developments and 21 fractional cases. `Film.Gpu.Dir` and `Film.Gpu.DirSpread`
+run the CUDA calculation with the recorded tables. `Scanner.Gpu.Routes`
+also checks source, spread and final density against an independent reading
+of the actual Rust tables on Direct and Print. The staged
+`Ofx.Gpu.DirControls` compares moving and settled frames at the same time
+and checks timed reads. `Ofx.Gpu.FrameAndPrintEdits` includes the first
+frame of reopened grades and a check for narrowing of stock strengths.
+
+For DIR construction, projection or submission
 changes, also run the following from the workspace root with each affected
 preset's `CARGO_TARGET_DIR` as above. Add `--release` for Release.
 
@@ -406,8 +415,12 @@ check. Run the group with the matching preset after building and auditing.
 ctest --preset linux-debug -R '^Ofx[.]Gpu[.]TallFrames[.].+$' --no-tests=error --output-on-failure
 ```
 
-The existing DIR spread still has an eight-row first launch limited to
-524,280 rows. Its long sequential sweeps also remain outside this coverage.
+These cases include spatial DIR with different row limits and two band
+lengths. The [line reference](dir/tall_spread.cpp) checks the small results
+and probes both sets of seams on large images. The 8 × 131,080 case includes
+reduced grids. Keep the timing and free-memory stops in place for pilots.
+The separate packed start tests in `Scanner.Gpu.Routes` exercise the real
+callback on either side of 128 MiB with the upload pool partly occupied.
 
 ### Comparing external optics captures
 
@@ -611,7 +624,7 @@ because they share its observed native entry. Select it for epoch admission,
 retirement or OFX cancellation changes; an `Ofx` name filter does not run them.
 
 Core-only fixtures live with the Rust crate. Native and cross-language fixtures
-live here, including the [DIR boundary capture](dir/boundary-fixtures),
+live here, including the [DIR reference](dir/reference/README.md),
 [Print preflash cases and products](print/preflash-fixtures), the
 [Portra 400 tables](grain/portra-table-fixtures) and the
 [scanner binding vectors](scanner/color-fixtures/scanner-binding-v1.json).

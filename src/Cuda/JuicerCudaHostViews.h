@@ -48,8 +48,9 @@ namespace JuicerCuda {
     };
 
     struct DirResourceInput {
-        std::array<std::span<const float>, 3> compensatedDensityCurveAxesRgb;
-        std::uint64_t compensatedDensityCurveAxesHash = 0;
+        std::array<std::span<const float>, 3> shares;
+        std::array<std::span<const double>, 3> scale;
+        std::array<std::span<const double>, 3> hold;
         std::uint64_t hash = 0;
         bool active = false;
     };

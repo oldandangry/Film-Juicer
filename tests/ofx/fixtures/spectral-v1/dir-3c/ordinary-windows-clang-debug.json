@@ -1,0 +1,7 @@
+{
+  "schema": "spectral-ordinary-v1",
+  "preset": "windows-clang-debug",
+  "reference_preset": "windows-clang-debug",
+  "reference_sha256": "5cb91f84efd618748851f39cea7233e6552bf1ed8686091913d7755d453b04b1",
+  "payload": "ordinary-windows-clang-debug-rows.json"
+}

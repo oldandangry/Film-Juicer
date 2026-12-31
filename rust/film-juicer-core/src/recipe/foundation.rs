@@ -100,7 +100,7 @@ pub(super) fn acquire_foundation(
     let development = film::Development::with_processing(
         profile,
         film::Params {
-            gamma_factor: params.film_gamma_factor,
+            gamma_factor: params.film_gamma_factor as f32,
             layers_required,
             requested_route: params.scan_route,
         },
@@ -222,29 +222,29 @@ mod tests {
     #[test]
     fn reconstruction_choices_keep_capture_identity_and_backing() {
         let assets = assets();
-        // Recorded from step 15 with window on, surface off and compression on.
+        // Double DIR, gamma and format words with window on, surface off and compression on.
         // After the default word, each column toggles just one of those controls.
         for (choice, expected_hashes) in [
             (
                 0,
                 [
-                    0x4e80_e99c_3446_e103,
-                    0x6b4b_e997_9780_a272,
-                    0xb1ae_2772_dd25_698c,
-                    0x4615_51a5_5090_b02d,
+                    0x3a75_6635_918e_8e47,
+                    0xdc40_bca3_b03e_43c6,
+                    0xb809_57a6_836b_6de0,
+                    0x7250_bade_4b06_c16f,
                 ],
             ),
-            (1, [0xb8d7_3267_0a69_7b4f; 4]),
+            (1, [0x7a62_8897_4dc0_3841; 4]),
             (
                 2,
                 [
-                    0xb56f_a7cf_85cb_05de,
-                    0xb56f_a7cf_85cb_05de,
-                    0xb56f_a7cf_85cb_05de,
-                    0x140e_627c_c6c9_0a1e,
+                    0xb9ef_c4f6_08ca_34b4,
+                    0xb9ef_c4f6_08ca_34b4,
+                    0xb9ef_c4f6_08ca_34b4,
+                    0x5507_426b_3c6a_65ce,
                 ],
             ),
-            (-1, [0x211e_4344_9da8_9897; 4]),
+            (-1, [0xff09_6aa6_3e55_c7d9; 4]),
         ] {
             let controls = || params(ScanRoute::NegativeDirect, choice);
             let capture_hash = |controls: Params| {

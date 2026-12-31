@@ -1,5 +1,9 @@
 # Gaussian coefficient characterization
 
+The original DIR weights here apply through `4487d05f`.
+The scanner and grain checks still apply.
+See the [current DIR records](../../../../../../tests/dir/reference/README.md).
+
 These are Film-Juicer native characterizations, not external-reference pixel
 fixtures. Each logical preset retains its own immutable payload and context.
 The cohort includes 28 literal cases and actual four-route scanner, Legacy grain

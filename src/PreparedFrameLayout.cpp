@@ -372,8 +372,8 @@ namespace JuicerProcess {
         }
 
         if (spatialDir && spatialDir->hash != 0) {
-            if (spatialDir->renderExtent.width != requestedWidth ||
-                spatialDir->renderExtent.height != requestedHeight) {
+            if (spatialDir->fullFrameExtent.width != requestedWidth ||
+                spatialDir->fullFrameExtent.height != requestedHeight) {
                 outError =
                     "The spatial DIR dimensions do not match the CUDA workspace.";
                 return false;

@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "Cuda/Film/DirValues.h"
 #include "DefectDust.h"
 
 namespace JuicerCuda {
@@ -74,23 +75,6 @@ namespace JuicerCuda {
         CctfPayload cctf{};
     };
 
-    enum class DirMode : std::uint8_t {
-        Inactive = 0,
-        NegativeDonorLangmuir = 1,
-        PositiveReceiverLangmuir = 2
-    };
-
-    struct DirPayload {
-        DirMode mode = DirMode::Inactive;
-        float M[9] = {
-            0, 0, 0, 0, 0, 0, 0, 0, 0};
-        float dMax[3] = {0.0f, 0.0f, 0.0f};
-        float dRef[3] = {0.0f, 0.0f, 0.0f};
-        float donorK[3] = {0.0f, 0.0f, 0.0f};
-        float receiverCRef[3] = {0.0f, 0.0f, 0.0f};
-        float receiverKr[3] = {0.0f, 0.0f, 0.0f};
-    };
-
     // Scanner color runtime (CAT + XYZ->RGB) plus output encoding selection.
     struct ScanColorPayload {
         float cat02[9] = {0.0f};
@@ -145,44 +129,12 @@ namespace JuicerCuda {
         float* logRawR = nullptr;
     };
 
-    enum class SpatialDirFilterOperator : std::uint8_t {
-        None,
-        Identity,
-        FirReflect,
-        YvvReflect
-    };
-
-    struct SpatialDirIirCoefficients {
-        double feedforward = 0.0;
-        double feedback[3] = {0.0, 0.0, 0.0};
-    };
-
-    struct SpatialDirBoundarySpec {
-        const double* JUICER_RESTRICT initialWeights = nullptr;
-        int initialWeightLength = 0;
-        int terminalSize = 0;
-        double terminalMatrix[9] = {
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-    };
-
-    struct SpatialDirFilterSpec {
-        const float* kernel = nullptr;
-        int radius = 0;
-        float sigma = 0.0f;
-        float weight = 0.0f;
-        SpatialDirFilterOperator filterOperator =
-            SpatialDirFilterOperator::None;
-        SpatialDirIirCoefficients iir{};
-        SpatialDirBoundarySpec horizontalBoundary{};
-        SpatialDirBoundarySpec verticalBoundary{};
-        bool halfGrid = false;
-    };
-
     struct SpatialDirBuildRequest {
         SpatialDirPlanes planes{};
         CameraFilmLinearExposurePlanes cameraFilmLinear{};
-        SpatialDirFilterSpec gaussian{};
-        SpatialDirFilterSpec tails[3]{};
+        DirPart parts[4]{};
+        DirLine* carry = nullptr;
+        int bandSamples = kDirBandSamples;
         void* streamOpaque = nullptr;
     };
 
@@ -217,14 +169,11 @@ namespace JuicerCuda {
         float gammaFactorB = 1.0f;
         float gammaFactorG = 1.0f;
         float gammaFactorR = 1.0f;
-        DirPayload dir{};
+        DirTables dir{};
         SpatialDirPayload spatialDir{};
         DeviceCurveView densB{};
         DeviceCurveView densG{};
         DeviceCurveView densR{};
-        DeviceCurveView dirDensB{};
-        DeviceCurveView dirDensG{};
-        DeviceCurveView dirDensR{};
     };
 
     struct alignas(16) GrainFrameUniforms {

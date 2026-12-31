@@ -18,10 +18,9 @@ namespace {
     static_assert(static_cast<std::uint32_t>(Spektrafilm::ScanRoute::PositivePrintScan) == FJ_ROUTE_POSITIVE_PRINT);
     static_assert(static_cast<std::uint32_t>(Spektrafilm::ProfilePolarity::Negative) == FJ_POLARITY_NEGATIVE);
     static_assert(static_cast<std::uint32_t>(Spektrafilm::ProfilePolarity::Positive) == FJ_POLARITY_POSITIVE);
-    static_assert(static_cast<std::uint32_t>(Spektrafilm::DirReferenceOperator::None) == FJ_DIR_OPERATOR_NONE);
-    static_assert(static_cast<std::uint32_t>(Spektrafilm::DirReferenceOperator::Identity) == FJ_DIR_OPERATOR_IDENTITY);
-    static_assert(static_cast<std::uint32_t>(Spektrafilm::DirReferenceOperator::SpektrafilmSmallFirReflect) == FJ_DIR_OPERATOR_FIR_REFLECT);
-    static_assert(static_cast<std::uint32_t>(Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect) == FJ_DIR_OPERATOR_YVV_REFLECT);
+    static_assert(static_cast<std::uint32_t>(JuicerCuda::DirFilter::Identity) == FJ_DIR_IDENTITY);
+    static_assert(static_cast<std::uint32_t>(JuicerCuda::DirFilter::Short) == FJ_DIR_SHORT);
+    static_assert(static_cast<std::uint32_t>(JuicerCuda::DirFilter::Wide) == FJ_DIR_WIDE);
     static_assert(static_cast<std::uint32_t>(ScatterHalationGaussianKind::Identity) == FJ_HALATION_IDENTITY);
     static_assert(static_cast<std::uint32_t>(ScatterHalationGaussianKind::FirReflect) == FJ_HALATION_FIR_REFLECT);
     static_assert(static_cast<std::uint32_t>(ScatterHalationGaussianKind::YvvReplicate) == FJ_HALATION_YVV_REPLICATE);
@@ -356,61 +355,72 @@ namespace {
 
     bool decode_spatial_dir(
         const FjSpatialDir& source,
-        float pixelSizeUm,
         JuicerCuda::PreparedDescriptors& out,
         std::string& diagnostic) {
-        if (source.component_count > static_cast<std::size_t>(Spektrafilm::DirFilterPlan::kMaxComponents)) {
-            return invalid_descriptor(diagnostic, "spatial_dir.component_count");
+        const auto& extent = source.full_frame_extent;
+        if (!source.active) {
+            return (source.hash == 0 && source.recipe_hash == 0 &&
+                    std::none_of(std::begin(source.parts), std::end(source.parts), [](const auto& part) {
+                        return part.participating || part.share != 0;
+                    })) ||
+                   invalid_descriptor(diagnostic, "spatial_dir.inactive");
         }
-        if (source.recipe_hash == 0 || source.component_count == 0) {
-            return (source.component_count == 0 && source.recipe_hash == 0) ||
-                   invalid_descriptor(diagnostic, "spatial_dir.identity");
+        if (source.active != 1 || source.recipe_hash < 2 ||
+            !std::isfinite(source.pixel_size_um) || source.pixel_size_um <= 0 ||
+            extent.width <= 0 || extent.height <= 0) {
+            return invalid_descriptor(diagnostic, "spatial_dir.identity");
         }
-        Spektrafilm::SpatialDirDescriptor& descriptor = out.spatialDir;
+        auto& descriptor = out.spatialDir;
         descriptor.dirRecipeHash = source.recipe_hash;
         descriptor.support = Spektrafilm::DirDescriptorSupport::Supported;
-        descriptor.renderExtent = decode_extent<Spektrafilm::DirFrameExtent>(source.render_extent);
-        descriptor.fullFrameExtent = decode_extent<Spektrafilm::DirFrameExtent>(source.full_frame_extent);
-        descriptor.filterDomainExtent = decode_extent<Spektrafilm::DirFrameExtent>(source.filter_domain_extent);
+        descriptor.fullFrameExtent = decode_extent<Spektrafilm::DirFrameExtent>(extent);
         descriptor.traceRouteLabel = Spektrafilm::scan_route_is_print(out.route) ? "print" : "direct";
-        descriptor.filterPlan.componentCount = static_cast<int>(source.component_count);
-        for (std::size_t index = 0; index < source.component_count; ++index) {
-            const FjDirGaussian& input = source.components[index];
-            const bool halfGrid = input.reference_operator == FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT;
-            const bool yvv = halfGrid || input.reference_operator == FJ_DIR_OPERATOR_YVV_REFLECT;
-            if (halfGrid &&
-                (index == 0 || input.radius != 0 ||
-                 !std::isfinite(input.weight) || !(input.weight > 0.0f) ||
-                 !std::isfinite(input.sigma_px) || !(input.sigma_px >= (index == 1 ? 8.0f : 16.0f)) ||
-                 descriptor.filterDomainExtent.width < 8 || descriptor.filterDomainExtent.width % 2 != 0 ||
-                 descriptor.filterDomainExtent.height < 8 || descriptor.filterDomainExtent.height % 2 != 0)) {
-                return invalid_descriptor(diagnostic, "spatial_dir.half_grid_tail");
+        bool reduced = false;
+        bool active = false;
+        const auto finite = [](auto x) {
+            return std::isfinite(x);
+        };
+        for (std::size_t i = 0; i < descriptor.slots.size(); ++i) {
+            const auto& input = source.parts[i];
+            const bool wide = input.filter == FJ_DIR_WIDE;
+            if (input.participating != static_cast<unsigned>(input.share > 0) ||
+                !finite(input.share) || input.share < 0 ||
+                !finite(input.factor) || input.factor < 0 || input.factor > 1 ||
+                !finite(input.sigma_px) || input.sigma_px < 0 ||
+                input.filter > FJ_DIR_WIDE || (!input.participating && input.filter != FJ_DIR_IDENTITY) ||
+                (input.filter == FJ_DIR_SHORT ? input.reach < 1 || input.reach > 9 : input.reach != 0) ||
+                (input.participating && (wide != (input.sigma_px >= 3))) || (!wide && input.start_identity != 0) ||
+                !std::all_of(std::begin(input.weights), std::end(input.weights), finite) ||
+                !std::all_of(std::begin(input.step), std::end(input.step), finite) ||
+                !std::all_of(std::begin(input.turn), std::end(input.turn), finite)) {
+                return invalid_descriptor(diagnostic, "spatial_dir.part");
             }
-            if (input.reference_operator == FJ_DIR_OPERATOR_NONE ||
-                input.reference_operator > FJ_DIR_OPERATOR_HALF_GRID_YVV_REFLECT ||
-                (input.boundary_identity != 0) != (yvv && input.weight > 0.0f)) {
-                return invalid_descriptor(diagnostic, "spatial_dir.reference_operator");
+            if (input.reduced > 1 ||
+                (input.reduced && (i == 0 || input.sigma_px < (i == 1 ? 8.0 : 16.0) || (input.participating && !wide) ||
+                                   extent.width < 8 || extent.height < 8 || extent.width % 2 != 0 || extent.height % 2 != 0)) ||
+                (reduced && input.participating && !input.reduced)) {
+                return invalid_descriptor(diagnostic, "spatial_dir.grid");
             }
-            Spektrafilm::DirGaussianComponentPlan& output = descriptor.filterPlan.components[index];
-            output.sigmaPixels = input.sigma_px;
-            output.weight = input.weight;
-            output.radius = input.radius;
-            output.referenceOperator = yvv
-                                           ? Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect
-                                           : static_cast<Spektrafilm::DirReferenceOperator>(input.reference_operator);
-            output.halfGrid = halfGrid;
-            output.iir.feedforward = input.feedforward;
-            std::copy_n(input.feedback, 3, output.iir.feedback.begin());
-            output.iir.normalizationDenominator = input.normalization_denominator;
-            output.iir.feedforwardNumerator = input.feedforward_numerator;
-            std::copy_n(input.feedback_numerators, 3, output.iir.feedbackNumerators.begin());
-            output.boundaryTruncationAccuracy = input.boundary_truncation_accuracy;
-            output.boundaryCertificationTolerance = input.boundary_certification_tolerance;
-            output.boundaryDerivationVersion = input.boundary_derivation_version;
-            output.boundaryIdentity = input.boundary_identity;
+            auto& slot = descriptor.slots[i];
+            slot.sigmaPixels = input.sigma_px;
+            slot.startIdentity = input.start_identity;
+            auto& part = slot.part;
+            part.participating = input.participating != 0;
+            part.reduced = input.reduced != 0;
+            part.filter = static_cast<JuicerCuda::DirFilter>(input.filter);
+            part.reach = input.reach;
+            part.factor = input.factor;
+            std::copy_n(input.weights, 19, part.weights);
+            std::copy_n(input.step, 3, part.step);
+            std::copy_n(input.turn, 9, part.turn);
+            active |= part.participating;
+            reduced |= part.reduced && part.participating;
         }
-        return Spektrafilm::finish_spatial_dir_descriptor(pixelSizeUm, descriptor) ||
-               invalid_descriptor(diagnostic, "spatial_dir.hash");
+        if (!active) {
+            return invalid_descriptor(diagnostic, "spatial_dir.empty");
+        }
+        Spektrafilm::finish_spatial_dir_descriptor(source.hash, descriptor);
+        return true;
     }
 
     Spektrafilm::LegacyGrainGaussian decode_grain_gaussian(const FjGrainGaussian& source) {
@@ -621,7 +631,6 @@ namespace JuicerCuda {
         const FjPreparedHostData& source,
         PreparedDescriptors& out,
         std::string& diagnostic,
-        float pixelSizeUm,
         const FrameRect& renderWindow) {
         out = {};
         diagnostic.clear();
@@ -687,7 +696,7 @@ namespace JuicerCuda {
         std::copy_n(color.native_rgb_to_d65_xyz, 9, gamut.transform.nativeRgbToD65Xyz.begin());
         std::copy_n(color.d65_xyz_to_native_rgb, 9, gamut.transform.d65XyzToNativeRgb.begin());
         if (!decode_optics(source.optics, renderWindow, decoded, diagnostic) ||
-            !decode_spatial_dir(source.spatial_dir, pixelSizeUm, decoded, diagnostic) ||
+            !decode_spatial_dir(source.spatial_dir, decoded, diagnostic) ||
             !decode_grain(source.grain, decoded, diagnostic) ||
             !decode_effects(source.effects, decoded, diagnostic)) {
             return false;

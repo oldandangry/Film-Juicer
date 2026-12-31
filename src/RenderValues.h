@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "Cuda/Film/DirValues.h"
 #include "DefectDust.h"
 #include "DiffusionHostBehavior.h"
 #include "GamutCompression.h"
@@ -68,20 +69,7 @@ namespace Spektrafilm {
 
 } // namespace Spektrafilm
 
-enum class DirNonlinearMode : std::uint8_t {
-    Inactive,
-    NegativeDonorLangmuir,
-    PositiveReceiverLangmuir
-};
-
 namespace Spektrafilm {
-
-    enum class DirReferenceOperator : std::uint8_t {
-        None,
-        Identity,
-        SpektrafilmSmallFirReflect,
-        SpektrafilmLargeYvvReflect
-    };
 
     enum class DirScratchTier : std::uint8_t {
         Tier0,
@@ -105,34 +93,10 @@ namespace Spektrafilm {
         int height = 0;
     };
 
-    struct DirGaussianComponentPlan {
-        struct IirCoefficients {
-            double feedforward = 0.0;
-            std::array<double, 3> feedback{};
-            double normalizationDenominator = 0.0;
-            double feedforwardNumerator = 0.0;
-            std::array<double, 3> feedbackNumerators{};
-        };
-
-        // Executing-grid pixels. Half-grid admission compares full-resolution thresholds before scaling.
-        float sigmaPixels = 0.0f;
-        float weight = 0.0f;
-        int radius = 0;
-        DirReferenceOperator referenceOperator = DirReferenceOperator::None;
-        DirScratchTier targetScratchTier = DirScratchTier::Tier0;
-        IirCoefficients iir{};
-        double boundaryTruncationAccuracy = 1.0e-11;
-        double boundaryCertificationTolerance = 5.0e-7;
-        std::uint32_t boundaryDerivationVersion = 1u;
-        std::uint64_t boundaryIdentity = 0;
-        bool halfGrid = false;
-    };
-
-    struct DirFilterPlan {
-        static constexpr int kMaxComponents = 4;
-
-        int componentCount = 0;
-        std::array<DirGaussianComponentPlan, kMaxComponents> components{};
+    struct DirSlot {
+        JuicerCuda::DirPart part{};
+        double sigmaPixels = 0;
+        std::uint64_t startIdentity = 0;
     };
 
     struct DirScratchPlaneRoles {
@@ -206,10 +170,8 @@ struct SpatialDirDescriptor {
     std::uint64_t dirRecipeHash = 0;
     Spektrafilm::DirScratchTier scratchTier = Spektrafilm::DirScratchTier::Tier0;
     Spektrafilm::DirDescriptorSupport support = Spektrafilm::DirDescriptorSupport::Inactive;
-    Spektrafilm::DirFrameExtent renderExtent{};
     Spektrafilm::DirFrameExtent fullFrameExtent{};
-    Spektrafilm::DirFrameExtent filterDomainExtent{};
-    Spektrafilm::DirFilterPlan filterPlan{};
+    std::array<Spektrafilm::DirSlot, 4> slots{};
     Spektrafilm::DirScratchPlaneRoles planeRoles{};
     Spektrafilm::DirScratchTier targetScratchTier = Spektrafilm::DirScratchTier::Tier0;
     Spektrafilm::DirScratchPlaneRoles targetPlaneRoles{};
@@ -286,16 +248,10 @@ struct CmyCcTriplet {
 
 namespace Spektrafilm {
 
-    using ::DirNonlinearMode;
     using ::FilmJuicerEffectsRecipe;
     using ::SpatialDirDescriptor;
 
-    // Native workspace policy for an already resolved nonempty DIR operator plan.
-    void resolve_spatial_dir_scratch(SpatialDirDescriptor& descriptor) noexcept;
-
-
-    // Bind the resolved Rust frame math before composing native scratch roles,
-    // aliases and execution hash.
-    bool finish_spatial_dir_descriptor(float pixelSizeUm, SpatialDirDescriptor&);
+    // Add native scratch roles to the resolved Rust spread identity.
+    void finish_spatial_dir_descriptor(std::uint64_t planHash, SpatialDirDescriptor&);
 
 } // namespace Spektrafilm

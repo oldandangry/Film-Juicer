@@ -1,7 +1,12 @@
 #include "Cuda/Diffusion/CufftBinding.h"
 #include "Cuda/JuicerCudaResourceOperations.h"
+#include "Cuda/Film/DirValues.h"
 
 namespace JuicerCuda::ResourceOperations {
+    int dir_band_samples() noexcept {
+        return kDirBandSamples;
+    }
+
     int halation_band_samples() noexcept {
         return 65536;
     }

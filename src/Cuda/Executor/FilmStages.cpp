@@ -326,58 +326,6 @@ namespace JuicerCuda {
         return scratch.filteredCorrectionY && scratch.filteredCorrectionM && scratch.filteredCorrectionC;
     }
 
-    static const Spektrafilm::DirGaussianComponentPlan& spatial_dir_component_or_empty(
-        const Spektrafilm::SpatialDirDescriptor& descriptor,
-        int index) {
-        static const Spektrafilm::DirGaussianComponentPlan kEmpty{};
-        if (index < 0 || index >= descriptor.filterPlan.componentCount) {
-            return kEmpty;
-        }
-        return descriptor.filterPlan.components[static_cast<std::size_t>(index)];
-    }
-
-    static JuicerCuda::SpatialDirFilterOperator cuda_dir_filter_operator(
-        Spektrafilm::DirReferenceOperator referenceOperator) noexcept {
-        switch (referenceOperator) {
-            case Spektrafilm::DirReferenceOperator::Identity:
-                return JuicerCuda::SpatialDirFilterOperator::Identity;
-            case Spektrafilm::DirReferenceOperator::SpektrafilmSmallFirReflect:
-                return JuicerCuda::SpatialDirFilterOperator::FirReflect;
-            case Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect:
-                return JuicerCuda::SpatialDirFilterOperator::YvvReflect;
-            case Spektrafilm::DirReferenceOperator::None:
-                break;
-        }
-        return JuicerCuda::SpatialDirFilterOperator::None;
-    }
-
-    static void bind_spatial_dir_iir(
-        JuicerCuda::SpatialDirFilterSpec& destination,
-        const Spektrafilm::DirGaussianComponentPlan& component,
-        const JuicerProcess::Root::PreparedCudaFrame::SpatialDirPreparedView::BoundaryView&
-            boundary) noexcept {
-        destination.iir.feedforward = component.iir.feedforward;
-        destination.halfGrid = component.halfGrid;
-        std::copy(
-            component.iir.feedback.begin(),
-            component.iir.feedback.end(),
-            std::begin(destination.iir.feedback));
-        destination.horizontalBoundary.initialWeights = boundary.horizontalWeights;
-        destination.horizontalBoundary.initialWeightLength = boundary.horizontalLength;
-        destination.horizontalBoundary.terminalSize = boundary.horizontalTerminalSize;
-        std::copy(
-            boundary.horizontalTerminalMatrix.begin(),
-            boundary.horizontalTerminalMatrix.end(),
-            std::begin(destination.horizontalBoundary.terminalMatrix));
-        destination.verticalBoundary.initialWeights = boundary.verticalWeights;
-        destination.verticalBoundary.initialWeightLength = boundary.verticalLength;
-        destination.verticalBoundary.terminalSize = boundary.verticalTerminalSize;
-        std::copy(
-            boundary.verticalTerminalMatrix.begin(),
-            boundary.verticalTerminalMatrix.end(),
-            std::begin(destination.verticalBoundary.terminalMatrix));
-    }
-
     static void bind_spatial_dir_final_develop_to_payload(
         JuicerCuda::FilmDevelopPayload& payload,
         const JuicerProcess::Root::PreparedCudaFrame::SpatialDirScratchView& scratch) {
@@ -946,32 +894,9 @@ namespace JuicerCuda {
         dirBuildRequest.planes.logRawG = cachedLogRawG;
         dirBuildRequest.planes.logRawR = cachedLogRawR;
         dirBuildRequest.cameraFilmLinear = cameraFilmLinear;
-        dirBuildRequest.gaussian.kernel = resources.gaussian.weights;
-        dirBuildRequest.gaussian.radius = resources.gaussian.radius;
-        dirBuildRequest.gaussian.sigma = resources.gaussian.sigma;
-        const Spektrafilm::DirGaussianComponentPlan& coreComponent =
-            spatial_dir_component_or_empty(descriptor, 0);
-        dirBuildRequest.gaussian.weight = coreComponent.weight;
-        dirBuildRequest.gaussian.filterOperator =
-            cuda_dir_filter_operator(coreComponent.referenceOperator);
-        bind_spatial_dir_iir(
-            dirBuildRequest.gaussian,
-            coreComponent,
-            resources.boundaries[0]);
-        for (int tailIndex = 0; tailIndex < 3; ++tailIndex) {
-            dirBuildRequest.tails[tailIndex].kernel = resources.exponential[tailIndex].weights;
-            dirBuildRequest.tails[tailIndex].radius = resources.exponential[tailIndex].radius;
-            dirBuildRequest.tails[tailIndex].sigma = resources.exponential[tailIndex].sigma;
-            const Spektrafilm::DirGaussianComponentPlan& tailComponent =
-                spatial_dir_component_or_empty(descriptor, tailIndex + 1);
-            dirBuildRequest.tails[tailIndex].weight = tailComponent.weight;
-            dirBuildRequest.tails[tailIndex].filterOperator =
-                cuda_dir_filter_operator(tailComponent.referenceOperator);
-            bind_spatial_dir_iir(
-                dirBuildRequest.tails[tailIndex],
-                tailComponent,
-                resources.boundaries[static_cast<std::size_t>(tailIndex) + 1u]);
-        }
+        std::copy(resources.parts.begin(), resources.parts.end(), dirBuildRequest.parts);
+        dirBuildRequest.carry = resources.carry;
+        dirBuildRequest.bandSamples = resources.bandSamples;
         dirBuildRequest.streamOpaque = stream;
 #if defined(JUICER_TEST_SEAMS)
         JuicerTest::observe_dir_build(descriptor, resources.descriptorHash, dirBuildRequest);

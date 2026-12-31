@@ -106,7 +106,7 @@ fn grain_v2_seed(session: u64, clip: u64, index: i64) -> u32 {
     (word ^ (word >> 31)) as u32
 }
 
-fn fail(category: u32, diagnostic: impl Into<String>) -> edge::Failure {
+pub(super) fn fail(category: u32, diagnostic: impl Into<String>) -> edge::Failure {
     edge::Failure::new(category, diagnostic)
 }
 
@@ -140,39 +140,35 @@ fn polarity(route: ScanRoute) -> Polarity {
     }
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "contain the core's bounded four-slot failure trace without a fallible heap owner"
-)]
 fn dir_math(
     state: &recipe::RenderState,
-    frame: &sys::FjFrame,
     render: Domain,
     full: Domain,
 ) -> Result<sys::FjSpatialDir, edge::Failure> {
     let source = state.dir();
-    let input = dir::frame::Input {
+    let input = dir::spread::Input {
         active: source.active(),
         diffusion_size_um: source.diffusion_size_um(),
         diffusion_tail_um: source.diffusion_tail_um(),
         diffusion_tail_weight: source.diffusion_tail_weight(),
-        pixel_size_um: frame.pixel_size_um,
+        film_mm: state.input().film_format_long_edge_mm(),
         render_extent: render,
         full_frame_extent: full,
         recipe_hash: source.hash(),
     };
-    let result = catch_unwind(AssertUnwindSafe(|| dir::frame::Plan::new(input))).map_err(|_| {
-        fail(
-            sys::FJ_STATUS_INTERNAL_FAILURE,
-            "spatial DIR frame preparation panicked",
-        )
-    })?;
+    let result =
+        catch_unwind(AssertUnwindSafe(|| dir::spread::Plan::new(input))).map_err(|_| {
+            fail(
+                sys::FJ_STATUS_INTERNAL_FAILURE,
+                "spatial DIR frame preparation panicked",
+            )
+        })?;
     match result {
         Ok(Some(plan)) => crate::cuda::dir_frame::projection(&plan),
         Ok(None) => Ok(crate::cuda::dir_frame::empty_math()),
         Err(error) => Err(fail(
             sys::FJ_STATUS_PREPARATION_FAILURE,
-            crate::cuda::dir_frame::failure_diagnostic(error.field()),
+            crate::cuda::dir_frame::failure_diagnostic(error),
         )),
     }
 }
@@ -275,7 +271,7 @@ fn effects_math(
             height: geometry.pixel_definition.height,
         },
         pixel_size_um: frame.pixel_size_um,
-        film_format_long_edge_mm: state.input().film_format_long_edge_mm(),
+        film_format_long_edge_mm: state.input().film_format_long_edge_mm() as f32,
         canonical_x: geometry.canonical_x,
         canonical_y: geometry.canonical_y,
         canonical_width: geometry.canonical_width,
@@ -316,7 +312,7 @@ pub(super) fn prepare(
     let render = checked_extent(frame.render_window, "render window")?;
     let full = checked_extent(frame.full_frame_extent, "full frame")?;
     Ok(edge::FrameDescriptors {
-        spatial_dir: dir_math(state, frame, render, full)?,
+        spatial_dir: dir_math(state, render, full)?,
         grain: legacy_grain_math(state, frame, render, full)?,
         effects: effects_math(state, frame, render)?,
     })

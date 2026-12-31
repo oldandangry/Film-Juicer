@@ -49,20 +49,18 @@ namespace JuicerCuda {
             return false;
         }
         const int densitySamples = static_cast<int>(input.densitySampleCount);
-        if ((input.dirMode != DirNonlinearMode::Inactive)) {
-            if (input.dirHash == 0 ||
-                input.dirAxesHash == 0 ||
-                prepared.dirCouplersHash != input.dirHash) {
+        if (input.dirActive) {
+            if (input.dirHash < 2 || prepared.dirCouplersHash != input.dirHash || !prepared.dir.active) {
                 diagnostic = "The DIR coupler data does not match the prepared film data.";
                 return false;
             }
-            if (!film_curve_ready(prepared.dirDensB, densitySamples) ||
-                !film_curve_ready(prepared.dirDensG, densitySamples) ||
-                !film_curve_ready(prepared.dirDensR, densitySamples)) {
-                diagnostic = "CUDA is missing the DIR density curves.";
-                return false;
+            for (int i = 0; i < 3; ++i) {
+                if (!prepared.dir.shares[i] || !prepared.dir.scale[i] || !prepared.dir.hold[i]) {
+                    diagnostic = "CUDA is missing the DIR tables.";
+                    return false;
+                }
             }
-        } else if (prepared.dirCouplersHash != 0) {
+        } else if (prepared.dirCouplersHash != 0 || prepared.dir.active) {
             diagnostic = "CUDA received DIR resources with DIR turned off.";
             return false;
         }
@@ -162,37 +160,11 @@ namespace JuicerCuda {
         out.filmDevelop.densB = prepared.normalizedDensB;
         out.filmDevelop.densG = prepared.normalizedDensG;
         out.filmDevelop.densR = prepared.normalizedDensR;
-        if ((input.dirMode != DirNonlinearMode::Inactive)) {
-            static_assert(
-                static_cast<int>(DirNonlinearMode::Inactive) ==
-                static_cast<int>(DirMode::Inactive));
-            static_assert(
-                static_cast<int>(DirNonlinearMode::NegativeDonorLangmuir) ==
-                static_cast<int>(DirMode::NegativeDonorLangmuir));
-            static_assert(
-                static_cast<int>(DirNonlinearMode::PositiveReceiverLangmuir) ==
-                static_cast<int>(DirMode::PositiveReceiverLangmuir));
-            out.filmDevelop.dir.mode =
-                static_cast<DirMode>(input.dirMode);
-            for (int donorBgr = 0; donorBgr < 3; ++donorBgr) {
-                for (int receiverBgr = 0; receiverBgr < 3; ++receiverBgr) {
-                    out.filmDevelop.dir.M[donorBgr * 3 + receiverBgr] =
-                        input.dirMatrixRgb[2 - donorBgr][2 - receiverBgr];
-                }
-                out.filmDevelop.dir.dMax[donorBgr] =
-                    input.densityMaxRgb[2 - donorBgr];
-                out.filmDevelop.dir.dRef[donorBgr] =
-                    input.densityRefRgb[2 - donorBgr];
-                out.filmDevelop.dir.donorK[donorBgr] =
-                    input.donorKRgb[2 - donorBgr];
-                out.filmDevelop.dir.receiverCRef[donorBgr] =
-                    input.receiverCRefRgb[2 - donorBgr];
-                out.filmDevelop.dir.receiverKr[donorBgr] =
-                    input.receiverKrRgb[2 - donorBgr];
+        if (input.dirActive) {
+            out.filmDevelop.dir = prepared.dir;
+            for (std::size_t donor = 0; donor < 3; ++donor) {
+                std::copy_n(input.dirWeights[donor].begin(), 3, out.filmDevelop.dir.weights[donor]);
             }
-            out.filmDevelop.dirDensB = prepared.dirDensB;
-            out.filmDevelop.dirDensG = prepared.dirDensG;
-            out.filmDevelop.dirDensR = prepared.dirDensR;
         }
 #if defined(JUICER_TEST_SEAMS)
         JuicerTest::observe_dir_payload(input, prepared, out);

@@ -17,6 +17,7 @@
 #include <limits>
 #include <latch>
 #include <map>
+#include <ranges>
 #include <set>
 #include <span>
 #include <sstream>
@@ -1020,13 +1021,18 @@ namespace {
                 ++printCopies;
             } else if (line.starts_with("CUDA_UPLOAD | label=focused film normalizedDens")) {
                 ++curveCopies;
-            } else if (line.starts_with("CUDA_UPLOAD | filmCurveHash=") && curveCopies != 0) {
+            } else if (line.starts_with("CUDA_UPLOAD | filmCurveHash=")) {
+                // Allocation uses generic curve.x and curve.y labels. Keep
+                // the cold hash even when no named overwrite preceded it.
                 filmRefills.emplace_back(std::stoull(line.substr(line.find('=') + 1)), std::exchange(curveCopies, 0));
             } else if (line.starts_with(kPrintReceiptPrefix)) {
                 auto receipt = parse_print_receipt(line);
                 receipt.copies = std::exchange(printCopies, 0);
                 print.push_back(receipt);
             }
+        }
+        for (const auto& [hash, copies] : filmRefills | std::views::take(3)) {
+            std::cout << "film curve " << hash << " normalized overwrites=" << copies << '\n';
         }
         require(filmRefills.size() >= 3 &&
                     filmRefills[0].first != filmRefills[1].first && filmRefills[0].first == filmRefills[2].first &&
@@ -1407,6 +1413,11 @@ namespace {
         };
         const std::array portra{widened({0.5159F, 0.5934F, 0.2829F}), widened({0.4032F, 0.2488F}), widened({0.2227F, 0.4340F}), widened({0.1829F, 0.1799F})};
         const std::array provia{widened({0.2786F, 0.1257F, 0.3480F}), widened({0.1448F, 0.2003F}), widened({0.0516F, 0.1250F}), widened({0.0518F, 0.3089F})};
+        // Decimal stock values from tests/dir/reference/curves.json. Panel
+        // writes above deliberately retain their historical float rounding.
+        const std::array portraStock{Values{0.5159, 0.5934, 0.2829}, Values{0.4032, 0.2488}, Values{0.2227, 0.4340}, Values{0.1829, 0.1799}};
+        const std::array proviaStock{Values{0.2786, 0.1257, 0.3480}, Values{0.1448, 0.2003}, Values{0.0516, 0.1250}, Values{0.0518, 0.3089}};
+        bool distinguishedStock = false;
         const auto uncreated = [&] {
             auto* effect = host.create_effect();
             host.set_value(effect, "GrainActive", {0});
@@ -1643,7 +1654,8 @@ namespace {
                     std::string(step.label) + " executes the predicted route");
             auto* oracle = uncreated();
             assign(oracle, {{kFilm, {std::string(grade.film)}}, {kRoute, {std::string(grade.route)}}, {kUseStock, {0}}, {kFormatMm, {grade.formatMm}}});
-            const auto& profileStrengths = std::string_view(grade.film) == kProvia ? provia : portra;
+            const bool isSlide = std::string_view(grade.film) == kProvia;
+            const auto& profileStrengths = isSlide ? proviaStock : portraStock;
             const auto& strengths = grade.stock == 0 ? grade.strengths : profileStrengths;
             for (std::size_t lane = 0; lane < names.size(); ++lane) {
                 host.set_value(oracle, names[lane], strengths[lane]);
@@ -1651,6 +1663,13 @@ namespace {
             create(oracle);
             require(picture == run_pass(driver, lifecycle, host, oracle, test, {source}, device),
                     std::string(step.label) + " first picture matches the independently seeded grade");
+            if (grade.stock && !distinguishedStock) {
+                const auto& narrowed = isSlide ? provia : portra;
+                for (std::size_t lane = 0; lane < names.size(); ++lane) {
+                    host.set_value(oracle, names[lane], narrowed[lane]);
+                }
+                distinguishedStock = picture != run_pass(driver, lifecycle, host, oracle, test, {source}, device);
+            }
             require(lifecycle.destroy(oracle) == kOfxStatOK, "release restore checkpoint oracle");
             return picture;
         };
@@ -1709,6 +1728,7 @@ namespace {
             require(lifecycle.destroy(effect) == kOfxStatOK, "release late UI restore instance");
         }
         device.release_images();
+        require(distinguishedStock, "first-frame comparison must detect stock narrowed to panel precision");
         std::puts("First restored pictures matched all 16 independent grades, including omitted RGB and guarded echoes");
         std::puts("Twenty-four film-only notices matched the predicted route writes, route and first picture");
         std::puts("Ordered, interrupted and refused restores matched independently predicted storage and first pictures");
@@ -1836,6 +1856,7 @@ namespace {
             "NegativePush",
         };
         struct DragControls {
+            double amount = 1.0;
             double exposure = 0.0;
             double stops = 0.0;
             bool linked = false;
@@ -1880,7 +1901,9 @@ namespace {
                         "drag getter must succeed at the requested subframe: " + sample.name);
                 require(remaining.erase(sample.name) == 1, "unexpected or repeated drag getter: " + sample.name);
                 require(previousName.empty() || sample.order > previousOrder, "drag getter order");
-                if (sample.name == "Exposure") {
+                if (sample.name == "CouplersAmount") {
+                    require(sample.values == std::vector<InstanceValue>{grade.amount}, "drag sampled DIR amount");
+                } else if (sample.name == "Exposure") {
                     require(sample.values == std::vector<InstanceValue>{grade.exposure}, "drag sampled the expected Exposure");
                 } else if (sample.name == "ScanRoute") {
                     require(sample.values == std::vector<InstanceValue>{std::string(grade.print ? "NegativePrintScan" : test.route)},
@@ -1916,6 +1939,13 @@ namespace {
             }
             return words;
         };
+        for (const double amount : {1., 1.2, 1.8, 2., 1.}) {
+            host.set_value(oracle, "CouplersAmount", {amount});
+            host.set_value(moving, "CouplersAmount", {0.});
+            host.set_timed_double(moving, "CouplersAmount", {.time = test.time, .value = amount});
+            const auto ordinary = still();
+            require(ordinary == drag({.amount = amount}, {0.6, 0.2}), "full-resolution DIR drag and settled frame differ");
+        }
         for (const double exposure : {0.0, 0.125, 0.5, 0.875, 0.0}) {
             host.set_value(oracle, "Exposure", {exposure});
             host.set_value(moving, "Exposure", {-1.0});
@@ -2011,6 +2041,7 @@ namespace {
                 "settled Print route matched its full-resolution manual grade with visible preflash");
         require(lifecycle.destroy(moving) == kOfxStatOK && lifecycle.destroy(oracle) == kOfxStatOK, "destroy drag effects");
         device.release_images();
+        std::puts("Five DIR amount requests matched ordinary 3840 by 2160 pictures exactly");
         std::puts("Five drag requests, a crossing edit and its settled frame matched ordinary 3840 by 2160 pictures exactly");
         std::puts("Seven Push/Pull drag requests and the crossing and settled frames matched 3840 by 2160 pictures exactly");
         std::puts("A 3840 by 2160 Direct-to-Print crossing and settled frame matched ordinary grades with observable timed preflash");
@@ -2360,26 +2391,149 @@ namespace {
         std::filesystem::path artifacts;
     };
 
-    int film_processing(const FilmProcessingInputs& input) {
-        const CudaDriver driver;
-        driver.check(driver.init(0), "initialize CUDA driver");
-        CUcontext original = nullptr;
-        driver.check(driver.getCurrent(&original), "read CUDA context");
-        ContextRestore restore(driver, original);
-        require_cuda(cudaSetDevice(0), "select CUDA device");
+    // Each settled control is a new effect restored before create. The moving
+    // instance has different current values and gets no change notifications.
+    void check_dir_controls(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device, [[maybe_unused]] const std::filesystem::path& trace) {
+        using Values = std::vector<InstanceValue>;
+        using Grade = std::map<std::string, Values>;
+        constexpr double kMaximum = std::numeric_limits<float>::max();
+        struct Range {
+            const char* name;
+            unsigned lanes;
+            double low;
+            double high;
+        };
+        for (auto test : kOrdinaryCases) {
+            const bool slide = std::string_view(test.route).starts_with("Positive");
+            const auto* k = slide ? "CouplersLangmuirReceiverKRgb" : "CouplersLangmuirDonorKRgb";
+            const std::array ranges{
+                Range{"FilmGammaFactor", 1, 0.05, 4.}, Range{"CameraFilmFormatMm", 1, 8., 120.}, Range{"CouplersAmount", 1, 0., 2.}, Range{"CouplersInhibitionSameLayer", 1, 0., 2.}, Range{"CouplersInhibitionInterlayer", 1, 0., 2.}, Range{"CouplersDiffusionSizeUm", 1, 0., 200.}, Range{"CouplersDiffusionTailWeight", 1, 0., 1.}, Range{"CouplersDiffusionTailUm", 1, 0., kMaximum}, Range{"CouplersGammaSameLayerRgb", 3, 0., 4.}, Range{"CouplersGammaInterlayerRToGb", 2, 0., 4.}, Range{"CouplersGammaInterlayerGToRb", 2, 0., 4.}, Range{"CouplersGammaInterlayerBToRg", 2, 0., 4.}, Range{k, 3, 0.1, kMaximum}};
+            test.width = 192;
+            test.height = 96;
+            test.components = 4;
+            const auto source = initial_source(test);
+            const auto bytes = source.size() * sizeof(float);
+            require_cuda(cudaMalloc(&device.source, bytes), "allocate DIR source");
+            require_cuda(cudaMalloc(&device.destination, bytes), "allocate DIR destination");
+            const auto make = [&](const Grade& saved) {
+                auto* effect = host.create_effect();
+                author_parameters(host, effect, test);
+                host.set_value(effect, "FilmProfileKey", {std::string(slide ? "fujifilm_provia_100f" : "kodak_portra_400")});
+                host.set_value(effect, "GlareActive", {0});
+                for (const auto& [name, values] : saved) {
+                    host.set_value(effect, name, values);
+                }
+                require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create DIR control instance");
+                lifecycle.created(effect);
+                configure(host, effect, test, device);
+                return effect;
+            };
+            auto* moving = make({});
+            Grade initial{{"CouplersActive", {1}}, {"CouplersGammaUseStock", {0}}};
+            for (const auto& range : ranges) {
+                initial.emplace(range.name, host.value(moving, range.name));
+            }
+            initial["CameraFilmFormatMm"] = {8.};
+            initial["CouplersDiffusionSizeUm"] = {150.};
+            std::size_t frames = 0, getters = 0;
+            const auto render = [&](OfxImageEffectHandle effect, const Grade& grade, unsigned flags) {
+                host.set_property(host.action_args(), kOfxPropTime, {test.time});
+                host.set_property(host.action_args(), kOfxImageEffectPropInteractiveRenderStatus, {static_cast<int>(flags & 1U)});
+                host.set_property(host.action_args(), kOfxImageEffectPropRenderQualityDraft, {static_cast<int>(flags >> 1)});
 #if JUICER_DIAGNOSTICS_COMPILED
-        const ScratchBundle scratch(input.artifacts, "film-processing");
-        const auto trace = scratch.directory() / "native.log";
-        set_trace_environment(trace);
+                const auto begin = std::filesystem::exists(trace) ? std::filesystem::file_size(trace) : 0;
 #endif
-        Module module(input.module);
-        InstanceHost host;
-        Lifecycle lifecycle(check_discovery(module, input.module, "com.juicer.Juicer"), host);
-        require(lifecycle.load() == kOfxStatOK, "load processing module");
-        require(lifecycle.call(kOfxImageEffectActionDescribeInContext, host.descriptor_handle(), host.context_args()) == kOfxStatOK,
-                "describe processing module");
-        DeviceBuffers device;
-        require_cuda(cudaStreamCreateWithFlags(&device.stream, cudaStreamNonBlocking), "create processing stream");
+                auto words = run_pass(driver, lifecycle, host, effect, test, {source}, device);
+#if JUICER_DIAGNOSTICS_COMPILED
+                const auto receipt = read_render_receipt(trace, begin);
+                require(receipt.submissions == 1 && receipt.status == FJ_STATUS_SUCCESS, "one successful DIR submission per request");
+#endif
+                ++frames;
+                std::set<std::string> seen;
+                for (const auto& read : host.parameter_reads()) {
+                    require(read.time == test.time && read.status == kOfxStatOK && seen.insert(read.name).second,
+                            "one timed read per control: " + read.name);
+                    if (const auto it = grade.find(read.name); it != grade.end()) {
+                        require(read.values == it->second, "unexpected DIR control sample: " + read.name);
+                    }
+                }
+                getters += seen.size();
+                const auto positive = [&](const char* name) {
+                    return std::get<double>(grade.at(name).front()) > 0.;
+                };
+                const bool on = std::get<int>(grade.at("CouplersActive").front()) != 0;
+                const bool active = on && positive("CouplersAmount");
+                for (const auto& [name, value] : grade) {
+                    bool required = true;
+                    if (name == "CouplersAmount") {
+                        required = on;
+                    } else if (name.starts_with("Couplers") && name != "CouplersActive" && name != "CouplersGammaUseStock") {
+                        required = active;
+                        if (name.starts_with("CouplersGamma")) {
+                            required &= std::get<int>(grade.at("CouplersGammaUseStock").front()) == 0;
+                        } else if (name.starts_with("CouplersDiffusionTail")) {
+                            required &= positive("CouplersDiffusionSizeUm") && (name.ends_with("Weight") || positive("CouplersDiffusionTailWeight"));
+                        }
+                    }
+                    require(seen.contains(name) == required, "conditional DIR read: " + name);
+                }
+                return words;
+            };
+            std::size_t edits = 0;
+            const auto compare = [&](const Grade& grade) {
+                constexpr std::array times{37.25, 4., 19.75};
+                test.time = times[edits % times.size()];
+                for (const auto& [name, values] : grade) {
+                    host.set_timed_value(moving, name, test.time, values);
+                }
+                const auto picture = render(moving, grade, static_cast<unsigned>(edits % 3 + 1));
+                auto* settled = make(grade);
+                require(picture == render(settled, grade, 0), "full-resolution drag differs from first settled frame " + std::to_string(edits));
+                require(lifecycle.destroy(settled) == kOfxStatOK, "release freshly restored DIR instance");
+                ++edits;
+                return picture;
+            };
+            const auto baseline = compare(initial);
+            require(compare(initial) == baseline, "warm DIR frame");
+            auto off = initial;
+            off["CouplersActive"] = {0};
+            const auto inactive = compare(off);
+            require(inactive != baseline, "active DIR visible in control picture");
+            for (const bool high : {false, true}) {
+                auto combined = initial;
+                for (const auto& range : ranges) {
+                    const Values end(range.lanes, high ? range.high : range.low);
+                    combined[range.name] = end;
+                    auto one = initial;
+                    one[range.name] = end;
+                    const auto picture = compare(one);
+                    if (!high && std::string_view(range.name) == "CouplersAmount") {
+                        require(picture == inactive, "zero DIR amount");
+                    }
+                }
+                compare(combined);
+            }
+            auto idle = initial;
+            idle["CouplersInhibitionSameLayer"] = idle["CouplersInhibitionInterlayer"] = {0.};
+            require(compare(idle) == inactive, "zero effective strength");
+            auto stock = initial;
+            stock["CouplersGammaUseStock"] = {1};
+            const auto fromStock = compare(stock);
+            stock["CouplersGammaSameLayerRgb"] = {4., 4., 4.};
+            require(compare(stock) == fromStock, "dormant custom change");
+            for (double amount : {0.00001, 0.18, 0.77, 1.20, std::nextafter(1.20, 2.), 1.78, 2., 1.20, 0.18}) {
+                auto grade = initial;
+                grade["CouplersAmount"] = {amount};
+                compare(grade);
+            }
+            require(compare(initial) == baseline, "return to original DIR picture");
+            require(lifecycle.destroy(moving) == kOfxStatOK, "release moving DIR instance");
+            device.release_images();
+            std::cout << test.route << " DIR edits=" << edits << " frames=" << frames << " timed getters=" << getters << '\n';
+        }
+    }
+
+    void check_processing_edits(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device, [[maybe_unused]] const std::filesystem::path& trace) {
         using Values = std::vector<InstanceValue>;
         for (const auto& test : kOrdinaryCases) {
             const bool positive = std::string_view(test.route).starts_with("Positive");
@@ -2570,6 +2724,35 @@ namespace {
         std::puts("Rejected processing requests produced zero Debug native outcomes");
 #endif
         check_late_processing_completion(driver, lifecycle, host, device);
+    }
+
+    int film_processing(const FilmProcessingInputs& input, bool dirControls) {
+        const CudaDriver driver;
+        driver.check(driver.init(0), "initialize CUDA driver");
+        CUcontext original = nullptr;
+        driver.check(driver.getCurrent(&original), "read CUDA context");
+        ContextRestore restore(driver, original);
+        require_cuda(cudaSetDevice(0), "select CUDA device");
+#if JUICER_DIAGNOSTICS_COMPILED
+        const ScratchBundle scratch(input.artifacts, dirControls ? "dir-controls" : "film-processing");
+        const auto trace = scratch.directory() / "native.log";
+        set_trace_environment(trace);
+#else
+        const std::filesystem::path trace;
+#endif
+        Module module(input.module);
+        InstanceHost host;
+        Lifecycle lifecycle(check_discovery(module, input.module, "com.juicer.Juicer"), host);
+        require(lifecycle.load() == kOfxStatOK, "load processing module");
+        require(lifecycle.call(kOfxImageEffectActionDescribeInContext, host.descriptor_handle(), host.context_args()) == kOfxStatOK,
+                "describe processing module");
+        DeviceBuffers device;
+        require_cuda(cudaStreamCreateWithFlags(&device.stream, cudaStreamNonBlocking), "create processing stream");
+        if (dirControls) {
+            check_dir_controls(driver, lifecycle, host, device, trace);
+        } else {
+            check_processing_edits(driver, lifecycle, host, device, trace);
+        }
         device.close();
         require(lifecycle.unload() == kOfxStatOK && !host.callback_error(), "unload processing module");
         module.close();
@@ -3498,6 +3681,9 @@ namespace {
         configure(host, effect, warmTest, device);
         host.set_property(host.action_args(), kOfxPropTime, {37.375});
         const auto warmSource = initial_source(warmTest);
+        (void)run_pass(driver, lifecycle, host, effect, warmTest, {warmSource}, device);
+        // The first pass retires the large Print frame's DIR tables. Let the
+        // next pass collect them after stream completion, before closing the gate.
         (void)run_pass(driver, lifecycle, host, effect, warmTest, {warmSource}, device);
         {
             StreamGate gate(device.stream);
@@ -5668,8 +5854,8 @@ int main(int argc, char** argv) {
         if (argc == 4 && (mode == "--compare-unpushed-dir" || mode == "--compare-linked-dir")) {
             return compare_dir(argv[2], argv[3], mode == "--compare-linked-dir");
         }
-        if ((argc == 3 || argc == 4) && mode == "--film-processing") {
-            return film_processing({.module = argv[2], .artifacts = argc == 4 ? std::filesystem::path(argv[3]) : std::filesystem::temp_directory_path()});
+        if ((argc == 3 || argc == 4) && (mode == "--film-processing" || mode == "--dir-controls")) {
+            return film_processing({.module = argv[2], .artifacts = argc == 4 ? std::filesystem::path(argv[3]) : std::filesystem::temp_directory_path()}, mode == "--dir-controls");
         }
         if (argc == 7) {
             constexpr std::array profiles{

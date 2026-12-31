@@ -10,7 +10,6 @@
 #include "SpectralData.h"
 #include "GamutCompression.h"
 #include "Scanner.h"
-#include "JuicerDirBoundary.h"
 #include "juicer_host_preparation.h"
 
 #include "Logging.h"
@@ -1115,8 +1114,8 @@ namespace JuicerCuda {
         printMainComplete = false;
         printPreflashComplete = false;
         noiseComplete = false;
-        for (auto& boundary : spatialDirBoundaries) {
-            boundary.complete = false;
+        for (auto& starts : dirStarts) {
+            starts.complete = false;
         }
     }
 
@@ -1516,17 +1515,20 @@ namespace JuicerCuda {
         free_curve(resources, resources.densG, &outError);
         free_curve(resources, resources.densR, &outError);
         free_density_layers(resources, outError);
-        free_curve(resources, resources.dirDensB, &outError);
-        free_curve(resources, resources.dirDensG, &outError);
-        free_curve(resources, resources.dirDensR, &outError);
+        for (auto& receiver : resources.dirReceivers) {
+            free_owned_device_noexcept(resources, receiver.shares, &outError);
+            free_owned_device_noexcept(resources, receiver.scale, &outError);
+            free_owned_device_noexcept(resources, receiver.hold, &outError);
+            receiver = {};
+        }
         free_curve(resources, resources.sensB, &outError);
         free_curve(resources, resources.sensG, &outError);
         free_curve(resources, resources.sensR, &outError);
         free_tables(resources, outError);
         clear_gaussian_cache(resources);
-        for (auto& boundary : resources.spatialDirBoundaries) {
-            free_owned_device_noexcept(resources, boundary.weights, &outError);
-            boundary = Resources::DeviceSpatialDirBoundary{};
+        for (auto& starts : resources.dirStarts) {
+            free_owned_device_noexcept(resources, starts.weights, &outError);
+            starts = Resources::DirStarts{};
         }
         free_optics_scratch(resources, resources.scannerScratch, outError);
         free_spatial_dir_scratch(
@@ -1721,9 +1723,10 @@ namespace JuicerCuda {
             Diffusion::invalidate_diffusion_resources_after_proven_context_loss(
                 resources.diffusion);
             clear_gaussian_cache(resources);
-            for (auto& boundary : resources.spatialDirBoundaries) {
-                boundary = Resources::DeviceSpatialDirBoundary{};
+            for (auto& starts : resources.dirStarts) {
+                starts = Resources::DirStarts{};
             }
+            resources.dirReceivers = {};
             resources.grainV2Banks.clear();
             resources.deviceAllocationRecords.clear();
             resources.contextLossOnlyDeviceAllocationRecords.clear();

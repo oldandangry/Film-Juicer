@@ -67,10 +67,27 @@ namespace {
         std::size_t _count;
     };
 
+    // Historical 3b comparator only. Film no longer clamps infinite
+    // exposure to an axis endpoint before multiplying by gamma.
+    static __device__ __forceinline__ float previous_infinite_exposure(float logE, const JuicerCuda::DeviceCurveView& curve) {
+        if (device_isfinite(logE) || isnan(logE)) {
+            return logE;
+        }
+        const int begin = curve.domainBegin;
+        const int end = curve.domainEnd;
+
+        const float xmin = ldg_f(curve.x + begin);
+        const float xmax = ldg_f(curve.x + end);
+        if (!(xmax >= xmin)) {
+            return logE;
+        }
+        return (logE > 0.0f) ? xmax : xmin;
+    }
+
     __global__ void sample_curve_kernel(JuicerCuda::DeviceCurveView curve, const float* queries, float* out, int count) {
         const int index = static_cast<int>(threadIdx.x);
         if (index < count) {
-            const float query = sanitize_inf_logE_for_curve_device(queries[index], curve);
+            const float query = previous_infinite_exposure(queries[index], curve);
             out[index] = sample_density_at_logE_device(curve, query, 1.0f);
         }
     }
@@ -121,7 +138,7 @@ namespace {
         const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
         if (i < count) {
             const auto reading = JuicerCuda::read_finished_film(curve, raw[i], gamma);
-            const float sanitized = sanitize_inf_logE_for_curve_device(raw[i], curve);
+            const float sanitized = previous_infinite_exposure(raw[i], curve);
             out[4 * i] = static_cast<float>(i);
             out[4 * i + 1] = reading.gradedLogExposure;
             out[4 * i + 2] = reading.density;
@@ -381,19 +398,22 @@ namespace {
         film.densG = {axis.data(), magenta.data(), 3, 0, 2};
         film.densB = {axis.data(), yellow.data(), 3, 0, 2};
         film.gammaFactorR = film.gammaFactorG = film.gammaFactorB = 0.5f;
+        // Diagonal weights make grey and arriving shares identical for
+        // every dye. Infinite log exposure still reaches the final knot.
+        DeviceFloats shares(3), hold(std::size_t{4097} * 2);
+        shares.upload(std::array{0.0f, 2.0f / 3.0f, 1.0f});
+        require_cuda(cudaMemset(hold.data(), 0, 4097 * sizeof(double)));
         for (const bool active : {false, true}) {
             if (active) {
-                // Zero spatial width still uses the active, pre-gamma infinity replacement.
-                film.dir.mode = JuicerCuda::DirMode::NegativeDonorLangmuir;
-                for (float& knee : film.dir.donorK) {
-                    knee = 1.0f;
+                film.dir.active = 1;
+                for (int i = 0; i < 3; ++i) {
+                    film.dir.weights[i][i] = 1;
+                    film.dir.shares[i] = shares.data();
+                    film.dir.hold[i] = reinterpret_cast<const double*>(hold.data());
                 }
-                film.dirDensR = film.densR;
-                film.dirDensG = film.densG;
-                film.dirDensB = film.densB;
             }
-            check_source_and_camera(film, [active](const DeviceFloats& c, const DeviceFloats& m, const DeviceFloats& y) {
-                const float last = active ? 0.5f : 1.0f;
+            check_source_and_camera(film, [](const DeviceFloats& c, const DeviceFloats& m, const DeviceFloats& y) {
+                constexpr float last = 1.0f;
                 EXPECT_EQ(c.download(), (std::vector{0.25f, 1.0f, last}));
                 EXPECT_EQ(m.download(), (std::vector{1.0f, 2.0f, 2 * last}));
                 EXPECT_EQ(y.download(), (std::vector{3.0f, 4.0f, 4 * last}));

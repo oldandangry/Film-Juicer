@@ -92,9 +92,17 @@ cover 1,350,360 device readings. For example, on unpushed C200, interval
 40 (zero-based), the first column at midpoint `bff1b1b4` gives `3d83f885`.
 Rounding the product before the add would give `3d83f884`.
 
-The [GPU test](../../profile/native_cuda_safety_test.cu) checks the graded
-word and both device results. The old sampler remains in use for active
-DIR and paper. Separate constructed cases isolate the differences.
+With DIR inactive, [`read_finished_film`](../../../src/Cuda/Film/FilmTables.cuh)
+reads the finished film curve. With DIR active,
+[`develop_dir`](../../../src/Cuda/Film/DirDensity.cuh) calls `dir_density`
+for each receiver. When the grey and arriving holds are equal, `read_dir`
+reads the finished axis directly. Otherwise it reads the density on the
+derived binary64 scale after applying the hold difference.
+
+[Print paper](../../../src/Cuda/JuicerCudaDeviceHelpers.cuh) still uses
+`sample_density_at_logE_device`. The [GPU test](../../profile/native_cuda_safety_test.cu)
+uses that sampler to compare the previous film reading with the finished
+reading and checks the graded word. Separate cases isolate the differences.
 
 | Input | Previous film word | Finished film word |
 | --- | --- | --- |
@@ -143,6 +151,94 @@ read the same densities there. Round the pixel gamma product, the donor
 shares, the weights and each RGB mix step to binary32. Hold interpolation
 uses a separate binary64 subtraction, multiplication and addition. The
 last interpolation step for film samples is fused to the table precision.
+
+## Compounding, spread and the fractional developments
+
+[reversals.json](reversals.json) fixes 21 historical reversal requests.
+The 15 distinct developments are captured from PR 5 (`1a77e279`).
+Use `hundredths / 100` in binary64, Link off, layers enabled, gamma 1,
+the named negative stock and both Direct and Print. Take the normal
+axis and decimal stock strengths from `curves.json`. Read the normalized
+CMY words from the developed film in the order above. Each zero-based
+`curve` indexes one packed string, numbered in order of first use.
+The [Rust tests](../../../rust/film-juicer-core/src/film/dir/activation_tests.rs)
+check the entire development on each route and pin the case order and
+original intervals separately. Widen the binary32 Amount word exactly,
+use the decimal multiplier for both controls and leave the knees at 1.
+
+[activation.json](activation.json) follows the input order in each group.
+`stock` covers all 88 approved developments. `reversals` probes both
+ends of the named interval, both adjacent floats at each end and 15
+interior points. Each probe samples grey and a colour that changes the
+named layer. `custom` includes both polarities, an idle receiver, a
+nonmonotone donor, the hold subtraction witness and an overflowing
+binary32 scale. The fifth example puts two red samples at one place on
+the derived scale. The later density counts there. Grey still reads the
+original film directly. The full scale remains binary64.
+
+Packed words are most significant digit first. Shares are donor RGB
+planes and weights are donor rows by receiver column. Scales and holds
+are receiver columns. Pixel records give raw RGB log exposures, mixed
+shares and developed densities in RGB layer order. The examples, selected
+stocks and reversal ramps include complete tables for device comparisons.
+The hold digests cover all 4,097 binary64 words per receiver. Each digest
+uses FNV-1a 64 over the little-endian bytes of successive words.
+
+`spread` gives the full dimensions, format in mm, physical widths in µm
+and tail weight. It records the executing width, share, grid, update
+factor and applicable coefficients for each slot. Each wide part has
+three step coefficients, nine row-major turn weights and a digest over
+horizontal then vertical starts, three doubles per position. Small
+grids also keep the starts and top-first source and result pixels.
+Micrometre-pitch synthetic grids isolate the filter thresholds.
+
+The Windows Python 3.13 calculation supplied the records. The check
+compares independently prepared scales within 1e−14 absolute because
+the system `expm1` functions differ. It checks every other recorded word
+exactly. A device using the same tables must match every result bit.
+The 0.0001 D limit applies only to protected rounding reversals in real
+film tests. It is never a table or pixel comparison tolerance.
+
+Run the check commands above and the focused Rust tests below. The
+second command is only for approved maintenance and requires a new path.
+
+```sh
+cargo nextest run --locked -p film-juicer-core --release -E 'test(film::dir::activation_tests::)'
+python3.13 -B -S scripts/generate-dir-reference.py --activation-output proposed-activation.json
+```
+
+Build `JuicerDirTests` and select `^Film\.Gpu\.(Dir|DirSpread)$` with CTest.
+The first selection checks the mixed shares for all 88 inputs. For every
+complete table it also checks the final densities with local and supplied
+arrivals. Each fractional case has a named ramp with 42 grey and colour
+probes. The second selection checks all 23 active small pictures, repeating
+the wide sweeps whole and in bands of one and seven samples. Device memory
+starts with the bottom row. Stored reference pictures start with the top.
+The separate `DirPilot.Sweeps` measurement uses synthetic starting weights
+and requires a guarded run.
+
+## Controls and scanner layouts
+
+`controls.json` uses the 64 control inputs in the earlier film fixtures.
+All 32 active cases have weights, full scales and share and hold digests.
+The other 32 are inactive. `layouts.json` uses the earlier scanner inputs
+with linear test curves, diagonal coupling and a three-pixel core. It
+supplies arrivals and scanned outputs, and the coefficients and starts
+for the test grids. Run `--check` as above. For separately approved
+maintenance, use a fresh destination for each output.
+
+```sh
+python3.13 -B -S scripts/generate-dir-reference.py --control-output proposed-controls.json
+python3.13 -B -S scripts/generate-dir-reference.py --layout-output proposed-layouts.json
+```
+
+The [picture tests](../picture_test.cpp) inspect the actual tables and
+device readbacks. For a separate, explicit rounding study, set
+`FJ_DIR_STUDY` to an unused JSONL path. Run the core's ignored
+`protected_moves` test in Release, then run `DirStudy.Witnesses` in
+`JuicerDirTests` with that file. For a separate set of generated profiles,
+set `FJ_DIR_PROFILES` to the input paths separated as for PATH. These
+operations are independent of normal test discovery and fixture generation.
 
 ## Attribution
 

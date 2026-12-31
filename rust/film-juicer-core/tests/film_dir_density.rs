@@ -37,25 +37,25 @@ fn fixture(kind: &str) -> Value {
 fn bits(v: &[f32]) -> Value {
     json!(v.iter().map(|v| v.to_bits()).collect::<Vec<_>>())
 }
-fn floats<const N: usize>(v: &Value) -> [f32; N] {
-    std::array::from_fn(|i| f32::from_bits(v[i].as_u64().unwrap() as u32))
+fn controls_from_words<const N: usize>(v: &Value) -> [f64; N] {
+    std::array::from_fn(|i| f64::from(f32::from_bits(v[i].as_u64().unwrap() as u32)))
 }
 fn params(v: &Value) -> dir::Params {
     dir::Params {
         active: v["active"].as_bool().unwrap(),
-        amount: floats::<1>(&v["amount"])[0],
-        inhibition_same_layer: floats::<2>(&v["inhibition"])[0],
-        inhibition_interlayer: floats::<2>(&v["inhibition"])[1],
-        diffusion_size_um: floats::<3>(&v["diffusion"])[0],
-        diffusion_tail_um: floats::<3>(&v["diffusion"])[1],
-        diffusion_tail_weight: floats::<3>(&v["diffusion"])[2],
+        amount: controls_from_words::<1>(&v["amount"])[0],
+        inhibition_same_layer: controls_from_words::<2>(&v["inhibition"])[0],
+        inhibition_interlayer: controls_from_words::<2>(&v["inhibition"])[1],
+        diffusion_size_um: controls_from_words::<3>(&v["diffusion"])[0],
+        diffusion_tail_um: controls_from_words::<3>(&v["diffusion"])[1],
+        diffusion_tail_weight: controls_from_words::<3>(&v["diffusion"])[2],
         gamma_use_stock: v["stock"].as_bool().unwrap(),
-        gamma_same_layer_rgb: floats(&v["same"]),
-        gamma_interlayer_r_to_gb: floats(&v["red"]),
-        gamma_interlayer_g_to_rb: floats(&v["green"]),
-        gamma_interlayer_b_to_rg: floats(&v["blue"]),
-        langmuir_donor_k_rgb: floats(&v["donor_k"]),
-        langmuir_receiver_k_rgb: floats(&v["receiver_k"]),
+        gamma_same_layer_rgb: controls_from_words(&v["same"]),
+        gamma_interlayer_r_to_gb: controls_from_words(&v["red"]),
+        gamma_interlayer_g_to_rb: controls_from_words(&v["green"]),
+        gamma_interlayer_b_to_rg: controls_from_words(&v["blue"]),
+        langmuir_donor_k_rgb: controls_from_words(&v["donor_k"]),
+        langmuir_receiver_k_rgb: controls_from_words(&v["receiver_k"]),
     }
 }
 fn route(tag: u64) -> ScanRoute {
@@ -67,16 +67,33 @@ fn route(tag: u64) -> ScanRoute {
         _ => panic!("fixture route"),
     }
 }
-fn project(recipe: &dir::Recipe) -> Value {
-    json!({"polarity":match recipe.polarity() { Some(Polarity::Negative)=>0,Some(Polarity::Positive)=>1,None=>2 },
-        "active":recipe.active(),"mode":match recipe.mode() {dir::Mode::Inactive=>0,dir::Mode::NegativeDonorLangmuir=>1,dir::Mode::PositiveReceiverLangmuir=>2},
-        "matrix":recipe.matrix_rgb().iter().map(|v|bits(v)).collect::<Vec<_>>(),
-        "diffusion":bits(&[recipe.diffusion_size_um(),recipe.diffusion_tail_um(),recipe.diffusion_tail_weight()]),
-        "maximum":bits(recipe.density_max_rgb()),"reference":bits(recipe.density_ref_rgb()),"donor_k":bits(recipe.donor_k_rgb()),
-        "receiver_c_ref":bits(recipe.receiver_c_ref_rgb()),"receiver_kr":bits(recipe.receiver_kr_rgb()),
-        "axes":recipe.compensated_axes_rgb().iter().map(|v|bits(v)).collect::<Vec<_>>(),
-        "axes_hash":recipe.compensated_axes_hash(),"hash":recipe.hash()})
+fn check_recipe(recipe: &dir::Recipe, active: bool) {
+    assert_eq!(recipe.active(), active);
+    assert_eq!(recipe.tables().is_some(), active);
+    if let Some(tables) = recipe.tables() {
+        assert!(recipe.hash() > 1);
+        for i in 0..3 {
+            assert!(tables.scale[i].windows(2).all(|p| p[0] < p[1]));
+            assert!(tables.shares[i].iter().all(|v| v.is_finite()));
+            assert_eq!(tables.hold[i].len(), 4097);
+            assert!(
+                tables.hold[i]
+                    .windows(2)
+                    .all(|p| p[0] <= p[1] && p[1].is_finite())
+            );
+        }
+    } else {
+        assert_eq!(recipe.hash(), 0);
+    }
 }
+
+fn digest(bytes: impl Iterator<Item = u8>) -> String {
+    let hash = bytes.fold(0xcbf29ce484222325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    });
+    format!("{hash:016x}")
+}
+
 #[test]
 fn exact_native_dir_and_bounds() {
     let assets = Assets::new(root().join("Resources"));
@@ -111,19 +128,59 @@ fn exact_native_dir_and_bounds() {
         "duplicate case IDs: {}",
         "native-dir-density-cases"
     );
-    for (case, id) in cases.iter().zip(&ids) {
+    let expected: Vec<Value> = serde_json::from_slice(
+        &fs::read(root().join("tests/dir/reference/controls.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cases.len(), expected.len());
+    for ((case, id), tables) in cases.iter().zip(&ids).zip(expected) {
         let row = AsRef::<str>::as_ref(&(id)).to_owned();
         let development = film::Development::new(
             assets.film(case["key"].as_str().unwrap()).unwrap(),
             film::Params {
-                gamma_factor: floats::<1>(&case["gamma"])[0],
+                gamma_factor: controls_from_words::<1>(&case["gamma"])[0] as f32,
                 layers_required: false,
                 requested_route: route(case["route"].as_u64().unwrap()),
             },
         )
         .unwrap();
-        let recipe = dir::Recipe::new(&development, params(&case["controls"])).unwrap();
-        assert_eq!(project(&recipe), case["dir"], "{}", case["key"]);
+        let recipe = dir::Recipe::new(
+            &development,
+            params(&case["controls"]),
+            controls_from_words::<1>(&case["gamma"])[0],
+        )
+        .unwrap();
+        check_recipe(&recipe, !tables.is_null());
+        if let Some(actual) = recipe.tables() {
+            let weights = actual
+                .weights
+                .as_flattened()
+                .iter()
+                .map(|w| format!("{:08x}", w.to_bits()))
+                .collect::<String>();
+            assert_eq!(weights, tables["weights"]);
+            for j in 0..3 {
+                assert_eq!(
+                    digest(actual.shares[j].iter().copied().flat_map(f32::to_le_bytes)),
+                    tables["shares"][j]
+                );
+                assert_eq!(
+                    digest(actual.hold[j].iter().copied().flat_map(f64::to_le_bytes)),
+                    tables["hold"][j]
+                );
+                let scale = tables["scale"][j].as_str().unwrap();
+                assert_eq!(scale.len(), actual.scale[j].len() * 16);
+                for (i, &sample) in actual.scale[j].iter().enumerate() {
+                    let control = f64::from_bits(
+                        u64::from_str_radix(&scale[16 * i..16 * (i + 1)], 16).unwrap(),
+                    );
+                    assert!(
+                        (sample - control).abs() <= 1e-14,
+                        "{row} channel {j} sample {i}"
+                    );
+                }
+            }
+        }
         let minimum = density::Minimum::new([0.07, 0.08, 0.12]).unwrap();
         assert_eq!(bits(minimum.cmy()), case["grain_minimum"]);
         let bounds = density::Bounds::new(&development, &minimum).unwrap();
@@ -201,28 +258,33 @@ fn original_exposure_spans_and_bypasses() {
             }
             4 => {
                 controls.gamma_use_stock = false;
-                controls.gamma_same_layer_rgb[0] = f32::INFINITY;
+                controls.gamma_same_layer_rgb[0] = f64::INFINITY;
             }
             5 => controls.langmuir_donor_k_rgb[0] = 0.0,
             6 => controls.amount = -1.0,
             _ => {}
         }
-        let result = dir::Recipe::new(&development, controls);
-        assert_eq!(result.is_ok(), case["success"].as_bool().unwrap(), "{name}");
-        if let Ok(recipe) = result {
-            let view = project(&recipe);
-            for field in ["polarity", "mode", "axes", "axes_hash", "hash"] {
-                assert_eq!(view[field], case[field], "{name} {field}");
-            }
-        } else {
-            let error = result.err().unwrap();
-            match case["kind"].as_u64().unwrap() {
-                4 => assert!(matches!(error, dir::Error::Matrix)),
-                _ if name == "singleton" => assert!(matches!(error, dir::Error::DensityMaximum)),
-                5 if name == "finite-wide" => {
-                    assert!(matches!(error, dir::Error::DonorK { channel: 0 }));
+        match case["kind"].as_u64().unwrap() {
+            4 => assert!(
+                dir::DirField::GammaSame
+                    .checked(controls.gamma_same_layer_rgb[0])
+                    .is_err()
+            ),
+            5 => assert!(
+                dir::DirField::DonorK
+                    .checked(controls.langmuir_donor_k_rgb[0])
+                    .is_err()
+            ),
+            6 => assert!(dir::DirField::Amount.checked(controls.amount).is_err()),
+            kind => {
+                let result = dir::Recipe::new(&development, controls, 1.0);
+                assert_eq!(result.is_ok(), case["success"].as_bool().unwrap(), "{name}");
+                match result {
+                    Ok(recipe) => check_recipe(&recipe, kind == 0),
+                    Err(dir::Error::DensityMaximum) if name == "singleton" => {}
+                    Err(dir::Error::LogExposure { sample: 1 }) if name != "singleton" => {}
+                    Err(error) => panic!("{name} {error}"),
                 }
-                _ => assert!(matches!(error, dir::Error::LogExposure { sample: 1 })),
             }
         }
         assert!(
@@ -351,9 +413,9 @@ fn focused_native_conditionals_and_minima() {
                 4 => controls.diffusion_tail_um = 123.4567,
                 5 => {
                     controls.active = false;
-                    controls.amount = f32::NAN;
+                    controls.amount = f64::NAN;
                 }
-                6 => controls.amount = f32::NAN,
+                6 => controls.amount = f64::NAN,
                 7 => controls.langmuir_donor_k_rgb[0] = 0.0,
                 8 => controls.langmuir_receiver_k_rgb[0] = 0.0,
                 9 => {
@@ -369,19 +431,44 @@ fn focused_native_conditionals_and_minima() {
                     controls.gamma_interlayer_g_to_rb[0] = 0.0;
                     controls.gamma_interlayer_b_to_rg[0] = 0.0;
                 }
-                11 => controls.langmuir_receiver_k_rgb[0] = f32::NAN,
-                12 => controls.langmuir_donor_k_rgb[0] = f32::NAN,
+                11 => controls.langmuir_receiver_k_rgb[0] = f64::NAN,
+                12 => controls.langmuir_donor_k_rgb[0] = f64::NAN,
                 _ => panic!("focused fixture kind"),
             }
-            let result = dir::Recipe::new(&development, controls);
-            assert_eq!(result.is_ok(), case["success"].as_bool().unwrap());
-            if let Ok(recipe) = result {
-                let projected = project(&recipe);
-                for field in ["matrix", "axes", "hash", "axes_hash", "diffusion"] {
-                    assert_eq!(
-                        projected[field], case[field],
-                        "{key} kind={kind} field={field}"
-                    );
+            use dir::DirField;
+            let invalid = match kind {
+                1 => Some((DirField::DiffusionCoreUm, controls.diffusion_size_um)),
+                3 => Some((
+                    DirField::DiffusionTailWeight,
+                    controls.diffusion_tail_weight,
+                )),
+                6 => Some((DirField::Amount, controls.amount)),
+                7 | 12 if development.polarity() == Polarity::Negative => {
+                    Some((DirField::DonorK, controls.langmuir_donor_k_rgb[0]))
+                }
+                8 | 11 if development.polarity() == Polarity::Positive => {
+                    Some((DirField::ReceiverK, controls.langmuir_receiver_k_rgb[0]))
+                }
+                _ => None,
+            };
+            if let Some((field, v)) = invalid {
+                assert!(field.checked(v).is_err());
+            } else {
+                let recipe = dir::Recipe::new(&development, controls, 1.0).unwrap();
+                check_recipe(&recipe, !matches!(kind, 5 | 9));
+                assert_eq!(
+                    bits(&[
+                        recipe.diffusion_size_um() as f32,
+                        recipe.diffusion_tail_um() as f32,
+                        recipe.diffusion_tail_weight() as f32
+                    ]),
+                    case["diffusion"],
+                    "{key} kind={kind}"
+                );
+                if kind == 10 {
+                    let t = recipe.tables().unwrap();
+                    assert!(t.hold[0].iter().all(|&v| v == 0.0));
+                    assert!(t.weights.iter().all(|row| row[0] == 0.0));
                 }
             }
         } else {

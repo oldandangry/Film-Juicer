@@ -616,7 +616,7 @@ mod tests {
         assert!(thumbnail.development().density_curves_layers().is_none());
         assert_eq!(thumbnail.optics().hash(), 0);
         assert!(thumbnail.dir().active());
-        assert_eq!(thumbnail.dir().matrix_rgb(), ordinary.dir().matrix_rgb());
+        assert_eq!(thumbnail.dir().tables(), ordinary.dir().tables());
         assert_eq!(thumbnail.dir().diffusion_size_um(), 0.0);
         assert_eq!(thumbnail.dir().diffusion_tail_um(), 0.0);
         let scanner = thumbnail.scanner().params();

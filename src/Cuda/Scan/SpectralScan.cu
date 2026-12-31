@@ -13,17 +13,26 @@
 
 #include "Cuda/Scan/JuicerCudaSpectralScan.cuh"
 #include "GamutCompression.h"
+#include "SpectralData.h"
 #include "Cuda/Film/CaptureDensity.cuh"
 #include "Cuda/Scan/OutputEncoding.cuh"
 #include "Cuda/Scan/PrintGlare.h"
 
 using JuicerCuda::FocusedScannerPostEffectOptions;
 
+#if defined(JUICER_TEST_SEAMS)
+cudaError_t JuicerTest::observe_scan(DirPicture value) {
+    return cudaMemcpyToSymbol(picture, &value, sizeof(value));
+}
+#endif
+
 namespace {
 
 
     static_assert(std::is_standard_layout_v<JuicerCuda::ScannerSpectra>);
     static_assert(std::is_trivially_copyable_v<JuicerCuda::ScannerSpectra>);
+    static_assert(sizeof(JuicerCuda::DirTables) == 112);
+    static_assert(alignof(JuicerCuda::DirTables) == 8);
     static_assert(sizeof(JuicerCuda::ScannerWavelength) == 28);
     static_assert(sizeof(JuicerCuda::ScannerSpectra) == 2272);
     static_assert(alignof(JuicerCuda::ScannerSpectra) == 4);
@@ -42,7 +51,7 @@ namespace {
     static_assert(scan_parameter_bytes<JuicerCuda::FilmScanRunParams, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
     static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
     static_assert(scan_parameter_bytes<JuicerCuda::FilmScanRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
-    static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() == 3624);
+    static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() == 3544);
 
     using JuicerCuda::apply_output_encoding_device;
     using JuicerCuda::compute_capture_film_density_device;
@@ -65,6 +74,7 @@ namespace {
         return matrices;
     }();
 
+    template <bool FusedScan>
     __device__ __forceinline__ bool apply_output_gamut_compression_device(
         const JuicerCuda::ScanColorPayload& color,
         double rgb[3]) {
@@ -92,7 +102,7 @@ namespace {
             {color.outputGamutChromaKnee[0],
              color.outputGamutChromaKnee[1],
              color.outputGamutChromaKnee[2]}};
-        Gamut::compress_output_oklch(view, compressed);
+        Gamut::compress_output_oklch<FusedScan>(view, compressed);
         if (!isfinite(compressed[0]) || !isfinite(compressed[1]) ||
             !isfinite(compressed[2])) {
             return false;
@@ -131,6 +141,7 @@ namespace {
             static_cast<double>(m9[8]) * v3[2];
     }
 
+    template <bool FusedScan>
     __device__ bool scanner_xyz_to_rgb(
         const JuicerCuda::ScanStagePayload& scan,
         const float* glarePercent,
@@ -159,7 +170,7 @@ namespace {
         mat3_mul_vec_double_device(scan.scanColor.cat02, xyz, adapted);
         mat3_mul_vec_double_device(scan.scanColor.xyzToRgb, adapted, rgb);
         return isfinite(rgb[0]) && isfinite(rgb[1]) && isfinite(rgb[2]) &&
-               apply_output_gamut_compression_device(scan.scanColor, rgb);
+               apply_output_gamut_compression_device<FusedScan>(scan.scanColor, rgb);
     }
 
     template <bool FromCarrier, typename Params>
@@ -206,11 +217,8 @@ namespace {
         }
 
         float D_cmy[3] = {0.0f, 0.0f, 0.0f};
-        if (!compute_capture_film_density_device<FromCarrier>(params, x, y, input, D_cmy)) {
-            return;
-        }
-
         const std::size_t idx = yIndex * static_cast<std::size_t>(params.width) + xIndex;
+        compute_capture_film_density_device<FromCarrier>(params, idx, input, D_cmy);
 
         if constexpr (requires { params.printExpose; params.printDevelop; }) {
             float* cyan = nullptr;
@@ -222,7 +230,7 @@ namespace {
         const bool success = JuicerCuda::spectral_xyz(spectra, D_cmy, xyz);
         const bool writeScratch = scan.linearRgbR && scan.linearRgbG && scan.linearRgbB;
         float scratch[3];
-        if (!success || !scanner_xyz_to_rgb(scan, scan.glarePercent, idx, xyz, rgbOut) ||
+        if (!success || !scanner_xyz_to_rgb<true>(scan, scan.glarePercent, idx, xyz, rgbOut) ||
             (writeScratch && !narrow_scan_rgb_device(rgbOut, scratch))) {
             signal_scan_error_device(scan.scanErrorFlag);
             if (writeScratch) {
@@ -317,7 +325,32 @@ namespace {
     };
 
     static_assert(scan_parameter_bytes<JuicerCuda::ScanStagePayload, int, int, ScanLinearDensityPlanes, JuicerCuda::ScannerSpectra>() <= 4096);
-    static_assert(scan_parameter_bytes<JuicerCuda::ScanStagePayload, uint2, PrintScanPlanes, JuicerCuda::PrintExposePayload, JuicerCuda::PrintDevelopPayload, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
+    static_assert(scan_parameter_bytes<JuicerCuda::ScanStagePayload, uint2, PrintScanPlanes, JuicerCuda::PrintExposePayload, JuicerCuda::PrintDevelopPayload, JuicerCuda::ScannerSpectra, JuicerCuda::ScanWavelengthRange, JuicerCuda::FirstRow>() <= 4096);
+
+    JuicerCuda::ScanWavelengthRange active_scan_wavelengths(const JuicerCuda::ScannerSpectra& spectra) {
+        JuicerCuda::ScanWavelengthRange range{};
+        constexpr int count = static_cast<int>(std::extent_v<decltype(spectra.wavelengths)>);
+        for (int i = 0; i < count; ++i) {
+            const auto& sample = spectra.wavelengths[i];
+            const bool activeX = std::isfinite(sample.weightX);
+            const bool activeY = std::isfinite(sample.weightY);
+            const bool activeZ = std::isfinite(sample.weightZ);
+            if ((!activeX && !activeY && !activeZ) ||
+                std::isnan(sample.dyeC) || std::isnan(sample.dyeM) || std::isnan(sample.dyeY) || std::isnan(sample.baseDensity)) {
+                continue;
+            }
+            // Skip per-pixel checks only for one contiguous span active in all three channels.
+            // Partial weights and gaps need the general loop.
+            if (!activeX || !activeY || !activeZ || (range.end != 0 && range.end != i)) {
+                return {};
+            }
+            if (range.end == 0) {
+                range.begin = i;
+            }
+            range.end = i + 1;
+        }
+        return range;
+    }
 
     __device__ __forceinline__ void store_linear_scan_rgb(
         const JuicerCuda::ScanStagePayload& scan,
@@ -330,7 +363,7 @@ namespace {
         float* outB) {
         double rgbOut[3];
         float scratch[3];
-        if (!success || !scanner_xyz_to_rgb(scan, glarePercent, idx, xyz, rgbOut) ||
+        if (!success || !scanner_xyz_to_rgb<false>(scan, glarePercent, idx, xyz, rgbOut) ||
             !narrow_scan_rgb_device(rgbOut, scratch)) {
             signal_scan_error_device(scan.scanErrorFlag);
             outR[idx] = 0.0F;
@@ -344,6 +377,7 @@ namespace {
         outB[idx] = scratch[2];
     }
 
+    template <bool ShareSpectrum>
     __global__ void develop_print_and_scan_linear_rgb_kernel(
         JuicerCuda::ScanStagePayload scan,
         uint2 extent,
@@ -351,7 +385,37 @@ namespace {
         const __grid_constant__ JuicerCuda::PrintExposePayload printExpose,
         const __grid_constant__ JuicerCuda::PrintDevelopPayload printDevelop,
         const __grid_constant__ JuicerCuda::ScannerSpectra spectra,
+        JuicerCuda::ScanWavelengthRange scanRange,
         JuicerCuda::FirstRow firstRow) {
+        const PrintWavelength* spectrum = nullptr;
+        if constexpr (ShareSpectrum) {
+            // Load coefficients once per block for all pixels. Threads outside the image
+            // also supply wavelengths, so the bounds check must follow the barrier.
+            __shared__ PrintWavelength wavelengths[Spectral::kNumSamples];
+            const unsigned i = threadIdx.y * blockDim.x + threadIdx.x;
+            if (i < Spectral::kNumSamples) {
+                PrintWavelength sample{
+                    make_float4(
+                        ldg_f(printExpose.negTables.epsC + i),
+                        ldg_f(printExpose.negTables.epsM + i),
+                        ldg_f(printExpose.negTables.epsY + i),
+                        ldg_f(printExpose.negTables.baseDensityMin + i)),
+                    make_float4(
+                        ldg_f(printExpose.printSensC.y + i),
+                        ldg_f(printExpose.printSensM.y + i),
+                        ldg_f(printExpose.printSensY.y + i),
+                        ldg_f(printExpose.printIllumFiltered + i))};
+                // A missing base gives zero light. Mask only finite sensitivities so zero times infinity still faults.
+                const float baseDensity = sample.dyeAndBaseDensity.w;
+                float4& sensitivity = sample.sensitivityAndIlluminant;
+                if (isnan(baseDensity) && isfinite(sensitivity.x) && isfinite(sensitivity.y) && isfinite(sensitivity.z)) {
+                    sensitivity = make_float4(baseDensity, baseDensity, baseDensity, sensitivity.w);
+                }
+                wavelengths[i] = sample;
+            }
+            __syncthreads();
+            spectrum = wavelengths;
+        }
         const auto x = blockIdx.x * blockDim.x + threadIdx.x;
         const auto y = firstRow.value + static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
         if (x >= extent.x || y >= extent.y) {
@@ -362,9 +426,11 @@ namespace {
         // The Float32 curve results are the same values the old scanner reloaded.
         float D_cmy[3] = {planes.c[idx], planes.m[idx], planes.y[idx]};
         const float transmittance = planes.filmDustTransmittance ? planes.filmDustTransmittance[idx] : 1.0F;
-        apply_print_pipeline_device(printExpose, printDevelop, D_cmy, transmittance);
+        apply_print_pipeline_device<ShareSpectrum>(printExpose, printDevelop, D_cmy, transmittance, nullptr, spectrum);
         double xyz[3];
-        const bool success = JuicerCuda::spectral_xyz(spectra, D_cmy, xyz);
+        const bool success = scanRange.end != 0
+                                 ? JuicerCuda::spectral_xyz<true>(spectra, D_cmy, xyz, scanRange)
+                                 : JuicerCuda::spectral_xyz(spectra, D_cmy, xyz);
         store_linear_scan_rgb(scan, planes.glarePercent, idx, success, xyz, planes.c, planes.m, planes.y);
     }
 
@@ -453,7 +519,11 @@ cudaError_t JuicerCuda::launch_print_scan_from_capture_density(
 
     const PrintScanPlanes planes{densityC, densityM, densityY, filmDustTransmittance, glarePercent};
     const uint2 extent{static_cast<unsigned int>(params.width), static_cast<unsigned int>(params.height)};
-    const auto status = JuicerCuda::launch_rows({blocks, threads, 0, stream}, threads.y, develop_print_and_scan_linear_rgb_kernel, params.scanStage, extent, planes, params.printExpose, params.printDevelop, spectra);
+    const bool share = threads.x * threads.y >= Spectral::kNumSamples &&
+                       params.printExpose.printIllumK == Spectral::kNumSamples && valid_print_spectrum(params.printExpose);
+    const auto kernel = share ? develop_print_and_scan_linear_rgb_kernel<true> : develop_print_and_scan_linear_rgb_kernel<false>;
+    const auto scanRange = active_scan_wavelengths(spectra);
+    const auto status = JuicerCuda::launch_rows({blocks, threads, 0, stream}, threads.y, kernel, params.scanStage, extent, planes, params.printExpose, params.printDevelop, spectra, scanRange);
 #if defined(JUICER_TEST_SEAMS)
     if (status == cudaSuccess) {
         JuicerTest::observe_print_develop_and_scan(stream);

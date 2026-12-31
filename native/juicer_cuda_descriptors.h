@@ -34,7 +34,6 @@ namespace JuicerCuda {
         const FjPreparedHostData& source,
         PreparedDescriptors& out,
         std::string& diagnostic,
-        float pixelSizeUm,
         const FrameRect& renderWindow);
 
 } // namespace JuicerCuda

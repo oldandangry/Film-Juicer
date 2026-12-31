@@ -35,8 +35,25 @@ stored float at each reversal. The existing float planes and scratch retain
 their frame lifetime. See the [halation tests](../tests/README.md#wide-halation).
 
 Rust supplies resolved diffusion lanes and a synchronous preparation table.
-A cold DIR request can borrow weights through native render return. Native
-staging owns any queued upload after that point. An absent stream is
+An active `FjDirCouplers` borrows three share arrays of floats, three scales
+of doubles and three 4,097-entry hold tables of doubles. Shares and scales
+use the finished film sample count. Weights are indexed by donor then
+receiver. The selected film axis also applies with DIR off.
+
+`FjSpatialDir` has its own activity flag. Each of four slots supplies
+participation, grid, filter kind and coefficients. DIR owns its short
+weights separately from shared Gaussian filters. A cold wide slot calls
+`dir_start` with its width in pixels, both executing extents and its
+identity. Rust lends the paired starts through native render return.
+Check the returned identity, both dimensions and a count of three doubles
+per horizontal then vertical position before copying. The native owner
+publishes the pair together. Request, result, allocation and panic failures
+are distinct. Native staging owns any queued upload after render return.
+
+The x64 C, Rust and native layout checks cover the spans, callback and
+prepared structures. The couplers occupy 192 bytes, a part 216 bytes and
+the spread 912 bytes. Kernel arguments carry device views and stay within
+4,096 bytes. An absent stream is
 synchronized on return. An explicitly supplied default stream has the same
 completion contract as other supplied streams.
 

@@ -28,8 +28,8 @@ namespace {
 
     constexpr ScratchRequestExtent kExtent{1920, 1080};
     constexpr std::uint64_t kDescriptorHash = 0x12345678;
-    constexpr ActiveDirScratch::Layout kFir{DirScratchTier::Tier1F, {3, 3, 1, 0}};
-    constexpr ActiveDirScratch::Layout kYvv{DirScratchTier::Tier1IChannels, {3, 3, 3, 0}};
+    constexpr ActiveDirScratch::Layout kShort{DirScratchTier::Tier1F, {3, 3, 1, 0}};
+    constexpr ActiveDirScratch::Layout kWide{DirScratchTier::Tier1IChannels, {3, 3, 3, 0}};
     constexpr ActiveDirScratch::Layout kCached{DirScratchTier::Tier2, {3, 3, 3, 3}};
 
     static_assert(!std::is_default_constructible_v<ActiveDirScratch>);
@@ -147,13 +147,13 @@ namespace {
         invalid.spatialDirScratchTier = DirScratchTier::Tier1F;
         EXPECT_FALSE(scratch_request_descriptor_is_valid(invalid));
         invalid = *request;
-        invalid.spatialDirPlaneRoles = kFir.roles;
+        invalid.spatialDirPlaneRoles = kShort.roles;
         EXPECT_FALSE(scratch_request_descriptor_is_valid(invalid));
         invalid = *request;
         invalid.spatialDirTargetScratchTier = DirScratchTier::Tier1F;
         EXPECT_FALSE(scratch_request_descriptor_is_valid(invalid));
         invalid = *request;
-        invalid.spatialDirTargetPlaneRoles = kFir.roles;
+        invalid.spatialDirTargetPlaneRoles = kShort.roles;
         EXPECT_FALSE(scratch_request_descriptor_is_valid(invalid));
         invalid = *request;
         invalid.spatialDirPlaneRoles = {3, -3, 0, 0};
@@ -161,8 +161,8 @@ namespace {
     }
 
     TEST(ScratchRequest, ActiveDirRequiresHashAndSourceStorage) {
-        EXPECT_FALSE(ActiveDirScratch::create(0, kFir, kFir));
-        EXPECT_FALSE(ActiveDirScratch::create(kDescriptorHash, {}, kFir));
+        EXPECT_FALSE(ActiveDirScratch::create(0, kShort, kShort));
+        EXPECT_FALSE(ActiveDirScratch::create(kDescriptorHash, {}, kShort));
     }
 
     TEST(ScratchRequest, DirLayoutMismatch) {
@@ -173,12 +173,12 @@ namespace {
                                                                       {DirScratchTier::Tier0, {3, -3, 0, 0}}}};
         for (const auto& invalid : invalidLayouts) {
             EXPECT_FALSE(ActiveDirScratch::create(kDescriptorHash, invalid, kCached));
-            EXPECT_FALSE(ActiveDirScratch::create(kDescriptorHash, kYvv, invalid));
+            EXPECT_FALSE(ActiveDirScratch::create(kDescriptorHash, kWide, invalid));
         }
     }
 
     TEST(ScratchRequest, ScannerAliasRequiresOpticsAndActiveDir) {
-        const auto active = ActiveDirScratch::create(kDescriptorHash, kFir, kFir);
+        const auto active = ActiveDirScratch::create(kDescriptorHash, kShort, kShort);
         ASSERT_TRUE(active);
         ScratchRequestAttachments attachments;
         attachments.aliasScannerRgbFromSpatialDirFiltered = true;
@@ -227,7 +227,7 @@ namespace {
     }
 
     TEST(ScratchRequest, SharedStorageNeedsConsumer) {
-        const auto active = ActiveDirScratch::create(kDescriptorHash, kYvv, kCached);
+        const auto active = ActiveDirScratch::create(kDescriptorHash, kWide, kCached);
         ASSERT_TRUE(active);
         ScratchRequestAttachments attachments;
         EXPECT_FALSE(make_scratch_request_descriptor(kExtent, *active, attachments));
@@ -239,7 +239,7 @@ namespace {
     }
 
     TEST(ScratchRequest, AttachmentsNeedOptics) {
-        const auto active = ActiveDirScratch::create(kDescriptorHash, kFir, kFir);
+        const auto active = ActiveDirScratch::create(kDescriptorHash, kShort, kShort);
         ASSERT_TRUE(active);
         const std::array<bool ScratchRequestAttachments::*, 7> opticsFlags{{&ScratchRequestAttachments::needBlurred,
                                                                             &ScratchRequestAttachments::needAux,
@@ -276,14 +276,14 @@ namespace {
         };
         // Preserve the characterized 7415a8c layouts and check their exact
         // word-mixed keys with the corrected 64-bit FNV offset basis.
-        const std::array<Composition, 8> compositions{{{"direct-fir", kFir, kFir, true, false, 12188901082039452940ull},
-                                                       {"print-fir", kFir, kFir, false, true, 7770371023301078287ull},
-                                                       {"direct-yvv-alias", kYvv, kYvv, true, false, 6713902229260063890ull},
-                                                       {"print-yvv-cached", kYvv, kCached, false, true, 9083283243898330179ull},
-                                                       {"direct-yvv-cached-alias", kCached, kCached, true, false, 5817559785660538724ull},
-                                                       {"print-yvv-single-temp", {DirScratchTier::Tier1IChannels, {3, 3, 1, 0}}, {DirScratchTier::Tier2, {3, 3, 1, 3}}, false, true, 3755573892791981919ull},
-                                                       {"direct-yvv-streamed", {DirScratchTier::Tier1IChannels, {1, 3, 1, 0}}, {DirScratchTier::Tier1IChannels, {1, 3, 1, 0}}, true, false, 16458248716578255154ull},
-                                                       {"print-yvv-bg-cache", {DirScratchTier::Tier2, {3, 3, 3, 2}}, {DirScratchTier::Tier2, {3, 3, 3, 2}}, true, true, 3800630940274450427ull}}};
+        const std::array<Composition, 8> compositions{{{"direct-short", kShort, kShort, true, false, 12188901082039452940ull},
+                                                       {"print-short", kShort, kShort, false, true, 7770371023301078287ull},
+                                                       {"direct-wide-alias", kWide, kWide, true, false, 6713902229260063890ull},
+                                                       {"print-wide-cached", kWide, kCached, false, true, 9083283243898330179ull},
+                                                       {"direct-wide-cached-alias", kCached, kCached, true, false, 5817559785660538724ull},
+                                                       {"print-wide-single-temp", {DirScratchTier::Tier1IChannels, {3, 3, 1, 0}}, {DirScratchTier::Tier2, {3, 3, 1, 3}}, false, true, 3755573892791981919ull},
+                                                       {"direct-wide-streamed", {DirScratchTier::Tier1IChannels, {1, 3, 1, 0}}, {DirScratchTier::Tier1IChannels, {1, 3, 1, 0}}, true, false, 16458248716578255154ull},
+                                                       {"print-wide-bg-cache", {DirScratchTier::Tier2, {3, 3, 3, 2}}, {DirScratchTier::Tier2, {3, 3, 3, 2}}, true, true, 3800630940274450427ull}}};
         for (const auto& composition : compositions) {
             SCOPED_TRACE(composition.name);
             const auto active = ActiveDirScratch::create(kDescriptorHash, composition.source, composition.target);
@@ -320,7 +320,7 @@ namespace {
     }
 
     TEST(ScratchRequest, LogicalGrainVsAllocation) {
-        const auto dir = ActiveDirScratch::create(kDescriptorHash, kYvv, kYvv);
+        const auto dir = ActiveDirScratch::create(kDescriptorHash, kWide, kWide);
         ASSERT_TRUE(dir);
         ScratchRequestAttachments attachments;
         attachments.needOptics = true;
@@ -384,7 +384,7 @@ namespace {
         EXPECT_NE(carrier, shared);
         EXPECT_EQ(carrier.with_target_dir_layout(), carrier);
 
-        const auto staged = carrier.with_dir_layout(kYvv, kCached);
+        const auto staged = carrier.with_dir_layout(kWide, kCached);
         ASSERT_TRUE(staged);
         EXPECT_EQ(staged->allocation().dirFilteredStorage, DirFilteredStorage::Dedicated);
         EXPECT_EQ(staged->with_dir_glare_blur().glare_blur_storage(), GlareBlurStorage::Dedicated);
@@ -402,7 +402,7 @@ namespace {
         EXPECT_FALSE(WorkspaceLayout::create(kExtent, std::monostate{}, attachments, static_cast<LegacyGrainScratchShape>(255)));
         attachments.aliasScannerRgbFromSpatialDirFiltered = true;
         EXPECT_FALSE(WorkspaceLayout::create(kExtent, std::monostate{}, attachments, LegacyGrainScratchShape::None));
-        const auto dir = ActiveDirScratch::create(kDescriptorHash, kFir, {});
+        const auto dir = ActiveDirScratch::create(kDescriptorHash, kShort, {});
         ASSERT_TRUE(dir);
         attachments.needSharedTmp = true;
         EXPECT_FALSE(WorkspaceLayout::create(kExtent, *dir, attachments, LegacyGrainScratchShape::None));
@@ -417,11 +417,11 @@ namespace {
         EXPECT_TRUE(dedicated->allocation().needAux);
         EXPECT_TRUE(dedicated->allocation().needGrainLayerWork);
         EXPECT_TRUE(dedicated->allocation().needGrainShared);
-        EXPECT_FALSE(dedicated->with_dir_layout({DirScratchTier::Unsupported, {}}, kFir));
+        EXPECT_FALSE(dedicated->with_dir_layout({DirScratchTier::Unsupported, {}}, kShort));
     }
 
     TEST(ScratchRequest, FinalLayoutUpdatesGeneration) {
-        const auto dir = ActiveDirScratch::create(kDescriptorHash, kYvv, kCached);
+        const auto dir = ActiveDirScratch::create(kDescriptorHash, kWide, kCached);
         ASSERT_TRUE(dir);
         ScratchRequestAttachments attachments;
         attachments.needSharedTmp = true;
@@ -431,7 +431,7 @@ namespace {
         EXPECT_EQ(build->grain_storage(), GrainStorage::Absent);
         const auto final = build->with_dir_layout(kCached, kCached);
         ASSERT_TRUE(final);
-        EXPECT_EQ(build->allocation().spatialDirScratchTier, kYvv.tier);
+        EXPECT_EQ(build->allocation().spatialDirScratchTier, kWide.tier);
         EXPECT_EQ(final->allocation().spatialDirScratchTier, kCached.tier);
         EXPECT_EQ(final->allocation().spatialDirPlaneRoles.cachedLogRawPlanes, 3);
         EXPECT_NE(build->allocation().generation, final->allocation().generation);
@@ -456,7 +456,7 @@ namespace {
         invalid.spatialDirScratchTier = DirScratchTier::Tier1F;
         EXPECT_FALSE(scratch_request_descriptor_is_valid(invalid));
         invalid = {};
-        invalid.spatialDirTargetPlaneRoles = kFir.roles;
+        invalid.spatialDirTargetPlaneRoles = kShort.roles;
         EXPECT_FALSE(scratch_request_descriptor_is_valid(invalid));
         invalid = {};
         invalid.generation = 1;

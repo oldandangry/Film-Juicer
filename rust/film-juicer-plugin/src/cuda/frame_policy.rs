@@ -198,7 +198,7 @@ pub(super) fn prepare(
     let geometry = catch_unwind(AssertUnwindSafe(|| {
         crate::cuda::geometry::checked_geometry(
             domain(full_frame),
-            state.input().film_format_long_edge_mm(),
+            state.input().film_format_long_edge_mm() as f32,
         )
     }))
     .map_err(|_| Error {

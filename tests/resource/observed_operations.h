@@ -9,6 +9,7 @@
 #include <vector>
 #include <cuda_runtime_api.h>
 #include <cufft.h>
+#include "Cuda/Film/DirValues.h"
 
 namespace JuicerCuda {
     struct Resources;
@@ -82,6 +83,7 @@ namespace JuicerTest {
     };
 
     struct Calls {
+        int dirBandSamples = JuicerCuda::kDirBandSamples;
         int halationBandSamples = 65536;
         unsigned imageBlockRows = 65535;
         std::array<cudaError_t, 2> meterLaunchFaults{};
@@ -94,7 +96,6 @@ namespace JuicerTest {
         cudaEvent_t lastUploadEvent = nullptr;
         void* lastHostFree = nullptr;
         cudaEvent_t lastDestroyedEvent = nullptr;
-        bool forceDedicatedGlareBlur = false;
         std::size_t cachedLogDevelops = 0;
         std::size_t copies = 0;
         std::size_t copyBytes = 0;
@@ -149,6 +150,7 @@ namespace JuicerTest {
         std::size_t eventRecords = 0;
         cudaEvent_t lastEvent = nullptr;
         void* lastStaging = nullptr;
+        bool forceDedicatedGlareBlur = false;
         bool rejectMeterSource = false;
         bool nextScanDirFailure = false;
     };

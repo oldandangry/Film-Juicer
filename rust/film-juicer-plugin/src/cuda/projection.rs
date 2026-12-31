@@ -118,17 +118,24 @@ fn empty_development() -> sys::FjFilmDevelopment {
     }
 }
 
+fn double_span(values: &[f64]) -> sys::FjDoubleSpan {
+    sys::FjDoubleSpan {
+        data: if values.is_empty() {
+            std::ptr::null()
+        } else {
+            values.as_ptr()
+        },
+        count: values.len(),
+    }
+}
+
 fn empty_dir() -> sys::FjDirCouplers {
     sys::FjDirCouplers {
-        mode: sys::FJ_DIR_INACTIVE,
-        matrix_rgb: [0.0; 9],
-        density_max_rgb: [0.0; 3],
-        density_ref_rgb: [0.0; 3],
-        donor_k_rgb: [0.0; 3],
-        receiver_c_ref_rgb: [0.0; 3],
-        receiver_kr_rgb: [0.0; 3],
-        compensated_axes_rgb: [float_span(&[]); 3],
-        compensated_axes_hash: 0,
+        active: 0,
+        weights: [[0.0; 3]; 3],
+        shares: [float_span(&[]); 3],
+        scale: [double_span(&[]); 3],
+        hold: [double_span(&[]); 3],
         hash: 0,
     }
 }
@@ -319,40 +326,15 @@ pub(super) fn host_data(
     }
 
     let mut dir = empty_dir();
-    let dir_recipe = state.dir();
-    if dir_recipe.active() {
-        dir.mode = match dir_recipe.mode() {
-            film_juicer_core::film::dir::Mode::Inactive => sys::FJ_DIR_INACTIVE,
-            film_juicer_core::film::dir::Mode::NegativeDonorLangmuir => {
-                sys::FJ_DIR_NEGATIVE_DONOR_LANGMUIR
-            }
-            film_juicer_core::film::dir::Mode::PositiveReceiverLangmuir => {
-                sys::FJ_DIR_POSITIVE_RECEIVER_LANGMUIR
-            }
-        };
-        let matrix = dir_recipe.matrix_rgb();
-        dir.matrix_rgb = [
-            matrix[0][0],
-            matrix[0][1],
-            matrix[0][2],
-            matrix[1][0],
-            matrix[1][1],
-            matrix[1][2],
-            matrix[2][0],
-            matrix[2][1],
-            matrix[2][2],
-        ];
-        dir.density_max_rgb = *dir_recipe.density_max_rgb();
-        dir.density_ref_rgb = *dir_recipe.density_ref_rgb();
-        dir.donor_k_rgb = *dir_recipe.donor_k_rgb();
-        dir.receiver_c_ref_rgb = *dir_recipe.receiver_c_ref_rgb();
-        dir.receiver_kr_rgb = *dir_recipe.receiver_kr_rgb();
-        for channel in 0..3 {
-            dir.compensated_axes_rgb[channel] =
-                float_span(&dir_recipe.compensated_axes_rgb()[channel]);
+    if let Some(tables) = state.dir().tables() {
+        dir.active = 1;
+        dir.weights = tables.weights;
+        for i in 0..3 {
+            dir.shares[i] = float_span(&tables.shares[i]);
+            dir.scale[i] = double_span(&tables.scale[i]);
+            dir.hold[i] = double_span(&tables.hold[i]);
         }
-        dir.compensated_axes_hash = dir_recipe.compensated_axes_hash();
-        dir.hash = dir_recipe.hash();
+        dir.hash = tables.hash;
     }
 
     let active_correction = match state.route() {
@@ -588,30 +570,39 @@ mod tests {
                             .unwrap();
                     let dir = prepared.dir_couplers;
                     assert_eq!(dir.hash, state.dir().hash());
-                    assert_eq!(
-                        dir.compensated_axes_hash,
-                        state.dir().compensated_axes_hash()
-                    );
-                    assert_eq!(dir.mode != sys::FJ_DIR_INACTIVE, active);
-                    if active {
-                        assert!(dir.hash > 1 && dir.compensated_axes_hash > 1);
-                        for (span, axis) in dir
-                            .compensated_axes_rgb
-                            .iter()
-                            .zip(state.dir().compensated_axes_rgb())
-                        {
-                            assert_eq!(span.data, axis.as_ptr());
-                            assert_eq!(span.count, axis.len());
+                    assert_eq!(dir.active != 0, active);
+                    if let Some(tables) = state.dir().tables() {
+                        assert!(dir.hash > 1);
+                        assert_eq!(dir.weights, tables.weights);
+                        for j in 0..3 {
+                            assert_eq!(
+                                (dir.shares[j].data, dir.shares[j].count),
+                                (tables.shares[j].as_ptr(), 256)
+                            );
+                            assert_eq!(
+                                (dir.scale[j].data, dir.scale[j].count),
+                                (tables.scale[j].as_ptr(), 256)
+                            );
+                            assert_eq!(
+                                (dir.hold[j].data, dir.hold[j].count),
+                                (tables.hold[j].as_ptr(), 4097)
+                            );
                         }
                     } else {
-                        assert_eq!((dir.hash, dir.compensated_axes_hash), (0, 0));
+                        assert_eq!(dir.hash, 0);
+                        for j in 0..3 {
+                            assert_eq!(
+                                (dir.shares[j].count, dir.scale[j].count, dir.hold[j].count),
+                                (0, 0, 0)
+                            );
+                        }
                     }
                     let spread = active && width > 0.0;
                     assert_eq!(
                         prepared.spatial_dir.recipe_hash,
                         if spread { dir.hash } else { 0 }
                     );
-                    assert_eq!(prepared.spatial_dir.component_count > 0, spread);
+                    assert_eq!(prepared.spatial_dir.active != 0, spread);
                     let (selection, selected) =
                         render::select_submission(&instance, &state, 0, &context, &preview)
                             .map_err(|e| e.diagnostic)
@@ -630,9 +621,6 @@ mod tests {
             if active {
                 use film_juicer_core::film::dir::test_support::{Finish, force};
                 for (raw, expected) in [(0, 2), (1, 3)] {
-                    let axes = force(Finish::Axes, raw, build);
-                    assert_eq!(axes.dir().compensated_axes_hash(), expected);
-                    check(axes);
                     let recipe = force(Finish::Recipe, raw, build);
                     assert_eq!(recipe.dir().hash(), expected);
                     check(recipe);

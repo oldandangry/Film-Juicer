@@ -10,7 +10,6 @@
 #include "SpectralData.h"
 #include "GamutCompression.h"
 #include "Scanner.h"
-#include "JuicerDirBoundary.h"
 #include "juicer_host_preparation.h"
 
 #include "Logging.h"
@@ -132,36 +131,6 @@ namespace JuicerCuda {
         curve = {};
     }
 
-    static bool alloc_and_upload_array(Resources& resources, float*& dst, const float* src, int n, void* cudaStreamOpaque, const char* label, Failure& outError) {
-        outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
-        if (!src || n <= 0) {
-            outError.diagnostic = std::string(label) + " array is empty";
-            return false;
-        }
-        const size_t bytes = static_cast<size_t>(n) * sizeof(float);
-        if (!allocate_owned_device(
-                resources,
-                reinterpret_cast<void**>(&dst),
-                bytes,
-                label,
-                outError)) {
-            return false;
-        }
-        if (!enqueue_host_to_device_copy(
-                resources,
-                HostToDeviceCopyRequest{"alloc_and_upload_array", label},
-                dst,
-                src,
-                bytes,
-                cudaStreamOpaque,
-                outError)) {
-            discard_upload(resources, dst, cudaStreamOpaque, outError);
-            dst = nullptr;
-            return false;
-        }
-        return true;
-    }
-
     static bool relock_resources_after_offlock_upload(
         Resources& resources,
         std::unique_lock<std::mutex>* resourcesLock,
@@ -261,53 +230,33 @@ namespace JuicerCuda {
         return true;
     }
 
+    template <typename Sample>
     bool upload_array_locked(
-        Resources& resources,
-        float*& dst,
-        int currentN,
-        const float* src,
-        int n,
-        void* cudaStreamOpaque,
-        std::unique_lock<std::mutex>& resourcesLock,
-        const char* label,
-        Failure& outError) {
+        Resources& resources, Sample*& dst, int currentN, const Sample* src, int n, void* cudaStreamOpaque, std::unique_lock<std::mutex>& resourcesLock, const char* label, Failure& outError) {
         outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
         if (!src || n <= 0) {
             outError.diagnostic = std::string(label ? label : "array") + " array is empty";
             return false;
         }
-
-        const size_t bytes = static_cast<size_t>(n) * sizeof(float);
+        const auto bytes = static_cast<std::size_t>(n) * sizeof(Sample);
         if (dst && currentN == n) {
             return overwrite_array_locked(resources, {"upload_array_locked", label}, dst, src, bytes, cudaStreamOpaque, resourcesLock, outError);
         }
-
-        float* tmp = nullptr;
-        resourcesLock.unlock();
-        const bool allocOk =
-            alloc_and_upload_array(resources, tmp, src, n, cudaStreamOpaque, label, outError);
-        if (!relock_resources_after_offlock_upload(resources, &resourcesLock, allocOk, outError)) {
-            if (tmp) {
-                discard_upload(resources, tmp, cudaStreamOpaque, outError);
-            }
+        void* tmp = nullptr;
+        if (!alloc_and_upload_bytes_locked(resources, tmp, src, bytes, cudaStreamOpaque, &resourcesLock, {"alloc_and_upload_array", label}, outError)) {
             return false;
         }
-        if (!allocOk) {
+        const auto oldBytes = static_cast<std::size_t>(std::max(0, currentN)) * sizeof(Sample);
+        if (dst && !retire_ptr_locked(resources, dst, oldBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError)) {
+            discard_upload(resources, tmp, cudaStreamOpaque, outError);
             return false;
         }
-
-        const size_t oldBytes = static_cast<size_t>(std::max(0, currentN)) * sizeof(float);
-        if (dst) {
-            if (!retire_ptr_locked(resources, dst, oldBytes, Resources::RetireKind::DeviceFree, cudaStreamOpaque, label, outError)) {
-                discard_upload(resources, tmp, cudaStreamOpaque, outError);
-                return false;
-            }
-        }
-
-        dst = tmp;
+        dst = static_cast<Sample*>(tmp);
         return true;
     }
 
+    template bool upload_array_locked(Resources&, float*&, int, const float*, int, void*, std::unique_lock<std::mutex>&, const char*, Failure&);
+    template bool upload_array_locked(Resources&, double*&, int, const double*, int, void*, std::unique_lock<std::mutex>&, const char*, Failure&);
 
     static bool overwrite_curve_locked(
         Resources& resources,

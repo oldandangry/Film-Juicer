@@ -14,6 +14,12 @@
 
 #include "Cuda/Film/CaptureDensity.cuh"
 
+#if defined(JUICER_TEST_SEAMS)
+cudaError_t JuicerTest::observe_development(DirPicture value) {
+    return cudaMemcpyToSymbol(picture, &value, sizeof(value));
+}
+#endif
+
 namespace {
 
     using JuicerCuda::compute_capture_film_density_device;
@@ -97,9 +103,6 @@ namespace {
         float* outC,
         float* outM,
         float* outY) {
-        const JuicerCuda::FilmDevelopPayload& develop = params.filmDevelop;
-        const bool useSpatialDir =
-            juicer_cuda_spatial_dir_filtered_correction_active_device(develop);
         const std::size_t width = static_cast<std::size_t>(params.width);
         const std::size_t height = static_cast<std::size_t>(params.height);
         const std::size_t yStep =
@@ -121,94 +124,17 @@ namespace {
                  x < width;
                  x += xStep) {
                 const std::size_t frameOffset = y * width + x;
-                const std::size_t planeOffset =
-                    y * planes.rowStrideFloats + x;
-                const float filmRawBgr[3] = {
-                    planes.blueSensitive[planeOffset],
-                    planes.greenSensitive[planeOffset],
-                    planes.redSensitive[planeOffset]};
-
-                float densityCmy[3] = {0.0f, 0.0f, 0.0f};
-                if (useSpatialDir) {
-                    float logRawBgr[3] = {0.0f, 0.0f, 0.0f};
-                    if (juicer_cuda_spatial_dir_cached_log_raw_active_device(
-                            develop)) {
-                        juicer_cuda_load_spatial_dir_cached_log_raw_device(
-                            develop,
-                            frameOffset,
-                            logRawBgr);
-                    } else {
-                        float logSanitizedBgr[3] = {0.0f, 0.0f, 0.0f};
-                        float layerPreBgr[3] = {0.0f, 0.0f, 0.0f};
-                        FilmDevelopIntermediatesDevice intermediates{};
-                        intermediates.logERaw = logRawBgr;
-                        intermediates.logESanitized = logSanitizedBgr;
-                        intermediates.layerPre = layerPreBgr;
-                        compute_logE_from_camera_film_linear_exposure_device(
-                            params,
-                            filmRawBgr,
-                            intermediates);
-                    }
-                    const unsigned int failures = juicer_cuda_develop_dir_final_device(
-                        develop,
-                        logRawBgr,
-                        frameOffset,
-                        densityCmy);
-                    signal_dir_failure_device(params.scanStage.scanErrorFlag, failures);
-                } else {
-                    float logRawBgr[3] = {0.0f, 0.0f, 0.0f};
-                    float logSanitizedBgr[3] = {0.0f, 0.0f, 0.0f};
-                    float layerPreBgr[3] = {0.0f, 0.0f, 0.0f};
-                    FilmDevelopIntermediatesDevice intermediates{};
-                    intermediates.logERaw = logRawBgr;
-                    intermediates.logESanitized = logSanitizedBgr;
-                    intermediates.layerPre = layerPreBgr;
-                    compute_logE_from_camera_film_linear_exposure_device(
-                        params,
-                        filmRawBgr,
-                        intermediates);
-
-                    if (develop.dir.mode != JuicerCuda::DirMode::Inactive) {
-                        float correctedLogBgr[3] = {
-                            logSanitizedBgr[0],
-                            logSanitizedBgr[1],
-                            logSanitizedBgr[2]};
-                        const unsigned int failures = apply_dir_runtime_logE_device(
-                            correctedLogBgr,
-                            layerPreBgr,
-                            develop.dir);
-                        signal_dir_failure_device(
-                            params.scanStage.scanErrorFlag,
-                            failures);
-                        if (failures != 0u) {
-                            densityCmy[0] = densityCmy[1] = densityCmy[2] = nanf("");
-                            outC[frameOffset] = densityCmy[0];
-                            outM[frameOffset] = densityCmy[1];
-                            outY[frameOffset] = densityCmy[2];
-                            continue;
-                        }
-                        const JuicerCuda::DeviceCurveView curveB = develop.dirDensB;
-                        const JuicerCuda::DeviceCurveView curveG = develop.dirDensG;
-                        const JuicerCuda::DeviceCurveView curveR = develop.dirDensR;
-                        densityCmy[2] = sample_density_at_logE_device(
-                            curveB,
-                            correctedLogBgr[0],
-                            develop.gammaFactorB);
-                        densityCmy[1] = sample_density_at_logE_device(
-                            curveG,
-                            correctedLogBgr[1],
-                            develop.gammaFactorG);
-                        densityCmy[0] = sample_density_at_logE_device(
-                            curveR,
-                            correctedLogBgr[2],
-                            develop.gammaFactorR);
-                    } else {
-                        densityCmy[0] = layerPreBgr[2];
-                        densityCmy[1] = layerPreBgr[1];
-                        densityCmy[2] = layerPreBgr[0];
-                    }
+                const auto& spread = params.filmDevelop.spatialDir;
+                float filmRawBgr[3]{};
+                if (!(spread.active && spread.logRawB && spread.logRawG && spread.logRawR)) {
+                    const auto planeOffset = y * planes.rowStrideFloats + x;
+                    filmRawBgr[0] = planes.blueSensitive[planeOffset];
+                    filmRawBgr[1] = planes.greenSensitive[planeOffset];
+                    filmRawBgr[2] = planes.redSensitive[planeOffset];
                 }
-
+                float densityCmy[3]{};
+                JuicerCuda::compute_capture_film_density_device<true>(
+                    params, frameOffset, filmRawBgr, densityCmy);
                 outC[frameOffset] = densityCmy[0];
                 outM[frameOffset] = densityCmy[1];
                 outY[frameOffset] = densityCmy[2];
@@ -259,11 +185,10 @@ namespace {
             return;
         }
         const std::size_t pixel = y * width + x;
-        float logRawBgr[3]{};
-        juicer_cuda_load_spatial_dir_cached_log_raw_device(develop, pixel, logRawBgr);
+        const auto& logs = develop.spatialDir;
+        const float logRawBgr[3]{logs.logRawB[pixel], logs.logRawG[pixel], logs.logRawR[pixel]};
         float densityCmy[3]{};
-        const unsigned int failures = juicer_cuda_develop_dir_final_device(develop, logRawBgr, pixel, densityCmy);
-        signal_dir_failure_device(scanErrorFlag, failures);
+        JuicerCuda::develop_spread(develop, logRawBgr, pixel, scanErrorFlag, densityCmy);
         outC[pixel] = densityCmy[0];
         outM[pixel] = densityCmy[1];
         outY[pixel] = densityCmy[2];
@@ -305,9 +230,7 @@ namespace {
         const float rgbIn[3] = {srcPix[0], srcPix[1], srcPix[2]};
 
         float D_cmy[3] = {0.0f, 0.0f, 0.0f};
-        if (!compute_capture_film_density_device(params, x, y, rgbIn, D_cmy)) {
-            return;
-        }
+        compute_capture_film_density_device(params, idx, rgbIn, D_cmy);
         outC[idx] = D_cmy[0];
         outM[idx] = D_cmy[1];
         outY[idx] = D_cmy[2];

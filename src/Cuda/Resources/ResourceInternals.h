@@ -150,16 +150,9 @@ namespace JuicerCuda {
         const HostToDeviceCopyRequest& request,
         Failure& outError);
     bool upload_noise_locked(Resources& resources, std::uint8_t*& destination, std::span<const std::uint8_t> source, void* stream, std::unique_lock<std::mutex>& lock, const HostToDeviceCopyRequest& request, Failure& error);
+    template <typename Sample>
     bool upload_array_locked(
-        Resources& resources,
-        float*& dst,
-        int currentN,
-        const float* src,
-        int n,
-        void* cudaStreamOpaque,
-        std::unique_lock<std::mutex>& resourcesLock,
-        const char* label,
-        Failure& outError);
+        Resources& resources, Sample*& dst, int currentN, const Sample* src, int n, void* cudaStreamOpaque, std::unique_lock<std::mutex>& resourcesLock, const char* label, Failure& outError);
     bool upload_curve_locked(
         Resources& resources,
         bool& setComplete,

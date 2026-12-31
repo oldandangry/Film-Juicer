@@ -9,6 +9,7 @@
 #include <limits>
 #include <span>
 #include <string_view>
+#include <type_traits>
 
 #include "Cuda/JuicerCudaHostViews.h"
 #include "Hash.h"
@@ -19,9 +20,6 @@ namespace {
     static_assert(static_cast<std::uint32_t>(Spektrafilm::RgbToRawMethod::Mallett2019) == FJ_RAW_MALLETT_2019);
     static_assert(static_cast<std::uint32_t>(Spektrafilm::RgbToRawMethod::Arctic2026beta04) == FJ_RAW_ARCTIC_2026_BETA04);
     static_assert(static_cast<std::uint32_t>(Spektrafilm::RgbToRawMethod::Athanor2027) == FJ_RAW_ATHANOR_2027);
-    static_assert(static_cast<std::uint32_t>(DirNonlinearMode::Inactive) == FJ_DIR_INACTIVE);
-    static_assert(static_cast<std::uint32_t>(DirNonlinearMode::NegativeDonorLangmuir) == FJ_DIR_NEGATIVE_DONOR_LANGMUIR);
-    static_assert(static_cast<std::uint32_t>(DirNonlinearMode::PositiveReceiverLangmuir) == FJ_DIR_POSITIVE_RECEIVER_LANGMUIR);
 
     bool malformed(std::string& diagnostic, const char* field) {
         diagnostic = "MalformedPreparedHostData field=";
@@ -31,7 +29,15 @@ namespace {
 
     template <typename Span>
     bool exact_span(const Span& span, std::size_t count, const char* field, std::string& diagnostic) {
-        return (span.count == count && ((count == 0) == (span.data == nullptr))) ||
+        if (span.count != count || ((count == 0) != (span.data == nullptr))) {
+            return malformed(diagnostic, field);
+        }
+        // The producer owns the backing storage. Check the typed range before
+        // constructing any native view, including the double DIR tables.
+        using Value = std::remove_pointer_t<decltype(span.data)>;
+        const auto address = reinterpret_cast<std::uintptr_t>(span.data);
+        return (address % alignof(Value) == 0 &&
+                count <= (std::numeric_limits<std::uintptr_t>::max() - address) / sizeof(Value)) ||
                malformed(diagnostic, field);
     }
 
@@ -68,13 +74,13 @@ namespace {
         const auto& dir = source.dir_couplers;
         if (exposure.method > FJ_RAW_ATHANOR_2027 || exposure.input_color_space > FJ_INPUT_SRGB_REC709 ||
             (exposure.flags & ~(FJ_FILM_DECODE_CCTF | FJ_FILM_ADAPT_INPUT | FJ_FILM_AUTO_EXPOSURE)) != 0 ||
-            dir.mode > FJ_DIR_POSITIVE_RECEIVER_LANGMUIR ||
+            dir.active > 1 ||
             source.auto_exposure.method > FJ_METER_HIGHLIGHT_WEIGHTED ||
             (source.print.flags & ~FJ_PRINT_PREFLASH) != 0) {
             return malformed(diagnostic, "film_or_print_tag");
         }
         if ((!print && source.print.flags != 0) ||
-            (dir.mode == FJ_DIR_INACTIVE && (dir.hash != 0 || dir.compensated_axes_hash != 0)) ||
+            (dir.active ? dir.hash < 2 : dir.hash != 0) ||
             (!layers && development.density_layers_hash != 0)) {
             return malformed(diagnostic, "inactive_family");
         }
@@ -104,9 +110,18 @@ namespace {
                 }
             }
         }
-        for (const auto& axis : dir.compensated_axes_rgb) {
-            if (!exact_span(axis, dir.mode == FJ_DIR_INACTIVE ? 0u : samples, "dir_couplers.compensated_axes_rgb", diagnostic)) {
+        for (std::size_t i = 0; i < 3; ++i) {
+            if (!exact_span(dir.shares[i], dir.active ? samples : 0u, "dir_couplers.shares", diagnostic) ||
+                !exact_span(dir.scale[i], dir.active ? samples : 0u, "dir_couplers.scale", diagnostic) ||
+                !exact_span(dir.hold[i], dir.active ? 4097u : 0u, "dir_couplers.hold", diagnostic)) {
                 return false;
+            }
+            if (dir.active && (samples < 2 ||
+                               development.gamma_rgb[i] != development.gamma_rgb[0] ||
+                               !std::all_of(std::begin(dir.weights[i]), std::end(dir.weights[i]), [](float w) {
+                                   return std::isfinite(w);
+                               }))) {
+                return malformed(diagnostic, "dir_couplers.inputs");
             }
         }
         const auto& scanner = source.scanner_spectra;
@@ -240,11 +255,9 @@ namespace {
             meter.preview_width != metering.previewWidth || meter.preview_height != metering.previewHeight || meter.hash != metering.hash) {
             return malformed(diagnostic, "auto_exposure.frame");
         }
-        if (source.spatial_dir.recipe_hash != 0 &&
-            (source.spatial_dir.recipe_hash != source.dir_couplers.hash ||
-             !sameExtent(source.spatial_dir.render_extent, frame.renderWindow) ||
-             !sameExtent(source.spatial_dir.render_extent, frame.fullFrameExtent) ||
-             !sameExtent(source.spatial_dir.filter_domain_extent, frame.fullFrameExtent) ||
+        if (source.spatial_dir.active &&
+            (!source.dir_couplers.active || source.spatial_dir.recipe_hash != source.dir_couplers.hash ||
+             !sameExtent(source.spatial_dir.full_frame_extent, frame.renderWindow) ||
              !sameExtent(source.spatial_dir.full_frame_extent, frame.fullFrameExtent))) {
             return malformed(diagnostic, "spatial_dir.frame");
         }
@@ -316,7 +329,7 @@ namespace JuicerCuda {
         bool thumbnail) {
         diagnostic.clear();
         PreparedDescriptors descriptors;
-        if (!decode_prepared_descriptors(source, descriptors, diagnostic, frame.pixelSizeUm, frame.renderWindow) || !validate_spans(source, diagnostic) ||
+        if (!decode_prepared_descriptors(source, descriptors, diagnostic, frame.renderWindow) || !validate_spans(source, diagnostic) ||
             !validate_frame_binding(source, frame, snapshot, diagnostic)) {
             return false;
         }
@@ -336,13 +349,14 @@ namespace JuicerCuda {
         focused.wantDensityLayers = (source.grain.flags & FJ_GRAIN_SUBLAYERS) != 0;
         focused.filmDevelop.densityCurvesLayersRequired = focused.wantDensityLayers;
         for (std::size_t channel = 0; channel < 3; ++channel) {
-            focused.dirCouplers.compensatedDensityCurveAxesRgb[channel] = floats(dir.compensated_axes_rgb[channel]);
+            focused.dirCouplers.shares[channel] = floats(dir.shares[channel]);
+            focused.dirCouplers.scale[channel] = {dir.scale[channel].data, dir.scale[channel].count};
+            focused.dirCouplers.hold[channel] = {dir.hold[channel].data, dir.hold[channel].count};
             for (std::size_t layer = 0; layer < 3; ++layer) {
                 focused.filmDevelop.densityCurvesLayers[layer][channel] = floats(development.density_layers[layer][channel]);
             }
         }
-        focused.dirCouplers.active = dir.mode != FJ_DIR_INACTIVE;
-        focused.dirCouplers.compensatedDensityCurveAxesHash = dir.compensated_axes_hash;
+        focused.dirCouplers.active = dir.active != 0;
         focused.dirCouplers.hash = dir.hash;
         const auto& spectra = source.scanner_spectra;
         focused.scannerTables = {floats(spectra.dye_c), floats(spectra.dye_m), floats(spectra.dye_y), floats(spectra.weighted_x), floats(spectra.weighted_y), floats(spectra.weighted_z), floats(spectra.base_density), spectra.inverse_y_normalization};
@@ -370,16 +384,10 @@ namespace JuicerCuda {
         film.densityCurvesHash = development.density_curves_hash;
         film.densitySampleCount = development.log_exposure.count;
         std::copy_n(development.gamma_rgb, 3, film.gammaRgb.begin());
-        film.dirMode = static_cast<DirNonlinearMode>(dir.mode);
+        film.dirActive = dir.active != 0;
         for (std::size_t channel = 0; channel < 3; ++channel) {
-            std::copy_n(dir.matrix_rgb + channel * 3u, 3, film.dirMatrixRgb[channel].begin());
+            std::copy_n(dir.weights[channel], 3, film.dirWeights[channel].begin());
         }
-        std::copy_n(dir.density_max_rgb, 3, film.densityMaxRgb.begin());
-        std::copy_n(dir.density_ref_rgb, 3, film.densityRefRgb.begin());
-        std::copy_n(dir.donor_k_rgb, 3, film.donorKRgb.begin());
-        std::copy_n(dir.receiver_c_ref_rgb, 3, film.receiverCRefRgb.begin());
-        std::copy_n(dir.receiver_kr_rgb, 3, film.receiverKrRgb.begin());
-        film.dirAxesHash = dir.compensated_axes_hash;
         film.dirHash = dir.hash;
 
         const auto& noise = source.noise;

@@ -369,11 +369,11 @@ impl Development {
     }
 }
 
-pub fn capture_gamma(raw: f64) -> Result<f32, &'static str> {
+pub fn capture_gamma(raw: f64) -> Result<f64, &'static str> {
     if !(GAMMA_MIN..=GAMMA_MAX).contains(&raw) {
         Err("InvalidAuthoredControl component=film_development field=film_gamma_factor")
     } else {
-        Ok(raw as f32)
+        Ok(raw)
     }
 }
 
@@ -622,11 +622,8 @@ mod tests {
             let positive = profile.info().polarity() == Polarity::Positive;
             assert_eq!(positive, curve.positive, "{stock} {stops}");
 
-            // Compare donor rows to today's rounded defaults. The reference keeps
-            // the decimal strengths in binary64 for its own arithmetic.
             let defaults = profile.processing_defaults();
-            let [[rr, rg, rb], [gr, gg, gb], [br, bg, bb]] =
-                curve.strengths.map(|row| row.map(|v| v as f32));
+            let [[rr, rg, rb], [gr, gg, gb], [br, bg, bb]] = curve.strengths;
             assert_eq!(defaults.gamma_samelayer_rgb, [rr, gg, bb], "{stock}");
             assert_eq!(defaults.gamma_interlayer_r_to_gb, [rg, rb], "{stock}");
             assert_eq!(defaults.gamma_interlayer_g_to_rb, [gr, gb], "{stock}");
@@ -737,12 +734,17 @@ mod tests {
                             && current.developed_minimum.is_none()
                     );
                 }
-                let dir =
-                    super::dir::Recipe::new(&current, super::dir::capture_defaults(true, true))
-                        .unwrap();
-                assert_ne!(dir.compensated_axes_hash(), 0);
+                let dir = super::dir::Recipe::new(
+                    &current,
+                    super::dir::capture_defaults(true, true),
+                    1.0,
+                )
+                .unwrap();
+                assert_ne!(dir.hash(), 0);
                 assert!(
-                    dir.compensated_axes_rgb()
+                    dir.tables()
+                        .unwrap()
+                        .scale
                         .iter()
                         .all(|axis| axis.windows(2).all(|pair| pair[0] < pair[1])),
                     "{stock} DIR {i}"
@@ -757,20 +759,26 @@ mod tests {
                     for amount in [1.01, 1.05, 1.10, 1.18, 1.19] {
                         let mut params = super::dir::capture_defaults(true, true);
                         params.amount = amount;
-                        let probe = super::dir::Recipe::new(&current, params).unwrap();
+                        let probe = super::dir::Recipe::new(&current, params, 1.0).unwrap();
                         let ordered = probe
-                            .compensated_axes_rgb()
+                            .tables()
+                            .unwrap()
+                            .scale
                             .iter()
                             .all(|axis| axis.windows(2).all(|a| a[0] < a[1]));
-                        if amount <= 1.18 {
-                            assert!(ordered, "{stock} {amount} {i}");
-                        } else if i == 1.0 {
-                            assert!(!ordered);
-                        }
+                        assert!(ordered, "{stock} {amount} {i}");
+                        assert!(probe.tables().unwrap().hold.iter().all(|hold| {
+                            hold.len() == 4097
+                                && hold
+                                    .windows(2)
+                                    .all(|p| p[0].is_finite() && p[0] <= p[1] && p[1].is_finite())
+                        }));
                     }
                 }
                 assert!(
-                    dir.compensated_axes_rgb()
+                    dir.tables()
+                        .unwrap()
+                        .scale
                         .iter()
                         .all(|axis| axis.len() == 256 && axis.iter().all(|v| v.is_finite()))
                 );

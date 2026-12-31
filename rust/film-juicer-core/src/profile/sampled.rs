@@ -75,10 +75,10 @@ impl ProfileTables {
 /// controls are applied. These parameters are not a content fingerprint.
 #[derive(Debug)]
 pub struct FilmProcessingDefaults {
-    pub gamma_samelayer_rgb: [f32; 3],
-    pub gamma_interlayer_r_to_gb: [f32; 2],
-    pub gamma_interlayer_g_to_rb: [f32; 2],
-    pub gamma_interlayer_b_to_rg: [f32; 2],
+    pub gamma_samelayer_rgb: [f64; 3],
+    pub gamma_interlayer_r_to_gb: [f64; 2],
+    pub gamma_interlayer_g_to_rb: [f64; 2],
+    pub gamma_interlayer_b_to_rg: [f64; 2],
     pub halation_first_sigma_um: [f32; 3],
     pub halation_primary_amount: [f32; 3],
     pub hanatos_spectral_gaussian_blur_default: f32,
@@ -584,10 +584,10 @@ fn sample_tables(
     })
 }
 
-pub const PORTRA_400_DIR_GAMMA_SAME_LAYER: [f32; 3] = [0.5159, 0.5934, 0.2829];
-pub const PORTRA_400_DIR_GAMMA_RED_TO_GB: [f32; 2] = [0.4032, 0.2488];
-pub const PORTRA_400_DIR_GAMMA_GREEN_TO_RB: [f32; 2] = [0.2227, 0.4340];
-pub const PORTRA_400_DIR_GAMMA_BLUE_TO_RG: [f32; 2] = [0.1829, 0.1799];
+pub const PORTRA_400_DIR_GAMMA_SAME_LAYER: [f64; 3] = [0.5159, 0.5934, 0.2829];
+pub const PORTRA_400_DIR_GAMMA_RED_TO_GB: [f64; 2] = [0.4032, 0.2488];
+pub const PORTRA_400_DIR_GAMMA_GREEN_TO_RB: [f64; 2] = [0.2227, 0.4340];
+pub const PORTRA_400_DIR_GAMMA_BLUE_TO_RG: [f64; 2] = [0.1829, 0.1799];
 
 fn film_processing_defaults(info: &ProfileInfo) -> FilmProcessingDefaults {
     // Preserve the authored reference for spectral use; only select the DIR class.

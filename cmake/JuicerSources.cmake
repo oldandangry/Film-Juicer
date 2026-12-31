@@ -37,7 +37,8 @@ set(JUICER_NATIVE_SOURCES
     src/Cuda/Film/JuicerCudaHighlightBoost.cu
     src/Cuda/JuicerCudaBlur.cu
     src/Cuda/Film/FilmDevelop.cu
-    src/Cuda/Film/SpatialDir.cu
+    src/Cuda/Film/DirSource.cu
+    src/Cuda/Film/DirSpread.cu
     src/Cuda/Film/LegacyGrain.cu
     src/Cuda/Film/GrainV2.cu
     src/Cuda/JuicerCudaAutoExposure.cu
@@ -56,6 +57,5 @@ set(JUICER_HOST_SOURCES
     src/Logging.cpp
     src/RenderValues.cpp
     src/FilmEffectsFrameDescriptors.cpp
-    src/JuicerDirBoundary.cpp
     src/ScanRoute.cpp
 )

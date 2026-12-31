@@ -21,7 +21,7 @@ pub(crate) mod edge;
     unsafe_code,
     reason = "the cold DIR callback projects into render-local backing"
 )]
-mod dir_boundary;
+mod dir_start;
 mod dir_frame;
 mod effects_frame;
 mod effects_projection;

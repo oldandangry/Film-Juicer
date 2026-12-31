@@ -1,5 +1,9 @@
 # Spatial DIR frame migration captures
 
+The original DIR plans here apply through `4487d05f`.
+The files remain as historical evidence.
+See the [current DIR records](../../../../../../tests/dir/reference/README.md).
+
 These are Film-Juicer characterizations of the unchanged native whole builder
 at `3f738a1dc2c5fe06328926ee7c508a36a7630c64`, not a new photographic reference.
 The native Debug/Release contexts select the shared payload after checking
