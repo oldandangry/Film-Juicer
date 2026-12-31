@@ -2094,6 +2094,89 @@ namespace {
         }
     }
 
+    TEST_F(ProductionScan, LinearRangeAndDeferredOverflow) {
+        const Input backing;
+        std::uint64_t id = 1;
+        for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
+            for (const auto schedule : {Schedule::Source, Schedule::Planes, Schedule::FusedDir}) {
+                SCOPED_TRACE(testing::Message() << "route=" << route << " schedule=" << static_cast<int>(schedule));
+                auto input = backing.prepared(route, schedule);
+                auto& color = input.output_color;
+                color.xyz_to_rgb[0] = -2.F;
+                color.xyz_to_rgb[8] = 32.F;
+                std::optional<std::array<float, kFrameWords>> bounded;
+                for (const bool clip : {true, false, true}) {
+                    color.flags = FJ_COLOR_INPUT_IS_OUTPUT_SPACE | (clip ? 0U : FJ_COLOR_UNBOUNDED_LINEAR);
+                    reset();
+                    ASSERT_EQ(render(input, id++).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                    std::array<float, kFrameWords> actual{};
+                    ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                    ASSERT_EQ(cudaMemcpy(actual.data(), output, sizeof(actual), cudaMemcpyDeviceToHost), cudaSuccess);
+                    for (int y = 0; y < kHeight; ++y) {
+                        const auto row = static_cast<std::size_t>(y) * kPitch;
+                        for (int x = 0; x < kWidth; ++x) {
+                            const auto index = row + static_cast<std::size_t>(x) * 4;
+                            if (clip) {
+                                EXPECT_EQ(actual[index], 0.F);
+                                EXPECT_EQ(actual[index + 2], 1.F);
+                            } else {
+                                EXPECT_LT(actual[index], 0.F);
+                                EXPECT_GT(actual[index + 2], 1.F);
+                            }
+                            EXPECT_EQ(actual[index + 3], pixels[index + 3]);
+                        }
+                        EXPECT_EQ(actual[row + kPitch - 1], kCanary);
+                    }
+                    if (clip) {
+                        if (bounded) {
+                            EXPECT_EQ(actual, *bounded);
+                        }
+                        bounded = actual;
+                    }
+                }
+                // A finite scratch value overflows only at the destination transform.
+                color.flags = FJ_COLOR_UNBOUNDED_LINEAR;
+                color.encoding.dwg_to_output[8] = std::numeric_limits<float>::max();
+                const auto producerId = id++;
+                ASSERT_EQ(render(input, producerId).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                color.flags = FJ_COLOR_INPUT_IS_OUTPUT_SPACE;
+                const auto result = render(input, id++);
+                EXPECT_EQ(result.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+                EXPECT_EQ(result.flags, FJ_RENDER_ADMITTED);
+                EXPECT_NE(diagnostic.find("submission_id=" + std::to_string(producerId)), std::string::npos) << diagnostic;
+                ASSERT_EQ(render(input, id++).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+            }
+        }
+    }
+
+    TEST_F(ProductionScan, InvalidColourDescriptors) {
+        const Input backing;
+        auto input = backing.prepared(FJ_ROUTE_NEGATIVE_DIRECT, Schedule::Source);
+        JuicerCuda::PreparedDescriptors descriptors;
+        std::string error;
+        const auto decode = [&] {
+            return JuicerCuda::decode_prepared_descriptors(input, descriptors, error, {0, 0, kWidth, kHeight});
+        };
+        auto& color = input.output_color;
+        ASSERT_TRUE(decode()) << error;
+        color.flags |= FJ_COLOR_UNBOUNDED_LINEAR;
+        EXPECT_FALSE(decode());
+        color.flags = 16U;
+        EXPECT_FALSE(decode());
+        color.flags = FJ_COLOR_INPUT_IS_OUTPUT_SPACE;
+        color.color_space = 10;
+        EXPECT_FALSE(decode());
+        color.color_space = FJ_OUTPUT_ACESCCT;
+        color.encoding.cctf_kind = 7;
+        EXPECT_FALSE(decode());
+        color.encoding.cctf_kind = FJ_CCTF_ACESCCT;
+        EXPECT_TRUE(decode()) << error;
+        input.film_exposure.input_color_space = 10;
+        EXPECT_NE(render(input, 1).status.category, FJ_STATUS_SUCCESS);
+    }
+
     TEST_F(ProductionScan, DeferredFailureIdentifiesProducer) {
         const Input backing;
         std::uint64_t id = 1;
@@ -4959,9 +5042,10 @@ namespace {
         const auto& reference = fixture.at("cases").at(0);
         ASSERT_NO_FATAL_FAILURE(set_frame(reference));
         for (const auto route : {FJ_ROUTE_NEGATIVE_DIRECT, FJ_ROUTE_NEGATIVE_PRINT}) {
-            for (const bool streamed : {false, true}) {
+            for (const auto& [streamed, overflow] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}, std::pair{true, true}}) {
                 SCOPED_TRACE(route);
                 SCOPED_TRACE(streamed);
+                SCOPED_TRACE(overflow);
                 const bool print = route == FJ_ROUTE_NEGATIVE_PRINT;
                 auto reporter = backing.prepared(print ? FJ_ROUTE_NEGATIVE_DIRECT : FJ_ROUTE_NEGATIVE_PRINT, Schedule::FusedDir, true);
                 reporter.film_profile_key = {"reporting-film", 14};
@@ -5002,7 +5086,12 @@ namespace {
                 } else {
                     producer.spatial_dir.full_frame_extent = reporter.spatial_dir.full_frame_extent;
                 }
-                // All inputs are finite. Only the green receiver sum overflows.
+                if (overflow) {
+                    producer.output_color.flags = FJ_COLOR_UNBOUNDED_LINEAR;
+                    producer.output_color.xyz_to_rgb[8] = 32.F;
+                    producer.output_color.encoding.dwg_to_output[8] = std::numeric_limits<float>::max();
+                }
+                // Within DIR only the green receiver sum overflows.
                 for (auto& donor : producer.dir_couplers.weights) {
                     donor[1] = std::numeric_limits<float>::max();
                 }
@@ -5019,6 +5108,9 @@ namespace {
                 EXPECT_EQ(producerBinding.sourceBits, kGreenFailure);
                 // Spectral scan can also flag the damaged density in bit zero.
                 EXPECT_EQ(producerBinding.finalBits & ~1, kGreenFailure);
+                if (overflow) {
+                    EXPECT_EQ(producerBinding.finalBits, kGreenFailure | 1);
+                }
                 EXPECT_EQ(JuicerTest::calls.scanErrorReadbacks, reads + 1);
                 ASSERT_GT(producerBinding.descriptor, 1U);
                 ASSERT_EQ(producerBinding.recipe, producer.dir_couplers.hash);

@@ -355,6 +355,13 @@ juicer_add_staged_test(Ffi.Gpu.PortraPrintDiffusion
         "${JUICER_STAGED_MODULE}")
 set_tests_properties(Ffi.Gpu.PortraPrintDiffusion PROPERTIES
     LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
+juicer_add_staged_test(Ofx.Gpu.ColourControls
+    COMMAND JuicerProductionPreparedRenderProbe --colour-controls
+        "${JUICER_STAGED_MODULE}"
+        "${JUICER_TEST_ARTIFACT_ROOT}"
+        "${JUICER_TEST_ROOT}/rust/film-juicer-core/tests/fixtures/color/extended.json")
+set_tests_properties(Ofx.Gpu.ColourControls PROPERTIES
+    LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 juicer_add_staged_test(Ofx.Gpu.DirControls
     COMMAND JuicerProductionPreparedRenderProbe --dir-controls
         "${JUICER_STAGED_MODULE}"
@@ -432,15 +439,22 @@ set_tests_properties(Ffi.Host.ProductionOfx Ffi.Host.ProductionCudaAbi PROPERTIE
 add_executable(JuicerScannerBindingTests scanner/binding_test.cpp)
 target_include_directories(JuicerScannerBindingTests PRIVATE "${JUICER_TEST_ROOT}/native")
 target_compile_definitions(JuicerScannerBindingTests PRIVATE
+    FJ_AP1_OUTPUT_FIXTURE="${JUICER_TEST_ROOT}/rust/film-juicer-core/tests/fixtures/output-color/acescct.json"
+    FJ_AP1_BINDING_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/scanner/color-fixtures/ap1-binding.json"
     FJ_SCANNER_BINDING_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/scanner/color-fixtures/scanner-binding-v1.json")
 target_link_libraries(JuicerScannerBindingTests PRIVATE
     juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_test_dependencies GTest::gtest juicer_host_gtest_main)
 juicer_add_host_test(Scanner.Host.Binding JuicerScannerBindingTests --gtest_fail_if_no_test_selected)
 
 add_executable(JuicerScannerSpectralTests scanner/spectral_xyz_test.cpp scanner/spectral_xyz.cu)
+target_compile_definitions(JuicerScannerSpectralTests PRIVATE
+    FJ_COLOUR_FIXTURE="${JUICER_TEST_ROOT}/rust/film-juicer-core/tests/fixtures/color/extended.json"
+    FJ_AP1_OUTPUT_FIXTURE="${JUICER_TEST_ROOT}/rust/film-juicer-core/tests/fixtures/output-color/acescct.json")
 target_link_libraries(JuicerScannerSpectralTests PRIVATE
     juicer_core film_juicer_rust juicer_cuda_resource_operations juicer_test_dependencies GTest::gtest juicer_host_gtest_main)
-add_test(NAME Scanner.Gpu.PreGlareXyz COMMAND JuicerScannerSpectralTests --gtest_fail_if_no_test_selected)
+add_test(NAME Scanner.Gpu.PreGlareXyz COMMAND JuicerScannerSpectralTests --gtest_filter=-ColourTransforms.* --gtest_fail_if_no_test_selected)
+add_test(NAME Scanner.Gpu.ColourTransforms COMMAND JuicerScannerSpectralTests --gtest_filter=ColourTransforms.* --gtest_fail_if_no_test_selected)
+set_tests_properties(Scanner.Gpu.ColourTransforms PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 set_tests_properties(Scanner.Gpu.PreGlareXyz PROPERTIES LABELS "gpu" TIMEOUT 300 RESOURCE_LOCK juicer_gpu)
 
 add_executable(JuicerDirTests dir/activation_test.cu dir/picture_reference.cpp

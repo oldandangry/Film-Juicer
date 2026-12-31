@@ -10,6 +10,7 @@
 
 #include "Cuda/Film/DirValues.h"
 #include "DefectDust.h"
+#include "OutputColor.h"
 
 namespace JuicerCuda {
 
@@ -56,7 +57,7 @@ namespace JuicerCuda {
 
     struct CctfPayload {
         // Matches the closed FJ_CCTF_* values in the native value boundary.
-        // 0=Linear, 1=Gamma, 2=SRGB, 3=BT2020, 4=ProPhoto, 5=DaVinciIntermediate.
+        // 0=Linear, 1=Gamma, 2=SRGB, 3=BT2020, 4=ProPhoto, 5=DaVinciIntermediate, 6=ACEScct.
         int kind = 0;
         float gamma = 1.0f;
         float a = 0.0f;
@@ -68,7 +69,7 @@ namespace JuicerCuda {
 
     // Output encoding payload for device kernels (scanner path uses inputIsOutputSpace=1).
     struct OutputEncodingPayload {
-        int applyCctfEncoding = 1;
+        OutputEncoding::Mode mode = OutputEncoding::Mode::Encoded;
         int inputIsOutputSpace = 1;
         float dwgToOutput[9] = {
             1, 0, 0, 0, 1, 0, 0, 0, 1};

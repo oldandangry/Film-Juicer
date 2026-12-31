@@ -79,6 +79,24 @@ namespace {
         }
     }
 
+    TEST(ScannerBinding, Ap1OutputRangeIsPartOfBinding) {
+        const auto original = nlohmann::json::parse(std::ifstream(FJ_SCANNER_BINDING_FIXTURE));
+        const auto ap1 = nlohmann::json::parse(std::ifstream(FJ_AP1_OUTPUT_FIXTURE));
+        const auto expected = nlohmann::json::parse(std::ifstream(FJ_AP1_BINDING_FIXTURE));
+        auto row = original.at("vectors").at(0);
+        ASSERT_EQ(row.at("id"), "direct-absent-base");
+        row["output_space"] = FJ_OUTPUT_ACESCCT;
+        row["encoding_kind"] = FJ_CCTF_ACESCCT;
+        row["xyz_to_rgb"] = ap1.at("xyz_to_rgb");
+        row["coefficients"] = ap1.at("cctf");
+        row["dwg_to_output"] = ap1.at("dwg_to_output");
+        ASSERT_EQ(expected.at("digests").size(), 3U);
+        for (std::size_t i = 0; i < 3; ++i) {
+            row["flags"] = expected.at("flags").at(i);
+            EXPECT_EQ(fixture_binding_digest(row), expected.at("digests").at(i).get<std::uint64_t>());
+        }
+    }
+
     TEST(ScannerBinding, CancellationWeightsAndUnitInverseBothContributeToTheDigest) {
         FjPreparedHostData source{};
         constexpr char key[] = "scanner-cancellation";

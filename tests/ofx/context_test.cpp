@@ -683,8 +683,53 @@ namespace {
             properties[kOfxParamPropHint] = {std::string(hint)};
         }
     }
-    void expect_exposure_presentation(ContextHost& reference) {
+    void expect_colour_controls(ContextHost& reference) {
+        constexpr int firstToken = 7;
+        const auto appendChoices = [&](const char* name, std::size_t oldCount, const auto& labels) {
+            const auto index = &definition(reference, name) - reference.definitions.data();
+            const auto target = static_cast<int>(index) + firstToken;
+            auto& options = reference.definitions[static_cast<std::size_t>(index)].properties.at(kOfxParamPropChoiceOption);
+            require(options.size() == oldCount, "archived colour menu size");
+            auto position = std::ranges::find_if(reference.calls, [target](const auto& call) {
+                return call.target == target && call.property == kOfxParamPropDefault;
+            });
+            require(position != reference.calls.end(), "colour menu default");
+            for (const auto label : labels) {
+                const auto option = static_cast<int>(options.size());
+                options.emplace_back(std::string(label));
+                position = reference.calls.insert(position, {{"dimension", kOfxParamPropChoiceOption, {}, 0, target, 0}, {"string", kOfxParamPropChoiceOption, {}, option, target, std::string(label)}});
+                position += 2;
+            }
+        };
+        appendChoices("InputColorSpace", 4, std::array{"DaVinci Wide Gamut / DaVinci Intermediate", "ACEScct (AP1)", "Sony S-Gamut3.Cine / S-Log3", "ARRI Wide Gamut 3 / LogC3 EI 800", "ARRI Wide Gamut 4 / LogC4", "Rec.709 / Gamma 2.4"});
+        appendChoices("OutputColorSpace", 9, std::array{"ACEScct (AP1)"});
+
+        // The new Boolean has the same parent, default and evaluation policy as gamut compression.
+        const auto& gamut = definition(reference, "OutputGamutCompression");
+        const auto slot = &gamut - reference.definitions.data();
+        const int target = firstToken + static_cast<int>(slot);
+        const std::string label = "Clip output";
+        const std::string hint = "Limit linear RGB to 0-1. Turn off to keep negative values and highlights above 1.0. Output gamut compression can still reduce highlights.";
+        auto clip = gamut;
+        clip.name = "ClipOutput";
+        clip.properties.at(kOfxPropLabel) = {label};
+        clip.properties.at(kOfxParamPropHint) = {hint};
+        reference.definitions.insert(reference.definitions.begin() + slot, clip);
+        const auto position = std::ranges::find_if(reference.calls, [](const auto& call) {
+            return call.operation == "param_define" && call.property == "OutputGamutCompression";
+        });
+        require(position != reference.calls.end(), "gamut checkbox declaration");
+        for (auto& call : reference.calls) {
+            if (call.target >= target) {
+                ++call.target;
+            }
+        }
+        reference.calls.insert(position, {{"param_define", "ClipOutput", kOfxParamTypeBoolean, 0, 0, 0}, {"string", kOfxPropLabel, {}, 0, target, label}, {"string", kOfxParamPropHint, {}, 0, target, hint}, {"int", kOfxParamPropDefault, {}, 0, target, 1}, {"string", kOfxParamPropParent, {}, 0, target, std::string("OutputEncodingGroup")}, {"int", kOfxParamPropEvaluateOnChange, {}, 0, target, 1}});
+    }
+    void expect_control_presentation(ContextHost& reference) {
         constexpr std::array controls{
+            std::tuple{"InputCctfDecoding", "Decode input CCTF", "Enable to decode the selected input curve. Leave off for linear RGB in the selected colour space."},
+            std::tuple{"OutputCctfEncoding", "Apply output CCTF", "Apply the selected output curve and clip RGB to 0-1. Turn off for linear RGB and control clipping with Clip output."},
             std::tuple{"CameraAutoExposure", "Auto exposure (camera)", "Sets starting exposure from the input. Turn off for a fixed starting exposure."},
             std::tuple{"CameraMeteringMethod", "Metering method", "Chooses which parts of the scene influence Auto."},
             std::tuple{"Exposure", "Camera offset (EV)", "Adds or removes light at the film, even with Auto on. +1 doubles the light. Print balance can reduce the visible change."},
@@ -722,8 +767,14 @@ namespace {
             require(describe(plugin, first) == kOfxStatOK && !first.callbackError, "candidate filter");
             ContextHost legacy;
             historical_descriptor_projection(first, legacy);
-            check_census(legacy);
+            const auto& clip = definition(legacy, "ClipOutput");
+            const auto index = &clip - legacy.definitions.data();
+            require(index > 0 && legacy.definitions[static_cast<std::size_t>(index - 1)].name == "OutputCctfEncoding" &&
+                        clip.type == kOfxParamTypeBoolean,
+                    "clip checkbox follows output encoding");
             require(same(reference, legacy), "candidate legacy descriptors differ from reference");
+            legacy.definitions.erase(legacy.definitions.begin() + index);
+            check_census(legacy);
             auto altered = ofx_test::reference::context(reference);
             altered[3][0][0] = "altered";
             ContextHost changed;
@@ -1048,7 +1099,8 @@ int main(int argc, char** argv) try {
     reference_case(oracle, oracle.startup);
     expect_retained_control_hints(oracle);
     expect_athanor_choice(oracle);
-    expect_exposure_presentation(oracle);
+    expect_control_presentation(oracle);
+    expect_colour_controls(oracle);
     ContextHost binding;
     candidate->setHost(binding.binding());
     require(call(candidate, kOfxActionLoad) == kOfxStatOK, "candidate load");

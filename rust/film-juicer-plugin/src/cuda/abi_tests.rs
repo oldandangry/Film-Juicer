@@ -560,6 +560,12 @@ static FACTS: &[usize] = &[
     FJ_INPUT_BT2020 as usize,
     FJ_INPUT_ACES2065_1 as usize,
     FJ_INPUT_SRGB_REC709 as usize,
+    FJ_INPUT_DWG_INTERMEDIATE as usize,
+    FJ_INPUT_ACESCCT as usize,
+    FJ_INPUT_SGAMUT3_CINE_SLOG3 as usize,
+    FJ_INPUT_ARRI_LOGC3 as usize,
+    FJ_INPUT_ARRI_LOGC4 as usize,
+    FJ_INPUT_REC709_GAMMA24 as usize,
     FJ_FILM_DECODE_CCTF as usize,
     FJ_FILM_ADAPT_INPUT as usize,
     FJ_FILM_AUTO_EXPOSURE as usize,
@@ -581,6 +587,7 @@ static FACTS: &[usize] = &[
     FJ_OUTPUT_ACES2065_1 as usize,
     FJ_OUTPUT_DWG_INTERMEDIATE as usize,
     FJ_OUTPUT_REC709 as usize,
+    FJ_OUTPUT_ACESCCT as usize,
     FJ_OUTPUT_ENCODING_SCHEMA as usize,
     FJ_CCTF_LINEAR as usize,
     FJ_CCTF_GAMMA as usize,
@@ -588,9 +595,11 @@ static FACTS: &[usize] = &[
     FJ_CCTF_BT2020 as usize,
     FJ_CCTF_PROPHOTO as usize,
     FJ_CCTF_DWG_INTERMEDIATE as usize,
+    FJ_CCTF_ACESCCT as usize,
     FJ_COLOR_ENCODE_CCTF as usize,
     FJ_COLOR_INPUT_IS_OUTPUT_SPACE as usize,
     FJ_COLOR_GAMUT_COMPRESSION as usize,
+    FJ_COLOR_UNBOUNDED_LINEAR as usize,
     FJ_PRINT_PREFLASH as usize,
     FJ_DIFFUSION_GLIMMERGLASS as usize,
     FJ_DIFFUSION_BLACK_PRO_MIST as usize,
@@ -725,7 +734,7 @@ mod tests {
             })
             .map(|value| value.trim().parse().unwrap())
             .collect();
-        assert_eq!(expected.len(), 673);
+        assert_eq!(expected.len(), 682);
         assert_eq!(FACTS, expected);
     }
 

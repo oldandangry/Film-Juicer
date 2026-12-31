@@ -210,6 +210,12 @@ typedef struct FjAbortCallback {
 #define FJ_INPUT_BT2020 1U
 #define FJ_INPUT_ACES2065_1 2U
 #define FJ_INPUT_SRGB_REC709 3U
+#define FJ_INPUT_DWG_INTERMEDIATE 4U
+#define FJ_INPUT_ACESCCT 5U
+#define FJ_INPUT_SGAMUT3_CINE_SLOG3 6U
+#define FJ_INPUT_ARRI_LOGC3 7U
+#define FJ_INPUT_ARRI_LOGC4 8U
+#define FJ_INPUT_REC709_GAMMA24 9U
 #define FJ_FILM_DECODE_CCTF 1U
 #define FJ_FILM_ADAPT_INPUT 2U
 #define FJ_FILM_AUTO_EXPOSURE 4U
@@ -340,9 +346,11 @@ typedef struct FjScannerPostEffects {
 #define FJ_OUTPUT_ACES2065_1 6U
 #define FJ_OUTPUT_DWG_INTERMEDIATE 7U
 #define FJ_OUTPUT_REC709 8U
+#define FJ_OUTPUT_ACESCCT 9U
 #define FJ_COLOR_ENCODE_CCTF 1U
 #define FJ_COLOR_INPUT_IS_OUTPUT_SPACE 2U
 #define FJ_COLOR_GAMUT_COMPRESSION 4U
+#define FJ_COLOR_UNBOUNDED_LINEAR 8U
 /* Completed encoding values are the CUDA executor transport contract.
  * Rebuild preparation supplies schema 1 and a closed CCTF kind, including when
  * encoding is disabled. Cold callers retain initialized aligned value records
@@ -354,6 +362,7 @@ typedef struct FjScannerPostEffects {
 #define FJ_CCTF_BT2020 3U
 #define FJ_CCTF_PROPHOTO 4U
 #define FJ_CCTF_DWG_INTERMEDIATE 5U
+#define FJ_CCTF_ACESCCT 6U
 typedef struct FjOutputEncoding {
     uint32_t schema;
     uint32_t cctf_kind;

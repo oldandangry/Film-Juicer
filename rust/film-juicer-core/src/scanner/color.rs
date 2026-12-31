@@ -1,13 +1,13 @@
 //! Complete scanner output preparation; no pixel execution or retained input.
 
-use crate::{color, hash, spectral};
+use crate::{color, color::OutputMode, hash, spectral};
 use std::fmt;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ColorInput {
     pub medium: u8,
     pub output_space: color::OutputSpace,
-    pub apply_cctf: bool,
+    pub output_mode: OutputMode,
     pub illuminant_xyz: [f32; 3],
     pub illuminant_hash: u64,
     pub active_gamut_recipe_hash: u64,
@@ -34,7 +34,7 @@ pub struct Color {
     xyz_to_rgb: [f32; 9],
     illuminant_xyz: [f32; 3],
     output_space: u8,
-    apply_cctf: bool,
+    output_mode: OutputMode,
     cctf: color::Cctf,
     dwg_to_output: [f32; 9],
     active_gamut_recipe_hash: u64,
@@ -59,7 +59,7 @@ impl Color {
             source_xyz: input.illuminant_xyz,
             destination_xyz: *output.white_xyz(),
         });
-        let encoding = hash::u64s(&[u64::from(output_tag), u64::from(input.apply_cctf), 1]);
+        let encoding = hash::u64s(&[u64::from(output_tag), input.output_mode as u64, 1]);
         let hash = hash::u64s(&[
             output.hash(),
             input.illuminant_hash,
@@ -72,7 +72,7 @@ impl Color {
             xyz_to_rgb: *output.xyz_to_rgb(),
             illuminant_xyz: input.illuminant_xyz,
             output_space: output_tag,
-            apply_cctf: input.apply_cctf,
+            output_mode: input.output_mode,
             cctf: output.cctf(),
             dwg_to_output: *output.dwg_to_output(),
             active_gamut_recipe_hash: input.active_gamut_recipe_hash,
@@ -91,8 +91,8 @@ impl Color {
     pub fn output_space(&self) -> u8 {
         self.output_space
     }
-    pub fn apply_cctf(&self) -> bool {
-        self.apply_cctf
+    pub fn output_mode(&self) -> OutputMode {
+        self.output_mode
     }
     pub fn cctf(&self) -> color::Cctf {
         self.cctf
@@ -132,7 +132,8 @@ impl Color {
         hash::update_resource_f32s(&mut digest, &self.illuminant_xyz);
         hash::update_resource_f32s(&mut digest, &self.cat02);
         hash::update_resource_f32s(&mut digest, &self.xyz_to_rgb);
-        let flags = u32::from(self.apply_cctf)
+        let flags = u32::from(self.output_mode == OutputMode::Encoded)
+            | (u32::from(self.output_mode == OutputMode::UnboundedLinear) << 3)
             | (u32::from(Self::INPUT_IS_OUTPUT_SPACE) << 1)
             | (u32::from(gamut_enabled) << 2);
         hash::update_bytes(&mut digest, &u32::from(self.output_space).to_le_bytes());
@@ -221,7 +222,11 @@ mod tests {
                 xyz_to_rgb: input_words(&row["xyz_to_rgb"]),
                 illuminant_xyz: input_words(&row["white"]),
                 output_space: u8::try_from(row["output_space"].as_u64().unwrap()).unwrap(),
-                apply_cctf: flags & 1 != 0,
+                output_mode: if flags & 1 != 0 {
+                    OutputMode::Encoded
+                } else {
+                    OutputMode::ClippedLinear
+                },
                 cctf: color::Cctf {
                     kind: color::CctfKind::Bt2020,
                     gamma,
@@ -235,6 +240,40 @@ mod tests {
                 active_gamut_recipe_hash: 0,
                 hash: 0,
             };
+            if case == "direct-absent-base" {
+                let ap1 = color::output_color(color::OutputSpace::AcesCct);
+                let bindings: Value = serde_json::from_str(include_str!(
+                    "../../../../tests/scanner/color-fixtures/ap1-binding.json"
+                ))
+                .unwrap();
+                for (i, output_mode) in [
+                    OutputMode::Encoded,
+                    OutputMode::ClippedLinear,
+                    OutputMode::UnboundedLinear,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let updated = Color {
+                        output_space: color::OutputSpace::AcesCct as u8,
+                        output_mode,
+                        cctf: ap1.cctf(),
+                        xyz_to_rgb: *ap1.xyz_to_rgb(),
+                        dwg_to_output: *ap1.dwg_to_output(),
+                        ..color
+                    };
+                    assert_eq!(
+                        updated.spectral_binding_digest(
+                            u8::try_from(row["route"].as_u64().unwrap()).unwrap(),
+                            row["key"].as_str().unwrap(),
+                            row["asset_token"].as_u64().unwrap(),
+                            &tables,
+                            false,
+                        ),
+                        bindings["digests"][i].as_u64().unwrap()
+                    );
+                }
+            }
             let hex = row["canonical_le_hex"].as_str().unwrap();
             let bytes: Vec<_> = (0..hex.len())
                 .step_by(2)
@@ -325,18 +364,24 @@ mod tests {
             let id = row["id"].as_str().unwrap();
             let case = AsRef::<str>::as_ref(&(id)).to_owned();
             let tag = i["output_space"].as_u64().unwrap() as u8;
-            let space = color::OutputSpace::try_from(u32::from(tag));
+            // This native capture predates AP1. Its tag 9 intentionally used the
+            // invalid-tag branch. Keep that characterization local to the fixture.
+            let space = (tag <= 8).then(|| color::OutputSpace::try_from(u32::from(tag)).unwrap());
             let input = ColorInput {
                 medium: i["medium"].as_u64().unwrap() as u8,
                 output_space: space.unwrap_or(color::OutputSpace::Srgb),
-                apply_cctf: i["apply_cctf"].as_bool().unwrap(),
+                output_mode: if i["apply_cctf"].as_bool().unwrap() {
+                    OutputMode::Encoded
+                } else {
+                    OutputMode::ClippedLinear
+                },
                 illuminant_xyz: std::array::from_fn(|c| {
                     f32::from_bits(i["illuminant_xyz"][c].as_u64().unwrap() as u32)
                 }),
                 illuminant_hash: i["illuminant_hash"].as_u64().unwrap(),
                 active_gamut_recipe_hash: i["active_gamut_recipe_hash"].as_u64().unwrap(),
             };
-            let result = if space.is_ok() {
+            let result = if space.is_some() {
                 Color::new(input)
             } else {
                 // Historical raw-tag vectors use sRGB matrices and retain the original tag.
@@ -369,7 +414,7 @@ mod tests {
             assert_eq!(
                 json!([
                     value.output_space(),
-                    value.apply_cctf(),
+                    value.output_mode() == OutputMode::Encoded,
                     Color::INPUT_IS_OUTPUT_SPACE
                 ]),
                 expected["params"]

@@ -2,22 +2,337 @@
 
 #include <array>
 #include <bit>
+#include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include <cuda_runtime.h>
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+#include "juicer_cuda_api.h"
 
+#include "Cuda/JuicerCudaResources.h"
 #include "Cuda/Scan/JuicerCudaScannerBinding.h"
 #include "Cuda/Scan/PrintDevelop.h"
 #include "Cuda/Scan/PrintGlare.h"
 #include "Cuda/Scan/SpectralScan.h"
 
 namespace {
+    class ColourTransforms : public testing::Test {
+    protected:
+        JuicerTests::ColourSample* device = nullptr;
+        JuicerTests::ColourSample sample{};
+        JuicerCuda::OutputEncodingPayload encoding{};
+        JuicerCuda::FilmRawPayload film{};
+
+        void SetUp() override {
+            ASSERT_EQ(cudaMalloc(&device, sizeof(*device)), cudaSuccess);
+        }
+
+        void TearDown() override {
+            if (device) {
+                EXPECT_EQ(cudaFree(device), cudaSuccess);
+            }
+        }
+
+        void evaluate(unsigned int tag, std::array<double, 3> rgb) {
+            sample = {};
+            film.inputColorSpaceIndex = static_cast<int>(tag);
+            // Preserve a previously reported DIR fault even when narrowing fails.
+            sample.error = 1 << 8;
+            ASSERT_EQ(cudaMemcpy(device, &sample, sizeof(sample), cudaMemcpyHostToDevice), cudaSuccess);
+            ASSERT_EQ(JuicerTests::launch_colour_sample(encoding, film, rgb, device), cudaSuccess);
+            ASSERT_EQ(cudaMemcpy(&sample, device, sizeof(sample), cudaMemcpyDeviceToHost), cudaSuccess);
+        }
+
+        static float channel(const nlohmann::json& word) {
+            return std::bit_cast<float>(word.get<std::uint32_t>());
+        }
+
+        static void check_transfer(float actual, float expected) {
+            EXPECT_NEAR(actual, expected, 2e-6F * std::max(1.0F, std::abs(expected)));
+            if (std::abs(expected) >= std::numeric_limits<float>::min()) {
+                EXPECT_EQ(std::signbit(actual), std::signbit(expected));
+            }
+        }
+    };
+
+    TEST_F(ColourTransforms, DecodeSelectedCurveOnce) {
+        const auto vectors = nlohmann::json::parse(std::ifstream(FJ_COLOUR_FIXTURE));
+        const auto& inputs = vectors.at("inputs");
+        ASSERT_EQ(inputs.size(), 6U);
+        unsigned int tag = 4;
+        for (const auto& row : inputs) {
+            SCOPED_TRACE(tag);
+            ASSERT_EQ(row.at("tag"), tag);
+            const auto& code = row.at("code");
+            const auto& linear = row.at("linear");
+            ASSERT_EQ(code.size(), 13U);
+            ASSERT_EQ(code.size(), linear.size());
+            for (std::size_t i = 0; i < code.size(); i += 3) {
+                const auto second = (i + 1) % code.size();
+                const auto third = (i + 2) % code.size();
+                evaluate(tag, {channel(code.at(i)), channel(code.at(second)), channel(code.at(third))});
+                for (std::size_t c = 0; c < 3; ++c) {
+                    const auto index = (i + c) % code.size();
+                    EXPECT_EQ(std::bit_cast<std::uint32_t>(sample.linear[c]), code.at(index).get<std::uint32_t>());
+                    check_transfer(sample.decoded[c], channel(linear.at(index)));
+                    if (index >= code.size() - 3) {
+                        EXPECT_EQ(std::bit_cast<std::uint32_t>(sample.decoded[c]), linear.at(index).get<std::uint32_t>());
+                    }
+                }
+            }
+            constexpr auto kInfinity = std::numeric_limits<double>::infinity();
+            evaluate(tag, {std::numeric_limits<double>::quiet_NaN(), kInfinity, -kInfinity});
+            for (std::size_t c = 0; c < 3; ++c) {
+                EXPECT_EQ(sample.linear[c], 0.0F);
+                check_transfer(sample.decoded[c], channel(linear.at(2)));
+            }
+            ++tag;
+        }
+    }
+
+    TEST_F(ColourTransforms, AdaptedReconstructionInputs) {
+        const auto vectors = nlohmann::json::parse(std::ifstream(FJ_COLOUR_FIXTURE));
+        film.applyInputChromaticAdapt = 1;
+        for (const auto& row : vectors.at("inputs")) {
+            const auto tag = row.at("tag").get<unsigned int>();
+            SCOPED_TRACE(tag);
+            for (const bool mallett : {false, true}) {
+                const auto& adaptation = row.at(mallett ? "CAT02" : "CAT16");
+                for (std::size_t i = 0; i < 9; ++i) {
+                    film.inputRGBToXYZ[i] = channel(row.at("matrix").at(i));
+                    film.inputXYZAdapt[i] = channel(adaptation.at(i));
+                    film.xyzToLinearSrgb[i] = channel(vectors.at("xyz_to_srgb").at(i));
+                }
+                const auto& basis = row.at(mallett ? "CAT02_basis" : "CAT16_basis");
+                film.applyCctfDecoding = 0;
+                for (std::size_t primary = 0; primary < 3; ++primary) {
+                    std::array<double, 3> rgb{};
+                    rgb[primary] = 1.0;
+                    evaluate(tag, rgb);
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        check_transfer(mallett ? sample.srgb[i] : sample.working[i], channel(basis.at(3 * i + primary)));
+                    }
+                }
+                const auto& patch = row.at(mallett ? "CAT02_patch" : "CAT16_patch");
+                for (const bool decode : {false, true}) {
+                    film.applyCctfDecoding = static_cast<int>(decode);
+                    const auto& rgb = row.at(decode ? "code" : "linear");
+                    evaluate(tag, {channel(rgb.at(4)), channel(rgb.at(5)), channel(rgb.at(6))});
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        check_transfer(mallett ? sample.srgb[i] : sample.working[i], channel(patch.at(i)));
+                    }
+                }
+            }
+        }
+    }
+
+    using JuicerTests::ExposureChart;
+
+    struct MeterBuffers {
+        ExposureChart chart;
+        JuicerCudaAutoExposurePartial partials[2]{};
+        float weightsX[ExposureChart::kWidth]{};
+        float weightsY[ExposureChart::kHeight]{};
+        float basis[81][3]{};
+        float illuminant[81]{};
+        float sensitivity[3][81]{};
+    };
+
+    // Each patch uses the same codes as the staged OFX test. Meter the whole chart
+    // before comparing either camera exposure, without film response or clipping.
+    void observe_exposure(const JuicerCuda::AutoExposureSourceFormat& source, MeterBuffers* buffers, ExposureChart& chart) {
+        JuicerCuda::AutoExposurePreviewDescriptor preview{};
+        preview.sourceX2 = preview.meterX2 = preview.previewWidth = ExposureChart::kWidth;
+        preview.sourceY2 = preview.meterY2 = preview.previewHeight = ExposureChart::kHeight;
+        preview.method = Spektrafilm::AutoExposureMethod::CenterWeighted;
+        JuicerCudaAutoExposureScratch scratch{};
+        scratch.partialsA = &buffers->partials[0];
+        scratch.partialsB = &buffers->partials[1];
+        scratch.partialCapacity = 1;
+        scratch.weightsX = buffers->weightsX;
+        scratch.weightsY = buffers->weightsY;
+        JuicerCuda::Failure failure;
+        ASSERT_EQ(cudaMemcpy(&buffers->chart, &chart, sizeof(chart), cudaMemcpyHostToDevice), cudaSuccess);
+        ASSERT_TRUE(juicer_cuda_auto_exposure_meter_to_device(
+            buffers->chart.rgb, ExposureChart::kWidth * sizeof(chart.rgb[0]), preview, source, scratch, {&buffers->chart.meterScale}, nullptr, failure))
+            << failure.diagnostic;
+        ASSERT_EQ(JuicerTests::launch_exposure_chart(source.filmRaw, source.reconstruction, &buffers->chart), cudaSuccess);
+        ASSERT_EQ(cudaMemcpy(&chart, &buffers->chart, sizeof(chart), cudaMemcpyDeviceToHost), cudaSuccess);
+    }
+
+    void check_exposure_pair(const ExposureChart& decoded, const ExposureChart& linear) {
+        ASSERT_GT(linear.meterScale, 0.F);
+        EXPECT_EQ(decoded.meterScale, linear.meterScale);
+        double total = 0.0;
+        double weightSum = 0.0;
+        for (int i = 0; i < ExposureChart::kPixels; ++i) {
+            SCOPED_TRACE(i);
+            const double x = i % ExposureChart::kWidth - 0.5 * ExposureChart::kWidth;
+            const int row = i / ExposureChart::kWidth;
+            const double y = row - 0.5 * ExposureChart::kHeight;
+            constexpr double kSigma = 0.2 * ExposureChart::kWidth;
+            const double weight = std::exp(-(x * x + y * y) / (2.0 * kSigma * kSigma));
+            weightSum += weight;
+            for (int c = 0; c < 3; ++c) {
+                const float raw = linear.raw[i][c];
+                ASSERT_TRUE(std::isfinite(raw));
+                total += weight * raw / 3.0;
+                EXPECT_EQ(decoded.raw[i][c], raw);
+                EXPECT_EQ(decoded.manual[i][c], linear.manual[i][c]);
+                EXPECT_EQ(decoded.automatic[i][c], linear.automatic[i][c]);
+                EXPECT_EQ(linear.manual[i][c], 0.5F * raw);
+                EXPECT_EQ(linear.automatic[i][c], raw * (0.5F * linear.meterScale));
+            }
+        }
+        ASSERT_GT(total, 0.0);
+        // The meter targets mean raw 1. Its weights and per-pixel means are floats.
+        EXPECT_NEAR(linear.meterScale, weightSum / total, 2e-6 * std::max(1.0, weightSum / total));
+    }
+
+    TEST_F(ColourTransforms, FilmRawAndCameraMeter) {
+        const auto vectors = nlohmann::json::parse(std::ifstream(FJ_COLOUR_FIXTURE));
+        MeterBuffers* buffers = nullptr;
+        ASSERT_EQ(cudaMalloc(&buffers, sizeof(*buffers)), cudaSuccess);
+        const std::unique_ptr<MeterBuffers, decltype(&cudaFree)> allocation(buffers, cudaFree);
+
+        // Independent channel responses keep the Mallett integration sensitive to colour.
+        MeterBuffers tables{};
+        for (int i = 0; i < 81; ++i) {
+            tables.basis[i][i % 3] = 1.F;
+            tables.illuminant[i] = 1.F;
+            tables.sensitivity[2 - i % 3][i] = 1.F / 27.F;
+        }
+        ASSERT_EQ(cudaMemcpy(buffers, &tables, sizeof(tables), cudaMemcpyHostToDevice), cudaSuccess);
+        JuicerCuda::Failure failure;
+        ASSERT_TRUE(juicer_cuda_auto_exposure_build_center_weight_tables(
+            ExposureChart::kWidth, ExposureChart::kHeight, buffers->weightsX, buffers->weightsY, nullptr, failure))
+            << failure.diagnostic;
+
+        // A nonconstant table exercises both chromaticity coordinates of the three TC methods.
+        constexpr std::size_t kExtent = JuicerCuda::kFilmTcLutExtent;
+        std::vector<float> lut(kExtent * kExtent * 4);
+        for (std::size_t i = 0; i < kExtent * kExtent; ++i) {
+            const auto row = i / kExtent;
+            lut[4 * i] = 0.25F + static_cast<float>(row) / kExtent;
+            lut[4 * i + 1] = 0.5F + static_cast<float>(i % kExtent) / kExtent;
+            lut[4 * i + 2] = 0.75F;
+        }
+        float* tc = nullptr;
+        const auto bytes = lut.size() * sizeof(float);
+        ASSERT_EQ(cudaMalloc(&tc, bytes), cudaSuccess);
+        const std::unique_ptr<float, decltype(&cudaFree)> table(tc, cudaFree);
+        ASSERT_EQ(cudaMemcpy(tc, lut.data(), bytes, cudaMemcpyHostToDevice), cudaSuccess);
+
+        for (const int method : {JuicerCuda::kFilmRawMethodHanatos2025, JuicerCuda::kFilmRawMethodMallett2019, JuicerCuda::kFilmRawMethodArctic2026beta04, JuicerCuda::kFilmRawMethodAthanor2027}) {
+            SCOPED_TRACE(method);
+            JuicerCuda::AutoExposureSourceFormat source{};
+            source.componentCount = 3;
+            auto& config = source.filmRaw;
+            config.rgbToRawMethod = method;
+            config.applyInputChromaticAdapt = 1;
+            auto& reconstruction = source.reconstruction;
+            const bool mallett = method == JuicerCuda::kFilmRawMethodMallett2019;
+            if (mallett) {
+                reconstruction.mallettBasis = &buffers->basis[0][0];
+                reconstruction.mallettBasisK = 81;
+                reconstruction.tablesIllum = buffers->illuminant;
+                reconstruction.tablesK = 81;
+                reconstruction.sensB = {nullptr, buffers->sensitivity[0], 81, 0, 80};
+                reconstruction.sensG = {nullptr, buffers->sensitivity[1], 81, 0, 80};
+                reconstruction.sensR = {nullptr, buffers->sensitivity[2], 81, 0, 80};
+            } else {
+                reconstruction.filmTcLut = tc;
+                reconstruction.filmTcLutExtent = JuicerCuda::kFilmTcLutExtent;
+            }
+            for (const auto& row : vectors.at("inputs")) {
+                config.inputColorSpaceIndex = row.at("tag").get<int>();
+                SCOPED_TRACE(config.inputColorSpaceIndex);
+                for (std::size_t i = 0; i < 9; ++i) {
+                    config.inputRGBToXYZ[i] = channel(row.at("matrix").at(i));
+                    config.inputXYZAdapt[i] = channel(row.at(mallett ? "CAT02" : "CAT16").at(i));
+                    config.xyzToLinearSrgb[i] = channel(vectors.at("xyz_to_srgb").at(i));
+                }
+                ExposureChart encoded{};
+                ExposureChart linear{};
+                for (int i = 0; i < ExposureChart::kPixels; ++i) {
+                    for (int c = 0; c < 3; ++c) {
+                        const auto patch = static_cast<std::size_t>(4 + (i % ExposureChart::kWidth + i / ExposureChart::kWidth + c) % 4);
+                        encoded.rgb[i][c] = channel(row.at("code").at(patch));
+                        linear.rgb[i][c] = channel(row.at("linear").at(patch));
+                    }
+                }
+                config.applyCctfDecoding = 0;
+                ASSERT_NO_FATAL_FAILURE(observe_exposure(source, buffers, linear));
+                config.applyCctfDecoding = 1;
+                ASSERT_NO_FATAL_FAILURE(observe_exposure(source, buffers, encoded));
+                ASSERT_NO_FATAL_FAILURE(check_exposure_pair(encoded, linear));
+            }
+        }
+    }
+
+    TEST_F(ColourTransforms, AcesCctToeAndHighlights) {
+        const auto vectors = nlohmann::json::parse(std::ifstream(FJ_COLOUR_FIXTURE));
+        const auto ap1 = nlohmann::json::parse(std::ifstream(FJ_AP1_OUTPUT_FIXTURE));
+        const auto& coefficients = ap1.at("cctf");
+        encoding.cctf = {FJ_CCTF_ACESCCT, channel(coefficients.at(0)), channel(coefficients.at(1)), channel(coefficients.at(2)), channel(coefficients.at(3)), channel(coefficients.at(4)), channel(coefficients.at(5))};
+        const auto& cases = vectors.at("acescct");
+        ASSERT_EQ(cases.at("code").size(), 10U);
+        for (std::size_t i = 0; i < 10; ++i) {
+            const float linear = channel(cases.at("linear").at(i));
+            const float code = channel(cases.at("code").at(i));
+            evaluate(FJ_INPUT_ACESCCT, {linear, code, 0.0});
+            check_transfer(sample.output[0], std::clamp(code, 0.0F, 1.0F));
+            check_transfer(sample.decoded[1], linear);
+            EXPECT_EQ(sample.error, 1 << 8);
+        }
+    }
+
+    TEST_F(ColourTransforms, AcesCctEncodingKnee) {
+        // Separate the two branches at the join so float rounding cannot hide a wrong comparison.
+        constexpr float kCutoff = 0.0078125F;
+        encoding.cctf = {FJ_CCTF_ACESCCT, 1.F, 0.F, 0.25F, 9.72F, 17.52F, kCutoff};
+        evaluate(FJ_INPUT_DWG, {std::nextafter(kCutoff, 0.F), kCutoff, std::nextafter(kCutoff, 1.F)});
+        EXPECT_EQ(sample.output[0], 0.25F);
+        EXPECT_EQ(sample.output[1], 0.25F);
+        check_transfer(sample.output[2], 0.155251145F);
+    }
+
+    TEST_F(ColourTransforms, RangeAndOverflow) {
+        for (const auto mode : {OutputEncoding::Mode::Encoded, OutputEncoding::Mode::ClippedLinear, OutputEncoding::Mode::UnboundedLinear}) {
+            encoding.mode = mode;
+            const bool preserve = mode == OutputEncoding::Mode::UnboundedLinear;
+            for (const double value : {0.125, static_cast<double>(std::numeric_limits<float>::max())}) {
+                evaluate(FJ_INPUT_DWG, {-value, 0.5, 4.0});
+                EXPECT_EQ(sample.output[0], preserve ? -value : 0.0);
+                EXPECT_EQ(sample.output[1], 0.5F);
+                EXPECT_EQ(sample.output[2], preserve ? 4.0F : 1.0F);
+                EXPECT_EQ(sample.error, 1 << 8);
+            }
+            const float below = std::nextafter(0.0F, -1.0F);
+            const float above = std::nextafter(1.0F, 2.0F);
+            evaluate(FJ_INPUT_DWG, {below, above, std::nextafter(1.0F, 0.0F)});
+            EXPECT_EQ(sample.output[0], preserve ? below : 0.0F);
+            EXPECT_EQ(sample.output[1], preserve ? above : 1.0F);
+            EXPECT_EQ(sample.output[2], std::nextafter(1.0F, 0.0F));
+        }
+        evaluate(FJ_INPUT_DWG, {0.5, std::numeric_limits<double>::max(), -1.0});
+        EXPECT_EQ(sample.error, (1 << 8) | 1);
+        for (const float channelValue : sample.output) {
+            EXPECT_EQ(channelValue, 0.0F);
+        }
+        evaluate(FJ_INPUT_DWG, {1, 2, 4});
+        EXPECT_EQ(sample.error, 1 << 8);
+        EXPECT_EQ(sample.output[2], 4.0F);
+    }
+
     class SpectralScan : public testing::Test {
     protected:
         void SetUp() override {

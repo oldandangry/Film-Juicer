@@ -130,7 +130,7 @@ impl Illuminants {
 
 pub(super) struct OutputCache {
     pub(super) generation: u64,
-    slots: [Option<Arc<OutputBoundary>>; 9],
+    slots: [Option<Arc<OutputBoundary>>; crate::color::OUTPUT_COUNT],
 }
 
 fn reserve_hull_entry(count: usize) -> Result<Vec<gamut::Hull>, AssetError> {

@@ -37,6 +37,7 @@ namespace {
     static_assert(static_cast<std::uint32_t>(OutputEncoding::ColorSpace::ACES2065_1) == FJ_OUTPUT_ACES2065_1);
     static_assert(static_cast<std::uint32_t>(OutputEncoding::ColorSpace::DaVinciWideGamutIntermediate) == FJ_OUTPUT_DWG_INTERMEDIATE);
     static_assert(static_cast<std::uint32_t>(OutputEncoding::ColorSpace::Rec709) == FJ_OUTPUT_REC709);
+    static_assert(static_cast<std::uint32_t>(OutputEncoding::ColorSpace::AcesCct) == FJ_OUTPUT_ACESCCT);
 
     bool invalid_descriptor(std::string& diagnostic, const char* field) {
         diagnostic = "MalformedPreparedHostData field=";
@@ -666,13 +667,15 @@ namespace JuicerCuda {
         decoded.post.unsharpAmount = source.scanner_post.unsharp_amount;
         decoded.post.hash = source.scanner_post.hash;
         constexpr std::uint32_t kColorFlags =
-            FJ_COLOR_ENCODE_CCTF | FJ_COLOR_INPUT_IS_OUTPUT_SPACE | FJ_COLOR_GAMUT_COMPRESSION;
+            FJ_COLOR_ENCODE_CCTF | FJ_COLOR_INPUT_IS_OUTPUT_SPACE | FJ_COLOR_GAMUT_COMPRESSION | FJ_COLOR_UNBOUNDED_LINEAR;
         const FjOutputColor& color = source.output_color;
-        if (color.color_space > FJ_OUTPUT_REC709 || (color.flags & ~kColorFlags) != 0) {
+        const bool encoded = (color.flags & FJ_COLOR_ENCODE_CCTF) != 0;
+        const bool unbounded = (color.flags & FJ_COLOR_UNBOUNDED_LINEAR) != 0;
+        if (color.color_space > FJ_OUTPUT_ACESCCT || (color.flags & ~kColorFlags) != 0 || (encoded && unbounded)) {
             return invalid_descriptor(diagnostic, "output_color.tags");
         }
         if (color.encoding.schema != FJ_OUTPUT_ENCODING_SCHEMA ||
-            color.encoding.cctf_kind > FJ_CCTF_DWG_INTERMEDIATE) {
+            color.encoding.cctf_kind > FJ_CCTF_ACESCCT) {
             return invalid_descriptor(diagnostic, "output_color.encoding");
         }
         decoded.color.preparedEncoding = color.encoding;
@@ -680,7 +683,12 @@ namespace JuicerCuda {
         std::copy_n(color.xyz_to_rgb, 9, decoded.color.xyzToRgb);
         std::copy_n(color.illuminant_xyz, 3, decoded.color.illuminantXYZ);
         decoded.color.encoding.colorSpace = static_cast<OutputEncoding::ColorSpace>(color.color_space);
-        decoded.color.encoding.applyCctfEncoding = (color.flags & FJ_COLOR_ENCODE_CCTF) != 0;
+        decoded.color.encoding.mode = OutputEncoding::Mode::ClippedLinear;
+        if (encoded) {
+            decoded.color.encoding.mode = OutputEncoding::Mode::Encoded;
+        } else if (unbounded) {
+            decoded.color.encoding.mode = OutputEncoding::Mode::UnboundedLinear;
+        }
         decoded.color.encoding.inputIsOutputSpace = (color.flags & FJ_COLOR_INPUT_IS_OUTPUT_SPACE) != 0;
         OutputGamutRecipe& gamut = decoded.outputGamut;
         gamut.enabled = (color.flags & FJ_COLOR_GAMUT_COMPRESSION) != 0;

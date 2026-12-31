@@ -1852,6 +1852,7 @@ namespace {
             "ScannerWhiteLevel",
             "OutputColorSpace",
             "OutputCctfEncoding",
+            "ClipOutput",
             "OutputGamutCompression",
             "NegativePush",
         };
@@ -2386,9 +2387,10 @@ namespace {
         std::puts("An admitted linked Print frame finished after its successor, and both pictures and the settled frame matched distinct fresh references");
     }
 
-    struct FilmProcessingInputs {
+    struct ControlTestInputs {
         std::filesystem::path module;
         std::filesystem::path artifacts;
+        std::filesystem::path colourFixture{};
     };
 
     // Each settled control is a new effect restored before create. The moving
@@ -2726,7 +2728,209 @@ namespace {
         check_late_processing_completion(driver, lifecycle, host, device);
     }
 
-    int film_processing(const FilmProcessingInputs& input, bool dirControls) {
+    // Independent scalar equations evaluated in double using the retained catalogue words.
+    double reference_encoding(const Json& entry, double linear) {
+        const auto coefficient = [&](std::size_t index) {
+            return static_cast<double>(std::bit_cast<float>(entry.at("cctf").at(index).get<std::uint32_t>()));
+        };
+        const double x = std::max(0.0, linear);
+        switch (entry.at("kind").get<unsigned int>()) {
+            case FJ_CCTF_LINEAR:
+                return x;
+            case FJ_CCTF_GAMMA:
+                return std::pow(x, coefficient(0));
+            case FJ_CCTF_SRGB:
+                return x <= 0.0031308 ? 12.92 * x : 1.055 * std::pow(x, 1.0 / 2.4) - 0.055;
+            case FJ_CCTF_BT2020:
+                return x < coefficient(2) ? 4.5 * x : coefficient(1) * (std::pow(x, 0.45) - 1.0) + 1.0;
+            case FJ_CCTF_PROPHOTO:
+                return x < coefficient(5) ? 16.0 * x : std::pow(x, coefficient(0));
+            case FJ_CCTF_DWG_INTERMEDIATE:
+                return x <= coefficient(5) ? x * coefficient(4) : (std::log2(x + coefficient(1)) + coefficient(2)) * coefficient(3);
+            case FJ_CCTF_ACESCCT:
+                return linear <= coefficient(5) ? coefficient(1) * linear + coefficient(2) : (std::log2(linear) + coefficient(3)) / coefficient(4);
+            default:
+                throw std::runtime_error("unknown output curve fixture");
+        }
+    }
+
+    void check_colour_controls(const CudaDriver& driver, Lifecycle& lifecycle, InstanceHost& host, DeviceBuffers& device, const std::filesystem::path& fixture) {
+        const auto vectors = Json::parse(std::ifstream(fixture));
+        const auto& inputs = vectors.at("inputs");
+        require(inputs.size() == 6, "extended colour menu membership");
+        const auto outputDirectory = fixture.parent_path().parent_path() / "output-color";
+        auto outputs = Json::parse(std::ifstream(outputDirectory / "native.json")).at("entries");
+        outputs.push_back(Json::parse(std::ifstream(outputDirectory / "acescct.json")));
+        require(outputs.size() == 10, "output colour menu membership");
+        for (std::size_t route = 0; route < kOrdinaryCases.size(); ++route) {
+            auto test = kOrdinaryCases[route];
+            test.reconstruction = static_cast<int>(route);
+            auto* effect = host.create_effect();
+            author_parameters(host, effect, test);
+            if (route >= 2) {
+                host.set_value(effect, "FilmProfileKey", {std::string("fujifilm_provia_100f")});
+            }
+            host.set_value(effect, "GlareActive", {0});
+            host.set_value(effect, "CameraAutoExposure", {static_cast<int>(route % 2)});
+            host.set_value(effect, "InputCompression", {static_cast<int>(route % 2)});
+            host.set_value(effect, "CouplersActive", {static_cast<int>(route / 2)});
+            host.set_value(effect, "OutputGamutCompression", {0});
+            require(lifecycle.call(kOfxActionCreateInstance, effect) == kOfxStatOK, "create colour grade");
+            lifecycle.created(effect);
+            const auto source = initial_source(test);
+            const auto bytes = source.size() * sizeof(float);
+            require_cuda(cudaMalloc(&device.source, bytes), "allocate colour chart");
+            require_cuda(cudaMalloc(&device.destination, bytes), "allocate colour result");
+            configure(host, effect, test, device);
+            const auto timed = [&](const char* name, int value) {
+                host.set_timed_value(effect, name, test.time, {value});
+            };
+            const auto render = [&](const auto& chart) {
+                return run_pass(driver, lifecycle, host, effect, test, {chart}, device);
+            };
+            const auto components = static_cast<std::size_t>(test.components);
+            const auto pitch = static_cast<std::size_t>(test.width) * components + kPitchPadding;
+            for (const auto& input : inputs) {
+                const int tag = input.at("tag").get<int>();
+                timed("InputColorSpace", tag);
+                auto encoded = source;
+                auto linear = source;
+                for (std::size_t y = 0; y < static_cast<std::size_t>(test.height); ++y) {
+                    for (std::size_t x = 0; x < static_cast<std::size_t>(test.width); ++x) {
+                        for (std::size_t c = 0; c < 3; ++c) {
+                            const auto offset = y * pitch + x * components + c;
+                            const auto patch = 4 + (x + y + c) % 4;
+                            encoded[offset] = std::bit_cast<float>(input.at("code").at(patch).get<std::uint32_t>());
+                            linear[offset] = std::bit_cast<float>(input.at("linear").at(patch).get<std::uint32_t>());
+                        }
+                    }
+                }
+                timed("InputCctfDecoding", 0);
+                const auto original = render(encoded);
+                const auto reference = render(linear);
+                timed("InputCctfDecoding", 1);
+                const auto decoded = render(encoded);
+                const auto label = std::string(test.id) + " input " + std::to_string(tag);
+                require(decoded == reference, label + " differs from the independently linearised chart");
+                require(decoded != original, label + " did not decode");
+                timed("InputCctfDecoding", 0);
+                require(original == render(encoded), label + " failed to restore linear input");
+                host.set_clip_property(effect, "Source", kOfxImageClipPropThumbnail, {1});
+                const auto thumbnail = render(linear);
+                timed("InputCctfDecoding", 1);
+                require(thumbnail == render(encoded), label + " thumbnail did not decode");
+                host.set_clip_property(effect, "Source", kOfxImageClipPropThumbnail, {});
+                timed("InputCctfDecoding", 0);
+            }
+            timed("InputColorSpace", 0);
+            auto chart = source;
+            for (std::size_t y = 0; y < static_cast<std::size_t>(test.height); ++y) {
+                for (std::size_t x = 0; x < static_cast<std::size_t>(test.width); ++x) {
+                    const auto patch = (x + 3 * y) % 8;
+                    for (std::size_t c = 0; c < 3; ++c) {
+                        chart[y * pitch + x * components + c] = (patch & (1U << c)) ? 16.0F : 0.0F;
+                    }
+                }
+            }
+            // Sharpen the edges of the eight RGB cube corners to force excursions at the writer.
+            host.set_timed_value(effect, "ScannerUnsharpMask", test.time, {1.25, 3.0});
+            const auto checkOutput = [&](int tag, bool thumbnail) {
+                const auto label = std::string(test.id) + " output " + std::to_string(tag) + (thumbnail ? " thumbnail" : "");
+                timed("OutputColorSpace", tag);
+                timed("OutputCctfEncoding", 0);
+                timed("ClipOutput", 1);
+                const auto clipped = render(chart);
+                timed("ClipOutput", 0);
+                const auto linear = render(chart);
+                timed("OutputCctfEncoding", 1);
+                const auto encoded = render(chart);
+                timed("OutputCctfEncoding", 0);
+                require(linear == render(chart), label + " lost unbounded setting across encoding");
+                bool negative = false;
+                bool highlight = false;
+                for (std::size_t i = 0; i < linear.size(); ++i) {
+                    if (i % components == 3) {
+                        continue;
+                    }
+                    const auto value = std::bit_cast<float>(linear[i]);
+                    negative |= value < 0.0F;
+                    highlight |= value > 1.0F;
+                    require(std::bit_cast<float>(clipped[i]) == std::clamp(value, 0.0F, 1.0F), label + " wrong clipped value");
+                    const auto code = std::bit_cast<float>(encoded[i]);
+                    const auto expected = std::clamp(reference_encoding(outputs.at(static_cast<std::size_t>(tag)), value), 0.0, 1.0);
+                    require(code >= 0.0F && code <= 1.0F && std::abs(code - expected) <= 2e-6, label + " incorrect encoded output");
+                }
+                require(negative && clipped != linear, label + " missing negative range");
+                // Thumbnails omit sharpening. Negative Print has less headroom in wide gamuts.
+                if (!thumbnail && (route != 1 || tag == 0)) {
+                    require(highlight, label + " missing highlight range");
+                }
+                if (tag == 0) {
+                    timed("OutputColorSpace", 9);
+                    timed("OutputCctfEncoding", 1);
+                    const auto acescct = render(chart);
+                    require(acescct != encoded, label + " did not distinguish ACEScct and sRGB");
+                    timed("OutputColorSpace", tag);
+                    timed("OutputCctfEncoding", 0);
+                    // Author all keys first, then seek out of order without editing the controls.
+                    for (const int step : {1, 2}) {
+                        const double time = test.time + step;
+                        host.set_timed_value(effect, "OutputColorSpace", time, {step == 2 ? 9 : tag});
+                        host.set_timed_value(effect, "OutputCctfEncoding", time, {static_cast<int>(step == 2)});
+                        host.set_timed_value(effect, "ClipOutput", time, {static_cast<int>(step == 1)});
+                        host.set_timed_value(effect, "ScannerUnsharpMask", time, {1.25, 3.0});
+                    }
+                    const auto checkTime = [&](double time, const auto& expected) {
+                        host.set_property(host.action_args(), kOfxPropTime, {time});
+                        require(render(chart) == expected, label + " timed output mismatch");
+                    };
+                    checkTime(test.time + 2, acescct);
+                    checkTime(test.time + 1, clipped);
+                    checkTime(test.time, linear);
+                }
+                timed("OutputCctfEncoding", 1);
+                timed("ClipOutput", 1);
+                require(encoded == render(chart), label + " clip edit changed encoded output");
+                timed("OutputCctfEncoding", 0);
+                require(clipped == render(chart), label + " restored clipping changed pixels");
+            };
+            for (int tag = 0; tag < 10; ++tag) {
+                checkOutput(tag, false);
+            }
+            host.set_clip_property(effect, "Source", kOfxImageClipPropThumbnail, {1});
+            checkOutput(0, true);
+            host.set_clip_property(effect, "Source", kOfxImageClipPropThumbnail, {});
+            timed("OutputColorSpace", 10);
+            require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatErrFatal, "invalid timed output was accepted");
+            timed("OutputColorSpace", 9);
+            timed("InputColorSpace", 10);
+            require(lifecycle.call(kOfxImageEffectActionRender, effect, host.action_args()) == kOfxStatErrFatal, "invalid timed input was accepted");
+            timed("InputColorSpace", 0);
+            timed("ClipOutput", 0);
+            // On positive stock, a corrected white reaches the AP1 lightness knee before sharpening.
+            host.set_timed_value(effect, "ScannerUnsharpMask", test.time, {0.0, 0.0});
+            timed("ScannerWhiteCorrection", 1);
+            host.set_timed_value(effect, "ScannerWhiteLevel", test.time, {1.0});
+            const auto uncompressed = render(chart);
+            timed("OutputGamutCompression", 1);
+            const auto compressed = render(chart);
+            require(compressed == render(chart), "AP1 gamut reuse after recovery");
+            if (route >= 2) {
+                bool reduced = false;
+                for (std::size_t i = 0; i < uncompressed.size(); ++i) {
+                    const auto value = std::bit_cast<float>(uncompressed[i]);
+                    reduced |= value > 1.0F && value - std::bit_cast<float>(compressed[i]) > 0.01F;
+                }
+                require(reduced, "AP1 compression did not reduce the white patch");
+            }
+            timed("OutputGamutCompression", 0);
+            require(uncompressed == render(chart), "AP1 compression did not restore linear RGB");
+            require(lifecycle.destroy(effect) == kOfxStatOK, "destroy colour grade");
+            device.release_images();
+        }
+    }
+
+    int control_tests(const ControlTestInputs& input, std::string_view mode) {
         const CudaDriver driver;
         driver.check(driver.init(0), "initialize CUDA driver");
         CUcontext original = nullptr;
@@ -2734,7 +2938,7 @@ namespace {
         ContextRestore restore(driver, original);
         require_cuda(cudaSetDevice(0), "select CUDA device");
 #if JUICER_DIAGNOSTICS_COMPILED
-        const ScratchBundle scratch(input.artifacts, dirControls ? "dir-controls" : "film-processing");
+        const ScratchBundle scratch(input.artifacts, mode.substr(2));
         const auto trace = scratch.directory() / "native.log";
         set_trace_environment(trace);
 #else
@@ -2748,7 +2952,9 @@ namespace {
                 "describe processing module");
         DeviceBuffers device;
         require_cuda(cudaStreamCreateWithFlags(&device.stream, cudaStreamNonBlocking), "create processing stream");
-        if (dirControls) {
+        if (mode == "--colour-controls") {
+            check_colour_controls(driver, lifecycle, host, device, input.colourFixture);
+        } else if (mode == "--dir-controls") {
             check_dir_controls(driver, lifecycle, host, device, trace);
         } else {
             check_processing_edits(driver, lifecycle, host, device, trace);
@@ -5854,8 +6060,11 @@ int main(int argc, char** argv) {
         if (argc == 4 && (mode == "--compare-unpushed-dir" || mode == "--compare-linked-dir")) {
             return compare_dir(argv[2], argv[3], mode == "--compare-linked-dir");
         }
+        if (argc == 5 && mode == "--colour-controls") {
+            return control_tests({argv[2], argv[3], argv[4]}, mode);
+        }
         if ((argc == 3 || argc == 4) && (mode == "--film-processing" || mode == "--dir-controls")) {
-            return film_processing({.module = argv[2], .artifacts = argc == 4 ? std::filesystem::path(argv[3]) : std::filesystem::temp_directory_path()}, mode == "--dir-controls");
+            return control_tests({.module = argv[2], .artifacts = argc == 4 ? std::filesystem::path(argv[3]) : std::filesystem::temp_directory_path()}, mode);
         }
         if (argc == 7) {
             constexpr std::array profiles{
