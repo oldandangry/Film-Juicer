@@ -13,13 +13,8 @@ use crate::film::{density, dir, grain, input, reference};
 use crate::{color, effects, gamut, optics, reconstruction, spectral};
 
 fn input_params(params: &Params, camera_ev: f64) -> Result<input::Params, PrepareError> {
-    let input_space = match params.input_color_space {
-        0 => color::InputSpace::DaVinciWideGamut,
-        1 => color::InputSpace::Bt2020,
-        2 => color::InputSpace::Aces2065_1,
-        3 => color::InputSpace::SrgbRec709,
-        _ => return Err(ControlError::InputColorSpace.into()),
-    };
+    let input_space = color::InputSpace::try_from(params.input_color_space)
+        .map_err(|_| ControlError::InputColorSpace)?;
     let method = input::Method::from_choice(params.spectral_upsampling_mode)
         .ok_or(ControlError::ReconstructionMethod)?;
     let meter = match params.camera_metering_method {

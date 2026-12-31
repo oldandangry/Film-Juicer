@@ -132,14 +132,14 @@ test defect is confined to the test before taking a narrower path.
 | --- | --- |
 | Unshipped prose | Whitespace, links, referenced commands and contextual review. No build. |
 | Isolated tooling or disposable test correction without changing product inputs, dispatch, coverage or verifier | Affected tests on Windows and WSL, applicable formatting and lint. For tidy, include positive and negative real inputs in memory, a direct command and both CUDA sides. For disposable tests run the whole [packaging suite](#release-package-checks) on both systems. No product build needed. |
-| Native test body only, such as cleanup in one case | Build and analyze the target, run its complete family and neighboring consumers in all four presets. Keep actual staged checks for staged or loader paths. A tall-frame test change runs all 35 in each preset. |
+| Native test body only, such as cleanup in one case | Build and analyze the target, run its complete family and neighboring consumers in all four presets. Keep actual staged checks for staged or loader paths. A tall-frame test change runs all 37 in each preset. |
 | Installed, non-executable content alone with unchanged membership and no runtime reader, such as a notice correction | Both disposable suites, all four builds and package checks, all host, full Rust and doctests, all staged GPU routes and affected linked consumers. Require the equivalence checks below. |
 | Producer correction confined to archive publication or cleanup | Apply the [archive-only checks](#archive-only-corrections) on both systems. Reuse only proven unchanged downstream results. |
 
 For the installed-content exception, identify staged commands from
 `juicer_add_staged_test` and Release `audited_release` requirements. Check
-the equivalent Debug commands. Expect 47 Windows or 36 Linux staged routes
-per preset including host, of which 34 are GPU. Run the exact GPU names
+the equivalent Debug commands. Expect 49 Windows or 38 Linux staged routes
+per preset including host, of which 36 are GPU. Run the exact GPU names
 with an anchored `-R` union and the full GPU label flags, including automatic
 Release setup. Compare shipping inputs, effective flags, libraries, modules,
 dependencies, resources and commands against a known good control. Account
@@ -181,12 +181,12 @@ optional. Count automatic Release host setup separately from GPU cases.
 
 | Preset | Full single GPU | Routine single GPU | Routine Rust placement proofs |
 | --- | ---: | ---: | ---: |
-| Windows Release | 78 | 47 | 20 |
-| WSL Release | 78 | 31 | 20 |
-| Windows Debug | 78 | 23 | 2 |
-| WSL Debug | 78 | 23 | 2 |
+| Windows Release | 85 | 52 | 20 |
+| WSL Release | 85 | 36 | 20 |
+| Windows Debug | 85 | 28 | 2 |
+| WSL Debug | 85 | 28 | 2 |
 
-Routine GPU runs omit only the 31 [tall stress cases](#tall-frames-and-long-halation-sweeps)
+Routine GPU runs omit only the 33 [tall stress cases](#tall-frames-and-long-halation-sweeps)
 per preset plus the following name exclusions. WSL Release omits 16 bank
 faults. Both Debug presets omit the same banks and eight staged witnesses.
 Keep Ektar and Velvia100 bank faults, the baseline, VeritaAndVision3 and
@@ -260,6 +260,29 @@ Empty or incomplete selections fail. Distinguish new passes, reused passes,
 failures and outstanding checks. Identify optional, ignored, waived and
 deferred work separately. An outstanding check blocks the corresponding
 claim. Never combine partial runs into a fresh qualification.
+
+### Colour controls
+
+The original spectral fixtures use fixed input and output settings. Two short
+GPU cases run alongside them on each preset to cover the selectable curves
+and output range. Neither writes image expectations. See the [independent
+vectors and tolerances](../rust/film-juicer-core/tests/fixtures/color/extended.md).
+
+- `Scanner.Gpu.ColourTransforms` checks transfer functions, adapted colour,
+  raw reconstruction, the centre-weighted meter and manual and automatic
+  exposure before film response. The production CUDA helpers use a varying
+  chromaticity table or separate spectral channel responses so the small
+  chart can isolate each reconstruction method. The writer checks cover
+  range limits and overflow.
+- `Ofx.Gpu.ColourControls` runs the staged plug-in with real stocks. It
+  checks timed controls, thumbnails and recovery, and compares all ten
+  output curves against the catalogue and independent scalar equations.
+  Sharpened cube corners exercise negative and above-one values. A corrected
+  white on positive stock exercises AP1 compression without sharpening.
+  Debug writes the diagnostic log in a temporary directory.
+
+The scanner route and DIR suites also check the asynchronous failure and
+recovery path. Ordinary tall-frame tests compare split and whole launches.
 
 ### Wide halation
 
@@ -359,7 +382,7 @@ the shared pool or exercise recovery between pieces.
 
 ### Tall frames and long halation sweeps
 
-The full GPU selection includes all 35 cases. Routine runs keep
+The full GPU selection includes all 37 cases. Routine runs keep
 `Direct.Ordinary`, `Print.Ordinary`, `Grain.Prepared` and `Halation.Bands`,
 including stop, gate-tap and setup-failure checks. Verify that
 `tall-stress` selects exactly `Halation.Quality`, `Halation.Stock8`,
@@ -367,7 +390,7 @@ including stop, gate-tap and setup-failure checks. Verify that
 under `Ofx.Gpu.TallFrames.`.
 
 ```text
-8x131070 7x131071 8x524280 7x524281 8x1048560 7x1048561 8x1048562
+8x131070 7x131071 8x131080 8x524280 7x524281 8x1048560 7x1048561 8x1048562
 8x2097120 7x2097121 8x2097122 7x5592405 8x5592406 524281x8 2097121x8
 ```
 

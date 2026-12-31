@@ -72,6 +72,12 @@ fn input_space(space: color::InputSpace) -> u32 {
         color::InputSpace::Bt2020 => sys::FJ_INPUT_BT2020,
         color::InputSpace::Aces2065_1 => sys::FJ_INPUT_ACES2065_1,
         color::InputSpace::SrgbRec709 => sys::FJ_INPUT_SRGB_REC709,
+        color::InputSpace::DaVinciIntermediate => sys::FJ_INPUT_DWG_INTERMEDIATE,
+        color::InputSpace::AcesCct => sys::FJ_INPUT_ACESCCT,
+        color::InputSpace::SonySLog3 => sys::FJ_INPUT_SGAMUT3_CINE_SLOG3,
+        color::InputSpace::ArriLogC3 => sys::FJ_INPUT_ARRI_LOGC3,
+        color::InputSpace::ArriLogC4 => sys::FJ_INPUT_ARRI_LOGC4,
+        color::InputSpace::Rec709Gamma24 => sys::FJ_INPUT_REC709_GAMMA24,
     }
 }
 
@@ -186,6 +192,7 @@ fn cctf_kind(kind: color::CctfKind) -> u32 {
         color::CctfKind::Bt2020 => sys::FJ_CCTF_BT2020,
         color::CctfKind::ProPhoto => sys::FJ_CCTF_PROPHOTO,
         color::CctfKind::DavinciIntermediate => sys::FJ_CCTF_DWG_INTERMEDIATE,
+        color::CctfKind::AcesCct => sys::FJ_CCTF_ACESCCT,
     }
 }
 
@@ -207,9 +214,11 @@ fn project_output_color(scanner: &recipe::ScannerOutput) -> sys::FjOutputColor {
     let cctf = color_recipe.cctf();
     let transform = scanner.gamut().transform();
     let mut output_flags = sys::FJ_COLOR_INPUT_IS_OUTPUT_SPACE;
-    if color_recipe.apply_cctf() {
-        output_flags |= sys::FJ_COLOR_ENCODE_CCTF;
-    }
+    output_flags |= match color_recipe.output_mode() {
+        color::OutputMode::Encoded => sys::FJ_COLOR_ENCODE_CCTF,
+        color::OutputMode::ClippedLinear => 0,
+        color::OutputMode::UnboundedLinear => sys::FJ_COLOR_UNBOUNDED_LINEAR,
+    };
     if scanner.gamut().enabled() {
         output_flags |= sys::FJ_COLOR_GAMUT_COMPRESSION;
     }
@@ -630,6 +639,105 @@ mod tests {
     }
 
     #[test]
+    fn input_decoding_keeps_the_selected_matrices() {
+        let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+        let mut params = capture::Params {
+            film_profile_key: "kodak_portra_400".into(),
+            scan_route: ScanRoute::NegativeDirect,
+            output_gamut_compression_enabled: 0,
+            ..capture::defaults()
+        };
+        for method in 0..4 {
+            params.spectral_upsampling_mode = method;
+            for tag in 0..10 {
+                params.input_color_space = tag;
+                params.input_cctf_decoding = 0;
+                let linear = recipe::prepare(&assets, &params).unwrap();
+                params.input_cctf_decoding = 1;
+                let decoded = recipe::prepare(&assets, &params).unwrap();
+                let a = linear.input().color();
+                let b = decoded.input().color();
+                assert_eq!(input_space(a.space()), u32::try_from(tag).unwrap());
+                assert_eq!(a.space(), b.space());
+                assert_eq!(a.rgb_to_xyz(), b.rgb_to_xyz());
+                assert_eq!(a.xyz_adapt(), b.xyz_adapt());
+                assert_eq!(a.nominal_white_xyz(), b.nominal_white_xyz());
+                assert!(!a.decode_cctf() && b.decode_cctf());
+                assert_ne!(linear.input().hash(), decoded.input().hash());
+                assert_ne!(linear.hash(), decoded.hash());
+            }
+        }
+        params.input_color_space = 10;
+        assert!(matches!(
+            recipe::prepare(&assets, &params),
+            Err(recipe::PrepareError::Control(
+                recipe::ControlError::InputColorSpace
+            ))
+        ));
+    }
+
+    #[test]
+    fn clipping_changes_only_active_range_identity() {
+        let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+        let mut params = capture::Params {
+            film_profile_key: "kodak_portra_400".into(),
+            scan_route: ScanRoute::NegativeDirect,
+            spectral_upsampling_mode: 1,
+            ..capture::defaults()
+        };
+        assert_eq!(params.clip_output, 1);
+        for tag in 0..10 {
+            params.output_color_space = tag;
+            for gamut in [0, 1] {
+                params.output_gamut_compression_enabled = gamut;
+                for encode in [0, 1] {
+                    params.output_cctf_encoding = encode;
+                    let mut original = None;
+                    for clip in [1, 0, 1] {
+                        params.clip_output = clip;
+                        let state = recipe::prepare(&assets, &params).unwrap();
+                        let scanner = state.scanner();
+                        let projected = project_output_color(scanner);
+                        let unbounded = encode == 0 && clip == 0;
+                        assert_eq!(
+                            projected.flags & sys::FJ_COLOR_UNBOUNDED_LINEAR != 0,
+                            unbounded
+                        );
+                        assert_eq!(
+                            projected.flags & sys::FJ_COLOR_ENCODE_CCTF != 0,
+                            encode != 0
+                        );
+                        assert_eq!(
+                            projected.flags & sys::FJ_COLOR_GAMUT_COMPRESSION != 0,
+                            gamut != 0
+                        );
+                        assert_eq!(scanner.gamut().boundary().is_some(), gamut != 0);
+                        if tag == 9 {
+                            assert_eq!(projected.encoding.cctf_kind, sys::FJ_CCTF_ACESCCT);
+                        }
+                        let identities = [
+                            state.hash(),
+                            state.scanner_hash(),
+                            scanner.color().hash(),
+                            scanner.hash(),
+                        ];
+                        let (bounded, table, input) = *original.get_or_insert((
+                            identities,
+                            projected.gamut_table_hash,
+                            state.input().hash(),
+                        ));
+                        for (a, b) in identities.into_iter().zip(bounded) {
+                            assert_eq!(a != b, unbounded);
+                        }
+                        assert_eq!(table, projected.gamut_table_hash);
+                        assert_eq!(input, state.input().hash());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn scanner_keeps_native_tag() {
         let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
         let mut params = capture::Params {
@@ -649,6 +757,7 @@ mod tests {
             sys::FJ_OUTPUT_ACES2065_1,
             sys::FJ_OUTPUT_DWG_INTERMEDIATE,
             sys::FJ_OUTPUT_REC709,
+            sys::FJ_OUTPUT_ACESCCT,
         ] {
             params.output_color_space = i32::try_from(tag).unwrap();
             let state = recipe::prepare(&assets, &params).unwrap();
@@ -660,7 +769,7 @@ mod tests {
                 *color::output_color(space).xyz_to_rgb()
             );
         }
-        params.output_color_space = 9;
+        params.output_color_space = 10;
         assert!(matches!(
             recipe::prepare(&assets, &params),
             Err(recipe::PrepareError::Control(

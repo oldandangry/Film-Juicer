@@ -1,6 +1,6 @@
 //! Identity of completed host controls before preparation admission.
 use crate::film::{dir, grain, input::Method};
-use crate::{hash, optics, profile::PrintTones, route::ScanRoute};
+use crate::{color::OutputMode, hash, optics, profile::PrintTones, route::ScanRoute};
 
 struct Mixer(u64);
 impl Mixer {
@@ -87,6 +87,7 @@ pub struct Params {
     pub scanner_white_correction: i32,
     pub output_color_space: i32,
     pub output_cctf_encoding: i32,
+    pub clip_output: i32,
     pub output_gamut_compression_enabled: i32,
     pub grain: grain::Params,
     pub grain_v2: grain::grain_v2::Selection,
@@ -229,6 +230,37 @@ fn preflash_capture_mixes_cyan_only_at_nonzero_narrowed_print_values() {
     assert_eq!(identity(&params), direct);
 }
 
+#[cfg(test)]
+#[test]
+fn clipping_changes_capture_only_for_linear_output() {
+    let mut params = defaults();
+    let identity = |params: &Params| hash_params(params, b"film", b"paper");
+    let encoded = identity(&params);
+    params.clip_output = 0;
+    assert_eq!(identity(&params), encoded);
+    params.output_cctf_encoding = 0;
+    let unbounded = identity(&params);
+    params.clip_output = 1;
+    let bounded = identity(&params);
+    assert_ne!(unbounded, bounded);
+    assert_ne!(encoded, bounded);
+    assert_ne!(encoded, unbounded);
+    params.clip_output = 0;
+    assert_eq!(identity(&params), unbounded);
+}
+
+impl Params {
+    pub(crate) fn output_mode(&self) -> OutputMode {
+        if self.output_cctf_encoding != 0 {
+            OutputMode::Encoded
+        } else if self.clip_output != 0 {
+            OutputMode::ClippedLinear
+        } else {
+            OutputMode::UnboundedLinear
+        }
+    }
+}
+
 fn capture_identity(
     params: &Params,
     film_key: &[u8],
@@ -278,6 +310,7 @@ fn capture_identity(
         scanner_white_correction,
         output_color_space,
         output_cctf_encoding,
+        clip_output: _,
         output_gamut_compression_enabled,
         grain,
         grain_v2,
@@ -349,6 +382,9 @@ fn capture_identity(
         output_gamut_compression_enabled,
     ] {
         h.int(v);
+    }
+    if params.output_mode() == OutputMode::UnboundedLinear {
+        h.add(hash::bytes(b"unbounded-linear"));
     }
     let method = Method::from_choice(spectral_upsampling_mode);
     if matches!(method, Some(Method::Hanatos2025)) {
@@ -699,6 +735,7 @@ pub fn defaults() -> Params {
         scanner_white_correction: 0,
         output_color_space: 0,
         output_cctf_encoding: 1,
+        clip_output: 1,
         output_gamut_compression_enabled: 1,
         grain: grain::Params {
             active: false,

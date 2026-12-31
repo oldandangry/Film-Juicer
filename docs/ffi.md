@@ -7,7 +7,7 @@ nextest and doctests without the CUDA toolchain.
 `Ffi.Host.ProductionCudaAbi` checks the frozen size, alignment, offset and
 value facts in [the CUDA inventory](../tests/ffi/cuda_abi_facts.inc), plus the
 flat call and preparation callback signatures and diffusion lane counts.
-Locked nextest also checks 686 size, alignment, offset and value facts against
+Locked nextest also checks 682 size, alignment, offset and value facts against
 the generated Rust bindings. The C11 OFX ABI case
 checks vendored suite field types and signatures. The loaded module and OFX
 host cases exercise discovery, variadic suite calls, reentry, and image leases.
@@ -19,6 +19,13 @@ context epoch or a distinct status for a retiring epoch. Render revalidates the
 inspected epoch, its current context, both device images and the stream before
 submitting work. A context-loss outcome identifies the producing epoch for
 retirement after host completion.
+
+The film exposure input tag selects the primaries. Only `FJ_FILM_DECODE_CCTF`
+requests transfer decoding. In `FjOutputColor.flags`, `FJ_COLOR_ENCODE_CCTF`
+selects encoded, clipped output. With that bit clear the default is clipped
+linear output. `FJ_COLOR_UNBOUNDED_LINEAR` preserves signed and above-one
+linear values. Setting both bits is a descriptor error. Neither bit changes
+the independent gamut compression choice.
 
 Rust selects the halation grid before encoding a Gaussian. Only active reflection
 bounces 2 and 3 can use half size, with positive strength, both sides even and

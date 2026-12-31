@@ -15,7 +15,19 @@ pub enum OutputSpace {
     Aces2065,
     DaVinciWideGamut,
     Rec709,
+    AcesCct,
 }
+
+pub(crate) const OUTPUT_COUNT: usize = OutputSpace::AcesCct as usize + 1;
+/// The first two discriminants retain the original scanner encoding hash byte.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum OutputMode {
+    ClippedLinear = 0,
+    Encoded = 1,
+    UnboundedLinear = 2,
+}
+
 impl TryFrom<u32> for OutputSpace {
     type Error = ();
     fn try_from(tag: u32) -> Result<Self, Self::Error> {
@@ -29,6 +41,7 @@ impl TryFrom<u32> for OutputSpace {
             6 => Ok(Self::Aces2065),
             7 => Ok(Self::DaVinciWideGamut),
             8 => Ok(Self::Rec709),
+            9 => Ok(Self::AcesCct),
             _ => Err(()),
         }
     }
@@ -154,12 +167,39 @@ pub fn cat02_matrix(whites: Whites) -> [f32; 9] {
     matrix
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i32)]
 pub enum InputSpace {
     DaVinciWideGamut,
     Bt2020,
     Aces2065_1,
     SrgbRec709,
+    DaVinciIntermediate,
+    AcesCct,
+    SonySLog3,
+    ArriLogC3,
+    ArriLogC4,
+    Rec709Gamma24,
+}
+
+impl TryFrom<i32> for InputSpace {
+    type Error = ();
+
+    fn try_from(tag: i32) -> Result<Self, Self::Error> {
+        match tag {
+            0 => Ok(Self::DaVinciWideGamut),
+            1 => Ok(Self::Bt2020),
+            2 => Ok(Self::Aces2065_1),
+            3 => Ok(Self::SrgbRec709),
+            4 => Ok(Self::DaVinciIntermediate),
+            5 => Ok(Self::AcesCct),
+            6 => Ok(Self::SonySLog3),
+            7 => Ok(Self::ArriLogC3),
+            8 => Ok(Self::ArriLogC4),
+            9 => Ok(Self::Rec709Gamma24),
+            _ => Err(()),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -295,6 +335,43 @@ const ACES_TO_XYZ: [f32; 9] = [
     0.00000000,
     1.00882518,
 ];
+// Native-white RGB to XYZ, row-major, rounded once from Colour 0.4.7.
+const AP1_TO_XYZ: [f32; 9] = [
+    0.6624542,
+    0.1340042,
+    0.15618768,
+    0.27222872,
+    0.67408174,
+    0.053689517,
+    -0.0055746497,
+    0.0040607336,
+    1.0103391,
+];
+const S_GAMUT3_CINE_TO_XYZ: [f32; 9] = [
+    0.5990839,
+    0.24892552,
+    0.10244649,
+    0.21507582,
+    0.8850685,
+    -0.10014432,
+    -0.03206585,
+    -0.02765839,
+    1.148782,
+];
+const AWG3_TO_XYZ: [f32; 9] = [
+    0.638008, 0.214704, 0.097744, 0.291954, 0.823841, -0.115795, 0.002798, -0.067034, 1.153294,
+];
+const AWG4_TO_XYZ: [f32; 9] = [
+    0.7048583,
+    0.1297603,
+    0.11583731,
+    0.25452417,
+    0.78147775,
+    -0.03600191,
+    0.0,
+    0.0,
+    1.0890578,
+];
 const SRGB_TO_XYZ: [f32; 9] = [
     0.4124, 0.3576, 0.1805, 0.2126, 0.7152, 0.0722, 0.0193, 0.1192, 0.9505,
 ];
@@ -332,14 +409,25 @@ fn inverse(m: [f32; 9]) -> [f32; 9] {
 pub fn input_matrices(space: InputSpace) -> InputMatrices {
     InputMatrices {
         rgb_to_xyz: match space {
-            InputSpace::DaVinciWideGamut => DWG_TO_XYZ,
+            InputSpace::DaVinciWideGamut | InputSpace::DaVinciIntermediate => DWG_TO_XYZ,
             InputSpace::Bt2020 => BT2020_TO_XYZ,
             InputSpace::Aces2065_1 => ACES_TO_XYZ,
-            InputSpace::SrgbRec709 => SRGB_TO_XYZ,
+            InputSpace::SrgbRec709 | InputSpace::Rec709Gamma24 => SRGB_TO_XYZ,
+            InputSpace::AcesCct => AP1_TO_XYZ,
+            InputSpace::SonySLog3 => S_GAMUT3_CINE_TO_XYZ,
+            InputSpace::ArriLogC3 => AWG3_TO_XYZ,
+            InputSpace::ArriLogC4 => AWG4_TO_XYZ,
         },
         nominal_white_xyz: match space {
-            InputSpace::Aces2065_1 => INPUT_ACES_WHITE,
-            InputSpace::DaVinciWideGamut | InputSpace::Bt2020 | InputSpace::SrgbRec709 => INPUT_D65,
+            InputSpace::Aces2065_1 | InputSpace::AcesCct => INPUT_ACES_WHITE,
+            InputSpace::DaVinciWideGamut
+            | InputSpace::Bt2020
+            | InputSpace::SrgbRec709
+            | InputSpace::DaVinciIntermediate
+            | InputSpace::SonySLog3
+            | InputSpace::ArriLogC3
+            | InputSpace::ArriLogC4
+            | InputSpace::Rec709Gamma24 => INPUT_D65,
         },
         xyz_to_linear_srgb: inverse(SRGB_TO_XYZ),
         d65_white_xyz: INPUT_D65,
@@ -357,8 +445,52 @@ fn finite_channel(value: f32) -> f32 {
 pub fn decode_input(space: InputSpace, decode_cctf: bool, rgb: [f32; 3]) -> [f32; 3] {
     rgb.map(|channel| {
         let value = finite_channel(channel);
-        if !decode_cctf || matches!(space, InputSpace::DaVinciWideGamut | InputSpace::Aces2065_1) {
+        if !decode_cctf {
             return value;
+        }
+        // Evaluate the extended curves at the actual binary32 sample in binary64.
+        let code = f64::from(value);
+        match space {
+            InputSpace::DaVinciWideGamut | InputSpace::Aces2065_1 => return value,
+            InputSpace::DaVinciIntermediate => {
+                return if code <= 0.02740668 {
+                    code / 10.44426855
+                } else {
+                    (code / 0.07329248 - 7.0).exp2() - 0.0075
+                } as f32;
+            }
+            InputSpace::AcesCct => {
+                return if code <= 0.155251141552511 {
+                    (code - 0.0729055341958355) / 10.5402377416545
+                } else {
+                    (code * 17.52 - 9.72).exp2()
+                } as f32;
+            }
+            InputSpace::SonySLog3 => {
+                return if code >= 171.2102946929 / 1023.0 {
+                    10_f64.powf((code * 1023.0 - 420.0) / 261.5) * 0.19 - 0.01
+                } else {
+                    (code * 1023.0 - 95.0) * 0.01125 / (171.2102946929 - 95.0)
+                } as f32;
+            }
+            // LogC3 SUP 3.x, EI 800, linear scene exposure factor.
+            InputSpace::ArriLogC3 => {
+                return if code > 5.367655 * 0.010591 + 0.092809 {
+                    (10_f64.powf((code - 0.385537) / 0.247190) - 0.052272) / 5.555556
+                } else {
+                    (code - 0.092809) / 5.367655
+                } as f32;
+            }
+            InputSpace::ArriLogC4 => {
+                return if code >= 0.0 {
+                    let exponent = 14.0 * ((code * 1023.0 - 95.0) / 928.0) + 6.0;
+                    (exponent.exp2() - 64.0) * 117.45 / 262128.0
+                } else {
+                    code * 0.1135972086105891 - 0.01805699611991131
+                } as f32;
+            }
+            InputSpace::Rec709Gamma24 => return code.abs().powf(2.4).copysign(code) as f32,
+            InputSpace::Bt2020 | InputSpace::SrgbRec709 => {}
         }
         // Native max(0, value) selects positive zero on either zero tie.
         let x = if value <= 0.0 { 0.0 } else { value };

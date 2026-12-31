@@ -55,7 +55,7 @@ pub(super) fn scanner_params(
     };
     ScannerParams {
         output_space: space,
-        encode_cctf: params.output_cctf_encoding != 0,
+        output_mode: params.output_mode(),
         black_correction: correction.black_correction,
         white_correction: correction.white_correction,
         black_level: correction.black_level,
@@ -105,7 +105,7 @@ fn scanner_recipe_hash(
     hash::update_bytes(
         &mut identity,
         &[
-            u8::from(params.encode_cctf),
+            params.output_mode as u8,
             u8::from(params.black_correction),
             u8::from(params.white_correction),
         ],
@@ -272,7 +272,7 @@ pub(super) fn prepare(
     let scanner_color = scanner::Color::new(scanner::ColorInput {
         medium: u8::from(print.is_some()),
         output_space: scanner_params.output_space,
-        apply_cctf: scanner_params.encode_cctf,
+        output_mode: scanner_params.output_mode,
         illuminant_xyz: *scanner_white.xyz(),
         illuminant_hash: scanner_white.hash(),
         active_gamut_recipe_hash: active_gamut_hash,

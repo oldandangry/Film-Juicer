@@ -247,7 +247,7 @@ namespace {
             params.nComponents = 4;
             params.scanStage.scanErrorFlag = reinterpret_cast<int*>(weights + kernel.size());
             params.scanStage.scanColor.encoding.inputIsOutputSpace = 1;
-            params.scanStage.scanColor.encoding.applyCctfEncoding = 0;
+            params.scanStage.scanColor.encoding.mode = OutputEncoding::Mode::ClippedLinear;
 
             const JuicerCuda::FocusedRgbPlanes rgb{device, device + pixels, device + 2 * pixels};
             for (const auto& [radius, amount, lensRadius] : cases) {

@@ -179,14 +179,6 @@ fn meter_byte(meter: Meter) -> u8 {
         Meter::HighlightWeighted => 6,
     }
 }
-fn space_tag(space: color::InputSpace) -> i32 {
-    match space {
-        color::InputSpace::DaVinciWideGamut => 0,
-        color::InputSpace::Bt2020 => 1,
-        color::InputSpace::Aces2065_1 => 2,
-        color::InputSpace::SrgbRec709 => 3,
-    }
-}
 fn hash_float_bits(hash: &mut u64, values: &[f32]) {
     for value in values {
         hash::update_bytes(hash, &value.to_bits().to_le_bytes());
@@ -353,7 +345,7 @@ impl Recipe {
     }
     fn hash_input(&self, reference_label: &str, projection_label: &str) -> u64 {
         let mut h = hash::FNV_OFFSET;
-        hash::update_bytes(&mut h, &space_tag(self.color.space()).to_le_bytes());
+        hash::update_bytes(&mut h, &(self.color.space() as i32).to_le_bytes());
         hash::update_bytes(
             &mut h,
             &[

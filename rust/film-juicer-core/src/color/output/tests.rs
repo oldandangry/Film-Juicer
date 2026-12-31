@@ -7,7 +7,17 @@ fn fixture() -> Value {
         "/tests/fixtures/output-color/native.json"
     ))
     .expect("immutable native output-color fixture");
-    serde_json::from_str(&source).unwrap()
+    let mut fixture: Value = serde_json::from_str(&source).unwrap();
+    let entries = fixture["entries"].as_array_mut().unwrap();
+    assert_eq!(entries.len(), 9);
+    entries.push(
+        serde_json::from_str(include_str!(
+            "../../../tests/fixtures/output-color/acescct.json"
+        ))
+        .unwrap(),
+    );
+    assert_eq!(entries.len(), OUTPUT_COUNT);
+    fixture
 }
 fn words(values: &[f32]) -> Value {
     serde_json::json!(values.iter().map(|x| x.to_bits()).collect::<Vec<_>>())
@@ -76,7 +86,7 @@ fn native_literals_matrices_and_identities_are_exact() {
         "missing comparisons: {source_cases_remaining:?}"
     );
     let entries = fixture["entries"].as_array().unwrap();
-    let invalid_tags = [9, 255, u32::MAX];
+    let invalid_tags = [10, 255, u32::MAX];
     let ids = entries
         .iter()
         .map(|row| row["name"].as_str().unwrap().to_owned())
@@ -231,7 +241,7 @@ fn concurrent_catalogue_initialization_publishes_complete_immutable_entries() {
             .map(|_| {
                 scope.spawn(|| {
                     barrier.wait();
-                    std::array::from_fn::<_, 9, _>(|tag| {
+                    std::array::from_fn::<_, OUTPUT_COUNT, _>(|tag| {
                         let space = OutputSpace::try_from(tag as u32).unwrap();
                         let color = output_color(space);
                         compare_completed(color, &fixture["entries"][tag]);
@@ -241,7 +251,7 @@ fn concurrent_catalogue_initialization_publishes_complete_immutable_entries() {
                 })
             })
             .collect();
-        let mut published: Option<[&OutputColor; 9]> = None;
+        let mut published: Option<[&OutputColor; OUTPUT_COUNT]> = None;
         for thread in threads {
             let entries = thread.join().unwrap();
             if let Some(first) = published {

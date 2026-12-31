@@ -88,14 +88,14 @@ namespace {
     std::vector<InstanceCall> historical_instance_calls(std::vector<InstanceCall> calls, bool create = false) {
         std::erase_if(calls, [&](const InstanceCall& c) {
             if (c.operation == "param_handle") {
-                return advanced_halation_parameter(c.property) || preflash_offset_parameter(c.property) || print_tone_parameter(c.property) || processing_parameter(c.property);
+                return advanced_halation_parameter(c.property) || preflash_offset_parameter(c.property) || print_tone_parameter(c.property) || processing_parameter(c.property) || c.property == "ClipOutput";
             }
             if (c.operation == "param_properties" || c.operation == "param_get" ||
                 (c.operation == "get_string" && c.property == kOfxParamPropType)) {
-                return advanced_halation_parameter(c.target) || print_tone_parameter(c.target) ||
+                return advanced_halation_parameter(c.target) || print_tone_parameter(c.target) || c.target == "ClipOutput" ||
                        (c.operation != "param_get" && processing_parameter(c.target)) ||
                        (c.operation != "param_get" && preflash_offset_parameter(c.target)) ||
-                       (create && c.operation == "param_get" && c.target == "CameraAutoExposure") ||
+                       (create && c.operation == "param_get" && (c.target == "CameraAutoExposure" || c.target == "OutputCctfEncoding")) ||
                        (c.operation == "param_get" && c.target == (create ? "HalationActive" : "GrainModel"));
             }
             constexpr std::string_view presentation = ".presentation";
@@ -103,7 +103,7 @@ namespace {
                 return false;
             }
             const auto name = std::string_view(c.target).substr(0, c.target.size() - presentation.size());
-            return advanced_halation_parameter(name) || print_tone_parameter(name) ||
+            return advanced_halation_parameter(name) || print_tone_parameter(name) || name == "ClipOutput" ||
                    std::ranges::find(kExposureWidgets, name) != kExposureWidgets.end();
         });
         return calls;
@@ -152,7 +152,7 @@ namespace {
         }
         std::size_t i = 0;
         for (const auto& p : ofx_test::kInstanceParameters) {
-            if (legacy && (advanced_halation_parameter(p.name) || preflash_offset_parameter(p.name) || print_tone_parameter(p.name) || processing_parameter(p.name))) {
+            if (legacy && (advanced_halation_parameter(p.name) || preflash_offset_parameter(p.name) || print_tone_parameter(p.name) || processing_parameter(p.name) || p.name == "ClipOutput")) {
                 continue;
             }
             if (i == params.size() || params[i++] != p.name) {
@@ -217,6 +217,8 @@ namespace {
         insert_constructor_parameters(calls, "GrainSublayersActive", kFilmParameters);
         insert_constructor_parameters(calls, "PrintExposureCompensation", ofx_test::kPreflashOffsets);
         insert_constructor_parameters(calls, "OutputColorSpace", ofx_test::kPrintToneParameters);
+        constexpr std::array<std::string_view, 1> clipOutput{"ClipOutput"};
+        insert_constructor_parameters(calls, "OutputGamutCompression", clipOutput);
         insert_constructor_parameters(calls, "GrainPreset.presentation", kProcessingParameters);
         const auto gamma = std::ranges::find_if(calls, [](const auto& call) {
             return call.operation == "set_int" && call.target == "PrintGammaFactor.presentation" && call.property == kOfxParamPropEnabled;
@@ -242,6 +244,8 @@ namespace {
         }
         initialization.push_back({"param_get", "CameraAutoExposure", {}, 0, {1}, scope});
         setUi("CameraMeteringMethod", kOfxParamPropEnabled, 1);
+        initialization.push_back({"param_get", "OutputCctfEncoding", {}, 0, {1}, scope});
+        setUi("ClipOutput", kOfxParamPropEnabled, 0);
         initialization.push_back({"param_get", "HalationActive", {}, 0, {1}, scope});
         initialization.push_back({"param_get", "HalationReflectionSource", {}, 0, {0}, scope});
         for (const auto* name : {"HalationScatterCoreSigmaUm", "HalationScatterTailScaleUm", "HalationScatterTailWeight", "HalationReflectionSource", "HalationBounceCount", "HalationBounceDecay", "HalationRenormalize"}) {
@@ -379,7 +383,7 @@ namespace {
                 }
                 auto legacyParams = value.params;
                 std::erase_if(legacyParams, [](const auto& name) {
-                    return advanced_halation_parameter(name) || grain_v2_parameter(name) || preflash_offset_parameter(name) || print_tone_parameter(name) || processing_parameter(name);
+                    return advanced_halation_parameter(name) || grain_v2_parameter(name) || preflash_offset_parameter(name) || print_tone_parameter(name) || processing_parameter(name) || name == "ClipOutput";
                 });
                 require(value.name == r.name && value.injected == r.injected && value.status == r.status && legacyParams == r.params, "handle fault membership");
                 const bool success = value.status == kOfxStatOK;
@@ -1365,6 +1369,20 @@ namespace {
         require(call(plugin, kOfxActionCreateInstance, effect) == kOfxStatOK, "create saved exposure grade");
         require(availability() == std::vector<Widget>{{"NegativePush", 0}, {"LinkCameraExposureToPush", 0}, {"PrintExposureCompensation", 0}, {"PrintExposure", 0}, {"CameraMeteringMethod", 0}},
                 "reopen availability follows saved stock, route and Auto");
+
+        host.set_value(effect, "ClipOutput", {0});
+        for (const int encode : {0, 1, 0}) {
+            host.set_value(effect, "OutputCctfEncoding", {encode});
+            notify("OutputCctfEncoding");
+            const auto& last = host.calls().back();
+            require(last.operation == "set_int" && last.property == kOfxParamPropEnabled &&
+                        last.target == "ClipOutput.presentation" && last.values == std::vector<ofx_test::InstanceValue>{1 - encode},
+                    "clip availability follows output CCTF without changing the grade");
+        }
+        host.set_value(effect, "InputColorSpace", {9});
+        notify("InputColorSpace");
+        host.set_value(effect, "OutputColorSpace", {9});
+        notify("OutputColorSpace");
 
         host.set_value(effect, "CameraAutoExposure", {1});
         host.reenter_next("param_get/CameraAutoExposure", [&] {

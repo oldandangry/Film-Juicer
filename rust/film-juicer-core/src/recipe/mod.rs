@@ -454,7 +454,7 @@ pub struct ScannerOutput {
 #[derive(Clone, Copy)]
 pub struct ScannerParams {
     pub output_space: color::OutputSpace,
-    pub encode_cctf: bool,
+    pub output_mode: color::OutputMode,
     pub black_correction: bool,
     pub white_correction: bool,
     pub black_level: f32,
@@ -1118,6 +1118,7 @@ pub(crate) mod test_support {
             scanner_white_correction: 0,
             output_color_space: 0,
             output_cctf_encoding: 1,
+            clip_output: 1,
             output_gamut_compression_enabled: 1,
             grain: grain::Params {
                 active: false,
@@ -1532,7 +1533,7 @@ mod tests {
             let mut suffix = Vec::new();
             suffix.extend((controls.output_space as i32).to_le_bytes());
             suffix.extend([
-                u8::from(controls.encode_cctf),
+                controls.output_mode as u8,
                 u8::from(controls.black_correction),
                 u8::from(controls.white_correction),
             ]);

@@ -14,12 +14,19 @@ namespace OutputEncoding {
         ACES2065_1,
         DaVinciWideGamutIntermediate,
         Rec709,
+        AcesCct,
         Count
+    };
+
+    enum class Mode : std::uint8_t {
+        ClippedLinear,
+        Encoded,
+        UnboundedLinear
     };
 
     struct Params {
         ColorSpace colorSpace = ColorSpace::sRGB;
-        bool applyCctfEncoding = true;
+        Mode mode = Mode::Encoded;
         bool inputIsOutputSpace = false;
     };
 

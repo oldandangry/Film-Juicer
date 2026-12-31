@@ -495,6 +495,7 @@ fn read_controls(
     (p.scanner_black_level, p.scanner_white_level) = capture::capture_levels(black, white);
     p.output_color_space = controls.integer(ParamId::OutputColorSpace)?;
     p.output_cctf_encoding = i32::from(controls.integer(ParamId::OutputCctfEncoding)? != 0);
+    p.clip_output = i32::from(controls.integer(ParamId::ClipOutput)? != 0);
     p.output_gamut_compression_enabled =
         i32::from(controls.integer(ParamId::OutputGamutCompression)? != 0);
     let (params, _) = capture::Captured::new(p, film, print, reference_illuminant, shadow)
@@ -529,6 +530,7 @@ pub(super) fn positive(catalog: &profile::Catalog, key: &[u8]) -> bool {
 pub(super) fn initialize(controls: &Controls<'_>) -> Result<(), Status> {
     refresh_route_ui(controls, true)?;
     update_metering(controls)?;
+    update_output_clipping(controls)?;
     update_halation(controls)?;
     update_highlight_boost(controls)?;
     update_grain_model(controls)?;
@@ -551,6 +553,11 @@ fn refresh_route_ui(controls: &Controls<'_>, update_exposure: bool) -> Result<()
         controls.set_enabled(ParamId::PrintExposure, print)?;
     }
     Ok(())
+}
+
+fn update_output_clipping(controls: &Controls<'_>) -> Result<(), Status> {
+    let linear = controls.integer(ParamId::OutputCctfEncoding)? == 0;
+    controls.set_enabled(ParamId::ClipOutput, linear)
 }
 
 fn update_metering(controls: &Controls<'_>) -> Result<(), Status> {
@@ -818,6 +825,9 @@ pub(super) fn change(
         controls,
         matches!(id, Some(ParamId::FilmProfileKey | ParamId::ScanRoute)),
     )?;
+    if id == Some(ParamId::OutputCctfEncoding) {
+        update_output_clipping(controls)?;
+    }
     if id == Some(ParamId::CameraAutoExposure) {
         update_metering(controls)?;
     }
@@ -1274,6 +1284,7 @@ mod render_read_tests {
             "ScannerWhiteLevel",
             "OutputColorSpace",
             "OutputCctfEncoding",
+            "ClipOutput",
             "OutputGamutCompression",
             "NegativePush",
             "LinkCameraExposureToPush",

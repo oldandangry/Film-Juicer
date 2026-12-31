@@ -486,6 +486,16 @@ namespace {
             ASSERT_NO_FATAL_FAILURE(open(route, 67, 193));
             ASSERT_NO_FATAL_FAILURE(compare());
             ASSERT_NE(launches.front().kernel.find("pipeline_direct_kernel"), std::string::npos);
+            host.set_value(effect, "OutputCctfEncoding", {0});
+            host.set_value(effect, "ClipOutput", {0});
+            host.set_value(effect, "OutputColorSpace", {9});
+            ASSERT_NO_FATAL_FAILURE(compare({"pipeline_direct_kernel"}));
+            host.set_value(effect, "ScannerLensBlurSigmaPx", {0.5});
+            ASSERT_NO_FATAL_FAILURE(compare({"focused_scan_output_encode_kernel"}));
+            host.set_value(effect, "ScannerLensBlurSigmaPx", {0.0});
+            host.set_value(effect, "OutputColorSpace", {0});
+            host.set_value(effect, "ClipOutput", {1});
+            host.set_value(effect, "OutputCctfEncoding", {1});
             JuicerTest::calls.imageBlockRows = 3;
             reject = "pipeline_direct_kernel";
             occurrence = 2;

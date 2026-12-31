@@ -130,7 +130,7 @@ namespace JuicerCuda {
         copy_float9(destination.cat02, color.cat02);
         copy_float9(destination.xyzToRgb, color.xyzToRgb);
         copy_float3(destination.illuminantXYZ, color.illuminantXYZ);
-        destination.encoding.applyCctfEncoding = bool_to_i32(color.encoding.applyCctfEncoding);
+        destination.encoding.mode = color.encoding.mode;
         destination.encoding.inputIsOutputSpace = bool_to_i32(color.encoding.inputIsOutputSpace);
         const auto& encoding = color.preparedEncoding;
         destination.encoding.cctf.kind = static_cast<int>(encoding.cctf_kind);

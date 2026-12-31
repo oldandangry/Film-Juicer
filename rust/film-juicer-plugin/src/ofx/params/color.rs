@@ -84,12 +84,13 @@ Descriptor::parameter(ParamId::SpectralUpsampling, c"Spectral upsampling", &[
     Int(EVALUATE_ON_CHANGE, 1),
 ]),
 Descriptor::parameter(ParamId::InputColorSpace, c"Input color space", &[
-    Choices(&[c"DaVinci Wide Gamut", c"ITU-R BT.2020", c"ACES2065-1", c"sRGB / Rec.709"]),
+    Choices(&[c"DaVinci Wide Gamut", c"ITU-R BT.2020", c"ACES2065-1", c"sRGB / Rec.709", c"DaVinci Wide Gamut / DaVinci Intermediate", c"ACEScct (AP1)", c"Sony S-Gamut3.Cine / S-Log3", c"ARRI Wide Gamut 3 / LogC3 EI 800", c"ARRI Wide Gamut 4 / LogC4", c"Rec.709 / Gamma 2.4"]),
     Int(DEFAULT, 0),
     Parent(c"InputGroup"),
     Int(EVALUATE_ON_CHANGE, 1),
 ]),
 Descriptor::parameter(ParamId::InputCctfDecoding, c"Decode input CCTF", &[
+    Hint(c"Enable to decode the selected input curve. Leave off for linear RGB in the selected colour space."),
     Int(DEFAULT, 0),
     Parent(c"InputGroup"),
     Int(EVALUATE_ON_CHANGE, 1),
@@ -343,13 +344,19 @@ pub(super) const OUTPUT: &[Descriptor] = &[
 Descriptor::group(c"OutputEncodingGroup", c"Output encoding", &[
 ]),
 Descriptor::parameter(ParamId::OutputColorSpace, c"Output color space", &[
-    Choices(&[c"sRGB", c"DCI-P3", c"Display P3", c"Adobe RGB (1998)", c"ITU-R BT.2020", c"ProPhoto RGB", c"ACES2065-1", c"DaVinci Wide Gamut Intermediate", c"Rec. 709"]),
+    Choices(&[c"sRGB", c"DCI-P3", c"Display P3", c"Adobe RGB (1998)", c"ITU-R BT.2020", c"ProPhoto RGB", c"ACES2065-1", c"DaVinci Wide Gamut Intermediate", c"Rec. 709", c"ACEScct (AP1)"]),
     Int(DEFAULT, 0),
     Parent(c"OutputEncodingGroup"),
     Int(EVALUATE_ON_CHANGE, 1),
 ]),
 Descriptor::parameter(ParamId::OutputCctfEncoding, c"Apply output CCTF", &[
-    Hint(c"Disable to output linear RGB in the selected output color space. Output remains clipped to 0-1."),
+    Hint(c"Apply the selected output curve and clip RGB to 0-1. Turn off for linear RGB and control clipping with Clip output."),
+    Int(DEFAULT, 1),
+    Parent(c"OutputEncodingGroup"),
+    Int(EVALUATE_ON_CHANGE, 1),
+]),
+Descriptor::parameter(ParamId::ClipOutput, c"Clip output", &[
+    Hint(c"Limit linear RGB to 0-1. Turn off to keep negative values and highlights above 1.0. Output gamut compression can still reduce highlights."),
     Int(DEFAULT, 1),
     Parent(c"OutputEncodingGroup"),
     Int(EVALUATE_ON_CHANGE, 1),

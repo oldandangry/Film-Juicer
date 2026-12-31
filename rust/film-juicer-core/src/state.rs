@@ -424,10 +424,7 @@ mod tests {
                 held.scanner().params().lens_blur_sigma_px,
                 initial.scanner_lens_blur_sigma_px as f32
             );
-            assert_eq!(
-                held.scanner().params().encode_cctf,
-                initial.output_cctf_encoding != 0
-            );
+            assert_eq!(held.scanner().params().output_mode, initial.output_mode());
 
             let changed_raster = admit(4, other_raster);
             let changed_raster_lut = changed_raster.reconstruction().tc_lut().unwrap();

@@ -72,7 +72,7 @@ namespace {
         const auto& exposure = source.film_exposure;
         const auto& development = source.film_development;
         const auto& dir = source.dir_couplers;
-        if (exposure.method > FJ_RAW_ATHANOR_2027 || exposure.input_color_space > FJ_INPUT_SRGB_REC709 ||
+        if (exposure.method > FJ_RAW_ATHANOR_2027 || exposure.input_color_space > FJ_INPUT_REC709_GAMMA24 ||
             (exposure.flags & ~(FJ_FILM_DECODE_CCTF | FJ_FILM_ADAPT_INPUT | FJ_FILM_AUTO_EXPOSURE)) != 0 ||
             dir.active > 1 ||
             source.auto_exposure.method > FJ_METER_HIGHLIGHT_WEIGHTED ||

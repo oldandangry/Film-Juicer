@@ -65,7 +65,7 @@ sudo cp -a juicer.ofx.bundle /usr/OFX/Plugins/
   </picture>
 </p>
 
-1. Feed a scene-linear signal and set **Input color space** to its primaries. Leave **Decode input CCTF** off for linear input.
+1. Set **Input color space** to match the signal reaching the node. Leave **Decode input CCTF** off for linear RGB. Turn it on to decode the curve named in the menu.
 2. Choose a **Film stock** and a **Scan route**. The default is Portra 400 on **Negative print scan**, printed onto Portra Endura.
 3. Set exposure with **Camera offset (EV)**. **Auto exposure (camera)** is on by default. Turn it off for a fixed starting exposure.
 4. On a print route, choose **Print paper** and balance the print with **Print exposure (×)** and the enlarger Y/M/C offsets.
@@ -76,9 +76,46 @@ Get the exposure, print balance and colour management right before you add grain
 <details>
 <summary>Working in DaVinci Wide Gamut / Intermediate</summary>
 
-Before Juicer, use a Color Space Transform to convert DaVinci Wide Gamut / DaVinci Intermediate to DaVinci Wide Gamut / Linear. Select **DaVinci Wide Gamut** as the input and leave **Decode input CCTF** off.
+Select **DaVinci Wide Gamut / DaVinci Intermediate** and turn on **Decode input CCTF**. If a Color Space Transform already delivers linear DWG, turn decoding off. The original **DaVinci Wide Gamut** entry always takes linear input.
 
-To return to the same working space, select **DaVinci Wide Gamut Intermediate** as the output and enable **Apply output CCTF**. With the checkbox off, the output uses linear values. Final RGB values are clipped to 0–1 in either case.
+To return to the same timeline, select **DaVinci Wide Gamut Intermediate** as the output and enable **Apply output CCTF**.
+
+</details>
+
+<details>
+<summary>Choosing a camera or timeline colour space</summary>
+
+The dropdown selects the primaries. **Decode input CCTF** controls only the transfer curve. Changing the dropdown preserves your checkbox setting.
+
+| Input | With decoding on | With decoding off |
+| --- | --- | --- |
+| DaVinci Wide Gamut | Linear DWG | Linear DWG |
+| ITU-R BT.2020 | BT.2020 | Linear BT.2020 |
+| ACES2065-1 | Linear AP0 | Linear AP0 |
+| sRGB / Rec.709 | sRGB | Linear Rec.709 |
+| DaVinci Wide Gamut / DaVinci Intermediate | DaVinci Intermediate | Linear DWG |
+| ACEScct (AP1) | ACEScct | Linear AP1 (ACEScg) |
+| Sony S-Gamut3.Cine / S-Log3 | S-Log3 | Linear S-Gamut3.Cine |
+| ARRI Wide Gamut 3 / LogC3 EI 800 | LogC3 EI 800 | Linear AWG3 |
+| ARRI Wide Gamut 4 / LogC4 | LogC4 | Linear AWG4 |
+| Rec.709 / Gamma 2.4 | Gamma 2.4 | Linear Rec.709 |
+
+Use the camera choice only when the node receives that camera signal. If Resolve has already converted Sony footage to DWG/Intermediate, choose DWG/Intermediate. For an ACEScct timeline, choose **ACEScct (AP1)** on both menus and enable both CCTF switches. For Rec.709 footage, choose the input curve that matches the footage. The **Rec. 709** output uses Gamma 2.4.
+
+</details>
+
+<details>
+<summary>Keeping highlights and negative values for further grading</summary>
+
+| Apply output CCTF | Clip output | Result |
+| --- | --- | --- |
+| On | Inactive | Selected curve, clipped to 0–1 |
+| Off | On (default) | Linear RGB, clipped to 0–1 |
+| Off | Off | Linear RGB with negative and above-one values preserved |
+
+For maximum range, also turn off **Output gamut compression** and leave scanner black and white correction off. These adjustments can reduce highlights before the last RGB clipping step. Unbounded output preserves the range that survives the film or print response.
+
+Feed the next node linear RGB in the selected primaries. For example, choose **DaVinci Wide Gamut Intermediate** with both output switches off for linear DWG. Convert to Intermediate downstream if the timeline requires it. Use Resolve for the final SDR, PQ or HLG display transform.
 
 </details>
 

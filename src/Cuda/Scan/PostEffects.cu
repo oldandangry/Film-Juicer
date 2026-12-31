@@ -14,7 +14,6 @@
 #include "Cuda/JuicerCudaBlur.cuh"
 #include "Cuda/Scan/OutputEncoding.cuh"
 
-using JuicerCuda::apply_output_encoding_device;
 using JuicerCuda::reflect_index_half_sample_wide_device;
 
 namespace {
@@ -323,6 +322,7 @@ namespace {
         int height, // NOLINT(bugprone-easily-swappable-parameters) The render height precedes the source pixel's component count.
         int nComponents,
         JuicerCuda::OutputEncodingPayload encoding,
+        int* scanErrorFlag,
         const float* rgbR,
         const float* rgbG,
         const float* rgbB,
@@ -389,16 +389,12 @@ namespace {
             rgbOut[2] *= transmittance;
         }
 
-        apply_output_encoding_device(encoding, rgbOut);
-
         const std::size_t pixelBytes = static_cast<std::size_t>(nC) * sizeof(float);
         char* dstRow =
             reinterpret_cast<char*>(destination) + static_cast<std::size_t>(y) * destinationRowBytes;
         float* dstPix =
             reinterpret_cast<float*>(dstRow + static_cast<std::size_t>(x) * pixelBytes);
-        dstPix[0] = static_cast<float>(rgbOut[0]);
-        dstPix[1] = static_cast<float>(rgbOut[1]);
-        dstPix[2] = static_cast<float>(rgbOut[2]);
+        JuicerCuda::write_scan_rgb_device(encoding, rgbOut, dstPix, scanErrorFlag);
         if (nC == 4) {
             const char* srcRow =
                 reinterpret_cast<const char*>(source) +
@@ -540,7 +536,7 @@ extern "C" cudaError_t juicer_cuda_focused_scanner_post_output(
             return error;
         }
     }
-    return JuicerCuda::launch_rows({blocks, threads, 0, stream}, threads.y, focused_scan_output_encode_kernel, params.src, params.srcRowBytes, params.dst, params.dstRowBytes, params.width, params.height, params.nComponents, params.scanStage.scanColor.encoding, rgb.r, rgb.g, rgb.b, gateDefects ? gateDefects->roiOffsetX : 0, gateDefects ? gateDefects->roiOffsetY : 0, weave ? *weave : JuicerCuda::GateWeavePayload{}, gateTransmittance, gateTransmittanceWidth, gateTransmittanceHeight);
+    return JuicerCuda::launch_rows({blocks, threads, 0, stream}, threads.y, focused_scan_output_encode_kernel, params.src, params.srcRowBytes, params.dst, params.dstRowBytes, params.width, params.height, params.nComponents, params.scanStage.scanColor.encoding, params.scanStage.scanErrorFlag, rgb.r, rgb.g, rgb.b, gateDefects ? gateDefects->roiOffsetX : 0, gateDefects ? gateDefects->roiOffsetY : 0, weave ? *weave : JuicerCuda::GateWeavePayload{}, gateTransmittance, gateTransmittanceWidth, gateTransmittanceHeight);
 }
 
 #if defined(JUICER_TALL_FRAME_TESTS)

@@ -4,6 +4,123 @@ use serde_json::Value;
 #[path = "support/capture.rs"]
 mod capture;
 
+#[test]
+fn extended_input_curves_and_primaries() {
+    let vectors: Value =
+        serde_json::from_str(include_str!("fixtures/color/extended.json")).unwrap();
+    let inputs = vectors["inputs"].as_array().unwrap();
+    assert_eq!(inputs.len(), 6);
+    for (tag, row) in (4..=9).zip(inputs) {
+        assert_eq!(row["tag"], tag);
+        let space = color::InputSpace::try_from(tag).unwrap();
+        assert_eq!(space as i32, tag);
+        let matrices = color::input_matrices(space);
+        assert_eq!(
+            matrices.rgb_to_xyz.map(f32::to_bits),
+            matrix(&row["matrix"]).map(f32::to_bits)
+        );
+        let white = if tag == 5 {
+            color::InputSpace::Aces2065_1
+        } else {
+            color::InputSpace::Bt2020
+        };
+        assert_eq!(
+            matrices.nominal_white_xyz,
+            color::input_matrices(white).nominal_white_xyz
+        );
+        let codes = row["code"].as_array().unwrap();
+        let linear = row["linear"].as_array().unwrap();
+        assert_eq!((codes.len(), linear.len()), (13, 13));
+        for (index, (code, expected)) in codes.iter().zip(linear).enumerate() {
+            let code = f32::from_bits(u32::try_from(code.as_u64().unwrap()).unwrap());
+            let expected = f32::from_bits(u32::try_from(expected.as_u64().unwrap()).unwrap());
+            assert_eq!(
+                color::decode_input(space, false, [code; 3]).map(f32::to_bits),
+                [code.to_bits(); 3]
+            );
+            let actual = color::decode_input(space, true, [code; 3]);
+            for channel in actual {
+                assert!(
+                    (channel - expected).abs() <= 2e-6 * expected.abs().max(1.0),
+                    "{space:?} {code} {channel} {expected}"
+                );
+                assert_eq!(channel.is_sign_negative(), expected.is_sign_negative());
+                // The last three codes bracket the knee. The general tolerance
+                // would also accept the opposite LogC3 branch here.
+                if index >= codes.len() - 3 {
+                    assert_eq!(channel.to_bits(), expected.to_bits(), "{space:?} {code}");
+                }
+            }
+        }
+        for decode in [false, true] {
+            assert_eq!(
+                color::decode_input(space, decode, [f32::NAN, f32::INFINITY, f32::NEG_INFINITY]),
+                color::decode_input(space, decode, [0.0; 3])
+            );
+        }
+    }
+    for tag in [-1, 10, i32::MAX] {
+        assert!(color::InputSpace::try_from(tag).is_err());
+    }
+}
+
+#[test]
+fn extended_input_adaptation_at_reconstruction() {
+    let vectors: Value =
+        serde_json::from_str(include_str!("fixtures/color/extended.json")).unwrap();
+    for row in vectors["inputs"].as_array().unwrap() {
+        let tag = i32::try_from(row["tag"].as_i64().unwrap()).unwrap();
+        let space = color::InputSpace::try_from(tag).unwrap();
+        let matrices = color::input_matrices(space);
+        let whites = Whites {
+            source_xyz: matrices.nominal_white_xyz,
+            destination_xyz: triplet(&vectors["destination_white"]),
+        };
+        for (cat, adaptation) in [
+            ("CAT16", color::cat16_matrix(whites)),
+            ("CAT02", color::cat02_matrix(whites)),
+        ] {
+            let convert = |rgb, decode_cctf| {
+                let input = color::InputConversion {
+                    space,
+                    decode_cctf,
+                    rgb_to_xyz: matrices.rgb_to_xyz,
+                    xyz_adaptation: Some(adaptation),
+                };
+                let result = color::input_to_linear_srgb(input, rgb, matrices.xyz_to_linear_srgb);
+                if cat == "CAT16" {
+                    result.xyz
+                } else {
+                    result.rgb
+                }
+            };
+            let check = |actual: [f32; 3], expected: [f32; 3]| {
+                for (value, target) in actual.into_iter().zip(expected) {
+                    assert!(
+                        (value - target).abs() <= 2e-6 * target.abs().max(1.0),
+                        "{space:?} {cat} {value} vs {target}"
+                    );
+                }
+            };
+            let basis = matrix(&row[format!("{cat}_basis")]);
+            for primary in 0..3 {
+                let mut rgb = [0.0; 3];
+                rgb[primary] = 1.0;
+                check(
+                    convert(rgb, false),
+                    std::array::from_fn(|i| basis[3 * i + primary]),
+                );
+            }
+            for (field, decode) in [("code", true), ("linear", false)] {
+                let rgb = std::array::from_fn(|i| {
+                    f32::from_bits(u32::try_from(row[field][4 + i].as_u64().unwrap()).unwrap())
+                });
+                check(convert(rgb, decode), triplet(&row[format!("{cat}_patch")]));
+            }
+        }
+    }
+}
+
 fn fixture(logical_name: &str, manifest_name: &str) -> Value {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/color");
     let manifest = capture::read(&root, manifest_name);

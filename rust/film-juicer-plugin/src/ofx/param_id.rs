@@ -78,6 +78,7 @@ parameters! {
     PrintHighlightCompression: Double => c"PrintHighlightCompression",
     OutputColorSpace: Choice => c"OutputColorSpace",
     OutputCctfEncoding: Boolean => c"OutputCctfEncoding",
+    ClipOutput: Boolean => c"ClipOutput",
     OutputGamutCompression: Boolean => c"OutputGamutCompression",
     CouplersActive: Boolean => c"CouplersActive",
     CouplersAmount: Double => c"CouplersAmount",

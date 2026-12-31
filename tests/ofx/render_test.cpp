@@ -194,7 +194,9 @@ namespace {
                     return call.operation == "param_get" && call.target == "OutputGamutCompression";
                 });
                 require(lastControl != expected.calls.end(), "archived render settles capture before the timed amount");
-                expected.calls.insert(std::next(lastControl), timed);
+                const auto clip = InstanceCall{"param_get", "ClipOutput", {}, 0, {1}, lastControl->scope};
+                const auto inserted = expected.calls.insert(lastControl, clip);
+                expected.calls.insert(inserted + 2, timed);
                 const auto gamma = std::ranges::find_if(expected.calls, [](const auto& call) {
                     return call.operation == "param_get" && call.target == "PrintGammaFactor";
                 });

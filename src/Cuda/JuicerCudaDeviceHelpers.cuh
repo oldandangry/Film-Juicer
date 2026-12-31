@@ -172,32 +172,48 @@ static __device__ __forceinline__ float decode_srgb_channel_device(float v) {
     return powf((x + 0.055f) / 1.055f, 2.4f);
 }
 
+// Camera log curves use normalised host codes, including extended range.
+// Keep branch tests and the exponent in double precision at the curve knees.
+static __device__ __forceinline__ float decode_input_channel_device(InputCctfDecodingDevice config, float channel) {
+    const double code = static_cast<double>(device_sanitize_channel(channel));
+    switch (config.inputColorSpaceIndex) {
+        case FJ_INPUT_BT2020:
+            return decode_bt2020_channel_device(channel);
+        case FJ_INPUT_SRGB_REC709:
+            return decode_srgb_channel_device(channel);
+        case FJ_INPUT_DWG_INTERMEDIATE:
+            return static_cast<float>(code <= 0.02740668 ? code / 10.44426855 : exp2(code / 0.07329248 - 7.0) - 0.0075);
+        case FJ_INPUT_ACESCCT:
+            return static_cast<float>(code <= 0.155251141552511 ? (code - 0.0729055341958355) / 10.5402377416545 : exp2(code * 17.52 - 9.72));
+        case FJ_INPUT_SGAMUT3_CINE_SLOG3:
+            return static_cast<float>(code >= 171.2102946929 / 1023.0
+                                          ? pow(10.0, (code * 1023.0 - 420.0) / 261.5) * 0.19 - 0.01
+                                          : (code * 1023.0 - 95.0) * 0.01125 / (171.2102946929 - 95.0));
+        case FJ_INPUT_ARRI_LOGC3:
+            // SUP 3.x, EI 800, linear scene exposure factor.
+            return static_cast<float>(code > 5.367655 * 0.010591 + 0.092809
+                                          ? (pow(10.0, (code - 0.385537) / 0.247190) - 0.052272) / 5.555556
+                                          : (code - 0.092809) / 5.367655);
+        case FJ_INPUT_ARRI_LOGC4:
+            return static_cast<float>(code >= 0.0
+                                          ? (exp2(14.0 * ((code * 1023.0 - 95.0) / 928.0) + 6.0) - 64.0) * 117.45 / 262128.0
+                                          : code * 0.1135972086105891 - 0.01805699611991131);
+        case FJ_INPUT_REC709_GAMMA24:
+            return static_cast<float>(copysign(pow(fabs(code), 2.4), code));
+        case FJ_INPUT_DWG:
+        case FJ_INPUT_ACES2065_1:
+        default:
+            return device_sanitize_channel(channel);
+    }
+}
+
 static __device__ __forceinline__ void apply_input_cctf_decoding_device(
     InputCctfDecodingDevice config,
     const float inRgb[3],
     float outRgb[3]) {
-    if (config.applyCctfDecoding) {
-        switch (config.inputColorSpaceIndex) {
-            case FJ_INPUT_BT2020:
-                outRgb[0] = decode_bt2020_channel_device(inRgb[0]);
-                outRgb[1] = decode_bt2020_channel_device(inRgb[1]);
-                outRgb[2] = decode_bt2020_channel_device(inRgb[2]);
-                return;
-            case FJ_INPUT_SRGB_REC709:
-                outRgb[0] = decode_srgb_channel_device(inRgb[0]);
-                outRgb[1] = decode_srgb_channel_device(inRgb[1]);
-                outRgb[2] = decode_srgb_channel_device(inRgb[2]);
-                return;
-            case FJ_INPUT_DWG:
-            case FJ_INPUT_ACES2065_1:
-            default:
-                break;
-        }
+    for (int i = 0; i < 3; ++i) {
+        outRgb[i] = config.applyCctfDecoding ? decode_input_channel_device(config, inRgb[i]) : device_sanitize_channel(inRgb[i]);
     }
-
-    outRgb[0] = device_sanitize_channel(inRgb[0]);
-    outRgb[1] = device_sanitize_channel(inRgb[1]);
-    outRgb[2] = device_sanitize_channel(inRgb[2]);
 }
 
 static __device__ __forceinline__ void mat3_mul9_device(const float m[9], const float v[3], float out[3]) {

@@ -53,8 +53,9 @@ namespace {
     static_assert(scan_parameter_bytes<JuicerCuda::FilmScanRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() <= 4096);
     static_assert(scan_parameter_bytes<JuicerCuda::PrintPipelineRunParams, JuicerCuda::CameraFilmLinearExposurePlanes, JuicerCuda::ScannerSpectra, JuicerCuda::FirstRow>() == 3544);
 
-    using JuicerCuda::apply_output_encoding_device;
     using JuicerCuda::compute_capture_film_density_device;
+    using JuicerCuda::narrow_scan_rgb_device;
+    using JuicerCuda::signal_scan_error_device;
 
     struct OklabMatrices {
         float xyzToLms[9];
@@ -111,19 +112,6 @@ namespace {
         rgb[1] = static_cast<double>(compressed[1]);
         rgb[2] = static_cast<double>(compressed[2]);
         return true;
-    }
-
-    __device__ __forceinline__ void signal_scan_error_device(int* flag) {
-        if (flag) {
-            atomicOr(reinterpret_cast<unsigned int*>(flag), 1u);
-        }
-    }
-
-    __device__ __forceinline__ bool narrow_scan_rgb_device(const double rgb[3], float scratch[3]) {
-        scratch[0] = __double2float_rn(rgb[0]);
-        scratch[1] = __double2float_rn(rgb[1]);
-        scratch[2] = __double2float_rn(rgb[2]);
-        return device_isfinite(scratch[0]) && device_isfinite(scratch[1]) && device_isfinite(scratch[2]);
     }
 
     __device__ __forceinline__ void mat3_mul_vec_double_device(const float m9[9], const double v3[3], double out3[3]) {
@@ -257,14 +245,9 @@ namespace {
             return;
         }
 
-        // Output encoding + clamp
-        apply_output_encoding_device(scan.scanColor.encoding, rgbOut);
-
         char* dstRow = reinterpret_cast<char*>(params.dst) + static_cast<std::size_t>(y) * params.dstRowBytes;
         float* dstPix = reinterpret_cast<float*>(dstRow + static_cast<std::size_t>(x) * pixelBytes);
-        dstPix[0] = static_cast<float>(rgbOut[0]);
-        dstPix[1] = static_cast<float>(rgbOut[1]);
-        dstPix[2] = static_cast<float>(rgbOut[2]);
+        JuicerCuda::write_scan_rgb_device(scan.scanColor.encoding, rgbOut, dstPix, scan.scanErrorFlag);
         if (nC == 4) {
             dstPix[3] = srcPix[3];
         }
