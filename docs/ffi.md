@@ -22,10 +22,10 @@ retirement after host completion.
 
 The film exposure input tag selects the primaries. Only `FJ_FILM_DECODE_CCTF`
 requests transfer decoding. In `FjOutputColor.flags`, `FJ_COLOR_ENCODE_CCTF`
-selects encoded, clipped output. With that bit clear the default is clipped
-linear output. `FJ_COLOR_UNBOUNDED_LINEAR` preserves signed and above-one
-linear values. Setting both bits is a descriptor error. Neither bit changes
-the independent gamut compression choice.
+selects the output curve. The existing `FJ_COLOR_UNBOUNDED_LINEAR` bit
+skips the final RGB clamp for both linear and encoded output. Clearing
+that bit limits RGB to 0–1 after any encoding. The OFX defaults set both
+bits and enable the independent `FJ_COLOR_GAMUT_COMPRESSION` flag.
 
 Rust selects the halation grid before encoding a Gaussian. Only active reflection
 bounces 2 and 3 can use half size, with positive strength, both sides even and

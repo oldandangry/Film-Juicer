@@ -530,7 +530,6 @@ pub(super) fn positive(catalog: &profile::Catalog, key: &[u8]) -> bool {
 pub(super) fn initialize(controls: &Controls<'_>) -> Result<(), Status> {
     refresh_route_ui(controls, true)?;
     update_metering(controls)?;
-    update_output_clipping(controls)?;
     update_halation(controls)?;
     update_highlight_boost(controls)?;
     update_grain_model(controls)?;
@@ -553,11 +552,6 @@ fn refresh_route_ui(controls: &Controls<'_>, update_exposure: bool) -> Result<()
         controls.set_enabled(ParamId::PrintExposure, print)?;
     }
     Ok(())
-}
-
-fn update_output_clipping(controls: &Controls<'_>) -> Result<(), Status> {
-    let linear = controls.integer(ParamId::OutputCctfEncoding)? == 0;
-    controls.set_enabled(ParamId::ClipOutput, linear)
 }
 
 fn update_metering(controls: &Controls<'_>) -> Result<(), Status> {
@@ -825,9 +819,6 @@ pub(super) fn change(
         controls,
         matches!(id, Some(ParamId::FilmProfileKey | ParamId::ScanRoute)),
     )?;
-    if id == Some(ParamId::OutputCctfEncoding) {
-        update_output_clipping(controls)?;
-    }
     if id == Some(ParamId::CameraAutoExposure) {
         update_metering(controls)?;
     }

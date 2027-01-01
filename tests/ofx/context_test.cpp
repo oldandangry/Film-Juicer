@@ -709,9 +709,10 @@ namespace {
         const auto slot = &gamut - reference.definitions.data();
         const int target = firstToken + static_cast<int>(slot);
         const std::string label = "Clip output";
-        const std::string hint = "Limit linear RGB to 0-1. Turn off to keep negative values and highlights above 1.0. Output gamut compression can still reduce highlights.";
+        const std::string hint = "Limit final RGB to 0-1 after any output encoding. Turn off to keep values below 0 or above 1.";
         auto clip = gamut;
         clip.name = "ClipOutput";
+        clip.properties.at(kOfxParamPropDefault) = {0};
         clip.properties.at(kOfxPropLabel) = {label};
         clip.properties.at(kOfxParamPropHint) = {hint};
         reference.definitions.insert(reference.definitions.begin() + slot, clip);
@@ -724,12 +725,12 @@ namespace {
                 ++call.target;
             }
         }
-        reference.calls.insert(position, {{"param_define", "ClipOutput", kOfxParamTypeBoolean, 0, 0, 0}, {"string", kOfxPropLabel, {}, 0, target, label}, {"string", kOfxParamPropHint, {}, 0, target, hint}, {"int", kOfxParamPropDefault, {}, 0, target, 1}, {"string", kOfxParamPropParent, {}, 0, target, std::string("OutputEncodingGroup")}, {"int", kOfxParamPropEvaluateOnChange, {}, 0, target, 1}});
+        reference.calls.insert(position, {{"param_define", "ClipOutput", kOfxParamTypeBoolean, 0, 0, 0}, {"string", kOfxPropLabel, {}, 0, target, label}, {"string", kOfxParamPropHint, {}, 0, target, hint}, {"int", kOfxParamPropDefault, {}, 0, target, 0}, {"string", kOfxParamPropParent, {}, 0, target, std::string("OutputEncodingGroup")}, {"int", kOfxParamPropEvaluateOnChange, {}, 0, target, 1}});
     }
     void expect_control_presentation(ContextHost& reference) {
         constexpr std::array controls{
             std::tuple{"InputCctfDecoding", "Decode input CCTF", "Enable to decode the selected input curve. Leave off for linear RGB in the selected colour space."},
-            std::tuple{"OutputCctfEncoding", "Apply output CCTF", "Apply the selected output curve and clip RGB to 0-1. Turn off for linear RGB and control clipping with Clip output."},
+            std::tuple{"OutputCctfEncoding", "Apply output CCTF", "Apply the selected output curve. Turn off for linear RGB."},
             std::tuple{"CameraAutoExposure", "Auto exposure (camera)", "Sets starting exposure from the input. Turn off for a fixed starting exposure."},
             std::tuple{"CameraMeteringMethod", "Metering method", "Chooses which parts of the scene influence Auto."},
             std::tuple{"Exposure", "Camera offset (EV)", "Adds or removes light at the film, even with Auto on. +1 doubles the light. Print balance can reduce the visible change."},

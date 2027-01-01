@@ -107,15 +107,20 @@ Use the camera choice only when the node receives that camera signal. If Resolve
 <details>
 <summary>Keeping highlights and negative values for further grading</summary>
 
+**Clip output** is always available and off by default. Turn it on to limit final RGB to 0–1. It acts after any output encoding and leaves alpha unchanged.
+
 | Apply output CCTF | Clip output | Result |
 | --- | --- | --- |
-| On | Inactive | Selected curve, clipped to 0–1 |
-| Off | On (default) | Linear RGB, clipped to 0–1 |
-| Off | Off | Linear RGB with negative and above-one values preserved |
+| On | Off (default) | Selected curve without a final clamp |
+| On | On | Selected curve, clipped to 0–1 |
+| Off | Off | Linear RGB without a final clamp |
+| Off | On | Linear RGB, clipped to 0–1 |
 
-For maximum range, also turn off **Output gamut compression** and leave scanner black and white correction off. These adjustments can reduce highlights before the last RGB clipping step. Unbounded output preserves the range that survives the film or print response.
+**Output gamut compression** is on by default. It softens bright highlights and reduces chroma near the gamut boundary before scanner optics. Sharpening can still produce values below zero or above one. For maximum range, turn off both compression and clipping and leave scanner black and white correction off.
 
-Feed the next node linear RGB in the selected primaries. For example, choose **DaVinci Wide Gamut Intermediate** with both output switches off for linear DWG. Convert to Intermediate downstream if the timeline requires it. Use Resolve for the final SDR, PQ or HLG display transform.
+Choose **DaVinci Wide Gamut Intermediate** and leave **Apply output CCTF** on for an Intermediate timeline. Negative linear values follow the straight portion of the Intermediate curve. Turn encoding off if the next node expects linear DWG. Use Resolve for the final SDR, PQ or HLG display transform.
+
+1.1.1 always limited output to 0–1. 2.0.0 doesn't by default, including for grades made in 1.1.1. Turn on **Clip output** to restore the limit.
 
 </details>
 

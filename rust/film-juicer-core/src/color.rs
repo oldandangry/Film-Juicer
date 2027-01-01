@@ -19,13 +19,17 @@ pub enum OutputSpace {
 }
 
 pub(crate) const OUTPUT_COUNT: usize = OutputSpace::AcesCct as usize + 1;
-/// The first two discriminants retain the original scanner encoding hash byte.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum OutputMode {
-    ClippedLinear = 0,
-    Encoded = 1,
-    UnboundedLinear = 2,
+pub struct OutputMode {
+    pub encode: bool,
+    pub clip: bool,
+}
+
+impl OutputMode {
+    /// Preserve the original scanner tags and use 3 for unclipped encoded RGB.
+    pub(crate) fn hash_tag(self) -> u8 {
+        u8::from(self.encode) | (u8::from(!self.clip) << 1)
+    }
 }
 
 impl TryFrom<u32> for OutputSpace {

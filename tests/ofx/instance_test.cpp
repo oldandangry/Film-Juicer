@@ -95,7 +95,7 @@ namespace {
                 return advanced_halation_parameter(c.target) || print_tone_parameter(c.target) || c.target == "ClipOutput" ||
                        (c.operation != "param_get" && processing_parameter(c.target)) ||
                        (c.operation != "param_get" && preflash_offset_parameter(c.target)) ||
-                       (create && c.operation == "param_get" && (c.target == "CameraAutoExposure" || c.target == "OutputCctfEncoding")) ||
+                       (create && c.operation == "param_get" && c.target == "CameraAutoExposure") ||
                        (c.operation == "param_get" && c.target == (create ? "HalationActive" : "GrainModel"));
             }
             constexpr std::string_view presentation = ".presentation";
@@ -244,8 +244,6 @@ namespace {
         }
         initialization.push_back({"param_get", "CameraAutoExposure", {}, 0, {1}, scope});
         setUi("CameraMeteringMethod", kOfxParamPropEnabled, 1);
-        initialization.push_back({"param_get", "OutputCctfEncoding", {}, 0, {1}, scope});
-        setUi("ClipOutput", kOfxParamPropEnabled, 0);
         initialization.push_back({"param_get", "HalationActive", {}, 0, {1}, scope});
         initialization.push_back({"param_get", "HalationReflectionSource", {}, 0, {0}, scope});
         for (const auto* name : {"HalationScatterCoreSigmaUm", "HalationScatterTailScaleUm", "HalationScatterTailWeight", "HalationReflectionSource", "HalationBounceCount", "HalationBounceDecay", "HalationRenormalize"}) {
@@ -1370,14 +1368,16 @@ namespace {
         require(availability() == std::vector<Widget>{{"NegativePush", 0}, {"LinkCameraExposureToPush", 0}, {"PrintExposureCompensation", 0}, {"PrintExposure", 0}, {"CameraMeteringMethod", 0}},
                 "reopen availability follows saved stock, route and Auto");
 
-        host.set_value(effect, "ClipOutput", {0});
-        for (const int encode : {0, 1, 0}) {
-            host.set_value(effect, "OutputCctfEncoding", {encode});
-            notify("OutputCctfEncoding");
-            const auto& last = host.calls().back();
-            require(last.operation == "set_int" && last.property == kOfxParamPropEnabled &&
-                        last.target == "ClipOutput.presentation" && last.values == std::vector<ofx_test::InstanceValue>{1 - encode},
-                    "clip availability follows output CCTF without changing the grade");
+        for (const int clip : {0, 1}) {
+            host.set_value(effect, "ClipOutput", {clip});
+            for (const int encode : {0, 1, 0}) {
+                host.set_value(effect, "OutputCctfEncoding", {encode});
+                notify("OutputCctfEncoding");
+                require(std::ranges::none_of(host.calls(), [](const auto& call) {
+                            return call.target == "ClipOutput.presentation" && call.property == kOfxParamPropEnabled;
+                        }),
+                        "output encoding must leave clip availability unchanged");
+            }
         }
         host.set_value(effect, "InputColorSpace", {9});
         notify("InputColorSpace");

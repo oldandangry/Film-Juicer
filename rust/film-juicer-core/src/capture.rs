@@ -180,6 +180,8 @@ pub(crate) fn hash_params(p: &Params, film_key: &[u8], print_key: &[u8]) -> u64 
 #[test]
 fn print_tones_participate_in_capture_identity_only_when_active_on_print() {
     let mut params = defaults();
+    // The pinned print-tone key was recorded with clipped output.
+    params.clip_output = 1;
     let identity =
         |params: &Params| hash_params(params, b"kodak_portra_400", b"kodak_portra_endura");
     for route in [
@@ -232,31 +234,27 @@ fn preflash_capture_mixes_cyan_only_at_nonzero_narrowed_print_values() {
 
 #[cfg(test)]
 #[test]
-fn clipping_changes_capture_only_for_linear_output() {
+fn clipping_changes_capture_for_both_encodings() {
     let mut params = defaults();
     let identity = |params: &Params| hash_params(params, b"film", b"paper");
-    let encoded = identity(&params);
-    params.clip_output = 0;
-    assert_eq!(identity(&params), encoded);
-    params.output_cctf_encoding = 0;
-    let unbounded = identity(&params);
-    params.clip_output = 1;
-    let bounded = identity(&params);
-    assert_ne!(unbounded, bounded);
-    assert_ne!(encoded, bounded);
-    assert_ne!(encoded, unbounded);
-    params.clip_output = 0;
-    assert_eq!(identity(&params), unbounded);
+    let mut keys = std::collections::HashSet::new();
+    for encode in [0, 1] {
+        params.output_cctf_encoding = encode;
+        params.clip_output = 0;
+        let unbounded = identity(&params);
+        assert!(keys.insert(unbounded));
+        params.clip_output = 1;
+        assert!(keys.insert(identity(&params)));
+        params.clip_output = 0;
+        assert_eq!(identity(&params), unbounded);
+    }
 }
 
 impl Params {
     pub(crate) fn output_mode(&self) -> OutputMode {
-        if self.output_cctf_encoding != 0 {
-            OutputMode::Encoded
-        } else if self.clip_output != 0 {
-            OutputMode::ClippedLinear
-        } else {
-            OutputMode::UnboundedLinear
+        OutputMode {
+            encode: self.output_cctf_encoding != 0,
+            clip: self.clip_output != 0,
         }
     }
 }
@@ -383,7 +381,8 @@ fn capture_identity(
     ] {
         h.int(v);
     }
-    if params.output_mode() == OutputMode::UnboundedLinear {
+    if !params.output_mode().clip {
+        // Retain the original suffix. The encoding flag already distinguishes the two curves.
         h.add(hash::bytes(b"unbounded-linear"));
     }
     let method = Method::from_choice(spectral_upsampling_mode);
@@ -735,7 +734,7 @@ pub fn defaults() -> Params {
         scanner_white_correction: 0,
         output_color_space: 0,
         output_cctf_encoding: 1,
-        clip_output: 1,
+        clip_output: 0,
         output_gamut_compression_enabled: 1,
         grain: grain::Params {
             active: false,

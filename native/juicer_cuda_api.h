@@ -350,6 +350,7 @@ typedef struct FjScannerPostEffects {
 #define FJ_COLOR_ENCODE_CCTF 1U
 #define FJ_COLOR_INPUT_IS_OUTPUT_SPACE 2U
 #define FJ_COLOR_GAMUT_COMPRESSION 4U
+// Historical flag name. Skip the final RGB clamp with or without CCTF encoding.
 #define FJ_COLOR_UNBOUNDED_LINEAR 8U
 /* Completed encoding values are the CUDA executor transport contract.
  * Rebuild preparation supplies schema 1 and a closed CCTF kind, including when

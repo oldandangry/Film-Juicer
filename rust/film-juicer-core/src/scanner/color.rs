@@ -59,7 +59,11 @@ impl Color {
             source_xyz: input.illuminant_xyz,
             destination_xyz: *output.white_xyz(),
         });
-        let encoding = hash::u64s(&[u64::from(output_tag), input.output_mode as u64, 1]);
+        let encoding = hash::u64s(&[
+            u64::from(output_tag),
+            u64::from(input.output_mode.hash_tag()),
+            1,
+        ]);
         let hash = hash::u64s(&[
             output.hash(),
             input.illuminant_hash,
@@ -132,8 +136,8 @@ impl Color {
         hash::update_resource_f32s(&mut digest, &self.illuminant_xyz);
         hash::update_resource_f32s(&mut digest, &self.cat02);
         hash::update_resource_f32s(&mut digest, &self.xyz_to_rgb);
-        let flags = u32::from(self.output_mode == OutputMode::Encoded)
-            | (u32::from(self.output_mode == OutputMode::UnboundedLinear) << 3)
+        let flags = u32::from(self.output_mode.encode)
+            | (u32::from(!self.output_mode.clip) << 3)
             | (u32::from(Self::INPUT_IS_OUTPUT_SPACE) << 1)
             | (u32::from(gamut_enabled) << 2);
         hash::update_bytes(&mut digest, &u32::from(self.output_space).to_le_bytes());
@@ -222,10 +226,9 @@ mod tests {
                 xyz_to_rgb: input_words(&row["xyz_to_rgb"]),
                 illuminant_xyz: input_words(&row["white"]),
                 output_space: u8::try_from(row["output_space"].as_u64().unwrap()).unwrap(),
-                output_mode: if flags & 1 != 0 {
-                    OutputMode::Encoded
-                } else {
-                    OutputMode::ClippedLinear
+                output_mode: OutputMode {
+                    encode: flags & 1 != 0,
+                    clip: flags & 8 == 0,
                 },
                 cctf: color::Cctf {
                     kind: color::CctfKind::Bt2020,
@@ -246,14 +249,12 @@ mod tests {
                     "../../../../tests/scanner/color-fixtures/ap1-binding.json"
                 ))
                 .unwrap();
-                for (i, output_mode) in [
-                    OutputMode::Encoded,
-                    OutputMode::ClippedLinear,
-                    OutputMode::UnboundedLinear,
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                for (i, flags) in bindings["flags"].as_array().unwrap().iter().enumerate() {
+                    let flags = flags.as_u64().unwrap();
+                    let output_mode = OutputMode {
+                        encode: flags & 1 != 0,
+                        clip: flags & 8 == 0,
+                    };
                     let updated = Color {
                         output_space: color::OutputSpace::AcesCct as u8,
                         output_mode,
@@ -370,10 +371,9 @@ mod tests {
             let input = ColorInput {
                 medium: i["medium"].as_u64().unwrap() as u8,
                 output_space: space.unwrap_or(color::OutputSpace::Srgb),
-                output_mode: if i["apply_cctf"].as_bool().unwrap() {
-                    OutputMode::Encoded
-                } else {
-                    OutputMode::ClippedLinear
+                output_mode: OutputMode {
+                    encode: i["apply_cctf"].as_bool().unwrap(),
+                    clip: true,
                 },
                 illuminant_xyz: std::array::from_fn(|c| {
                     f32::from_bits(i["illuminant_xyz"][c].as_u64().unwrap() as u32)
@@ -414,7 +414,7 @@ mod tests {
             assert_eq!(
                 json!([
                     value.output_space(),
-                    value.output_mode() == OutputMode::Encoded,
+                    value.output_mode().encode,
                     Color::INPUT_IS_OUTPUT_SPACE
                 ]),
                 expected["params"]

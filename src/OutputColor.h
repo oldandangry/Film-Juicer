@@ -18,15 +18,10 @@ namespace OutputEncoding {
         Count
     };
 
-    enum class Mode : std::uint8_t {
-        ClippedLinear,
-        Encoded,
-        UnboundedLinear
-    };
-
     struct Params {
         ColorSpace colorSpace = ColorSpace::sRGB;
-        Mode mode = Mode::Encoded;
+        bool applyCctf = true;
+        bool clip = false;
         bool inputIsOutputSpace = false;
     };
 

@@ -39,11 +39,10 @@ namespace JuicerCuda {
     }
 
     __device__ __forceinline__ float encode_DaVinciIntermediate_device(float v, const JuicerCuda::CctfPayload& cctf) {
-        const float linear = fmaxf(0.0f, v);
-        if (linear <= cctf.linearCutoff) {
-            return linear * cctf.d;
+        if (v <= cctf.linearCutoff) {
+            return v * cctf.d;
         }
-        return (log2f(linear + cctf.a) + cctf.b) * cctf.c;
+        return (log2f(v + cctf.a) + cctf.b) * cctf.c;
     }
 
     __device__ __forceinline__ float encode_channel_device(const JuicerCuda::CctfPayload& cctf, float v) {
@@ -95,7 +94,7 @@ namespace JuicerCuda {
                 static_cast<double>(enc.dwgToOutput[8]) * rgb[2];
         }
 
-        if (enc.mode == OutputEncoding::Mode::Encoded) {
+        if (enc.applyCctf) {
             rgb[0] = encode_channel_device(enc.cctf, static_cast<float>(linear[0]));
             rgb[1] = encode_channel_device(enc.cctf, static_cast<float>(linear[1]));
             rgb[2] = encode_channel_device(enc.cctf, static_cast<float>(linear[2]));
@@ -105,7 +104,7 @@ namespace JuicerCuda {
             rgb[2] = linear[2];
         }
 
-        if (enc.mode != OutputEncoding::Mode::UnboundedLinear) {
+        if (enc.clip) {
             rgb[0] = clamp01d_device(rgb[0]);
             rgb[1] = clamp01d_device(rgb[1]);
             rgb[2] = clamp01d_device(rgb[2]);
@@ -128,7 +127,7 @@ namespace JuicerCuda {
     __device__ __forceinline__ void write_scan_rgb_device(
         const OutputEncodingPayload& encoding, double rgb[3], float* destination, int* scanErrorFlag) {
         apply_output_encoding_device(encoding, rgb);
-        if (encoding.mode == OutputEncoding::Mode::UnboundedLinear) {
+        if (!encoding.clip) {
             if (!narrow_scan_rgb_device(rgb, destination)) {
                 signal_scan_error_device(scanErrorFlag);
                 destination[0] = 0.0F;

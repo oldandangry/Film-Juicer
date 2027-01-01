@@ -273,10 +273,12 @@ vectors and tolerances](../rust/film-juicer-core/tests/fixtures/color/extended.m
   exposure before film response. The production CUDA helpers use a varying
   chromaticity table or separate spectral channel responses so the small
   chart can isolate each reconstruction method. The writer checks cover
-  range limits and overflow.
+  signed and above-one codes for every output, clipping and overflow.
 - `Ofx.Gpu.ColourControls` runs the staged plug-in with real stocks. It
   checks timed controls, thumbnails and recovery, and compares all ten
-  output curves against the catalogue and independent scalar equations.
+  output curves against the catalogue and independent scalar equations
+  with clipping on and off. Both linear and encoded results must return
+  to the same words after a clip edit and reversal.
   Sharpened cube corners exercise negative and above-one values. A corrected
   white on positive stock exercises AP1 compression without sharpening.
   Debug writes the diagnostic log in a temporary directory.

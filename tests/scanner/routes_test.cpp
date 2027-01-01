@@ -2104,49 +2104,52 @@ namespace {
                 auto& color = input.output_color;
                 color.xyz_to_rgb[0] = -2.F;
                 color.xyz_to_rgb[8] = 32.F;
-                std::optional<std::array<float, kFrameWords>> bounded;
-                for (const bool clip : {true, false, true}) {
-                    color.flags = FJ_COLOR_INPUT_IS_OUTPUT_SPACE | (clip ? 0U : FJ_COLOR_UNBOUNDED_LINEAR);
-                    reset();
-                    ASSERT_EQ(render(input, id++).status.category, FJ_STATUS_SUCCESS) << diagnostic;
-                    std::array<float, kFrameWords> actual{};
-                    ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
-                    ASSERT_EQ(cudaMemcpy(actual.data(), output, sizeof(actual), cudaMemcpyDeviceToHost), cudaSuccess);
-                    for (int y = 0; y < kHeight; ++y) {
-                        const auto row = static_cast<std::size_t>(y) * kPitch;
-                        for (int x = 0; x < kWidth; ++x) {
-                            const auto index = row + static_cast<std::size_t>(x) * 4;
-                            if (clip) {
-                                EXPECT_EQ(actual[index], 0.F);
-                                EXPECT_EQ(actual[index + 2], 1.F);
-                            } else {
-                                EXPECT_LT(actual[index], 0.F);
-                                EXPECT_GT(actual[index + 2], 1.F);
+                for (const auto encode : {0U, FJ_COLOR_ENCODE_CCTF}) {
+                    SCOPED_TRACE(encode);
+                    std::optional<std::array<float, kFrameWords>> bounded;
+                    for (const bool clip : {true, false, true}) {
+                        color.flags = FJ_COLOR_INPUT_IS_OUTPUT_SPACE | encode | (clip ? 0U : FJ_COLOR_UNBOUNDED_LINEAR);
+                        reset();
+                        ASSERT_EQ(render(input, id++).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                        std::array<float, kFrameWords> actual{};
+                        ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                        ASSERT_EQ(cudaMemcpy(actual.data(), output, sizeof(actual), cudaMemcpyDeviceToHost), cudaSuccess);
+                        for (int y = 0; y < kHeight; ++y) {
+                            const auto row = static_cast<std::size_t>(y) * kPitch;
+                            for (int x = 0; x < kWidth; ++x) {
+                                const auto index = row + static_cast<std::size_t>(x) * 4;
+                                if (clip) {
+                                    EXPECT_EQ(actual[index], 0.F);
+                                    EXPECT_EQ(actual[index + 2], 1.F);
+                                } else {
+                                    EXPECT_LT(actual[index], 0.F);
+                                    EXPECT_GT(actual[index + 2], 1.F);
+                                }
+                                EXPECT_EQ(actual[index + 3], pixels[index + 3]);
                             }
-                            EXPECT_EQ(actual[index + 3], pixels[index + 3]);
+                            EXPECT_EQ(actual[row + kPitch - 1], kCanary);
                         }
-                        EXPECT_EQ(actual[row + kPitch - 1], kCanary);
-                    }
-                    if (clip) {
-                        if (bounded) {
-                            EXPECT_EQ(actual, *bounded);
+                        if (clip) {
+                            if (bounded) {
+                                EXPECT_EQ(actual, *bounded);
+                            }
+                            bounded = actual;
                         }
-                        bounded = actual;
                     }
+                    // A finite scratch value overflows only at the destination transform.
+                    color.flags = FJ_COLOR_UNBOUNDED_LINEAR | encode;
+                    color.encoding.dwg_to_output[8] = std::numeric_limits<float>::max();
+                    const auto producerId = id++;
+                    ASSERT_EQ(render(input, producerId).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                    ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+                    color.flags = FJ_COLOR_INPUT_IS_OUTPUT_SPACE;
+                    const auto result = render(input, id++);
+                    EXPECT_EQ(result.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
+                    EXPECT_EQ(result.flags, FJ_RENDER_ADMITTED);
+                    EXPECT_NE(diagnostic.find("submission_id=" + std::to_string(producerId)), std::string::npos) << diagnostic;
+                    ASSERT_EQ(render(input, id++).status.category, FJ_STATUS_SUCCESS) << diagnostic;
+                    ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
                 }
-                // A finite scratch value overflows only at the destination transform.
-                color.flags = FJ_COLOR_UNBOUNDED_LINEAR;
-                color.encoding.dwg_to_output[8] = std::numeric_limits<float>::max();
-                const auto producerId = id++;
-                ASSERT_EQ(render(input, producerId).status.category, FJ_STATUS_SUCCESS) << diagnostic;
-                ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
-                color.flags = FJ_COLOR_INPUT_IS_OUTPUT_SPACE;
-                const auto result = render(input, id++);
-                EXPECT_EQ(result.status.category, FJ_STATUS_PREPARATION_FAILURE) << diagnostic;
-                EXPECT_EQ(result.flags, FJ_RENDER_ADMITTED);
-                EXPECT_NE(diagnostic.find("submission_id=" + std::to_string(producerId)), std::string::npos) << diagnostic;
-                ASSERT_EQ(render(input, id++).status.category, FJ_STATUS_SUCCESS) << diagnostic;
-                ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
             }
         }
     }
@@ -2162,7 +2165,9 @@ namespace {
         auto& color = input.output_color;
         ASSERT_TRUE(decode()) << error;
         color.flags |= FJ_COLOR_UNBOUNDED_LINEAR;
-        EXPECT_FALSE(decode());
+        ASSERT_TRUE(decode()) << error;
+        EXPECT_TRUE(descriptors.color.encoding.applyCctf);
+        EXPECT_FALSE(descriptors.color.encoding.clip);
         color.flags = 16U;
         EXPECT_FALSE(decode());
         color.flags = FJ_COLOR_INPUT_IS_OUTPUT_SPACE;

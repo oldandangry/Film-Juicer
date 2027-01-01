@@ -214,11 +214,13 @@ fn project_output_color(scanner: &recipe::ScannerOutput) -> sys::FjOutputColor {
     let cctf = color_recipe.cctf();
     let transform = scanner.gamut().transform();
     let mut output_flags = sys::FJ_COLOR_INPUT_IS_OUTPUT_SPACE;
-    output_flags |= match color_recipe.output_mode() {
-        color::OutputMode::Encoded => sys::FJ_COLOR_ENCODE_CCTF,
-        color::OutputMode::ClippedLinear => 0,
-        color::OutputMode::UnboundedLinear => sys::FJ_COLOR_UNBOUNDED_LINEAR,
-    };
+    let mode = color_recipe.output_mode();
+    if mode.encode {
+        output_flags |= sys::FJ_COLOR_ENCODE_CCTF;
+    }
+    if !mode.clip {
+        output_flags |= sys::FJ_COLOR_UNBOUNDED_LINEAR;
+    }
     if scanner.gamut().enabled() {
         output_flags |= sys::FJ_COLOR_GAMUT_COMPRESSION;
     }
@@ -677,7 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn clipping_changes_only_active_range_identity() {
+    fn clipping_changes_linear_and_encoded_range_identity() {
         let assets = Assets::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
         let mut params = capture::Params {
             film_profile_key: "kodak_portra_400".into(),
@@ -685,7 +687,9 @@ mod tests {
             spectral_upsampling_mode: 1,
             ..capture::defaults()
         };
-        assert_eq!(params.clip_output, 1);
+        assert_eq!(params.clip_output, 0);
+        assert_eq!(params.output_cctf_encoding, 1);
+        assert_eq!(params.output_gamut_compression_enabled, 1);
         for tag in 0..10 {
             params.output_color_space = tag;
             for gamut in [0, 1] {
@@ -698,7 +702,7 @@ mod tests {
                         let state = recipe::prepare(&assets, &params).unwrap();
                         let scanner = state.scanner();
                         let projected = project_output_color(scanner);
-                        let unbounded = encode == 0 && clip == 0;
+                        let unbounded = clip == 0;
                         assert_eq!(
                             projected.flags & sys::FJ_COLOR_UNBOUNDED_LINEAR != 0,
                             unbounded
