@@ -120,7 +120,7 @@ Use the camera choice only when the node receives that camera signal. If Resolve
 
 Choose **DaVinci Wide Gamut Intermediate** and leave **Apply output CCTF** on for an Intermediate timeline. Negative linear values follow the straight portion of the Intermediate curve. Turn encoding off if the next node expects linear DWG. Use Resolve for the final SDR, PQ or HLG display transform.
 
-When reopening an older grade, check **Clip output**. An unchecked value now also affects encoded output. Turn it on to restore the previous 0–1 limit.
+1.1.1 always limited output to 0–1. 2.0.0 doesn't by default, including for grades made in 1.1.1. Turn on **Clip output** to restore the limit.
 
 </details>
 
