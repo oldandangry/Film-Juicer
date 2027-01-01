@@ -19,7 +19,9 @@
 > [!NOTE]
 > Film-Juicer is built on **[spektrafilm](https://github.com/andreavolpato/spektrafilm)** by [Andrea Volpato](https://github.com/andreavolpato). Its photographic model, profile data and reference implementation are the foundation of this plug-in. Please consider supporting that project.
 
-Film-Juicer models how a film stock responds to light, how it develops, and how it is printed and scanned. Film-Juicer uses its own model of development inhibitor release (DIR) and its own wide diffusion filter. It is under active development. Changes to the photographic model can change existing renders, so check a new version against your grade.
+Film-Juicer models how a film stock responds to light, how it develops, and how it is printed and scanned.
+
+Version 2.0.0 introduces a new DIR model, Film Push/Pull (beta) and Grain v2 (beta). It supports DaVinci Intermediate, ACEScct and several camera log encodings directly. [What's new in 2.0.0](https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0)
 
 ## ![](docs/readme/section-mark.svg)Install
 
@@ -32,24 +34,27 @@ Film-Juicer models how a film stock responds to light, how it develops, and how 
   </picture>
 </p>
 
-[Film-Juicer 1.1.1](https://github.com/oldandangry/Film-Juicer/releases/tag/v1.1.1) renders exclusively through CUDA. You need an NVIDIA Turing GPU or newer, a driver supporting CUDA 13.2 and Resolve set to CUDA processing. Both packages include the CUDA runtime. You don't need the CUDA Toolkit, Python or spektrafilm.
+Film-Juicer 2.0.0 requires an NVIDIA Turing GPU or newer, a driver supporting CUDA 13.2 and DaVinci Resolve set to CUDA processing. Both packages include the CUDA runtime. You don't need the CUDA Toolkit, Python or spektrafilm.
 
-The downloads below are for 1.1.1. The examples describe the development version on `testing`, which adds and renames some controls.
+> [!IMPORTANT]
+> **Upgrading from 1.1.1**
+>
+> Save a copy of the project before updating. There is no 1.1.1 rendering mode. The new DIR model gives less saturated colour by default. To bring an existing grade closer to its previous saturation, raise **Amount** in **DIR couplers** and compare at full resolution. If later nodes rely on RGB being limited to 0–1, enable **Clip output**. [Other changes to check](https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0)
 
 ### Windows 10/11 x64
 
-Close Resolve and run [**Juicer-Setup-1.1.1.exe**](https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/Juicer-Setup-1.1.1.exe). Reopen Resolve and look for **Juicer** under **OpenFX → Negative-juice**.
+Close Resolve and run the [Windows installer][windows]. Reopen Resolve and look for **Juicer** under **OpenFX → Negative-juice**.
 
 ### Linux x86-64
 
-Download [**juicer-Linux-v1.1.1-x86-64.tar.gz**](https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/juicer-Linux-v1.1.1-x86-64.tar.gz). The bundle needs glibc 2.38 or newer and the NVIDIA driver's `libcuda.so.1`. Resolve on Linux has been reported working on Arch/CachyOS. Other distributions are not yet broadly validated.
+The [Linux bundle][linux] requires glibc 2.39 or newer and the NVIDIA driver's `libcuda.so.1`. Film-Juicer has been reported working on Arch Linux and CachyOS. Other distributions have had limited testing.
 
-Close Resolve. When updating, first move the old `juicer.ofx.bundle` out of the OFX search directories. Copying over it leaves files the new release no longer ships.
+Close Resolve. Move any previous `juicer.ofx.bundle` out of the OpenFX search paths. Copying over it leaves obsolete files behind.
 
-Copy the whole bundle, including `Contents/Resources` and `Contents/Legal`.
+Save the archive as `juicer-linux.tar.gz` in an empty directory. From that directory, extract and install the complete bundle, including `Contents/Resources` and `Contents/Legal`.
 
 ```sh
-tar -xzf juicer-Linux-v1.1.1-x86-64.tar.gz
+tar -xzf juicer-linux.tar.gz
 sudo mkdir -p /usr/OFX/Plugins/
 sudo cp -a juicer.ofx.bundle /usr/OFX/Plugins/
 ```
@@ -65,13 +70,13 @@ sudo cp -a juicer.ofx.bundle /usr/OFX/Plugins/
   </picture>
 </p>
 
-1. Set **Input color space** to match the signal reaching the node. Leave **Decode input CCTF** off for linear RGB. Turn it on to decode the curve named in the menu.
-2. Choose a **Film stock** and a **Scan route**. The default is Portra 400 on **Negative print scan**, printed onto Portra Endura.
-3. Set exposure with **Camera offset (EV)**. **Auto exposure (camera)** is on by default. Turn it off for a fixed starting exposure.
-4. On a print route, choose **Print paper** and balance the print with **Print exposure (×)** and the enlarger Y/M/C offsets.
-5. Set **Output color space** and **Apply output CCTF** for the next node. The default output is encoded sRGB.
+**Colour management.** Film-Juicer defaults to linear DaVinci Wide Gamut in and encoded sRGB out. Match the input to the signal at the node. Set the output independently for the next operation. The scan already includes the tonal response of the film and, on print routes, the paper. Check how a downstream look or display transform shapes those tones.
 
-Get the exposure, print balance and colour management right before you add grain, diffusion and halation.
+**Exposure.** By default, **Auto exposure (camera)** meters each frame. It can counteract an upstream gain change and shift exposure within a shot. Disable it for footage already balanced upstream. **Camera offset (EV)** applies with either setting.
+
+**Print balance.** Film-Juicer starts with Portra 400 printed onto Portra Endura and **Balance print for camera EV** enabled. It compensates for the camera offset and any exposure change linked to Film Push/Pull. Disable it to hold print exposure constant as you vary the offset. A direct **Scan route** bypasses the print controls.
+
+Set **Camera film format (mm)** before judging grain, halation, diffusion or the spread of DIR. The default long edge is 35 mm.
 
 <details>
 <summary>Working in DaVinci Wide Gamut / Intermediate</summary>
@@ -82,30 +87,10 @@ To return to the same timeline, select **DaVinci Wide Gamut Intermediate** as th
 
 </details>
 
-<details>
-<summary>Choosing a camera or timeline colour space</summary>
-
-The dropdown selects the primaries. **Decode input CCTF** controls only the transfer curve. Changing the dropdown preserves your checkbox setting.
-
-| Input | With decoding on | With decoding off |
-| --- | --- | --- |
-| DaVinci Wide Gamut | Linear DWG | Linear DWG |
-| ITU-R BT.2020 | BT.2020 | Linear BT.2020 |
-| ACES2065-1 | Linear AP0 | Linear AP0 |
-| sRGB / Rec.709 | sRGB | Linear Rec.709 |
-| DaVinci Wide Gamut / DaVinci Intermediate | DaVinci Intermediate | Linear DWG |
-| ACEScct (AP1) | ACEScct | Linear AP1 (ACEScg) |
-| Sony S-Gamut3.Cine / S-Log3 | S-Log3 | Linear S-Gamut3.Cine |
-| ARRI Wide Gamut 3 / LogC3 EI 800 | LogC3 EI 800 | Linear AWG3 |
-| ARRI Wide Gamut 4 / LogC4 | LogC4 | Linear AWG4 |
-| Rec.709 / Gamma 2.4 | Gamma 2.4 | Linear Rec.709 |
-
-Use the camera choice only when the node receives that camera signal. If Resolve has already converted Sony footage to DWG/Intermediate, choose DWG/Intermediate. For an ACEScct timeline, choose **ACEScct (AP1)** on both menus and enable both CCTF switches. For Rec.709 footage, choose the input curve that matches the footage. The **Rec. 709** output uses Gamma 2.4.
-
-</details>
+[Colour management in 2.0.0][colour-guide] covers camera log inputs, ACEScct and output range.
 
 <details>
-<summary>Keeping highlights and negative values for further grading</summary>
+<summary>Output encoding and clipping</summary>
 
 **Clip output** is always available and off by default. Turn it on to limit final RGB to 0–1. It acts after any output encoding and leaves alpha unchanged.
 
@@ -120,7 +105,7 @@ Use the camera choice only when the node receives that camera signal. If Resolve
 
 Choose **DaVinci Wide Gamut Intermediate** and leave **Apply output CCTF** on for an Intermediate timeline. Negative linear values follow the straight portion of the Intermediate curve. Turn encoding off if the next node expects linear DWG. Use Resolve for the final SDR, PQ or HLG display transform.
 
-1.1.1 always limited output to 0–1. 2.0.0 doesn't by default, including for grades made in 1.1.1. Turn on **Clip output** to restore the limit.
+1.1.1 limited final RGB to 0–1. When reopening an older grade, check **Clip output**. It defaults to off in 2.0.0. Enable it to restore the previous limit.
 
 </details>
 
@@ -166,6 +151,9 @@ A direct scan reads the developed film. A print route adds the enlarger and a se
 
 **Before** (left) uses Resolve’s Color Space Transform. **After** (right) uses Film-Juicer 2.0.0 with Kodak Portra 400, pulled half a stop and printed onto Kodak Professional Supra Endura.
 
+> [!WARNING]
+> **[Reversal (slide) film][reversal-guide] rendering is currently poor.** This affects Provia 100F, Velvia 100, Ektachrome 100 and Kodachrome 64. For now, I recommend **Athanor** under **Spectral upsampling** and adjusting **Amount** in **DIR couplers**.
+
 | Material | Profiles |
 | --- | --- |
 | Negative&nbsp;·&nbsp;16 | Fujifilm C200, Pro 400H, X-Tra 400 · Kodak Ektar 100, Gold 200, Portra 160, Portra 400, Portra 800, Portra 800 (Push 1), Portra 800 (Push 2), Ultramax 400, Verita 200D, Vision3 50D, Vision3 200T, Vision3 250D, Vision3 500T |
@@ -194,27 +182,21 @@ The figures use the same axes so you can compare a capture film with a print pap
 
 ### Film Push/Pull
 
-Pushing film means giving it more time in the developer. Pulling it means giving it less. Both can change the contrast, colour and tonal response of the film.
+**Film Push/Pull is in beta.** Further changes are likely. Pushing extends development and pulling shortens it. Both can change contrast, colour and tonal response.
 
-Film-Juicer models these changes individually for 17 of the 20 capture stocks, from −2 to +2 stops. By default, **Film Push/Pull** changes development alone. With **Change camera EV with Push/Pull** enabled, a one-stop push gives the film one stop less light and develops it for longer. A one-stop pull gives it one stop more light and shortens development.
+The range is −2 to +2 stops on 17 stocks. The two pre-pushed Portra 800 profiles and Kodachrome 64 have fixed development. Most responses are estimates, including all two-stop pulls.
 
-The Portra 400 portrait above was pulled half a stop. Try the same pull on a few different stocks and compare how they handle highlights, shadows and colour.
-
-The two pre-pushed Portra 800 profiles and Kodachrome 64 have fixed development. Many of the modelled responses are estimates, including all two-stop pulls.
-
-DIR uses the film curve after this change in development. It preserves the response to an even grey exposure.
+By default, the control changes development alone. With **Change camera EV with Push/Pull** enabled, a one-stop push reduces camera exposure by one stop. A one-stop pull increases it by one stop.
 
 [Stock data, model and limitations](docs/film-processing.md)
 
 ### Development tuning
 
-DIR couplers let developing layers influence one another. The stock setting uses the film's strengths. Custom strengths let you change how much each layer influences each of the others. Diffusion spreads that influence to nearby parts of the picture.
-
-Saved grades with DIR enabled can look different, including grades with no push or pull. Check colour and edge contrast at full resolution on both film scans and prints. For a comparison with the developed film alone, set the DIR amount to zero.
+Development inhibitor release (DIR) affects colour separation and local contrast as the film's layers develop. Film-Juicer models how the layers influence one another and how that influence spreads across the image. [DIR couplers in 2.0.0][dir-guide]
 
 ### Grain v2 (beta)
 
-Grain is as much a part of a film stock's character as its colour or contrast.
+In **Grain**, enable **Add grain** and select **Grain v2 (beta)** under **Model**. **Legacy** remains the default.
 
 Grain v2 uses a simulated emulsion created for each of the 20 capture stocks. Each of the film's three colour layers contributes its own grain, and the texture varies with exposure and development. A clear blue sky, a face and a deep shadow can all show different grain in the same frame.
 
@@ -230,7 +212,7 @@ Try switching between Kodak Ektar 100 and Portra 800 without touching the grain 
 | **Size (µm)** | The physical scale of the grain. |
 | **Colour** | How much colour variation the grain contributes. |
 
-Judge the grain at the intended output resolution. A reduced preview can hide much of the texture.
+Check a full-resolution frame before a long export. A reduced preview can hide both grain and [rendering limits][grain-guide].
 
 ## ![](docs/readme/section-mark.svg)Build from source
 
@@ -269,7 +251,7 @@ On Linux or WSL, substitute `linux-release` in both commands. Use `bundle-stage`
 
 **Website and resources.** © 2026 oldandangry. All rights reserved. The plug-in licence grants no rights to the website or its resources. Reuse of the website code, design, diagrams, text, images and other resources owned by oldandangry requires prior written permission. See the [website terms](NAME-AND-ARTWORK.md#website-content) for exceptions.
 
-**Stock data and charts.** Spektrafilm profiles © 2026 Andrea Volpato. Film-Juicer converted the data into the figures above, website charts, tables and comparison curves. The profiles, LUTs and their direct derivatives, including these figures and curves, remain under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), with upstream attribution and modification notices retained. See the [spektrafilm asset licence](https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt).
+**Stock data and charts.** Spektrafilm profiles © 2026 Andrea Volpato. Film-Juicer converted the data into the figures above, website charts, tables and comparison curves. The Film Push/Pull calibration also derives from spektrafilm's profiles and is licensed under CC BY-SA 4.0. The profiles, LUTs and their direct derivatives, including these figures and curves, remain under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), with upstream attribution and modification notices retained. See the [spektrafilm asset licence](https://github.com/andreavolpato/spektrafilm/blob/main/SPEKTRAFILM_LICENSE.txt).
 
 **Other data.** The unchanged [Athanor 2027 table](Resources/luts/spectral_upsampling/ATHANOR-NOTICE.md) is © 2024–2026 Paulo Cunha Martins – Alchemy Color, [CC BY-SA 4.0](https://github.com/alchemy-color/athanor/blob/main/LICENSE-DATA.md). Grain v2 data was generated with the [Fotufilm](https://fotufilm.com) engine by MUAStudio Inc. and is licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
@@ -280,3 +262,10 @@ Other third-party components retain their respective licences and copyright noti
 ---
 
 [☕ Buy me a coffee](https://buymeacoffee.com/oldandangry) to support development.
+
+[windows]: https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0
+[linux]: https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0
+[colour-guide]: https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0
+[reversal-guide]: https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0
+[dir-guide]: https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0
+[grain-guide]: https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0
