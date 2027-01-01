@@ -350,14 +350,14 @@ Descriptor::parameter(ParamId::OutputColorSpace, c"Output color space", &[
     Int(EVALUATE_ON_CHANGE, 1),
 ]),
 Descriptor::parameter(ParamId::OutputCctfEncoding, c"Apply output CCTF", &[
-    Hint(c"Apply the selected output curve and clip RGB to 0-1. Turn off for linear RGB and control clipping with Clip output."),
+    Hint(c"Apply the selected output curve. Turn off for linear RGB."),
     Int(DEFAULT, 1),
     Parent(c"OutputEncodingGroup"),
     Int(EVALUATE_ON_CHANGE, 1),
 ]),
 Descriptor::parameter(ParamId::ClipOutput, c"Clip output", &[
-    Hint(c"Limit linear RGB to 0-1. Turn off to keep negative values and highlights above 1.0. Output gamut compression can still reduce highlights."),
-    Int(DEFAULT, 1),
+    Hint(c"Limit final RGB to 0-1 after any output encoding. Turn off to keep values below 0 or above 1."),
+    Int(DEFAULT, 0),
     Parent(c"OutputEncodingGroup"),
     Int(EVALUATE_ON_CHANGE, 1),
 ]),

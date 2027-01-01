@@ -2729,16 +2729,15 @@ namespace {
     }
 
     // Independent scalar equations evaluated in double using the retained catalogue words.
-    double reference_encoding(const Json& entry, double linear) {
+    double reference_encoding(const Json& entry, double x) {
         const auto coefficient = [&](std::size_t index) {
             return static_cast<double>(std::bit_cast<float>(entry.at("cctf").at(index).get<std::uint32_t>()));
         };
-        const double x = std::max(0.0, linear);
         switch (entry.at("kind").get<unsigned int>()) {
             case FJ_CCTF_LINEAR:
                 return x;
             case FJ_CCTF_GAMMA:
-                return std::pow(x, coefficient(0));
+                return std::copysign(std::pow(std::abs(x), coefficient(0)), x);
             case FJ_CCTF_SRGB:
                 return x <= 0.0031308 ? 12.92 * x : 1.055 * std::pow(x, 1.0 / 2.4) - 0.055;
             case FJ_CCTF_BT2020:
@@ -2748,7 +2747,7 @@ namespace {
             case FJ_CCTF_DWG_INTERMEDIATE:
                 return x <= coefficient(5) ? x * coefficient(4) : (std::log2(x + coefficient(1)) + coefficient(2)) * coefficient(3);
             case FJ_CCTF_ACESCCT:
-                return linear <= coefficient(5) ? coefficient(1) * linear + coefficient(2) : (std::log2(linear) + coefficient(3)) / coefficient(4);
+                return x <= coefficient(5) ? coefficient(1) * x + coefficient(2) : (std::log2(x) + coefficient(3)) / coefficient(4);
             default:
                 throw std::runtime_error("unknown output curve fixture");
         }
@@ -2844,6 +2843,10 @@ namespace {
                 const auto linear = render(chart);
                 timed("OutputCctfEncoding", 1);
                 const auto encoded = render(chart);
+                timed("ClipOutput", 1);
+                const auto clippedCode = render(chart);
+                timed("ClipOutput", 0);
+                require(encoded == render(chart), label + " lost unclipped encoding after clip edit");
                 timed("OutputCctfEncoding", 0);
                 require(linear == render(chart), label + " lost unbounded setting across encoding");
                 bool negative = false;
@@ -2857,8 +2860,14 @@ namespace {
                     highlight |= value > 1.0F;
                     require(std::bit_cast<float>(clipped[i]) == std::clamp(value, 0.0F, 1.0F), label + " wrong clipped value");
                     const auto code = std::bit_cast<float>(encoded[i]);
-                    const auto expected = std::clamp(reference_encoding(outputs.at(static_cast<std::size_t>(tag)), value), 0.0, 1.0);
-                    require(code >= 0.0F && code <= 1.0F && std::abs(code - expected) <= 2e-6, label + " incorrect encoded output");
+                    const double expected = reference_encoding(outputs.at(static_cast<std::size_t>(tag)), value);
+                    require(std::abs(code - expected) <= 2e-6 * std::max(1.0, std::abs(expected)), label + " incorrect unclipped encoding");
+                    if (expected < 0.0) {
+                        require(code < 0.0F, label + " lost negative code");
+                    }
+                    const auto limited = std::bit_cast<float>(clippedCode[i]);
+                    require(limited == std::clamp(code, 0.0F, 1.0F) && std::abs(limited - std::clamp(expected, 0.0, 1.0)) <= 2e-6,
+                            label + " incorrect clipped encoding");
                 }
                 require(negative && clipped != linear, label + " missing negative range");
                 // Thumbnails omit sharpening. Negative Print has less headroom in wide gamuts.
@@ -2890,7 +2899,7 @@ namespace {
                 }
                 timed("OutputCctfEncoding", 1);
                 timed("ClipOutput", 1);
-                require(encoded == render(chart), label + " clip edit changed encoded output");
+                require(clippedCode == render(chart), label + " restored encoded clipping changed pixels");
                 timed("OutputCctfEncoding", 0);
                 require(clipped == render(chart), label + " restored clipping changed pixels");
             };

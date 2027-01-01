@@ -194,7 +194,7 @@ namespace {
                     return call.operation == "param_get" && call.target == "OutputGamutCompression";
                 });
                 require(lastControl != expected.calls.end(), "archived render settles capture before the timed amount");
-                const auto clip = InstanceCall{"param_get", "ClipOutput", {}, 0, {1}, lastControl->scope};
+                const auto clip = InstanceCall{"param_get", "ClipOutput", {}, 0, {0}, lastControl->scope};
                 const auto inserted = expected.calls.insert(lastControl, clip);
                 expected.calls.insert(inserted + 2, timed);
                 const auto gamma = std::ranges::find_if(expected.calls, [](const auto& call) {

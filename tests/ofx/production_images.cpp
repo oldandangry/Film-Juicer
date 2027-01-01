@@ -184,7 +184,7 @@ namespace ofx_test {
         author(host, effect, "EnlargerIlluminant", {.uiDefault = {3}, .authored = {3}});
         author(host, effect, "OutputColorSpace", {.uiDefault = {0}, .authored = {0}});
         author(host, effect, "OutputCctfEncoding", {.uiDefault = {1}, .authored = {1}});
-        author(host, effect, "ClipOutput", {.uiDefault = {1}, .authored = {1}});
+        author(host, effect, "ClipOutput", {.uiDefault = {0}, .authored = {0}});
         author(host, effect, "OutputGamutCompression", {.uiDefault = {1}, .authored = {1}});
     }
     void configure(InstanceHost& host, OfxImageEffectHandle effect, const Case& test, const ImageBuffers& device) {

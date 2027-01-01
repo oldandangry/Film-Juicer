@@ -1118,6 +1118,7 @@ pub(crate) mod test_support {
             scanner_white_correction: 0,
             output_color_space: 0,
             output_cctf_encoding: 1,
+            // The reconstruction identity vectors use clipped output.
             clip_output: 1,
             output_gamut_compression_enabled: 1,
             grain: grain::Params {
@@ -1533,7 +1534,7 @@ mod tests {
             let mut suffix = Vec::new();
             suffix.extend((controls.output_space as i32).to_le_bytes());
             suffix.extend([
-                controls.output_mode as u8,
+                controls.output_mode.hash_tag(),
                 u8::from(controls.black_correction),
                 u8::from(controls.white_correction),
             ]);

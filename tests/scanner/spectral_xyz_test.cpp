@@ -4,6 +4,7 @@
 #include <bit>
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <cstdint>
 #include <limits>
@@ -289,7 +290,7 @@ namespace {
             const float linear = channel(cases.at("linear").at(i));
             const float code = channel(cases.at("code").at(i));
             evaluate(FJ_INPUT_ACESCCT, {linear, code, 0.0});
-            check_transfer(sample.output[0], std::clamp(code, 0.0F, 1.0F));
+            check_transfer(sample.output[0], code);
             check_transfer(sample.decoded[1], linear);
             EXPECT_EQ(sample.error, 1 << 8);
         }
@@ -305,32 +306,67 @@ namespace {
         check_transfer(sample.output[2], 0.155251145F);
     }
 
-    TEST_F(ColourTransforms, RangeAndOverflow) {
-        for (const auto mode : {OutputEncoding::Mode::Encoded, OutputEncoding::Mode::ClippedLinear, OutputEncoding::Mode::UnboundedLinear}) {
-            encoding.mode = mode;
-            const bool preserve = mode == OutputEncoding::Mode::UnboundedLinear;
-            for (const double value : {0.125, static_cast<double>(std::numeric_limits<float>::max())}) {
-                evaluate(FJ_INPUT_DWG, {-value, 0.5, 4.0});
-                EXPECT_EQ(sample.output[0], preserve ? -value : 0.0);
-                EXPECT_EQ(sample.output[1], 0.5F);
-                EXPECT_EQ(sample.output[2], preserve ? 4.0F : 1.0F);
-                EXPECT_EQ(sample.error, 1 << 8);
+    TEST_F(ColourTransforms, EncodedRangeForEveryOutput) {
+        const std::filesystem::path ap1(FJ_AP1_OUTPUT_FIXTURE);
+        auto rows = nlohmann::json::parse(std::ifstream(ap1.parent_path() / "native.json")).at("entries");
+        rows.push_back(nlohmann::json::parse(std::ifstream(ap1)));
+        ASSERT_EQ(rows.size(), 10U);
+        for (std::size_t tag = 0; tag < rows.size(); ++tag) {
+            SCOPED_TRACE(tag);
+            const auto& row = rows.at(tag);
+            const auto& c = row.at("cctf");
+            encoding.cctf = {row.at("kind").get<int>(), channel(c.at(0)), channel(c.at(1)), channel(c.at(2)), channel(c.at(3)), channel(c.at(4)), channel(c.at(5))};
+            // Exceed the encoded range even for the two log curves.
+            constexpr std::array<double, 3> kWedge{-0.01, 0.18, 1024.0};
+            encoding.clip = false;
+            evaluate(FJ_INPUT_DWG, kWedge);
+            EXPECT_EQ(sample.error, 1 << 8);
+            EXPECT_LT(sample.output[0], 0.F);
+            EXPECT_GT(sample.output[1], 0.F);
+            EXPECT_LT(sample.output[1], 1.F);
+            EXPECT_GT(sample.output[2], 1.F);
+            if (tag == FJ_OUTPUT_DWG_INTERMEDIATE) {
+                check_transfer(sample.output[0], -0.01F * 10.44426855F);
+                check_transfer(sample.output[1], 0.33604327F);
             }
-            const float below = std::nextafter(0.0F, -1.0F);
-            const float above = std::nextafter(1.0F, 2.0F);
-            evaluate(FJ_INPUT_DWG, {below, above, std::nextafter(1.0F, 0.0F)});
-            EXPECT_EQ(sample.output[0], preserve ? below : 0.0F);
-            EXPECT_EQ(sample.output[1], preserve ? above : 1.0F);
-            EXPECT_EQ(sample.output[2], std::nextafter(1.0F, 0.0F));
+            const float grey = sample.output[1];
+            encoding.clip = true;
+            evaluate(FJ_INPUT_DWG, kWedge);
+            EXPECT_EQ(sample.error, 1 << 8);
+            EXPECT_EQ(sample.output[0], 0.F);
+            EXPECT_EQ(sample.output[1], grey);
+            EXPECT_EQ(sample.output[2], 1.F);
         }
-        evaluate(FJ_INPUT_DWG, {0.5, std::numeric_limits<double>::max(), -1.0});
-        EXPECT_EQ(sample.error, (1 << 8) | 1);
-        for (const float channelValue : sample.output) {
-            EXPECT_EQ(channelValue, 0.0F);
+    }
+
+    TEST_F(ColourTransforms, RangeAndOverflow) {
+        for (const bool encode : {false, true}) {
+            encoding.applyCctf = encode;
+            for (const bool clip : {true, false}) {
+                encoding.clip = clip;
+                for (const double value : {0.125, static_cast<double>(std::numeric_limits<float>::max())}) {
+                    evaluate(FJ_INPUT_DWG, {-value, 0.5, 4.0});
+                    EXPECT_EQ(sample.output[0], clip ? 0.0 : -value);
+                    EXPECT_EQ(sample.output[1], 0.5F);
+                    EXPECT_EQ(sample.output[2], clip ? 1.0F : 4.0F);
+                    EXPECT_EQ(sample.error, 1 << 8);
+                }
+                const float below = std::nextafter(0.0F, -1.0F);
+                const float above = std::nextafter(1.0F, 2.0F);
+                evaluate(FJ_INPUT_DWG, {below, above, std::nextafter(1.0F, 0.0F)});
+                EXPECT_EQ(sample.output[0], clip ? 0.0F : below);
+                EXPECT_EQ(sample.output[1], clip ? 1.0F : above);
+                EXPECT_EQ(sample.output[2], std::nextafter(1.0F, 0.0F));
+            }
+            evaluate(FJ_INPUT_DWG, {0.5, std::numeric_limits<double>::max(), -1.0});
+            EXPECT_EQ(sample.error, (1 << 8) | 1);
+            for (const float channelValue : sample.output) {
+                EXPECT_EQ(channelValue, 0.0F);
+            }
+            evaluate(FJ_INPUT_DWG, {1, 2, 4});
+            EXPECT_EQ(sample.error, 1 << 8);
+            EXPECT_EQ(sample.output[2], 4.0F);
         }
-        evaluate(FJ_INPUT_DWG, {1, 2, 4});
-        EXPECT_EQ(sample.error, 1 << 8);
-        EXPECT_EQ(sample.output[2], 4.0F);
     }
 
     class SpectralScan : public testing::Test {

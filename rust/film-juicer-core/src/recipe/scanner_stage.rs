@@ -105,7 +105,7 @@ fn scanner_recipe_hash(
     hash::update_bytes(
         &mut identity,
         &[
-            params.output_mode as u8,
+            params.output_mode.hash_tag(),
             u8::from(params.black_correction),
             u8::from(params.white_correction),
         ],

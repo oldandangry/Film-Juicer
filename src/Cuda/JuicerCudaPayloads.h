@@ -10,7 +10,6 @@
 
 #include "Cuda/Film/DirValues.h"
 #include "DefectDust.h"
-#include "OutputColor.h"
 
 namespace JuicerCuda {
 
@@ -69,7 +68,8 @@ namespace JuicerCuda {
 
     // Output encoding payload for device kernels (scanner path uses inputIsOutputSpace=1).
     struct OutputEncodingPayload {
-        OutputEncoding::Mode mode = OutputEncoding::Mode::Encoded;
+        bool applyCctf = true;
+        bool clip = false;
         int inputIsOutputSpace = 1;
         float dwgToOutput[9] = {
             1, 0, 0, 0, 1, 0, 0, 0, 1};
