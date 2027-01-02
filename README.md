@@ -21,7 +21,9 @@
 
 Film-Juicer models how a film stock responds to light, how it develops, and how it is printed and scanned.
 
-Version 2.0.0 introduces a new DIR model, Film Push/Pull (beta) and Grain v2 (beta). It supports DaVinci Intermediate, ACEScct and several camera log encodings directly. [What's new in 2.0.0](https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0)
+Version 2.0.0 is a major rewrite of Film-Juicer. The photographic model and OpenFX integration are now written in Rust, with image rendering handled by C++ and CUDA.
+
+This release introduces a new DIR model, Film Push/Pull (beta) and Grain v2 (beta). It supports DaVinci Intermediate, ACEScct and several camera log encodings directly. [What's new in 2.0.0](https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0)
 
 ## ![](docs/readme/section-mark.svg)Install
 
@@ -224,6 +226,8 @@ Check a full-resolution frame before a long export. A reduced preview can hide b
     <img width="100%" src="docs/readme/objective-light.svg" alt="Drawing 05. A section through a compound lens shows the glass, barrel and converging rays.">
   </picture>
 </p>
+
+Film-Juicer is written in Rust, C++ and CUDA. CMake manages the build, including the Rust workspace.
 
 Follow the [building guide](docs/building.md) to set up the toolchain. On Windows, build the release archive from a configured developer shell.
 
