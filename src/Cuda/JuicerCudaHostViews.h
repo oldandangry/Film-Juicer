@@ -20,10 +20,10 @@ namespace JuicerCuda {
         explicit ThreeChannelSamplesView(std::span<const std::array<float, 3>> rows);
         explicit ThreeChannelSamplesView(std::span<const float> scalars);
         explicit ThreeChannelSamplesView(std::span<const std::byte> scalarBytes);
-        std::span<const std::byte> object_bytes() const noexcept;
-        std::size_t sample_count() const noexcept;
-        std::size_t scalar_count() const noexcept;
-        std::array<float, 3> sample(std::size_t index) const;
+        [[nodiscard]] std::span<const std::byte> object_bytes() const noexcept;
+        [[nodiscard]] std::size_t sample_count() const noexcept;
+        [[nodiscard]] std::size_t scalar_count() const noexcept;
+        [[nodiscard]] std::array<float, 3> sample(std::size_t index) const;
 
     private:
         std::variant<std::span<const std::array<float, 3>>, std::span<const std::byte>> _samples;
@@ -48,8 +48,9 @@ namespace JuicerCuda {
     };
 
     struct DirResourceInput {
-        std::array<std::span<const float>, 3> compensatedDensityCurveAxesRgb;
-        std::uint64_t compensatedDensityCurveAxesHash = 0;
+        std::array<std::span<const float>, 3> shares;
+        std::array<std::span<const double>, 3> scale;
+        std::array<std::span<const double>, 3> hold;
         std::uint64_t hash = 0;
         bool active = false;
     };
@@ -61,23 +62,15 @@ namespace JuicerCuda {
         bool enabled = false;
     };
 
-    struct DensityBoundsInput {
-        std::array<float, 3> dataMinCmy{};
-        std::array<float, 3> invSpanCmy{};
-        std::uint64_t hash = 0;
-    };
-
     struct FocusedRouteResourceInput {
         Spektrafilm::ScanRoute route = Spektrafilm::kDefaultScanRoute;
         FilmExposureResourceInput filmRaw;
         FilmDevelopmentResourceInput filmDevelop;
         DirResourceInput dirCouplers;
-        DensityBoundsInput densityBounds;
         std::array<float, 9> inputRgbToXyz{};
         std::array<float, 9> inputXyzAdapt{};
         std::array<float, 9> xyzToLinearSrgb{};
         bool applyInputChromaticAdapt = false;
-        Scanner::ScannerSpectralLutDescriptor scannerLutDescriptor;
         Scanner::SpectralTablesView scannerTables;
         std::span<const float> exposureIlluminant;
         std::span<const float> filmTcLut;
@@ -100,8 +93,6 @@ namespace JuicerCuda {
         std::span<const float> mainIlluminant;
         std::span<const float> preflashIlluminant;
         std::array<float, 3> preflashRawCmy{};
-        float factorMidgray = 1.0f;
-        float factorMidgrayComp = 1.0f;
         float normalizer = 1.0f;
     };
 

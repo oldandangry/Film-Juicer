@@ -10,7 +10,21 @@ pub enum Method {
     Hanatos2025,
     Mallett2019,
     Arctic2026Beta04,
+    Athanor2027,
 }
+
+impl Method {
+    pub(crate) fn from_choice(choice: i32) -> Option<Self> {
+        match choice {
+            0 => Some(Self::Hanatos2025),
+            1 => Some(Self::Mallett2019),
+            2 => Some(Self::Arctic2026Beta04),
+            3 => Some(Self::Athanor2027),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Meter {
     CenterWeighted,
@@ -33,7 +47,7 @@ pub struct Params {
     pub auto_exposure_enabled: bool,
     pub meter: Meter,
     pub manual_exposure_ev: f32,
-    pub film_format_long_edge_mm: f32,
+    pub film_format_long_edge_mm: f64,
     pub filter_override: bool,
     pub uv: [f64; 3],
     pub ir: [f64; 3],
@@ -42,7 +56,7 @@ pub struct Params {
     pub input_compression: bool,
 }
 pub struct Resources<'a> {
-    pub reference_illuminant: &'a [f32; 81],
+    pub reference_illuminant: Result<&'a [f32; 81], crate::illuminant::LensSampleError>,
     pub reference_white_xyz: Option<&'a [f32; 3]>,
     pub integrated_d65_xyz: Option<&'a [f32; 3]>,
     pub reconstructed_reference_white: Option<&'a [f32; 81]>,
@@ -64,33 +78,47 @@ pub enum Error {
     MissingProjectionWhite,
     MissingTcSource(Method),
     MissingInputHull,
+    ReferenceLens(crate::illuminant::LensSampleError),
     Sensitivity(exposure::Error),
     ZeroIdentity,
     Panic(Operation),
-    #[cfg(feature = "test-support")]
-    Boundary(Operation, u32),
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::MissingHanatosWindow => "MalformedRequiredProfileData phase=3D-2 field=data.hanatos2025_adaptation_window_params",
-            Self::MissingHanatosSurface => "MalformedRequiredProfileData phase=3D-2 field=data.hanatos2025_adaptation_surface_params",
-            Self::InvalidHanatosBlur => "MalformedRequiredProfileData phase=3D-2 field=settings.spectral_gaussian_blur",
+            Self::MissingHanatosWindow => "The film profile is missing the Hanatos 2025 adaptation window settings.",
+            Self::MissingHanatosSurface => "The film profile is missing the Hanatos 2025 adaptation surface settings.",
+            Self::InvalidHanatosBlur => "The film profile has an invalid spectral Gaussian blur setting.",
             Self::MissingProjectionWhite => "MissingRequiredResource component=film_tc_lut requirement=integrated_projection_white",
             Self::MissingTcSource(Method::Hanatos2025) => "MissingRequiredResource resource=hanatos_2025_spectra_lut.npy requirement=finite_192x192x81",
+            Self::MissingTcSource(Method::Athanor2027) => "MissingRequiredResource resource=athanor2027_reflectance_xy_tc.npy requirement=c_order_192x192x81",
             Self::MissingTcSource(Method::Arctic2026Beta04) => "MissingRequiredResource resource=arctic2026beta04_reflectance_xy_tc.npy requirement=finite_float16_c_order_192x192x81",
             Self::MissingTcSource(Method::Mallett2019) => "film input boundary integrity failure",
             Self::MissingInputHull => "MissingRequiredResource component=film_tc_lut requirement=input_compression_hull",
+            Self::ReferenceLens(error) => return error.fmt(f),
             Self::Sensitivity(error) => return error.fmt(f),
-            Self::ZeroIdentity => "MalformedRequiredProfileData phase=3B field=data.log_sensitivity",
+            Self::ZeroIdentity => "Film-Juicer could not establish the identity of the film log sensitivity curves.",
             Self::Panic(Operation::Sensitivity) => "asset boundary panic",
             Self::Panic(_) => "film input boundary panic",
-            #[cfg(feature = "test-support")]
-            Self::Boundary(_, _) => "exposure production boundary fault",
         })
     }
 }
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sensitivity(error) => Some(error),
+            Self::ReferenceLens(error) => Some(error),
+            Self::MissingHanatosWindow
+            | Self::MissingHanatosSurface
+            | Self::InvalidHanatosBlur
+            | Self::MissingProjectionWhite
+            | Self::MissingTcSource(_)
+            | Self::MissingInputHull
+            | Self::ZeroIdentity
+            | Self::Panic(_) => None,
+        }
+    }
+}
 
 pub struct Recipe {
     color: color::InputColor,
@@ -98,7 +126,7 @@ pub struct Recipe {
     auto_exposure_enabled: bool,
     meter: Meter,
     manual_exposure_ev: f32,
-    film_format_long_edge_mm: f32,
+    film_format_long_edge_mm: f64,
     band_pass_active: bool,
     uv: [f32; 3],
     ir: [f32; 3],
@@ -117,26 +145,12 @@ pub struct Recipe {
 }
 
 fn leaf<T>(operation: Operation, call: impl FnOnce() -> T) -> Result<T, Error> {
-    catch_unwind(AssertUnwindSafe(|| {
-        #[cfg(feature = "test-support")]
-        testing::check(operation)?;
-        Ok(call())
-    }))
-    .map_err(|_| Error::Panic(operation))?
+    catch_unwind(AssertUnwindSafe(call)).map_err(|_| Error::Panic(operation))
 }
 
-fn color_leaf<T>(
-    operation: Operation,
-    call: impl FnOnce() -> Result<T, color::CheckedError>,
-) -> Result<T, Error> {
-    match catch_unwind(AssertUnwindSafe(call)) {
-        Ok(Ok(value)) => Ok(value),
-        #[cfg(feature = "test-support")]
-        Ok(Err(color::CheckedError::UnsupportedInput)) => Err(Error::Boundary(operation, 2)),
-        #[cfg(not(feature = "test-support"))]
-        Ok(Err(error)) => match error {},
-        Err(_) => Err(Error::Panic(operation)),
-    }
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PANIC_NEXT_SENSITIVITY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn narrow_filter(values: [f64; 3], active: bool) -> [f32; 3] {
@@ -151,6 +165,7 @@ fn method_byte(method: Method) -> u8 {
         Method::Hanatos2025 => 0,
         Method::Mallett2019 => 1,
         Method::Arctic2026Beta04 => 2,
+        Method::Athanor2027 => 3,
     }
 }
 fn meter_byte(meter: Meter) -> u8 {
@@ -162,14 +177,6 @@ fn meter_byte(meter: Meter) -> u8 {
         Meter::Matrix => 4,
         Meter::MultiZone => 5,
         Meter::HighlightWeighted => 6,
-    }
-}
-fn space_tag(space: color::InputSpace) -> i32 {
-    match space {
-        color::InputSpace::DavinciWideGamut => 0,
-        color::InputSpace::Bt2020 => 1,
-        color::InputSpace::Aces2065_1 => 2,
-        color::InputSpace::SrgbRec709 => 3,
     }
 }
 fn hash_float_bits(hash: &mut u64, values: &[f32]) {
@@ -221,7 +228,7 @@ impl Recipe {
             Method::Hanatos2025 => *resources
                 .reference_white_xyz
                 .ok_or(Error::MissingProjectionWhite)?,
-            Method::Arctic2026Beta04 => *resources
+            Method::Arctic2026Beta04 | Method::Athanor2027 => *resources
                 .integrated_d65_xyz
                 .ok_or(Error::MissingProjectionWhite)?,
             Method::Mallett2019 => matrices.d65_white_xyz,
@@ -234,9 +241,9 @@ impl Recipe {
             destination_xyz: projection_white,
         };
         let adaptation = if tc {
-            color_leaf(Operation::Cat16, || color::checked_cat16_matrix(whites))?
+            leaf(Operation::Cat16, || color::cat16_matrix(whites))?
         } else {
-            color_leaf(Operation::Cat02, || color::checked_cat02_matrix(whites))?
+            leaf(Operation::Cat02, || color::cat02_matrix(whites))?
         };
         let compression = tc && params.input_compression;
         if compression && resources.input_hull_hash == 0 {
@@ -249,10 +256,15 @@ impl Recipe {
             adaptation,
             projection_white,
         );
+        let reference_illuminant = resources
+            .reference_illuminant
+            .map_err(Error::ReferenceLens)?;
         let sensitivity = leaf(Operation::Sensitivity, || {
+            #[cfg(test)]
+            assert!(!PANIC_NEXT_SENSITIVITY.take(), "injected sensitivity panic");
             exposure::prepare_sensitivity(exposure::Input {
                 linear_sensitivity_rgb: profile.tables().linear_sensitivity(),
-                reference_illuminant: resources.reference_illuminant,
+                reference_illuminant,
                 band_pass: params
                     .filter_override
                     .then_some(exposure::BandPass { uv, ir }),
@@ -264,7 +276,7 @@ impl Recipe {
                         }),
                     },
                     Method::Mallett2019 => exposure::Method::Mallett,
-                    Method::Arctic2026Beta04 => exposure::Method::Arctic,
+                    Method::Arctic2026Beta04 | Method::Athanor2027 => exposure::Method::Reflectance,
                 },
             })
         })?
@@ -299,11 +311,8 @@ impl Recipe {
         let reference_label = profile.info().reference_illuminant();
         let projection_label = if hanatos { reference_label } else { "D65" };
         if tc {
-            recipe.tc_hash = recipe.hash_tc(
-                resources.reference_illuminant,
-                reference_label,
-                projection_label,
-            );
+            recipe.tc_hash =
+                recipe.hash_tc(reference_illuminant, reference_label, projection_label);
         }
         recipe.hash = recipe.hash_input(reference_label, projection_label);
         if recipe.sensitivity.hash() == 0 || (tc && recipe.tc_hash == 0) || recipe.hash == 0 {
@@ -336,7 +345,7 @@ impl Recipe {
     }
     fn hash_input(&self, reference_label: &str, projection_label: &str) -> u64 {
         let mut h = hash::FNV_OFFSET;
-        hash::update_bytes(&mut h, &space_tag(self.color.space()).to_le_bytes());
+        hash::update_bytes(&mut h, &(self.color.space() as i32).to_le_bytes());
         hash::update_bytes(
             &mut h,
             &[
@@ -348,7 +357,10 @@ impl Recipe {
         );
         hash_float_bits(
             &mut h,
-            &[self.manual_exposure_ev, self.film_format_long_edge_mm],
+            &[
+                self.manual_exposure_ev,
+                self.film_format_long_edge_mm as f32,
+            ],
         );
         hash::update_bytes(&mut h, &[u8::from(self.band_pass_active)]);
         hash_float_bits(&mut h, &self.uv);
@@ -388,7 +400,7 @@ impl Recipe {
     pub fn manual_exposure_ev(&self) -> f32 {
         self.manual_exposure_ev
     }
-    pub fn film_format_long_edge_mm(&self) -> f32 {
+    pub fn film_format_long_edge_mm(&self) -> f64 {
         self.film_format_long_edge_mm
     }
     pub fn band_pass_active(&self) -> bool {
@@ -438,84 +450,7 @@ impl Recipe {
     }
 }
 
-#[cfg(feature = "test-support")]
-pub mod testing {
-    use super::{Error, Operation};
-    use std::cell::Cell;
-    thread_local! {
-        static COLOR: Cell<Option<(u32, u32, u32)>> = const { Cell::new(None) };
-        static EXPOSURE: Cell<Option<(u32, u32, u32)>> = const { Cell::new(None) };
-        static CONSUMED: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
-    }
-    pub fn arm_color(operation: u32, count: u32, fault: u32) {
-        COLOR.set(Some((operation, count, fault)));
-    }
-    pub fn clear_color() {
-        COLOR.set(None);
-    }
-    pub fn color_fault(operation: u32) -> Result<(), u32> {
-        if let Some((selected, remaining, fault)) = COLOR.get()
-            && selected == operation
-        {
-            COLOR.set(if remaining > 1 {
-                Some((selected, remaining - 1, fault))
-            } else {
-                None
-            });
-            if remaining == 1 {
-                if fault == 2 {
-                    panic!("color production boundary fault");
-                }
-                return Err(2);
-            }
-        }
-        Ok(())
-    }
-    pub fn arm_exposure(operation: u32, count: u32, fault: u32) {
-        EXPOSURE.set(Some((operation, count, fault)));
-        CONSUMED.set(None);
-    }
-    pub fn clear_exposure() {
-        EXPOSURE.set(None);
-        CONSUMED.set(None);
-    }
-    pub fn exposure_consumed(operation: u32, fault: u32) -> bool {
-        CONSUMED.take() == Some((operation, fault))
-    }
-    pub fn exposure_fault(operation: u32) -> Option<u32> {
-        if let Some((selected, remaining, fault)) = EXPOSURE.get()
-            && selected == operation
-        {
-            EXPOSURE.set(if remaining > 1 {
-                Some((selected, remaining - 1, fault))
-            } else {
-                None
-            });
-            if remaining == 1 {
-                CONSUMED.set(Some((operation, fault)));
-                return Some(fault);
-            }
-        }
-        None
-    }
-    pub(super) fn check(operation: Operation) -> Result<(), Error> {
-        let category = match operation {
-            Operation::InputMatrices => color_fault(5),
-            Operation::Cat16 => color_fault(1),
-            Operation::Cat02 => color_fault(3),
-            Operation::Sensitivity => match exposure_fault(2) {
-                Some(2) => panic!("exposure production boundary fault"),
-                Some(1) => Err(2),
-                Some(3) => Err(4),
-                Some(4) => Err(3),
-                _ => Ok(()),
-            },
-        };
-        category.map_err(|category| Error::Boundary(operation, category))
-    }
-}
-
-pub fn film_format_mm(raw: f64) -> Result<f32, &'static str> {
+pub fn film_format_mm(raw: f64) -> Result<f64, &'static str> {
     if !raw.is_finite() {
         Err("InvalidAuthoredControl component=camera field=film_format_mm reason=non_finite")
     } else if raw < 8.0 {
@@ -523,7 +458,7 @@ pub fn film_format_mm(raw: f64) -> Result<f32, &'static str> {
     } else if raw > 120.0 {
         Err("InvalidAuthoredControl component=camera field=film_format_mm reason=above_maximum")
     } else {
-        Ok(raw as f32)
+        Ok(raw)
     }
 }
 
@@ -542,7 +477,6 @@ pub fn film_format_preset(index: i32) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_cases::RowCases;
     use std::path::Path;
 
     fn profile() -> profile::FilmProfile {
@@ -574,7 +508,7 @@ mod tests {
     }
     fn resources(reference: &[f32; 81]) -> Resources<'_> {
         Resources {
-            reference_illuminant: reference,
+            reference_illuminant: Ok(reference),
             reference_white_xyz: None,
             integrated_d65_xyz: None,
             reconstructed_reference_white: None,
@@ -664,14 +598,6 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         let missing = profile::FilmProfile::new(source).unwrap();
         let reference = [1.0; 81];
-        #[cfg(feature = "test-support")]
-        {
-            testing::arm_color(5, 1, 1);
-            assert!(matches!(
-                Recipe::new(&missing, params(Method::Hanatos2025), resources(&reference)),
-                Err(Error::Boundary(Operation::InputMatrices, 2))
-            ));
-        }
         assert!(matches!(
             Recipe::new(&missing, params(Method::Hanatos2025), resources(&reference)),
             Err(Error::MissingHanatosWindow)
@@ -703,12 +629,26 @@ mod tests {
                 exposure::ErrorKind::BandPassResponse,
             ),
         ];
-        let mut cases = RowCases::new(
-            "film-input-reference-failures",
-            rows.iter().map(|(id, _, _)| *id),
+        let cases_ids: Vec<_> = IntoIterator::into_iter(rows.iter().map(|(id, _, _)| *id))
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(
+            !cases_ids.is_empty(),
+            "empty case set: {}",
+            "film-input-reference-failures"
+        );
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "duplicate case IDs: {}",
+            "film-input-reference-failures"
         );
         for (id, reference, kind) in rows {
-            let case = cases.case(id);
+            let case = AsRef::<str>::as_ref(&(id)).to_owned();
             let mut borrowed = resources(&reference);
             borrowed.reference_white_xyz = Some(&white);
             borrowed.tc_source_hash = 1;
@@ -718,9 +658,15 @@ mod tests {
                 panic!("reference computation must precede missing reconstruction");
             };
             assert_eq!(error.kind(), kind);
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
     #[test]
     fn identity_matrices_are_completed_values() {

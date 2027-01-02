@@ -25,7 +25,6 @@
 /CMakeUserPresets.json
 # Product CMake inputs remain visible even with a local *.txt exclusion.
 !CMakeLists.txt
-!/tests/requirements.txt
 !/third_party/**/*.txt
 [Bb]in/
 [Oo]bj/
@@ -60,8 +59,6 @@ vcpkg_installed/
 *.rsp
 *.lastbuildstate
 *.zip
-/DaVinci_Resolve_17_Wide_Gamut_Intermediate.pdf
-/before-juicer.ofx
 
 __pycache__/
 *.py[cod]

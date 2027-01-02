@@ -15,26 +15,6 @@
 
 namespace Scanner {
 
-    enum class ScannerMedium : std::uint8_t {
-        Negative = 0,
-        Print = 1
-    };
-
-    struct ScannerIlluminant {
-        Spectral::Curve curve;
-        float normalization = 0.0f;
-        float whiteXYZ[3]{0.0f, 0.0f, 0.0f};
-        float whiteXY[2]{0.0f, 0.0f};
-        std::uint64_t hash = 0;
-    };
-
-    struct ScannerDensityRange {
-        float min_cmy[3]{0.0f, 0.0f, 0.0f};
-        float max_cmy[3]{0.0f, 0.0f, 0.0f};
-        float inv_max_cmy[3]{0.0f, 0.0f, 0.0f};
-        std::uint64_t digest = 0;
-    };
-
     struct ColorRuntime {
         float cat02[9]{0.0f};
         float xyzToRgb[9]{0.0f};
@@ -50,56 +30,16 @@ namespace Scanner {
         std::span<const float> epsC;
         std::span<const float> epsM;
         std::span<const float> epsY;
-        std::span<const float> Ax;
-        std::span<const float> Ay;
-        std::span<const float> Az;
+        std::span<const float> A_x;
+        std::span<const float> A_y;
+        std::span<const float> A_z;
         std::span<const float> baseDensityMin;
-        int K = 0;
         float invYn = 1.0f;
-        bool hasBaseline = false;
-    };
-
-    struct MediumView {
-        ScannerMedium medium = ScannerMedium::Negative;
-        SpectralTablesView tables;
-        ScannerDensityRange range;
-    };
-
-    enum class ScannedMediumKind : std::uint8_t {
-        Film,
-        Print
-    };
-
-    // ScannerSpectralLutDescriptor family contract:
-    // Producer: Rust recipe construction calls scanner::describe_lut.
-    // Consumer: focused scanner LUT preparation behind PreparedCudaFrame.
-    // Identity: route, medium/polarity, density-bounds hash, selected channel/base density,
-    // viewing illuminant, observer, LUT resolution, and the fixed LUT representation schema.
-    // Scanner correction, output color/CCTF, glare, blur, unsharp, frame bounds, auto exposure,
-    // and downstream scanner effects are excluded.
-    // Lifetime: host value. Native Root owns CUDA LUT residency.
-    struct ScannerSpectralLutDescriptor {
-        Spektrafilm::ScanRoute route = Spektrafilm::kDefaultScanRoute;
-        ScannedMediumKind medium = ScannedMediumKind::Film;
-        Spektrafilm::ProfilePolarity polarity = Spektrafilm::ProfilePolarity::Unsupported;
-        std::uint64_t densityBoundsHash = 0;
-        std::uint64_t channelDensityHash = 0;
-        std::uint64_t baseDensityHash = 0;
-        std::uint64_t scanIlluminantHash = 0;
-        std::uint64_t observerHash = 0;
-        std::uint32_t lutResolution = 17;
-        std::uint64_t hash = 0;
     };
 
     struct ScannerColorCorrectionDescriptor {
         Spektrafilm::ScanRoute route = Spektrafilm::kDefaultScanRoute;
         bool active = false;
-        bool blackCorrection = false;
-        bool whiteCorrection = false;
-        float targetBlackLinear = 0.0f;
-        float targetWhiteLinear = 1.0f;
-        float referenceBlackY = 0.0f;
-        float referenceWhiteY = 1.0f;
         float xyzSlope = 1.0f;
         float xyzOffset = 0.0f;
         float exposureScale = 1.0f;
@@ -123,7 +63,7 @@ namespace Scanner {
         std::uint32_t schemaVersion = 2;
         std::uint64_t hash = 0;
 
-        bool active() const noexcept {
+        [[nodiscard]] bool active() const noexcept {
             return hash != 0;
         }
     };

@@ -20,9 +20,27 @@ namespace ofx_test {
         int target = 0;
     };
 
+    struct Message {
+        void* handle;
+        std::string type;
+        std::string id;
+        std::string format;
+        std::string text;
+        bool terminated;
+    };
+
+    struct MessageTrace {
+        std::vector<Message> calls;
+        std::function<void()> reentry;
+        bool callbackError = false;
+    };
+
+    extern thread_local MessageTrace messages;
+
     class Host {
     public:
         Host();
+        ~Host() = default;
         Host(const Host&) = delete;
         Host& operator=(const Host&) = delete;
         OfxHost* binding() {
@@ -38,25 +56,22 @@ namespace ofx_test {
         OfxMessageSuiteV1 message{};
         std::vector<Call> calls;
         std::map<std::string, OfxStatus> statuses;
-        std::map<std::string, bool> null_outputs;
-        std::string missing_suite;
+        std::map<std::string, bool> nullOutputs;
+        std::string missingSuite;
         std::function<void()> reentry;
-        bool callback_error = false;
-        int context_dimension = 0;
-        int depth_dimension = 0;
-        bool distinct_second = false;
+        bool callbackError = false;
+        int contextDimension = 0;
+        int depthDimension = 0;
 
     private:
         struct Token {
             Host* owner;
             int target;
         };
-        Token effect_token_{this, 0};
-        Token first_{this, 1};
-        Token second_{this, 2};
-        Token params_{this, 3};
-        Token param_props_{this, 4};
-        int effect_fetches_ = 0;
+        Token _effectToken{this, 0};
+        Token _first{this, 1};
+        Token _params{this, 3};
+        Token _paramProps{this, 4};
 
         OfxStatus record(Call call);
         static const void* fetch(OfxPropertySetHandle, const char*, int) noexcept;

@@ -8,6 +8,66 @@ set(JUICER_RUNTIME_RESOURCES
     filters/heat_absorbing/schott/KG3.csv
     filters/lens_transmission/canon/canon_24_f28_is.csv
     filters/neutral_print_filters.json
+    grain/ektar-100/manifest.json
+    grain/ektar-100/records.f32
+    grain/ektar-100/sums.f32
+    grain/c200/manifest.json
+    grain/c200/records.f32
+    grain/c200/sums.f32
+    grain/pro-400h/manifest.json
+    grain/pro-400h/records.f32
+    grain/pro-400h/sums.f32
+    grain/xtra-400/manifest.json
+    grain/xtra-400/records.f32
+    grain/xtra-400/sums.f32
+    grain/ultramax-400/manifest.json
+    grain/ultramax-400/records.f32
+    grain/ultramax-400/sums.f32
+    grain/verita-200d/manifest.json
+    grain/verita-200d/records.f32
+    grain/verita-200d/sums.f32
+    grain/vision3-250d/manifest.json
+    grain/vision3-250d/records.f32
+    grain/vision3-250d/sums.f32
+    grain/vision3-500t/manifest.json
+    grain/vision3-500t/records.f32
+    grain/vision3-500t/sums.f32
+    grain/provia-100f/manifest.json
+    grain/provia-100f/records.f32
+    grain/provia-100f/sums.f32
+    grain/ektachrome-100/manifest.json
+    grain/ektachrome-100/records.f32
+    grain/ektachrome-100/sums.f32
+    grain/kodachrome-64/manifest.json
+    grain/kodachrome-64/records.f32
+    grain/kodachrome-64/sums.f32
+    grain/velvia-100/manifest.json
+    grain/velvia-100/records.f32
+    grain/velvia-100/sums.f32
+    grain/vision3-50d/manifest.json
+    grain/vision3-50d/records.f32
+    grain/vision3-50d/sums.f32
+    grain/vision3-200t/manifest.json
+    grain/vision3-200t/records.f32
+    grain/vision3-200t/sums.f32
+    grain/portra-160/manifest.json
+    grain/portra-160/records.f32
+    grain/portra-160/sums.f32
+    grain/portra-800/manifest.json
+    grain/portra-800/records.f32
+    grain/portra-800/sums.f32
+    grain/portra-800-push1/manifest.json
+    grain/portra-800-push1/records.f32
+    grain/portra-800-push1/sums.f32
+    grain/portra-800-push2/manifest.json
+    grain/portra-800-push2/records.f32
+    grain/portra-800-push2/sums.f32
+    grain/gold-200/manifest.json
+    grain/gold-200/records.f32
+    grain/gold-200/sums.f32
+    grain/portra-400/manifest.json
+    grain/portra-400/records.f32
+    grain/portra-400/sums.f32
     illuminants/D50.csv
     illuminants/D55.csv
     illuminants/D65.csv
@@ -15,6 +75,8 @@ set(JUICER_RUNTIME_RESOURCES
     illuminants/T.csv
     luts/spectral_upsampling/irradiance_xy_tc.npy
     luts/spectral_upsampling/arctic2026beta04_reflectance_xy_tc.npy
+    luts/spectral_upsampling/athanor2027_reflectance_xy_tc.npy
+    luts/spectral_upsampling/ATHANOR-NOTICE.md
     luts/spectral_upsampling/mallett2019_basis.npy
     profiles/fujifilm_c200.json
     profiles/fujifilm_crystal_archive_typeii.json

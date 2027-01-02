@@ -18,29 +18,23 @@ impl std::fmt::Display for CompositionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::DensityBounds => {
-                "MalformedRequiredProfileData phase=4C field=print_density_bounds"
+                "Film-Juicer could not determine the usable print density range."
             }
-            Self::RecipeIdentity => "ResourceDescriptorMismatch phase=4A field=print_recipe_hash",
-            Self::ResourceDescriptors => {
-                "ResourceDescriptorMismatch phase=4B field=print_resource_descriptors"
+            Self::RecipeIdentity => {
+                "Film-Juicer could not establish the identity of the print settings."
             }
+            Self::ResourceDescriptors => "The resources do not match the prepared print settings.",
         })
     }
 }
 impl std::error::Error for CompositionError {}
 
-pub struct Bounds {
+pub(crate) struct Bounds {
     minimum_cmy: [f32; 3],
-    maximum_cmy: [f32; 3],
     inv_span_cmy: [f32; 3],
-    hash: u64,
 }
 impl Bounds {
-    pub fn new(
-        profile: &crate::profile::PrintProfile,
-        route: crate::route::ScanRoute,
-        polarity: crate::profile::Polarity,
-    ) -> Result<Self, CompositionError> {
+    pub(crate) fn new(profile: &crate::profile::PrintProfile) -> Result<Self, CompositionError> {
         let curves = profile.tables().density_curves();
         let mut minimum_cmy = curves[0];
         let mut maximum_cmy = curves[0];
@@ -63,50 +57,16 @@ impl Bounds {
             }
             inv_span_cmy[c] = 1.0 / span;
         }
-        let route = match route {
-            crate::route::ScanRoute::NegativeDirect => 0,
-            crate::route::ScanRoute::NegativePrint => 1,
-            crate::route::ScanRoute::PositiveDirect => 2,
-            crate::route::ScanRoute::PositivePrint => 3,
-        };
-        let polarity = match polarity {
-            crate::profile::Polarity::Negative => 0,
-            crate::profile::Polarity::Positive => 1,
-        };
-        let mut hash = hash::FNV_OFFSET;
-        hash::update_bytes(&mut hash, &[route, 1, polarity, 2]);
-        for values in [
-            &minimum_cmy,
-            &maximum_cmy,
-            &inv_span_cmy,
-            &minimum_cmy,
-            &maximum_cmy,
-        ] {
-            for value in values {
-                hash::update_bytes(&mut hash, &value.to_bits().to_le_bytes());
-            }
-        }
-        if hash == 0 {
-            return Err(CompositionError::DensityBounds);
-        }
         Ok(Self {
             minimum_cmy,
-            maximum_cmy,
             inv_span_cmy,
-            hash,
         })
     }
     pub fn minimum_cmy(&self) -> &[f32; 3] {
         &self.minimum_cmy
     }
-    pub fn maximum_cmy(&self) -> &[f32; 3] {
-        &self.maximum_cmy
-    }
     pub fn inv_span_cmy(&self) -> &[f32; 3] {
         &self.inv_span_cmy
-    }
-    pub fn hash(&self) -> u64 {
-        self.hash
     }
 }
 
@@ -120,14 +80,20 @@ impl Filters {
     pub fn new(
         neutral_cmy_cc: [f32; 3],
         ui_ymc_cc: [f32; 3],
-        preflash_m_cc: f32,
-        preflash_y_cc: f32,
+        preflash_ymc_cc: [f32; 3],
     ) -> Result<Self, CompositionError> {
+        // The UI's YMC color-compensation values enter the calibrated CMY order here.
         let main_cmy_cc = std::array::from_fn(|c| neutral_cmy_cc[c] + ui_ymc_cc[2 - c]);
+        let [y, m, c] = preflash_ymc_cc;
         let preflash_cmy_cc = [
-            neutral_cmy_cc[0],
-            neutral_cmy_cc[1] + preflash_m_cc,
-            neutral_cmy_cc[2] + preflash_y_cc,
+            // Legacy flash C copies neutral verbatim, including negative zero.
+            if c == 0.0 {
+                neutral_cmy_cc[0]
+            } else {
+                neutral_cmy_cc[0] + c
+            },
+            neutral_cmy_cc[1] + m,
+            neutral_cmy_cc[2] + y,
         ];
         let mut dichroic_hash = hash::FNV_OFFSET;
         for value in DICHROIC_EDGES_NM.iter().chain(&DICHROIC_TRANSITIONS_NM) {
@@ -175,8 +141,11 @@ impl Filters {
 
 #[derive(Clone, Copy)]
 pub struct ExposureParams {
+    /// Linear print-exposure multiplier.
     pub print_exposure: f32,
+    /// Linear preflash contribution added before applying print exposure.
     pub preflash_exposure: f32,
+    /// Camera compensation in exposure stops.
     pub camera_exposure_ev: f32,
     pub normalize: bool,
     pub compensate: bool,
@@ -226,37 +195,36 @@ impl Exposure {
 }
 
 pub struct ResourceDescriptorInput<'a> {
-    pub film: &'a crate::profile::FilmProfile,
+    pub film: &'a crate::film::Development,
     pub profile: &'a crate::profile::PrintProfile,
     pub curves: &'a PrintDensityCurves,
     pub filters: &'a Filters,
     pub exposure: &'a Exposure,
-    pub balance: &'a Balance,
-    pub film_input_hash: u64,
-    pub film_development_hash: u64,
     pub illuminant_hash: u64,
 }
 
 pub struct ResourceDescriptors {
-    sensitivities_hash: u64,
-    density_tables_hash: u64,
     profile_tables_hash: u64,
     film_density_hash: u64,
     main_illuminant_hash: u64,
     preflash_illuminant_hash: u64,
-    preflash_raw_hash: u64,
-    balance_hash: u64,
-    hash: u64,
 }
 impl ResourceDescriptors {
     pub fn new(input: ResourceDescriptorInput<'_>) -> Result<Self, CompositionError> {
         let sensitivities =
             hash::f32s_with_nan_mask(input.profile.tables().linear_sensitivity().as_flattened());
         let sensitivities_hash = hash::u64s(&[sensitivities.values, sensitivities.nan_mask]);
-        let dyes = hash::f32s_with_nan_mask(input.film.tables().channel_density().as_flattened());
-        let base = hash::f32s_with_nan_mask(input.film.tables().base_density());
+        let dyes = hash::f32s_with_nan_mask(
+            input
+                .film
+                .profile()
+                .tables()
+                .channel_density()
+                .as_flattened(),
+        );
+        let base = hash::f32s_with_nan_mask(input.film.base_density());
         let density_tables_hash = hash::u64s(&[
-            hash::resource_f32s(input.film.tables().wavelengths()),
+            hash::resource_f32s(input.film.profile().tables().wavelengths()),
             dyes.values,
             dyes.nan_mask,
             base.values,
@@ -264,11 +232,7 @@ impl ResourceDescriptors {
         ]);
         let mut profile_tables_hash = hash::FNV_OFFSET;
         hash::update_bytes(&mut profile_tables_hash, &2_u32.to_le_bytes());
-        for word in [
-            input.profile.asset_token(),
-            input.curves.hash(),
-            sensitivities_hash,
-        ] {
+        for word in [input.curves.hash(), sensitivities_hash] {
             hash::update_bytes(&mut profile_tables_hash, &word.to_le_bytes());
         }
         hash::update_bytes(
@@ -278,7 +242,7 @@ impl ResourceDescriptors {
         hash::update_bytes(&mut profile_tables_hash, &81_u32.to_le_bytes());
         let mut film_density_hash = hash::FNV_OFFSET;
         hash::update_bytes(&mut film_density_hash, &1_u32.to_le_bytes());
-        for word in [input.film.asset_token(), density_tables_hash] {
+        for word in [input.film.profile().asset_token(), density_tables_hash] {
             hash::update_bytes(&mut film_density_hash, &word.to_le_bytes());
         }
         hash::update_bytes(&mut film_density_hash, &81_u32.to_le_bytes());
@@ -299,87 +263,29 @@ impl ResourceDescriptors {
             identity
         };
         let main_illuminant_hash = filtered(false);
-        let (preflash_illuminant_hash, preflash_raw_hash) =
-            if input.exposure.params().preflash_exposure > 0.0 {
-                let illuminant = filtered(true);
-                let mut raw = hash::FNV_OFFSET;
-                hash::update_bytes(&mut raw, &2_u32.to_le_bytes());
-                for word in [
-                    input.film.asset_token(),
-                    input.profile.asset_token(),
-                    illuminant,
-                ] {
-                    hash::update_bytes(&mut raw, &word.to_le_bytes());
-                }
-                (illuminant, raw)
-            } else {
-                (0, 0)
-            };
-        let mut balance_hash = hash::FNV_OFFSET;
-        hash::update_bytes(&mut balance_hash, &3_u32.to_le_bytes());
-        for word in [
-            input.film.asset_token(),
-            input.film_input_hash,
-            input.film_development_hash,
-            input.profile.asset_token(),
-            main_illuminant_hash,
-        ] {
-            hash::update_bytes(&mut balance_hash, &word.to_le_bytes());
-        }
-        hash::update_bytes(&mut balance_hash, &[input.exposure.normalization_mode()]);
-        let camera_ev = if input.exposure.params().compensate {
-            input.exposure.params().camera_exposure_ev
-        } else {
-            0.0
-        };
-        hash::update_bytes(&mut balance_hash, &camera_ev.to_bits().to_le_bytes());
-        hash::update_bytes(&mut balance_hash, &input.balance.hash().to_le_bytes());
-        let hash = hash::u64s(&[
-            profile_tables_hash,
-            film_density_hash,
-            main_illuminant_hash,
-            preflash_illuminant_hash,
-            preflash_raw_hash,
-            balance_hash,
-        ]);
+        let preflash_active = input.exposure.params().preflash_exposure > 0.0;
+        let preflash_illuminant_hash = if preflash_active { filtered(true) } else { 0 };
         if [
             input.curves.hash(),
             sensitivities_hash,
             profile_tables_hash,
-            input.film.asset_token(),
+            input.film.profile().asset_token(),
             density_tables_hash,
             film_density_hash,
             main_illuminant_hash,
-            balance_hash,
-            input.film_input_hash,
-            input.film_development_hash,
-            input.balance.hash(),
-            hash,
         ]
         .contains(&0)
             || input.curves.totals().is_empty()
-            || (input.exposure.params().preflash_exposure > 0.0
-                && (preflash_illuminant_hash == 0 || preflash_raw_hash == 0))
+            || (preflash_active && preflash_illuminant_hash == 0)
         {
             return Err(CompositionError::ResourceDescriptors);
         }
         Ok(Self {
-            sensitivities_hash,
-            density_tables_hash,
             profile_tables_hash,
             film_density_hash,
             main_illuminant_hash,
             preflash_illuminant_hash,
-            preflash_raw_hash,
-            balance_hash,
-            hash,
         })
-    }
-    pub fn sensitivities_hash(&self) -> u64 {
-        self.sensitivities_hash
-    }
-    pub fn density_tables_hash(&self) -> u64 {
-        self.density_tables_hash
     }
     pub fn profile_tables_hash(&self) -> u64 {
         self.profile_tables_hash
@@ -392,15 +298,6 @@ impl ResourceDescriptors {
     }
     pub fn preflash_illuminant_hash(&self) -> u64 {
         self.preflash_illuminant_hash
-    }
-    pub fn preflash_raw_hash(&self) -> u64 {
-        self.preflash_raw_hash
-    }
-    pub fn balance_hash(&self) -> u64 {
-        self.balance_hash
-    }
-    pub fn hash(&self) -> u64 {
-        self.hash
     }
 }
 
@@ -418,6 +315,22 @@ pub enum BalanceError {
     Compensated { channel: usize },
     Invalid,
 }
+
+impl std::fmt::Display for BalanceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Baseline { channel } => {
+                write!(f, "invalid baseline print balance channel={channel}")
+            }
+            Self::Compensated { channel } => {
+                write!(f, "invalid compensated print balance channel={channel}")
+            }
+            Self::Invalid => f.write_str("invalid print balance"),
+        }
+    }
+}
+
+impl std::error::Error for BalanceError {}
 
 /// A completed print balance; reference/scanner/whole-state completion is separate.
 #[derive(Debug)]
@@ -549,6 +462,15 @@ pub enum PreflashError {
     Channel { channel: usize },
 }
 
+impl std::fmt::Display for PreflashError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self::Channel { channel } = self;
+        write!(f, "invalid print preflash integral channel={channel}")
+    }
+}
+
+impl std::error::Error for PreflashError {}
+
 /// The completed integral before exposure scaling and executable f32 admission.
 #[derive(Debug)]
 pub struct PreflashRaw {
@@ -607,6 +529,21 @@ pub enum Error {
     Energy,
 }
 
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sample { sample } => {
+                write!(f, "invalid filtered print illuminant sample={sample}")
+            }
+            Self::Energy => {
+                f.write_str("filtered print illuminant energy must be finite and positive")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
 #[derive(Debug)]
 pub struct Illuminant {
     samples: [f32; 81],
@@ -662,24 +599,12 @@ impl Illuminant {
     }
 }
 
-pub struct CaptureControls {
-    pub exposure: f64,
-    pub preflash: f64,
-    pub exposure_compensation: bool,
-    pub ymc: [f64; 3],
-}
-impl CaptureControls {
-    pub fn complete(self, p: &mut crate::recipe::Params) {
-        p.print_exposure = crate::exposure::finite_or(self.exposure, 1.0);
-        p.print_preflash_exposure = crate::exposure::finite_or(self.preflash, 0.0);
-        p.print_exposure_compensation = i32::from(self.exposure_compensation);
-        p.normalize_print_exposure = 1;
-        p.print_ui_ymc_cc = self.ymc.map(|v| crate::exposure::finite_or(v, 0.0));
-    }
+pub(crate) fn valid_gamma_factor(gamma_factor: f64) -> bool {
+    (0.5..=2.0).contains(&gamma_factor)
 }
 
 pub fn capture_gamma(raw: f64, print_route: bool) -> Result<f64, &'static str> {
-    if print_route && (!raw.is_finite() || !(0.5..=2.0).contains(&raw)) {
+    if print_route && !valid_gamma_factor(raw) {
         Err("InvalidAuthoredControl component=print_development field=print_gamma_factor")
     } else {
         Ok(raw)
@@ -689,17 +614,7 @@ pub fn capture_gamma(raw: f64, print_route: bool) -> Result<f64, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::{Error, FilterParams, Illuminant};
-    use crate::test_cases::RowCases;
     use serde_json::Value;
-
-    #[cfg(all(target_os = "linux", debug_assertions))]
-    const SELECTED: &str = "linux-debug-rust-literal.json";
-    #[cfg(all(target_os = "linux", not(debug_assertions)))]
-    const SELECTED: &str = "linux-release-rust-literal.json";
-    #[cfg(all(target_os = "windows", debug_assertions))]
-    const SELECTED: &str = "windows-clang-debug-rust-literal.json";
-    #[cfg(all(target_os = "windows", not(debug_assertions)))]
-    const SELECTED: &str = "windows-clang-release-rust-literal.json";
 
     fn floats<const N: usize>(value: &Value) -> [f32; N] {
         let words = value.as_array().unwrap();
@@ -709,20 +624,32 @@ mod tests {
 
     #[test]
     fn selected_characterization() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/print/illuminant-fixtures")
-            .join(SELECTED);
-        let document: Value =
-            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/print/illuminant");
+        let preset = match (cfg!(windows), cfg!(debug_assertions)) {
+            (false, true) => "linux-debug",
+            (false, false) => "linux-release",
+            (true, true) => "windows-clang-debug",
+            (true, false) => "windows-clang-release",
+        };
+        let manifest = crate::test_capture::read(&root, "manifest.json");
+        let document =
+            crate::test_capture::read(&root, manifest["presets"][preset].as_str().unwrap());
         let mut differences = Vec::new();
         let rows = document["cases"].as_array().unwrap();
-        let mut cases = RowCases::new(
-            "print-illuminant-cases",
-            rows.iter().map(|row| row["id"].as_str().unwrap()),
-        );
+        let cases_ids: Vec<_> =
+            IntoIterator::into_iter(rows.iter().map(|row| row["id"].as_str().unwrap()))
+                .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+                .collect();
+        assert!(!cases_ids.is_empty(), "print-illuminant-cases");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(cases_remaining.len(), cases_count, "print-illuminant-cases");
         for row in rows {
             let id = row["id"].as_str().unwrap();
-            let case = cases.case(id);
+            let case = AsRef::<str>::as_ref(&(id)).to_owned();
             let before = differences.len();
             let params = FilterParams {
                 edges_nm: floats(&row["edges_nm"]),
@@ -761,10 +688,16 @@ mod tests {
                 }
             }
             if differences.len() == before {
-                case.passed();
+                assert!(
+                    cases_remaining.remove(&case),
+                    "unexpected or repeated comparison: {case}"
+                );
             }
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
         assert!(
             differences.is_empty(),
             "exact owner-approved print policy gate failed:\n{}",
@@ -775,8 +708,9 @@ mod tests {
 
 #[cfg(test)]
 mod preflash_tests {
-    use super::{PreflashError, PreflashRaw};
-    use crate::test_cases::RowCases;
+    use super::{Filters, PreflashError, PreflashRaw, ResourceDescriptorInput, ResourceDescriptors};
+    use crate::recipe::{self, Preflash, PrepareError, PreparedRoute};
+    use crate::route::ScanRoute;
     use serde_json::Value;
 
     #[cfg(all(target_os = "linux", debug_assertions))]
@@ -794,30 +728,120 @@ mod preflash_tests {
         std::array::from_fn(|i| f32::from_bits(words[i].as_u64().unwrap() as u32))
     }
 
-    #[test]
-    fn exact_native_literals_and_actual_caller_inputs() {
+    fn captured_preflash() -> (Value, Value) {
         let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/print/preflash-fixtures");
-        let manifest: Value = serde_json::from_str(
-            &std::fs::read_to_string(directory.join("manifest.json")).unwrap(),
-        )
-        .unwrap();
-        let captured: Value = serde_json::from_str(
-            &std::fs::read_to_string(
-                directory.join(manifest["presets"][PRESET]["native"].as_str().unwrap()),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let manifest = crate::test_capture::read(&directory, "manifest.json");
+        let selected = &manifest["presets"][PRESET];
+        let mut captured =
+            crate::test_capture::read(&directory, selected["native"].as_str().unwrap());
+        let mut cases = crate::test_capture::read(&directory, selected["cases"].as_str().unwrap());
+        captured["cases"] = cases["cases"].take();
+        (manifest, captured)
+    }
+
+    #[test]
+    fn signed_zero_filter_words_and_light_keys() {
+        let assets = recipe::test_support::assets();
+        let mut params = recipe::test_support::params(ScanRoute::NegativePrint, 1);
+        params.preflash.exposure = 0.05;
+        let state = recipe::prepare(&assets, &params).unwrap();
+        let PreparedRoute::Print(print) = state.route() else {
+            panic!("expected Print");
+        };
+        let expected = [
+            [(0x1e19_d3de_4eb2_bf04, 0xfd48_11f5_2bb8_9e8e); 2],
+            [
+                (0x3d48_6352_2669_db84, 0x4fd8_93b6_d3c9_c30e),
+                (0x8269_0d3a_eff8_5a04, 0x04a6_7a3f_dae6_a68e),
+            ],
+            [
+                (0x3d48_6352_2669_db84, 0x4fd8_93b6_d3c9_c30e),
+                (0x3ee6_7edf_0849_0204, 0x4e25_93b6_d258_2e8e),
+            ],
+        ];
+        for (channel, expected) in expected.into_iter().enumerate() {
+            let mut neutral = [0.0; 3];
+            neutral[channel] = -0.0;
+            for (index, authored) in [0.0, -0.0_f64, -1.0e-100].into_iter().enumerate() {
+                let offset = authored as f32;
+                let mut ymc = [0.0; 3];
+                ymc[2 - channel] = offset;
+                let filters = Filters::new(neutral, [0.0; 3], ymc).unwrap();
+                let keys = ResourceDescriptors::new(ResourceDescriptorInput {
+                    film: state.development(),
+                    profile: print.profile(),
+                    curves: print.curves(),
+                    filters: &filters,
+                    exposure: print.exposure(),
+                    illuminant_hash: print.illuminant_hash(),
+                })
+                .unwrap();
+                let main = filters.main_cmy_cc()[channel].to_bits();
+                let flash = filters.preflash_cmy_cc()[channel].to_bits();
+                assert_eq!(main, 0);
+                assert_eq!(
+                    flash,
+                    if channel == 0 {
+                        0x8000_0000
+                    } else {
+                        offset.to_bits()
+                    }
+                );
+                assert_eq!(keys.main_illuminant_hash(), 0x4fd8_94b6_d3c9_c4c1);
+                assert_eq!(
+                    (filters.hash(), keys.preflash_illuminant_hash()),
+                    expected[index.min(1)]
+                );
+                if index < 2 {
+                    println!(
+                        "preflash-cmy-signed-zero channel={channel} offset={:08x} main={main:08x} flash={flash:08x} filters={:016x} main_key={:016x} flash_key={:016x}",
+                        offset.to_bits(),
+                        filters.hash(),
+                        keys.main_illuminant_hash(),
+                        keys.preflash_illuminant_hash()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn independent_filter_offsets_resolve_from_neutral_in_cmy_order() {
+        let neutral = [2.0, 51.8405, 51.2543];
+        let filters = Filters::new(neutral, [1.0, 2.0, 12.0], [-3.0, 5.0, 10.0]).unwrap();
+        assert_eq!(*filters.main_cmy_cc(), [14.0, 53.8405, 52.2543]);
+        assert_eq!(*filters.preflash_cmy_cc(), [12.0, 56.8405, 48.2543]);
+        let light = |filters: &Filters, flash| {
+            super::Illuminant::new(filters.illumination_params(flash), &[1.0; 81]).unwrap()
+        };
+        let same = Filters::new(neutral, [-3.0, 5.0, 10.0], [-3.0, 5.0, 10.0]).unwrap();
+        assert_eq!(light(&same, false).samples(), light(&same, true).samples());
+        let cyan = Filters::new([0.0; 3], [0.0; 3], [0.0, 0.0, 100.0]).unwrap();
+        let flash = light(&cyan, true);
+        assert!((flash.samples()[64] - 0.1).abs() < 1.0e-5, "700 nm");
+        assert!((flash.samples()[14] - 1.0).abs() < 1.0e-5, "450 nm");
+        assert_eq!(*light(&cyan, false).samples(), [1.0; 81]);
+    }
+
+    #[test]
+    fn exact_native_literals_and_actual_caller_inputs() {
+        let (manifest, captured) = captured_preflash();
         assert_eq!(captured["cases"].as_array().unwrap().len(), 19);
         assert_eq!(captured["products"].as_array().unwrap().len(), 72);
         let rows = captured["cases"].as_array().unwrap();
-        let mut cases = RowCases::new(
-            "print-preflash-cases",
-            rows.iter().map(|row| row["id"].as_str().unwrap()),
-        );
+        let cases_ids: Vec<_> =
+            IntoIterator::into_iter(rows.iter().map(|row| row["id"].as_str().unwrap()))
+                .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+                .collect();
+        assert!(!cases_ids.is_empty(), "print-preflash-cases");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(cases_remaining.len(), cases_count, "print-preflash-cases");
         for row in rows {
-            let case = cases.case(row["id"].as_str().unwrap());
+            let case = AsRef::<str>::as_ref(&(row["id"].as_str().unwrap())).to_owned();
             let base = floats(&row["film_base_density"]);
             let light = floats(&row["filtered_illuminant"]);
             let flat = floats::<243>(&row["print_sensitivity_cmy"]);
@@ -837,26 +861,50 @@ mod preflash_tests {
                     Some(PreflashError::Channel { channel }),
                     "{id}"
                 );
+                assert!(
+                    matches!(
+                        Preflash::prepare_raw(&base, &light, &sensitivity),
+                        Err(PrepareError::PrintPreflash(PreflashError::Channel { channel: rejected }))
+                            if rejected == channel
+                    ),
+                    "{id}"
+                );
             }
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
         let products = captured["products"].as_array().unwrap();
         let checked_products = products
             .iter()
             .filter(|row| !row["raw"].is_null())
             .collect::<Vec<_>>();
         if !checked_products.is_empty() {
-            let mut product_cases = RowCases::new(
-                "print-preflash-products",
-                checked_products.iter().map(|row| {
+            let product_cases_ids: Vec<_> =
+                IntoIterator::into_iter(checked_products.iter().map(|row| {
                     format!(
                         "route/{}/mode/{}/variant/{}",
                         row["route"].as_u64().unwrap(),
                         row["mode"].as_u64().unwrap(),
                         row["variant"].as_u64().unwrap()
                     )
-                }),
+                }))
+                .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+                .collect();
+            assert!(!product_cases_ids.is_empty(), "print-preflash-products");
+            let product_cases_count = product_cases_ids.len();
+            let mut product_cases_remaining = product_cases_ids
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(
+                product_cases_remaining.len(),
+                product_cases_count,
+                "print-preflash-products"
             );
             for row in checked_products {
                 let id = format!(
@@ -865,22 +913,149 @@ mod preflash_tests {
                     row["mode"].as_u64().unwrap(),
                     row["variant"].as_u64().unwrap()
                 );
-                let case = product_cases.case(id);
+                let case = AsRef::<str>::as_ref(&(id)).to_owned();
                 let base = floats(&row["film_base_density"]);
                 let light = floats(&row["light"]);
                 let flat = floats::<243>(&row["print_sensitivity_cmy"]);
                 let sensitivity = std::array::from_fn(|i| std::array::from_fn(|c| flat[i * 3 + c]));
                 assert_eq!(
-                    PreflashRaw::new(&base, &light, &sensitivity)
+                    Preflash::prepare_raw(&base, &light, &sensitivity)
                         .unwrap()
                         .cmy()
                         .map(f32::to_bits),
                     floats::<3>(&row["raw"]).map(f32::to_bits)
                 );
-                case.passed();
+                assert!(
+                    product_cases_remaining.remove(&case),
+                    "unexpected or repeated comparison: {case}"
+                );
             }
-            product_cases.finish();
+            assert!(
+                product_cases_remaining.is_empty(),
+                "missing comparisons: {product_cases_remaining:?}"
+            );
         }
+    }
+
+    #[test]
+    fn print_edits_resolve_only_the_expected_upload_keys_and_retry_raw_words() {
+        let (_, captured) = captured_preflash();
+        let assets = recipe::test_support::assets();
+        let controls_a = || {
+            let mut params = recipe::test_support::params(ScanRoute::NegativePrint, 1);
+            params.camera_auto_exposure_enabled = 0;
+            params.input_compression_enabled = 0;
+            params.output_gamut_compression_enabled = 0;
+            params.preflash.exposure = 0.125;
+            params
+        };
+        let prepare = |params: &crate::capture::Params| recipe::prepare(&assets, params).unwrap();
+        fn print(state: &recipe::RenderState) -> &recipe::PrintState {
+            match state.route() {
+                PreparedRoute::Print(print) => print,
+                PreparedRoute::Direct(_) => panic!("expected Print"),
+            }
+        }
+        let keys = |state: &recipe::RenderState| {
+            let keys = print(state).resource_descriptors();
+            [
+                keys.film_density_hash(),
+                keys.profile_tables_hash(),
+                keys.main_illuminant_hash(),
+                keys.preflash_illuminant_hash(),
+            ]
+        };
+        let state_a = prepare(&controls_a());
+        let key_a = keys(&state_a);
+        assert!(key_a.iter().all(|&key| key != 0));
+        let raw = |state: &recipe::RenderState| *print(state).preflash().unwrap().raw().cmy();
+        let expected_words = |variant: u64| {
+            let row = captured["products"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["route"] == 1 && row["mode"] == 1 && row["variant"] == variant)
+                .unwrap();
+            floats::<3>(&row["raw"]).map(f32::to_bits)
+        };
+        assert_eq!(raw(&state_a).map(f32::to_bits), expected_words(1));
+
+        let mut viewing = controls_a();
+        viewing.output_cctf_encoding = 0;
+        let viewing = prepare(&viewing);
+        assert_ne!(state_a.scanner_hash(), viewing.scanner_hash());
+        assert_eq!(keys(&viewing), key_a);
+        let mut balance = controls_a();
+        balance.normalize_print_exposure = 0;
+        let balance = prepare(&balance);
+        assert_ne!(
+            print(&balance).balance().hash(),
+            print(&state_a).balance().hash()
+        );
+        assert_eq!(keys(&balance), key_a);
+        let mut amount = controls_a();
+        amount.preflash.exposure = 0.25;
+        let amount = prepare(&amount);
+        assert_ne!(
+            print(&amount).exposure().hash(),
+            print(&state_a).exposure().hash()
+        );
+        assert_eq!(keys(&amount), key_a);
+        assert_eq!(raw(&amount).map(f32::to_bits), expected_words(5));
+
+        let mut main = controls_a();
+        main.print_ui_ymc_cc = [2.123_456_789_012_3, 3.234_567_890_123_4, 0.];
+        let main = prepare(&main);
+        let key_main = keys(&main);
+        assert_eq!(
+            [key_main[0], key_main[1], key_main[3]],
+            [key_a[0], key_a[1], key_a[3]]
+        );
+        assert_ne!(key_main[2], key_a[2]);
+        assert_eq!(raw(&main).map(f32::to_bits), expected_words(3));
+
+        let rejected = captured["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "preflash-power-overflow")
+            .unwrap();
+        let flat = floats::<243>(&rejected["print_sensitivity_cmy"]);
+        let sensitivity = std::array::from_fn(|i| std::array::from_fn(|c| flat[3 * i + c]));
+        assert!(matches!(
+            Preflash::prepare_raw(
+                &floats(&rejected["film_base_density"]),
+                &floats(&rejected["filtered_illuminant"]),
+                &sensitivity
+            ),
+            Err(PrepareError::PrintPreflash(PreflashError::Channel {
+                channel: 0
+            }))
+        ));
+        assert_eq!(keys(&state_a), key_a);
+        assert_eq!(raw(&state_a).map(f32::to_bits), expected_words(1));
+        let mut retry = controls_a();
+        retry.preflash.ymc_cc = [-3.0, 5.0, 0.0];
+        let retry = prepare(&retry);
+        let key_b = keys(&retry);
+        assert_eq!(key_b[..3], key_a[..3]);
+        assert_ne!(key_b[3], key_a[3]);
+        assert_eq!(raw(&retry).map(f32::to_bits), expected_words(2));
+        for channel in 0..3 {
+            let mut shifted = controls_a();
+            shifted.preflash.ymc_cc[channel] = 100.0;
+            let shifted = prepare(&shifted);
+            assert_eq!(keys(&shifted)[..3], key_a[..3]);
+            assert_ne!(keys(&shifted)[3], key_a[3]);
+            assert_eq!(
+                print(&shifted).balance().hash(),
+                print(&state_a).balance().hash()
+            );
+            assert_ne!(raw(&shifted), raw(&state_a));
+        }
+        let restored = prepare(&controls_a());
+        assert_eq!(keys(&restored), key_a);
+        assert_eq!(raw(&restored).map(f32::to_bits), expected_words(1));
     }
 
     #[test]

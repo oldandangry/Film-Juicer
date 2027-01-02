@@ -8,11 +8,15 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "Cuda/Film/DirValues.h"
+#include "DefectDust.h"
+
 namespace JuicerCuda {
 
     inline constexpr int kFilmRawMethodHanatos2025 = 0;
     inline constexpr int kFilmRawMethodMallett2019 = 1;
     inline constexpr int kFilmRawMethodArctic2026beta04 = 2;
+    inline constexpr int kFilmRawMethodAthanor2027 = 3;
     inline constexpr int kFilmTcLutExtent = 192;
 
 #if !defined(JUICER_RESTRICT)
@@ -52,7 +56,7 @@ namespace JuicerCuda {
 
     struct CctfPayload {
         // Matches the closed FJ_CCTF_* values in the native value boundary.
-        // 0=Linear, 1=Gamma, 2=SRGB, 3=BT2020, 4=ProPhoto, 5=DaVinciIntermediate.
+        // 0=Linear, 1=Gamma, 2=SRGB, 3=BT2020, 4=ProPhoto, 5=DaVinciIntermediate, 6=ACEScct.
         int kind = 0;
         float gamma = 1.0f;
         float a = 0.0f;
@@ -64,29 +68,12 @@ namespace JuicerCuda {
 
     // Output encoding payload for device kernels (scanner path uses inputIsOutputSpace=1).
     struct OutputEncodingPayload {
-        int outputColorSpaceIndex = 0;
-        int applyCctfEncoding = 1;
+        bool applyCctf = true;
+        bool clip = false;
         int inputIsOutputSpace = 1;
         float dwgToOutput[9] = {
             1, 0, 0, 0, 1, 0, 0, 0, 1};
         CctfPayload cctf{};
-    };
-
-    enum class DirMode : std::uint8_t {
-        Inactive = 0,
-        NegativeDonorLangmuir = 1,
-        PositiveReceiverLangmuir = 2
-    };
-
-    struct DirPayload {
-        DirMode mode = DirMode::Inactive;
-        float M[9] = {
-            0, 0, 0, 0, 0, 0, 0, 0, 0};
-        float dMax[3] = {0.0f, 0.0f, 0.0f};
-        float dRef[3] = {0.0f, 0.0f, 0.0f};
-        float donorK[3] = {0.0f, 0.0f, 0.0f};
-        float receiverCRef[3] = {0.0f, 0.0f, 0.0f};
-        float receiverKr[3] = {0.0f, 0.0f, 0.0f};
     };
 
     // Scanner color runtime (CAT + XYZ->RGB) plus output encoding selection.
@@ -97,30 +84,18 @@ namespace JuicerCuda {
         const float* JUICER_RESTRICT outputGamutCmax = nullptr;
         float outputGamutNativeRgbToD65Xyz[9] = {0.0f};
         float outputGamutD65XyzToNativeRgb[9] = {0.0f};
-        float outputGamutOklabXyzToLms[9] = {0.0f};
-        float outputGamutOklabLmsToXyz[9] = {0.0f};
-        float outputGamutOklabLmsRootToLab[9] = {0.0f};
-        float outputGamutOklabLabToLmsRoot[9] = {0.0f};
         float outputGamutLightnessKnee[3] = {0.95f, 1.0f, 1.6f};
         float outputGamutChromaKnee[3] = {0.95f, 1.0f, 1.6f};
         int outputGamutActive = 0;
         OutputEncodingPayload encoding{};
     };
 
-    struct ScanTablesPayload {
+    struct FilmDensityTablesPayload {
         const float* JUICER_RESTRICT epsC = nullptr;
         const float* JUICER_RESTRICT epsM = nullptr;
         const float* JUICER_RESTRICT epsY = nullptr;
-        const float* JUICER_RESTRICT Ax = nullptr;
-        const float* JUICER_RESTRICT Ay = nullptr;
-        const float* JUICER_RESTRICT Az = nullptr;
         const float* JUICER_RESTRICT baseDensityMin = nullptr;
         int K = 0;
-        int hasBaseline = 0;
-        float invYn = 1.0f;
-        int mediumIsNegative = 1;
-        float min_cmy[3] = {0.0f, 0.0f, 0.0f};
-        float inv_max_cmy[3] = {1.0f, 1.0f, 1.0f};
     };
 
     struct SpatialDirPayload {
@@ -155,43 +130,12 @@ namespace JuicerCuda {
         float* logRawR = nullptr;
     };
 
-    enum class SpatialDirFilterOperator : std::uint8_t {
-        None,
-        Identity,
-        FirReflect,
-        YvvReflect
-    };
-
-    struct SpatialDirIirCoefficients {
-        double feedforward = 0.0;
-        double feedback[3] = {0.0, 0.0, 0.0};
-    };
-
-    struct SpatialDirBoundarySpec {
-        const double* JUICER_RESTRICT initialWeights = nullptr;
-        int initialWeightLength = 0;
-        int terminalSize = 0;
-        double terminalMatrix[9] = {
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-    };
-
-    struct SpatialDirFilterSpec {
-        const float* kernel = nullptr;
-        int radius = 0;
-        float sigma = 0.0f;
-        float weight = 0.0f;
-        SpatialDirFilterOperator filterOperator =
-            SpatialDirFilterOperator::None;
-        SpatialDirIirCoefficients iir{};
-        SpatialDirBoundarySpec horizontalBoundary{};
-        SpatialDirBoundarySpec verticalBoundary{};
-    };
-
     struct SpatialDirBuildRequest {
         SpatialDirPlanes planes{};
         CameraFilmLinearExposurePlanes cameraFilmLinear{};
-        SpatialDirFilterSpec gaussian{};
-        SpatialDirFilterSpec tails[3]{};
+        DirPart parts[4]{};
+        DirLine* carry = nullptr;
+        int bandSamples = kDirBandSamples;
         void* streamOpaque = nullptr;
     };
 
@@ -226,14 +170,11 @@ namespace JuicerCuda {
         float gammaFactorB = 1.0f;
         float gammaFactorG = 1.0f;
         float gammaFactorR = 1.0f;
-        DirPayload dir{};
+        DirTables dir{};
         SpatialDirPayload spatialDir{};
         DeviceCurveView densB{};
         DeviceCurveView densG{};
         DeviceCurveView densR{};
-        DeviceCurveView dirDensB{};
-        DeviceCurveView dirDensG{};
-        DeviceCurveView dirDensR{};
     };
 
     struct alignas(16) GrainFrameUniforms {
@@ -335,51 +276,6 @@ namespace JuicerCuda {
             {nullptr, nullptr, nullptr}};
     };
 
-    struct DefectDustPayload {
-        float cellWidthMm = 0.0f;
-        float cellHeightMm = 0.0f;
-        float slotProbability = 0.0f;
-        float softnessMinMm = 0.0f;
-        float softnessMaxMm = 0.0f;
-        float softnessSizeCapFraction = 0.0f;
-        float supportXMm = 0.0f;
-        float supportYMm = 0.0f;
-        float fiberFraction = 0.0f;
-        float fiberDriftFraction = 0.0f;
-        float fiberFirstKnotMin = 0.0f;
-        float fiberFirstKnotMax = 0.0f;
-        float fiberSecondKnotMin = 0.0f;
-        float fiberSecondKnotMax = 0.0f;
-        float fiberInteriorWidthMinFraction = 0.0f;
-        float fiberInteriorWidthMaxFraction = 0.0f;
-        float diameterMinMm = 0.0f;
-        float diameterBulkMaxMm = 0.0f;
-        float diameterMaxMm = 0.0f;
-        float diameterTailFraction = 0.0f;
-        float fiberLengthMinMm = 0.0f;
-        float fiberLengthMaxMm = 0.0f;
-        float fiberWidthMinMm = 0.0f;
-        float fiberWidthMaxMm = 0.0f;
-        float opacityFaintCumulative = 0.0f;
-        float opacityIntermediateCumulative = 0.0f;
-        float compactOpacityMin = 0.0f;
-        float compactOpacityFaintEnd = 0.0f;
-        float compactOpacityIntermediateEnd = 0.0f;
-        float compactOpacityMax = 0.0f;
-        float fiberOpacityMin = 0.0f;
-        float fiberOpacityFaintEnd = 0.0f;
-        float fiberOpacityIntermediateEnd = 0.0f;
-        float fiberOpacityMax = 0.0f;
-        float compactDominantAspectMin = 0.0f;
-        float compactDominantAspectMax = 0.0f;
-        float compactSubsidiaryScaleMin = 0.0f;
-        float compactSubsidiaryScaleMax = 0.0f;
-        float compactSubsidiaryAspectMin = 0.0f;
-        float compactSubsidiaryAspectMax = 0.0f;
-        float compactSubsidiaryOffsetMax = 0.0f;
-        float compactSubsidiaryAngleMaxRadians = 0.0f;
-    };
-
     struct DefectScratchPayload {
         float cellWidthMm = 0.0f;
         float cellHeightMm = 0.0f;
@@ -427,9 +323,9 @@ namespace JuicerCuda {
     };
 
     struct FilmDefectsPayload {
-        DefectDustPayload filmDust{};
+        DefectDust filmDust{};
         DefectScratchPayload filmScratch{};
-        DefectDustPayload gateDust{};
+        DefectDust gateDust{};
         DefectScratchPayload gateScratch{};
         DefectOriginPayload origins[4]{};
         float sampleStepXMm = 0.0f;
@@ -464,7 +360,7 @@ namespace JuicerCuda {
 
     struct PrintExposePayload {
         int active = 0;
-        ScanTablesPayload negTables{};
+        FilmDensityTablesPayload negTables{};
         const float* JUICER_RESTRICT printIllumFiltered = nullptr;
         int printIllumK = 0;
         DeviceCurveView printSensC{};
@@ -483,21 +379,22 @@ namespace JuicerCuda {
         DeviceCurveView printDcY{};
     };
 
-    struct ScannerDensityRangePayload {
-        int mediumIsNegative = 1;
-        float min_cmy[3] = {0.0f, 0.0f, 0.0f};
-        float inv_max_cmy[3] = {1.0f, 1.0f, 1.0f};
+    struct ScannerWavelength {
+        float dyeC;
+        float dyeM;
+        float dyeY;
+        float baseDensity;
+        float weightX;
+        float weightY;
+        float weightZ;
+    };
+
+    struct ScannerSpectra {
+        ScannerWavelength wavelengths[81];
+        float inverseYNormalization;
     };
 
     struct ScanStagePayload {
-        const float* JUICER_RESTRICT scanLutLog2PchipXYZ = nullptr;
-        const float* JUICER_RESTRICT scanLutPchipSlopeC = nullptr;
-        const float* JUICER_RESTRICT scanLutPchipSlopeM = nullptr;
-        const float* JUICER_RESTRICT scanLutPchipSlopeY = nullptr;
-        const float* JUICER_RESTRICT scanLutPchipCellMin = nullptr;
-        const float* JUICER_RESTRICT scanLutPchipCellMax = nullptr;
-        int scanLutRes = 0;
-        ScannerDensityRangePayload densityRange{};
         ScanColorPayload scanColor{};
         int correctionActive = 0;
         float correctionSlope = 1.0f;
@@ -509,7 +406,7 @@ namespace JuicerCuda {
         int* scanErrorFlag = nullptr;
     };
 
-    struct DirectPipelineRunParams {
+    struct FilmScanRunParams {
         const void* src = nullptr;
         std::size_t srcRowBytes = 0;
         void* dst = nullptr;
@@ -523,41 +420,9 @@ namespace JuicerCuda {
         FilmRawPayload filmRaw{};
     };
 
-    struct PrintPipelineRunParams {
-        const void* src = nullptr;
-        std::size_t srcRowBytes = 0;
-        void* dst = nullptr;
-        std::size_t dstRowBytes = 0;
-        int width = 0;
-        int height = 0;
-        int nComponents = 0;
-        FilmExposurePayload filmExpose{};
-        FilmDevelopPayload filmDevelop{};
+    struct PrintPipelineRunParams : FilmScanRunParams {
         PrintExposePayload printExpose{};
         PrintDevelopPayload printDevelop{};
-        ScanStagePayload scanStage{};
-        FilmRawPayload filmRaw{};
-    };
-
-    // Broad CUDA payload used by the monolithic launch path; focused direct rendering uses
-    // DirectPipelineRunParams.
-    struct PipelineRunParams {
-        const void* src = nullptr;
-        std::size_t srcRowBytes = 0;
-        void* dst = nullptr;
-        std::size_t dstRowBytes = 0;
-        int width = 0;
-        int height = 0;
-        int nComponents = 0;
-
-        // Stage-scoped payloads.
-        FilmExposurePayload filmExpose{};
-        FilmDevelopPayload filmDevelop{};
-        PrintExposePayload printExpose{};
-        PrintDevelopPayload printDevelop{};
-        ScanStagePayload scanStage{};
-
-        FilmRawPayload filmRaw{};
     };
 
 } // namespace JuicerCuda

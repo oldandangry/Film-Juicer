@@ -9,29 +9,20 @@
 inline constexpr std::size_t kHalationTailComponents = 3;
 inline constexpr std::size_t kHalationMaxBounces = 5;
 
-struct ScatterHalationOpticsRecipe {
-    bool scatterActive = false;
-    bool backReflectionActive = false;
-    float scatterAmount = 0.0f;
-    float scatterSpatialScale = 0.0f;
-    float halationSpatialScale = 0.0f;
-    std::array<float, 3> halationFirstSigmaUm{};
-    std::array<float, 3> totalStrength{};
-    std::uint64_t hash = 0;
-};
-
 enum class ScatterHalationGaussianKind : std::uint8_t {
     Identity,
     FirReflect,
     YvvReplicate,
-    YvvReplicateFactored
+    YvvReplicateFactored,
+    YvvReplicateWide = 8
 };
 
 struct ScatterHalationGaussianDescriptor {
     ScatterHalationGaussianKind kind = ScatterHalationGaussianKind::Identity;
+    bool halfGrid = false;
     int radius = 0;
     std::array<float, 19> firWeights{};
-    // Legacy: [B, B1, B2, B3]. Factored: [h, g, t, 0].
+    // Legacy: [B, B1, B2, B3]. Factored: [h, g, t, 0]. Wide: [h, g, loss, +0].
     std::array<float, 4> yvv{};
 };
 
@@ -57,7 +48,6 @@ namespace Spektrafilm {
     using ::ScatterHalationFrameDescriptor;
     using ::ScatterHalationGaussianDescriptor;
     using ::ScatterHalationGaussianKind;
-    using ::ScatterHalationOpticsRecipe;
 
     inline constexpr std::array<float, 3> kScatterHalationExponentialAmplitudes{{0.1633f,
                                                                                  0.6496f,

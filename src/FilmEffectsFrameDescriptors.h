@@ -6,12 +6,11 @@
 
 #include "RenderValues.h"
 
-struct FjGrainFrameMath;
 struct FjGrainCoefficients;
 
 namespace Spektrafilm {
 
-    enum class VisualGrainScratchShape : std::uint8_t {
+    enum class LegacyGrainScratchShape : std::uint8_t {
         None,
         Streamed,
         StreamedShared,
@@ -19,24 +18,24 @@ namespace Spektrafilm {
         StreamedLayersShared
     };
 
-    struct VisualGrainFrameExtent {
+    struct LegacyGrainFrameExtent {
         int x = 0;
         int y = 0;
         int width = 0;
         int height = 0;
     };
 
-    struct VisualGrainGaussian {
+    struct LegacyGrainGaussian {
         float sigmaPx = 0.0f;
         int radius = 0;
         std::uint64_t hash = 0;
     };
 
-    struct VisualGrainFrameDescriptor {
+    struct LegacyGrainFrameDescriptor {
         bool active = false;
         ProfilePolarity capturePolarity = ProfilePolarity::Unsupported;
-        VisualGrainFrameExtent renderExtent{};
-        VisualGrainFrameExtent fullFrameExtent{};
+        LegacyGrainFrameExtent renderExtent{};
+        LegacyGrainFrameExtent fullFrameExtent{};
         float pixelSizeUm = 0.0f;
         std::int64_t frame0 = 0;
         float frameAlpha = 0.0f;
@@ -61,27 +60,22 @@ namespace Spektrafilm {
         std::array<std::array<float, 3>, 3> densityMaxLayers{};
         std::array<std::array<float, 3>, 3> nParticlesLayers{};
         std::array<std::array<float, 3>, 3> odParticleLayers{};
-        std::array<VisualGrainGaussian, 3> correlation{};
-        std::array<std::array<VisualGrainGaussian, 3>, 3> dyeCloud{};
+        std::array<LegacyGrainGaussian, 3> correlation{};
+        std::array<std::array<LegacyGrainGaussian, 3>, 3> dyeCloud{};
         float effectiveFineWeight = 1.0f;
         float effectiveMidWeight = 0.0f;
         float effectiveCoarseWeight = 0.0f;
         float sizeMixGain = 1.0f;
-        VisualGrainScratchShape scratchShape = VisualGrainScratchShape::None;
+        LegacyGrainScratchShape scratchShape = LegacyGrainScratchShape::None;
         bool requiresFullFrame = false;
         std::uint64_t recipeHash = 0;
         std::uint64_t densityCurvesLayersHash = 0;
         std::uint64_t hash = 0;
     };
 
-    VisualGrainScratchShape visual_grain_scratch_shape(const FjGrainCoefficients& coefficients) noexcept;
+    LegacyGrainScratchShape legacy_grain_scratch_shape(const FjGrainCoefficients& coefficients) noexcept;
 
-    bool compose_visual_grain_frame_descriptor(
-        const FjGrainCoefficients& coefficients,
-        ProfilePolarity capturePolarity,
-        const FjGrainFrameMath& math,
-        VisualGrainFrameDescriptor& out,
-        std::string& diagnostic);
+    bool finish_legacy_grain_descriptor(LegacyGrainFrameDescriptor&);
 
     struct FilmJuicerEffectsFrameExtent final {
         int x = 0;
@@ -111,9 +105,9 @@ namespace Spektrafilm {
     struct FilmJuicerEffectsFrameDescriptor final {
         FilmJuicerEffectsFrameExtent renderExtent{};
         FilmJuicerEffectsFrameExtent fullFrameExtent{};
-        DefectDustRecipe filmDust{};
+        DefectDust filmDust{};
         DefectScratchRecipe filmScratch{};
-        DefectDustRecipe gateDust{};
+        DefectDust gateDust{};
         DefectScratchRecipe gateScratch{};
         std::array<DefectCellOrigin, 4> origins{};
         float sampleStepXMm = 0.0f;
@@ -139,10 +133,3 @@ namespace Spektrafilm {
 
 
 } // namespace Spektrafilm
-
-struct FjEffectsFrameMath;
-struct FjDust;
-struct FjScratch;
-namespace JuicerEffects {
-    bool compose_frame_descriptor(const FjEffectsFrameMath&, const FjDust&, const FjScratch&, const FjDust&, const FjScratch&, Spektrafilm::FilmJuicerEffectsFrameDescriptor&, std::string&);
-}

@@ -9,9 +9,10 @@ mod actions;
 mod default_actions;
 mod render;
 mod params;
+mod param_id;
 mod controls;
 mod instance;
-#[allow(
+#[expect(
     unsafe_code,
     reason = "the OFX edge admits binary-lived host tables and creates callback-scoped capabilities"
 )]
@@ -49,9 +50,8 @@ fn state() -> std::sync::MutexGuard<'static, Module> {
 
 fn invalidated(previous: Module) -> Module {
     match previous {
-        Module::Unbound => Module::Invalid(None),
+        Module::Unbound | Module::Invalid(None) => Module::Invalid(None),
         Module::Bound(binding) | Module::Invalid(Some(binding)) => Module::Invalid(Some(binding)),
-        Module::Invalid(None) => Module::Invalid(None),
         Module::Loading(binding) | Module::InvalidLoading(binding) => {
             Module::InvalidLoading(binding)
         }
@@ -66,7 +66,7 @@ fn bind(binding: impl FnOnce() -> Option<Binding>) {
     let mut state = state();
     // Reading the host record invokes no foreign code. Contain a void failure
     // and mark only this binding mutation before releasing the module lock.
-    match catch_unwind(AssertUnwindSafe(binding)) {
+    let disposition = match catch_unwind(AssertUnwindSafe(binding)) {
         Ok(binding)
             if matches!(
                 *state,
@@ -74,9 +74,22 @@ fn bind(binding: impl FnOnce() -> Option<Binding>) {
             ) =>
         {
             *state = binding.map_or(Module::Invalid(None), Module::Bound);
+            if binding.is_some() {
+                "bound"
+            } else {
+                "invalid idle host"
+            }
         }
-        _ => *state = invalidated(std::mem::replace(&mut *state, Module::Unbound)),
-    }
+        _ => {
+            *state = invalidated(std::mem::replace(&mut *state, Module::Unbound));
+            "invalidated lifecycle"
+        }
+    };
+    drop(state);
+    #[cfg(all(windows, debug_assertions, not(test)))]
+    crate::cuda::edge::trace_startup(format_args!("setHost {disposition}"));
+    #[cfg(not(all(windows, debug_assertions, not(test))))]
+    let _ = disposition;
 }
 
 fn load() -> Result<(), Status> {
@@ -85,7 +98,12 @@ fn load() -> Result<(), Status> {
         let binding = match &*state {
             Module::Bound(binding) | Module::Invalid(Some(binding)) => *binding,
             Module::Unbound | Module::Invalid(None) => return Err(Status::BAD_HANDLE),
-            _ => return Err(Status::FAILED),
+            Module::Loading(_)
+            | Module::InvalidLoading(_)
+            | Module::Loaded(_)
+            | Module::InvalidLoaded(_)
+            | Module::Closing(_)
+            | Module::InvalidClosing(_) => return Err(Status::FAILED),
         };
         *state = Module::Loading(binding);
         binding
@@ -96,24 +114,34 @@ fn load() -> Result<(), Status> {
         let suites = binding.suites()?;
         let directory = crate::platform::resource_directory();
         if directory.as_os_str().is_empty() {
+            #[cfg(all(windows, debug_assertions, not(test)))]
+            crate::cuda::edge::trace_startup(format_args!(
+                "Load failed to resolve the Resources directory"
+            ));
             return Err(Status::FAILED);
         }
-        let runtime = Runtime::new(directory).map_err(Status::runtime)?;
+        let runtime = Runtime::new(directory).map_err(|failure| {
+            let status = Status::runtime(&failure);
+            #[cfg(all(windows, debug_assertions, not(test)))]
+            crate::cuda::edge::trace_startup(format_args!(
+                "fj_cuda_create category={} api={} native_code={}",
+                failure.status.category, failure.status.api, failure.status.native_code
+            ));
+            // Native creation has returned and Loading still excludes reentry.
+            suites.log_lifecycle_failure(c"FilmJuicerLoad", &failure);
+            status
+        })?;
         let loaded = Loaded {
             binding,
             suites,
             runtime: Arc::new(runtime),
         };
-        #[cfg(feature = "test-support")]
-        host::test_support::pause(4);
         let mut state = state();
         if matches!(*state, Module::Loading(_)) {
             *state = Module::Loaded(loaded);
             return Ok(());
         }
         drop(state);
-        #[cfg(feature = "test-support")]
-        host::test_support::pause(8);
         drop(loaded);
         Err(Status::FAILED)
     }));
@@ -122,7 +150,12 @@ fn load() -> Result<(), Status> {
         result => {
             // Local owners have finished unwinding/dropping. Only this action
             // can release Loading/InvalidLoading, so no later lifecycle exists.
-            *state() = Module::Invalid(Some(binding));
+            let mut state = state();
+            *state = if matches!(*state, Module::InvalidLoading(_)) {
+                Module::Invalid(Some(binding))
+            } else {
+                Module::Bound(binding)
+            };
             match result {
                 Ok(Err(error)) => Err(error),
                 _ => Err(Status::FAILED),
@@ -150,47 +183,57 @@ fn admit_action(terminal: bool) -> Result<Admission, Status> {
             Ok(Admission::new(loaded.suites, Arc::clone(&loaded.runtime)))
         }
         Module::Unbound | Module::Invalid(None) => Err(Status::BAD_HANDLE),
-        _ => Err(Status::FAILED),
+        Module::Bound(_)
+        | Module::Invalid(Some(_))
+        | Module::Loading(_)
+        | Module::InvalidLoading(_)
+        | Module::InvalidLoaded(_)
+        | Module::Closing(_)
+        | Module::InvalidClosing(_) => Err(Status::FAILED),
     }
 }
 
 fn unload() -> Result<(), Status> {
-    let (loaded, invalid) = {
+    let loaded = {
         let mut state = state();
-        match &*state {
-            Module::Loaded(loaded) | Module::InvalidLoaded(loaded)
-                if Arc::strong_count(&loaded.runtime) != 1 =>
-            {
-                return Err(Status::FATAL);
-            }
-            Module::Loading(_)
-            | Module::InvalidLoading(_)
-            | Module::Closing(_)
-            | Module::InvalidClosing(_) => {
-                return Err(Status::FATAL);
-            }
-            _ => {}
-        }
         let previous = std::mem::replace(&mut *state, Module::Unbound);
         let (loaded, invalid) = match previous {
-            Module::Loaded(loaded) => (loaded, false),
-            Module::InvalidLoaded(loaded) => (loaded, true),
+            Module::Loaded(loaded) if Arc::strong_count(&loaded.runtime) == 1 => (loaded, false),
+            Module::InvalidLoaded(loaded) if Arc::strong_count(&loaded.runtime) == 1 => {
+                (loaded, true)
+            }
             Module::Bound(binding) | Module::Invalid(Some(binding)) => {
                 *state = Module::Bound(binding);
                 return Ok(());
             }
             Module::Unbound | Module::Invalid(None) => return Ok(()),
-            _ => unreachable!("transitional unload rejected before taking ownership"),
+            Module::Loading(_)
+            | Module::InvalidLoading(_)
+            | Module::Closing(_)
+            | Module::InvalidClosing(_)
+            | Module::Loaded(_)
+            | Module::InvalidLoaded(_) => {
+                // A transition or admitted callback still owns this exact state.
+                *state = previous;
+                return Err(Status::FATAL);
+            }
         };
-        *state = Module::Closing(loaded.binding);
-        (loaded, invalid)
+        *state = if invalid {
+            Module::InvalidClosing(loaded.binding)
+        } else {
+            Module::Closing(loaded.binding)
+        };
+        loaded
     };
-    if !matches!(
-        catch_unwind(AssertUnwindSafe(|| loaded.runtime.check_close().is_ok())),
-        Ok(true)
-    ) {
+    let preflight_failure = catch_unwind(AssertUnwindSafe(|| loaded.runtime.check_close().err()));
+    if !matches!(preflight_failure, Ok(None)) {
+        if let Ok(Some(failure)) = preflight_failure {
+            loaded
+                .suites
+                .log_lifecycle_failure(c"FilmJuicerClosePreflight", &failure);
+        }
         let mut state = state();
-        *state = if invalid || matches!(*state, Module::InvalidClosing(_)) {
+        *state = if matches!(*state, Module::InvalidClosing(_)) {
             Module::InvalidLoaded(loaded)
         } else {
             Module::Loaded(loaded)
@@ -206,11 +249,16 @@ fn unload() -> Result<(), Status> {
             return Err(Status::FATAL);
         }
     };
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        runtime.close().map_err(|_| Status::FATAL)
-    }))
-    .map_err(|_| Status::FATAL)
-    .and_then(|result| result);
+    let result = match catch_unwind(AssertUnwindSafe(|| runtime.close().err())) {
+        Ok(None) => Ok(()),
+        Ok(Some(failure)) => {
+            loaded
+                .suites
+                .log_lifecycle_failure(c"FilmJuicerClose", &failure);
+            Err(Status::FATAL)
+        }
+        Err(_) => Err(Status::FATAL),
+    };
     let mut state = state();
     *state = if matches!(*state, Module::InvalidClosing(_)) {
         Module::Invalid(Some(loaded.binding))
@@ -220,18 +268,31 @@ fn unload() -> Result<(), Status> {
     result
 }
 
-#[allow(
-    unsafe_code,
-    dead_code,
+#[expect(
     nonstandard_style,
+    clippy::allow_attributes,
     clippy::allow_attributes_without_reason,
-    reason = "bindgen preserves foreign declarations and emits layout assertions with generated lint attributes; complete suites precede host-adapter consumers"
+    reason = "bindgen preserves foreign declarations and emits layout assertions with generated lint attributes"
+)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the bindings cover more of the OFX headers than the plug-in uses"
+    )
 )]
 pub(super) mod sys;
 
-#[cfg(feature = "test-support")]
-#[allow(
-    unsafe_code,
-    reason = "the native ABI fixture borrows immutable fact tables and exercises synchronous foreign callbacks and variadic fields"
-)]
+#[cfg(test)]
 mod abi_tests;
+
+const fn ofx_str(bytes: &[u8]) -> &std::ffi::CStr {
+    match std::ffi::CStr::from_bytes_with_nul(bytes) {
+        Ok(value) => value,
+        #[expect(
+            clippy::panic,
+            reason = "All callers pass bindgen OFX string constants with one trailing NUL and no interior NUL."
+        )]
+        Err(_) => panic!("generated OFX constant must be a C string"),
+    }
+}

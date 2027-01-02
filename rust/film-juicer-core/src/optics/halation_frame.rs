@@ -22,7 +22,7 @@ pub struct HalationFrameInput {
     pub legacy_reflection: bool,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 impl Default for HalationFrameInput {
     fn default() -> Self {
         Self {
@@ -75,19 +75,30 @@ pub enum HalationGaussianKind {
     FirReflect,
     YvvReplicate,
     YvvReplicateFactored,
+    YvvReplicateWide,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct HalationGaussian {
     kind: HalationGaussianKind,
+    half_grid: bool,
     radius: i32,
     fir_weights: [f32; 19],
     yvv: [f32; 4],
 }
 
-// Factor the normalized third-order recurrence into a real pole and a
-// second-order section. The bisection and reconstruction checks match the
-// measured precision witness; only the final execution factors are narrowed.
+fn direct_coefficients(q: f64) -> [f64; 4] {
+    let q2 = q * q;
+    let q3 = q2 * q;
+    let b0 = 1.57825 + 2.44413 * q + 1.4281 * q2 + 0.422205 * q3;
+    let b1 = 2.44413 * q + 2.85619 * q2 + 1.26661 * q3;
+    let b2 = -(1.4281 * q2 + 1.26661 * q3);
+    let b3 = 0.422205 * q3;
+    [1.0 - (b1 + b2 + b3) / b0, b1 / b0, b2 / b0, b3 / b0]
+}
+
+// Factor the normalized recurrence into a real pole and a second-order section.
+// Check reconstruction in f64 before rounding the factors to f32.
 fn factored_coefficients([b, a1, a2, a3]: [f64; 4]) -> Option<[f32; 4]> {
     if ![b, a1, a2, a3].iter().all(|value| value.is_finite()) || b <= 0.0 || a3 <= 0.0 {
         return None;
@@ -147,6 +158,7 @@ fn factored_coefficients([b, a1, a2, a3]: [f64; 4]) -> Option<[f32; 4]> {
 impl HalationGaussian {
     const IDENTITY: Self = Self {
         kind: HalationGaussianKind::Identity,
+        half_grid: false,
         radius: 0,
         fir_weights: [0.0; 19],
         yvv: [0.0; 4],
@@ -206,23 +218,27 @@ impl HalationGaussian {
             return Ok(result);
         }
 
-        const MAX_ADVANCED_SIGMA_PX: f64 = 1024.0;
-        if !legacy && sigma_px > MAX_ADVANCED_SIGMA_PX {
-            return Err(HalationFrameError::AdvancedRadius {
-                field,
-                channel,
-                index,
-                sigma_px,
+        let q = 0.98711 * sigma_px - 0.96330;
+        if sigma_px >= 32.0 {
+            // Factor the original cubic in d = q(1 - z^-1) before expansion.
+            // Send the loss directly because the complementary feedback can round to one.
+            const R: f64 = 1.1668124662637434;
+            const U: f64 = 2.215_667_608_581_415;
+            const V: f64 = 3.2036964894174847;
+            let s = (q + U) * q + V;
+            let h = (R / (q + R)) as f32;
+            let g = (V / s) as f32;
+            let loss = ((q * U + V) / s) as f32;
+            if ![h, g, loss].iter().all(|&x| x > 0.0 && x < 1.0) {
+                return Err(failed());
+            }
+            return Ok(Self {
+                kind: HalationGaussianKind::YvvReplicateWide,
+                yvv: [h, g, loss, 0.0],
+                ..Self::IDENTITY
             });
         }
-        let q = 0.98711 * sigma_px - 0.96330;
-        let q2 = q * q;
-        let q3 = q2 * q;
-        let b0 = 1.57825 + 2.44413 * q + 1.4281 * q2 + 0.422205 * q3;
-        let b1 = 2.44413 * q + 2.85619 * q2 + 1.26661 * q3;
-        let b2 = -(1.4281 * q2 + 1.26661 * q3);
-        let b3 = 0.422205 * q3;
-        let coefficients = [1.0 - (b1 + b2 + b3) / b0, b1 / b0, b2 / b0, b3 / b0];
+        let coefficients = direct_coefficients(q);
         if !coefficients.iter().all(|v| v.is_finite()) {
             return Err(failed());
         }
@@ -250,6 +266,9 @@ impl HalationGaussian {
 
     pub fn kind(&self) -> HalationGaussianKind {
         self.kind
+    }
+    pub fn half_grid(&self) -> bool {
+        self.half_grid
     }
     pub fn radius(&self) -> i32 {
         self.radius
@@ -303,15 +322,6 @@ pub enum HalationFrameField {
     ScatterTail,
     Bounce,
 }
-impl HalationFrameField {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::ScatterCore => "scatter_core",
-            Self::ScatterTail => "scatter_tail",
-            Self::Bounce => "back_reflection_bounce",
-        }
-    }
-}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HalationFrameError {
     PixelSize,
@@ -322,18 +332,59 @@ pub enum HalationFrameError {
         index: Option<usize>,
         sigma_px: f64,
     },
-    AdvancedRadius {
-        field: HalationFrameField,
-        channel: usize,
-        index: Option<usize>,
-        sigma_px: f64,
-    },
 }
+
+impl std::fmt::Display for HalationFrameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PixelSize => f.write_str("halation requires a finite, positive pixel size"),
+            Self::BounceCount => {
+                f.write_str("halation bounce count is outside the supported range")
+            }
+            Self::Gaussian {
+                field,
+                channel,
+                index,
+                sigma_px,
+            } => write!(
+                f,
+                "invalid halation Gaussian field={field:?} channel={channel} index={index:?} sigma_px={sigma_px}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for HalationFrameError {}
+
+// Outside the control range, the new gain can underflow before the original
+// cubic overflows. Preserve the first legacy overflow location on that error path.
+fn legacy_bounce_error(
+    error: HalationFrameError,
+    channel: usize,
+    slots: std::ops::Range<usize>,
+    sigma: impl Fn(usize) -> f64,
+) -> HalationFrameError {
+    for slot in slots {
+        let sigma_px = sigma(slot);
+        let q = 0.98711 * sigma_px - 0.96330;
+        if !direct_coefficients(q).iter().all(|v| v.is_finite()) {
+            return HalationFrameError::Gaussian {
+                field: HalationFrameField::Bounce,
+                channel,
+                index: Some(slot),
+                sigma_px,
+            };
+        }
+    }
+    error
+}
+
 impl HalationFrame {
     /// Resolved scalars do not authenticate recipe provenance or admit CUDA storage.
     pub fn new(
         input: HalationFrameInput,
         pixel_size_um: f32,
+        extent: [i32; 2],
     ) -> Result<Option<Self>, HalationFrameError> {
         if input.recipe_hash == 0 {
             return Ok(None);
@@ -385,6 +436,9 @@ impl HalationFrame {
             }; 3],
         };
         let pixel = f64::from(pixel_size_um);
+        // A broad bounce spans at least 7.5 samples on the reduced grid.
+        const HALF_GRID_MIN_SIGMA_PX: f64 = 15.0;
+        let even_grid = extent.iter().all(|&n| n >= 8 && n % 2 == 0);
         for (channel, output) in result.channels.iter_mut().enumerate() {
             if input.scatter_active {
                 let scale = f64::from(input.scatter_spatial_scale);
@@ -429,18 +483,40 @@ impl HalationFrame {
             {
                 let first_sigma = f64::from(input.first_sigma_um[channel]);
                 let scale = f64::from(input.halation_spatial_scale);
-                for (index, bounce) in output.bounce[..result.bounce_count].iter_mut().enumerate() {
-                    let sigma = super::ordered_max(
+                let bounce_sigma = |index: usize| {
+                    super::ordered_max(
                         first_sigma * BOUNCE_MULTIPLIERS[index] * scale / pixel,
                         1.0e-6,
-                    );
-                    *bounce = HalationGaussian::new(
-                        sigma,
-                        HalationFrameField::Bounce,
-                        channel,
-                        Some(index),
-                        input.legacy_reflection,
-                    )?;
+                    )
+                };
+                for (index, bounce) in output.bounce[..result.bounce_count].iter_mut().enumerate() {
+                    let sigma = bounce_sigma(index);
+                    let half_grid = even_grid
+                        && output.total_strength > 0.0
+                        && matches!(index, 1 | 2)
+                        && sigma >= HALF_GRID_MIN_SIGMA_PX;
+                    *bounce = HalationGaussian {
+                        half_grid,
+                        ..HalationGaussian::new(
+                            if half_grid { sigma * 0.5 } else { sigma },
+                            HalationFrameField::Bounce,
+                            channel,
+                            Some(index),
+                            input.legacy_reflection,
+                        )
+                        .map_err(|error| {
+                            if input.legacy_reflection {
+                                legacy_bounce_error(
+                                    error,
+                                    channel,
+                                    index..result.bounce_count,
+                                    bounce_sigma,
+                                )
+                            } else {
+                                error
+                            }
+                        })?
+                    };
                 }
             }
         }
@@ -469,11 +545,11 @@ impl HalationFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_cases::RowCases;
+    use super::super::native_capture;
     use serde_json::{Value, json};
 
     #[test]
-    fn resolved_recipe_copy_does_not_reapply_amount_or_retain_a_borrow() {
+    fn recipe_copy_preserves_strength() {
         let input = {
             let recipe = super::super::Halation::new(super::super::HalationParams {
                 active: true,
@@ -496,7 +572,7 @@ mod tests {
             assert_eq!(input.first_sigma_um, *recipe.first_sigma_um());
             input
         };
-        let frame = HalationFrame::new(input, 10.0).unwrap().unwrap();
+        let frame = HalationFrame::new(input, 10.0, [8, 8]).unwrap().unwrap();
         assert_eq!(frame.recipe_hash(), input.recipe_hash);
         assert_eq!(
             frame.scatter_amount().to_bits(),
@@ -508,33 +584,154 @@ mod tests {
     }
 
     #[test]
-    fn gaussian_identity_has_only_positive_zero_fields() {
+    fn bounce_grid_preserves_width() {
+        let mut input = HalationFrameInput {
+            recipe_hash: 1,
+            back_reflection_active: true,
+            halation_spatial_scale: 1.0,
+            total_strength: [0.05, 0.015, 0.0],
+            first_sigma_um: [11.23, 10.0, 40.0],
+            scatter_active: true,
+            scatter_spatial_scale: 8.0,
+            ..Default::default()
+        };
+        for legacy in [true, false] {
+            input.legacy_reflection = legacy;
+            let make = |extent| HalationFrame::new(input, 1.0, extent).unwrap().unwrap();
+            let frame = make([8, 10]);
+            let full = make([7, 10]);
+            for (c, channel) in frame.channels().iter().enumerate() {
+                let prior = &full.channels()[c];
+                assert_eq!(channel.core.yvv, prior.core.yvv);
+                for (tail, old) in channel.tail.iter().zip(prior.tail) {
+                    assert!(!tail.half_grid);
+                    assert_eq!(tail.yvv, old.yvv);
+                }
+                for (i, filter) in channel.bounce.iter().enumerate() {
+                    let reduced = (c == 0 && (1..=2).contains(&i)) || (c == 1 && i == 2);
+                    assert_eq!(filter.half_grid, reduced);
+                    assert_eq!(filter.kind, prior.bounce[i].kind);
+                    if reduced {
+                        let sigma =
+                            f64::from(input.first_sigma_um[c]) * ((i + 1) as f64).sqrt() * 0.5;
+                        let expected = HalationGaussian::new(
+                            sigma,
+                            HalationFrameField::Bounce,
+                            c,
+                            Some(i),
+                            legacy,
+                        )
+                        .unwrap();
+                        assert_eq!(filter.yvv, expected.yvv);
+                        assert_ne!(filter.yvv, prior.bounce[i].yvv);
+                    } else {
+                        assert_eq!(filter.yvv, prior.bounce[i].yvv);
+                    }
+                }
+            }
+            for extent in [[6, 8], [8, 6], [9, 8], [8, 9]] {
+                assert!(
+                    make(extent)
+                        .channels
+                        .iter()
+                        .all(|c| c.bounce.iter().all(|b| !b.half_grid))
+                );
+            }
+        }
+        input.first_sigma_um = [800.0; 3];
+        let frame = HalationFrame::new(input, 1.0, [8, 8]).unwrap().unwrap();
+        let second = frame.channels()[0].bounce()[1];
+        assert!(second.half_grid());
+        assert_eq!(second.kind(), HalationGaussianKind::YvvReplicateWide);
+        assert_eq!(
+            second.yvv,
+            wide_words(400.0 * std::f64::consts::SQRT_2).map(f32::from_bits)
+        );
+    }
+
+    #[test]
+    fn bounce_slots_choose_independently() {
+        let threshold = (15.0 / std::f64::consts::SQRT_2) as f32;
+        let mut input = HalationFrameInput {
+            recipe_hash: 1,
+            back_reflection_active: true,
+            halation_spatial_scale: 1.0,
+            total_strength: [1.0; 3],
+            first_sigma_um: [threshold.next_down(), threshold.next_up(), 40.0],
+            ..Default::default()
+        };
+        for count in 1..=5 {
+            input.bounce_count = count;
+            input.bounce_weights = [0.0; 5];
+            input.bounce_weights[..count].fill(1.0 / count as f32);
+            let plan = HalationFrame::new(input, 1.0, [8, 8]).unwrap().unwrap();
+            assert_eq!(plan.bounce_weights, input.bounce_weights);
+            assert!(!plan.channels[0].bounce[1].half_grid);
+            assert_eq!(plan.channels[1].bounce[1].half_grid, count >= 2);
+            assert_eq!(
+                plan.channels[2].bounce.map(|b| b.half_grid),
+                [false, count >= 2, count >= 3, false, false]
+            );
+        }
+        input.back_reflection_active = false;
+        let inactive = HalationFrame::new(input, 1.0, [8, 8]).unwrap().unwrap();
+        assert_eq!(inactive.bounce_count, 0);
+        assert!(
+            inactive
+                .channels
+                .iter()
+                .all(|c| c.bounce.iter().all(|b| !b.half_grid))
+        );
+    }
+
+    #[test]
+    fn identity_uses_positive_zero() {
         let sigmas = [
             ("negative", -1.0),
             ("negative-zero", -0.0),
             ("positive-zero", 0.0),
             ("small-positive", 1.0e-6),
         ];
-        let mut cases = RowCases::new(
-            "halation-gaussian-identity",
-            sigmas.iter().map(|(id, _)| *id),
+        let cases_ids: Vec<_> = IntoIterator::into_iter(sigmas.iter().map(|(id, _)| *id))
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(
+            !cases_ids.is_empty(),
+            "empty case set: {}",
+            "halation-gaussian-identity"
+        );
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "duplicate case IDs: {}",
+            "halation-gaussian-identity"
         );
         for (id, sigma) in sigmas {
-            let case = cases.case(id);
+            let case = AsRef::<str>::as_ref(&(id)).to_owned();
             let g = HalationGaussian::new(sigma, HalationFrameField::ScatterCore, 0, None, true)
                 .unwrap();
             assert_eq!(g.kind(), HalationGaussianKind::Identity);
             assert_eq!(g.radius(), 0);
             assert_eq!(g.fir_weights().map(f32::to_bits), [0; 19]);
             assert_eq!(g.yvv().map(f32::to_bits), [0; 4]);
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 
     #[test]
-    fn advanced_factors_reconstruct_the_original_recurrence() {
-        for sigma in [3.0, 8.0, 64.0, 1024.0] {
+    fn factored_yvv_recurrence() {
+        for sigma in [3.0, 8.0, 32.0_f64.next_down()] {
             let gaussian =
                 HalationGaussian::new(sigma, HalationFrameField::ScatterCore, 0, None, false)
                     .unwrap();
@@ -572,7 +769,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_yvv_bits_and_advanced_boundaries_are_preserved() {
+    fn yvv_bits_and_thresholds() {
         let legacy =
             HalationGaussian::new(3.0, HalationFrameField::Bounce, 1, Some(2), true).unwrap();
         assert_eq!(legacy.kind(), HalationGaussianKind::YvvReplicate);
@@ -588,16 +785,22 @@ mod tests {
             HalationGaussianKind::FirReflect
         );
         let above = f64::from_bits(1024.0f64.to_bits() + 1);
-        assert_eq!(
-            HalationGaussian::new(above, HalationFrameField::ScatterTail, 1, Some(2), false)
-                .unwrap_err(),
-            HalationFrameError::AdvancedRadius {
-                field: HalationFrameField::ScatterTail,
-                channel: 1,
-                index: Some(2),
-                sigma_px: above,
+        for sigma in [32.0, 64.0, 1024.0, above, 1200.0] {
+            for legacy in [true, false] {
+                let filter = HalationGaussian::new(
+                    sigma,
+                    HalationFrameField::ScatterTail,
+                    1,
+                    Some(2),
+                    legacy,
+                )
+                .unwrap();
+                assert_eq!(filter.kind(), HalationGaussianKind::YvvReplicateWide);
+                assert_eq!(filter.yvv().map(f32::to_bits), wide_words(sigma));
+                assert_eq!(filter.radius(), 0);
+                assert_eq!(filter.fir_weights().map(f32::to_bits), [0; 19]);
             }
-        );
+        }
         assert!(matches!(
             HalationGaussian::new(f64::INFINITY, HalationFrameField::Bounce, 1, Some(2), false),
             Err(HalationFrameError::Gaussian {
@@ -612,29 +815,46 @@ mod tests {
         assert!(factored_coefficients([1.0, 0.0, 0.0, 1.0]).is_none());
     }
 
-    fn capture() -> Value {
-        if let Ok(path) = std::env::var("FJ_HALATION_NATIVE_CAPTURE") {
-            return serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    // Independent factorization of 1.57825 + 2.44413d + 1.4281d² + 0.422205d³.
+    // Newton's method on the real root -r, then polynomial division.
+    fn wide_words(sigma: f64) -> [u32; 4] {
+        let mut r = 1.0;
+        for _ in 0..10 {
+            let residual = ((0.422205 * r - 1.4281) * r + 2.44413) * r - 1.57825;
+            r -= residual / ((3.0 * 0.422205 * r - 2.8562) * r + 2.44413);
         }
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/scatter_halation/frame-fixtures");
-        let read = |name: &str| -> Value {
-            serde_json::from_slice(&std::fs::read(root.join(name)).unwrap()).unwrap()
-        };
-        let manifest = read("manifest.json");
-        let preset = match (cfg!(windows), cfg!(debug_assertions)) {
-            (false, true) => "linux-debug",
-            (false, false) => "linux-release",
-            (true, true) => "windows-clang-debug",
-            (true, false) => "windows-clang-release",
-        };
-        let logical = manifest["presets"][preset]["native"].as_str().unwrap();
-        assert_eq!(
-            read(manifest["contexts"][logical].as_str().unwrap())["preset"],
-            preset
-        );
-        read(manifest["payloads"][logical].as_str().unwrap())
+        let u = 1.4281 / 0.422205 - r;
+        let v = 1.57825 / (0.422205 * r);
+        let q = 0.98711 * sigma - 0.96330;
+        let s = (q + u) * q + v;
+        [r / (q + r), v / s, (q * u + v) / s, 0.0].map(|x| (x as f32).to_bits())
     }
+
+    #[test]
+    fn maximum_tail_retains_loss() {
+        let input = HalationFrameInput {
+            recipe_hash: 1,
+            scatter_active: true,
+            legacy_scatter: false,
+            scatter_spatial_scale: 2.0,
+            scatter_tail_um: [super::super::HALATION_MAX_AUTHORED; 3],
+            ..Default::default()
+        };
+        for (height, words) in [
+            (5_592_406, [0x2fa7e520, 0x20818e23, 0x301f6891, 0]),
+            (i32::MAX, [0x2b5fdc2c, 0x17e65207, 0x2bd48b6d, 0]),
+        ] {
+            let pitch = (8000.0 / f64::from(height)) as f32;
+            let frame = HalationFrame::new(input, pitch, [4, height])
+                .unwrap()
+                .unwrap();
+            let filter = frame.channels()[0].tail()[2];
+            assert_eq!(filter.kind(), HalationGaussianKind::YvvReplicateWide);
+            assert_eq!(filter.yvv().map(f32::to_bits), words);
+            assert_eq!(1.0_f32 - filter.yvv()[2], 1.0);
+        }
+    }
+
     fn input(v: &Value) -> HalationFrameInput {
         let f = |key: &str, i: usize| f32::from_bits(v[key][i].as_u64().unwrap() as u32);
         HalationFrameInput {
@@ -654,6 +874,7 @@ mod tests {
             HalationGaussianKind::Identity => 0,
             HalationGaussianKind::FirReflect => 1,
             HalationGaussianKind::YvvReplicate => 2,
+            HalationGaussianKind::YvvReplicateWide => 8,
             HalationGaussianKind::YvvReplicateFactored => {
                 panic!("legacy fixture emitted factored YVV")
             }
@@ -666,124 +887,227 @@ mod tests {
                 "bounce":c.bounce()[..3].iter().map(gaussian).collect::<Vec<_>>(),"strength":c.total_strength().to_bits()}))})
     }
 
-    #[test]
-    fn complete_native_capture() {
-        let captured = capture();
-        let case_count = captured["cases"].as_array().unwrap().len();
-        let mut rows = captured["cases"].as_array().unwrap().clone();
-        assert_eq!(rows.len(), 52);
-        let products = captured["products"].as_array().unwrap();
-        assert_eq!(products.len(), 20);
-        rows.extend(products.iter().cloned());
-        let checked: Value = serde_json::from_slice(
-            &std::fs::read(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../tests/scatter_halation/frame-fixtures/checked.json"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let mut mismatches = Vec::new();
-        let expected_ids = rows
-            .iter()
+    // Retain every original descriptor field except the wide kind and its four words.
+    fn wide_descriptor(row: &Value) -> Value {
+        let mut expected = row["descriptor"].clone();
+        let name = row["input"]["name"].as_str().unwrap();
+        let small = name == "pixel-small";
+        let product = name.ends_with("/active/3");
+        if !small && !product && name != "pixel-one" {
+            return expected;
+        }
+        let pitch = f64::from(f32::from_bits(
+            row["input"]["pixel_size_um"].as_u64().unwrap() as u32,
+        ));
+        let replace = |filter: &mut Value, sigma| {
+            assert_eq!(filter["kind"], 2);
+            filter["kind"] = json!(8);
+            filter["yvv"] = json!(wide_words(sigma));
+        };
+        for (c, channel) in expected["channels"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
             .enumerate()
-            .map(|(index, row)| {
-                let group = if index < case_count {
-                    "case"
-                } else {
-                    "product"
-                };
-                format!("{group}/{}", row["input"]["name"].as_str().unwrap())
-            })
-            .collect::<Vec<_>>();
-        let mut cases = RowCases::new("halation-frame", expected_ids);
-        for (index, row) in rows.iter().enumerate() {
-            let group = if index < case_count {
-                "case"
+        {
+            if small {
+                replace(&mut channel["core"], [2.2, 2.0, 1.6][c] / pitch);
+                for (j, ratio) in [0.536, 1.5236, 2.7684].into_iter().enumerate() {
+                    replace(&mut channel["tail"][j], [9.3, 9.7, 9.1][c] * ratio / pitch);
+                }
+            }
+            if small || product || c < 2 {
+                let first = if product { 65.0 } else { [65.0, 32.0, 9.0][c] };
+                for j in 0..3 {
+                    replace(
+                        &mut channel["bounce"][j],
+                        first * ((j + 1) as f64).sqrt() / pitch,
+                    );
+                }
+            }
+        }
+        expected
+    }
+
+    fn compare_case(row: &Value, checked: &Value) {
+        let name = row["input"]["name"].as_str().unwrap();
+        let result = HalationFrame::new(
+            input(&row["input"]),
+            f32::from_bits(row["input"]["pixel_size_um"].as_u64().unwrap() as u32),
+            [0, 0], // Zero extent keeps this fixture on the full grid.
+        );
+        if matches!(name, "pixel-subnormal" | "scatter-scale-max") {
+            assert_eq!(row["success"], true);
+            assert_eq!(row["present"], true);
+            let sigma_px = if name == "pixel-subnormal" {
+                2.2 / f64::from(f32::from_bits(1))
             } else {
-                "product"
+                2.2 * f64::from(f32::MAX) / 10.0
             };
-            let row_case = cases.case(format!(
-                "{group}/{}",
-                row["input"]["name"].as_str().unwrap()
-            ));
-            let mismatch_count = mismatches.len();
-            let result = HalationFrame::new(
-                input(&row["input"]),
-                f32::from_bits(row["input"]["pixel_size_um"].as_u64().unwrap() as u32),
+            assert_eq!(wide_words(sigma_px)[1], 0);
+            assert_eq!(
+                result.unwrap_err(),
+                HalationFrameError::Gaussian {
+                    field: HalationFrameField::ScatterCore,
+                    channel: 0,
+                    index: None,
+                    sigma_px,
+                }
             );
-            if let Err(error) = result {
-                let expected = &checked["cases"][row["input"]["name"].as_str().unwrap()];
-                match error {
-                    HalationFrameError::BounceCount | HalationFrameError::AdvancedRadius { .. } => {
-                        panic!("legacy frame returned an advanced failure: {error:?}")
-                    }
-                    HalationFrameError::PixelSize => assert_eq!(expected["reason"], 2),
-                    HalationFrameError::Gaussian {
-                        field,
-                        channel,
-                        index,
-                        sigma_px,
-                    } => {
-                        assert_eq!(expected["reason"], 3);
-                        let tag = match field {
-                            HalationFrameField::ScatterCore => 2,
-                            HalationFrameField::ScatterTail => 3,
-                            HalationFrameField::Bounce => 4,
-                        };
-                        assert_eq!(expected["field"], tag);
-                        assert_eq!(expected["channel"], channel);
-                        assert_eq!(expected["index"], index.unwrap_or(3));
-                        if expected["sigma_nan"].as_bool().unwrap() {
-                            assert!(sigma_px.is_nan());
-                        } else {
-                            assert_eq!(expected["sigma_bits"], sigma_px.to_bits());
-                        }
+            return;
+        }
+        if let Err(error) = result {
+            let expected = &checked["cases"][name];
+            match error {
+                HalationFrameError::BounceCount => {
+                    panic!("legacy frame returned an advanced failure: {error:?}")
+                }
+                HalationFrameError::PixelSize => assert_eq!(expected["reason"], 2),
+                HalationFrameError::Gaussian {
+                    field,
+                    channel,
+                    index,
+                    sigma_px,
+                } => {
+                    assert_eq!(expected["reason"], 3);
+                    let tag = match field {
+                        HalationFrameField::ScatterCore => 2,
+                        HalationFrameField::ScatterTail => 3,
+                        HalationFrameField::Bounce => 4,
+                    };
+                    assert_eq!(expected["field"], tag);
+                    assert_eq!(expected["channel"], channel);
+                    assert_eq!(expected["index"], index.unwrap_or(3));
+                    if expected["sigma_nan"].as_bool().unwrap() {
+                        assert!(sigma_px.is_nan());
+                    } else {
+                        assert_eq!(expected["sigma_bits"], sigma_px.to_bits());
                     }
                 }
             }
-            let success = result.is_ok();
-            let descriptor = result.ok().flatten();
-            let actual = descriptor.as_ref().map_or(Value::Null, project);
-            if row["success"] != success
-                || row["present"] != descriptor.is_some()
-                || row["descriptor"] != actual
-            {
-                mismatches.push(json!({"case":row["input"]["name"],"actual":actual,"expected":row["descriptor"]}));
-            }
-            if mismatches.len() == mismatch_count {
-                row_case.passed();
-            }
         }
-        let primitives = captured["primitives"].as_array().unwrap();
-        let mut primitive_cases = RowCases::new("halation-primitives", ["exp-sweep"]);
-        let primitive_case = primitive_cases.case("exp-sweep");
-        let mut primitive_count = 0;
-        let primitive_differences = primitives
+        assert_eq!(row["success"], result.is_ok(), "{name} success");
+        let descriptor = result.ok().flatten();
+        assert_eq!(row["present"], descriptor.is_some(), "{name} presence");
+        let actual = descriptor.as_ref().map_or(Value::Null, project);
+        assert_eq!(wide_descriptor(row), actual, "{name} descriptor");
+    }
+
+    fn compare_capture(captured: &Value, manifest: &Value, root: &std::path::Path) {
+        let inputs = native_capture::read(&root.join("inputs.json"));
+        let checked = native_capture::read(&root.join(manifest["checked"].as_str().unwrap()));
+        let cases: Vec<_> = inputs["cases"]
+            .as_array()
+            .unwrap()
             .iter()
-            .filter(|p| {
-                primitive_count += 1;
-                f64::from_bits(p["argument"].as_u64().unwrap())
-                    .exp()
-                    .to_bits()
-                    != p["exp"].as_u64().unwrap()
-            })
-            .count();
-        assert_eq!(primitive_count, primitives.len());
-        primitive_case.passed();
-        println!(
-            "Halation: {} complete records; {primitive_differences} f64 exp differences; {} full-record mismatches",
-            rows.len(),
-            mismatches.len()
-        );
-        for mismatch in &mismatches {
-            println!("{mismatch}");
+            .map(|input| input["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(cases.len(), 52);
+        assert_eq!(manifest["literal_count"], cases.len());
+        let pixel_sizes = inputs["product_pixel_bits"].as_array().unwrap();
+        let mut products = Vec::new();
+        for route in 0..4 {
+            products.push(format!("route/{route}/inactive"));
+            products.extend((0..pixel_sizes.len()).map(|i| format!("route/{route}/active/{i}")));
         }
-        assert!(
-            mismatches.is_empty(),
-            "exact whole halation schedule gate failed"
+        assert_eq!(products.len(), 20);
+        assert_eq!(manifest["product_count"], products.len());
+
+        for (group, mut expected) in [("cases", cases), ("products", products)] {
+            let mut compared = Vec::new();
+            for row in captured[group].as_array().unwrap() {
+                compare_case(row, &checked);
+                compared.push(row["input"]["name"].as_str().unwrap());
+            }
+            expected.sort_unstable();
+            compared.sort_unstable();
+            assert_eq!(compared, expected, "Halation {group} identities");
+            println!(
+                "Halation compared {group}: {}",
+                serde_json::to_string(&compared).unwrap()
+            );
+        }
+
+        let mut compared_primitives = Vec::new();
+        let mut primitive_differences = 0;
+        for (index, primitive) in captured["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            let bits = primitive["argument"].as_u64().unwrap();
+            let exp = f64::from_bits(bits).exp().to_bits();
+            // Exp differences are diagnostic. Schedule words above remain exact.
+            primitive_differences += usize::from(exp != primitive["exp"].as_u64().unwrap());
+            compared_primitives.push((index, bits));
+        }
+        let expected_primitives: Vec<_> = inputs["exp_arguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|argument| argument.as_u64().unwrap())
+            .enumerate()
+            .collect();
+        assert_eq!(expected_primitives.len(), 12);
+        assert_eq!(
+            compared_primitives, expected_primitives,
+            "Halation primitive identities"
         );
-        cases.finish();
-        primitive_cases.finish();
+        println!(
+            "Halation compared primitives: {}",
+            serde_json::to_string(&compared_primitives).unwrap()
+        );
+        println!("Halation comparison: {primitive_differences} f64 exp differences");
+    }
+
+    #[test]
+    fn complete_native_capture() {
+        let root = native_capture::root("halation-frame");
+        let (manifest, captured) = native_capture::load(&root);
+        compare_capture(&captured, &manifest, &root);
+    }
+
+    #[test]
+    #[ignore = "explicit comparison with FJ_HALATION_NATIVE_CAPTURE"]
+    fn external_native_capture() {
+        let root = native_capture::root("halation-frame");
+        let (manifest, _) = native_capture::load(&root);
+        let path = std::env::var_os("FJ_HALATION_NATIVE_CAPTURE")
+            .expect("provide a complete halation capture");
+        let captured = native_capture::read(std::path::Path::new(&path));
+        compare_capture(&captured, &manifest, &root);
+    }
+
+    #[test]
+    #[should_panic(expected = "Halation primitive identities")]
+    fn omitted_primitive() {
+        let root = native_capture::root("halation-frame");
+        let (manifest, mut captured) = native_capture::load(&root);
+        captured["primitives"]
+            .as_array_mut()
+            .unwrap()
+            .pop()
+            .unwrap();
+        compare_capture(&captured, &manifest, &root);
+    }
+
+    #[test]
+    #[should_panic(expected = "Halation primitive identities")]
+    fn wrong_primitive_identity() {
+        let root = native_capture::root("halation-frame");
+        let (manifest, mut captured) = native_capture::load(&root);
+        let primitives = captured["primitives"].as_array_mut().unwrap();
+        primitives[0] = primitives[1].clone();
+        compare_capture(&captured, &manifest, &root);
+    }
+
+    #[test]
+    #[should_panic(expected = "Halation primitive identities")]
+    fn empty_primitive_sweep() {
+        let root = native_capture::root("halation-frame");
+        let (manifest, mut captured) = native_capture::load(&root);
+        captured["primitives"].as_array_mut().unwrap().clear();
+        compare_capture(&captured, &manifest, &root);
     }
 }

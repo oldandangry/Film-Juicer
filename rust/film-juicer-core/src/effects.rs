@@ -20,6 +20,14 @@ pub enum Error {
     Probability,
 }
 
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("physical defect slot probability must be in [0, 0.25)")
+    }
+}
+
+impl std::error::Error for Error {}
+
 #[derive(Debug)]
 pub struct Dust {
     cell_width_mm: f32,
@@ -106,12 +114,31 @@ pub struct Scratch {
     strength_max: f32,
 }
 
+/// Resolved dust and scratch policy for one physical surface.
+#[derive(Debug)]
+pub struct Defects {
+    dust: Dust,
+    scratch: Scratch,
+}
+
+impl Defects {
+    pub fn dust(&self) -> &Dust {
+        &self.dust
+    }
+
+    pub fn scratch(&self) -> &Scratch {
+        &self.scratch
+    }
+
+    fn active(&self) -> bool {
+        self.dust.slot_probability > 0.0 || self.scratch.slot_probability > 0.0
+    }
+}
+
 #[derive(Debug)]
 pub struct Recipe {
-    film_dust: Dust,
-    film_scratch: Scratch,
-    gate_dust: Dust,
-    gate_scratch: Scratch,
+    film: Defects,
+    gate: Defects,
     gate_weave_amount: f64,
     active: bool,
     hash: u64,
@@ -371,52 +398,56 @@ impl Dust {
         let enabled = self.slot_probability > 0.0;
         hash::update_bytes(identity, &[u8::from(enabled)]);
         if enabled {
-            for value in [
-                self.cell_width_mm,
-                self.cell_height_mm,
-                self.slot_probability,
-                self.softness_min_mm,
-                self.softness_max_mm,
-                self.softness_size_cap_fraction,
-                self.support_x_mm,
-                self.support_y_mm,
-                self.fiber_fraction,
-                self.fiber_drift_fraction,
-                self.fiber_first_knot_min,
-                self.fiber_first_knot_max,
-                self.fiber_second_knot_min,
-                self.fiber_second_knot_max,
-                self.fiber_interior_width_min_fraction,
-                self.fiber_interior_width_max_fraction,
-                self.diameter_min_mm,
-                self.diameter_bulk_max_mm,
-                self.diameter_max_mm,
-                self.diameter_tail_fraction,
-                self.fiber_length_min_mm,
-                self.fiber_length_max_mm,
-                self.fiber_width_min_mm,
-                self.fiber_width_max_mm,
-                self.opacity_faint_cumulative,
-                self.opacity_intermediate_cumulative,
-                self.compact_opacity_min,
-                self.compact_opacity_faint_end,
-                self.compact_opacity_intermediate_end,
-                self.compact_opacity_max,
-                self.fiber_opacity_min,
-                self.fiber_opacity_faint_end,
-                self.fiber_opacity_intermediate_end,
-                self.fiber_opacity_max,
-                self.compact_dominant_aspect_min,
-                self.compact_dominant_aspect_max,
-                self.compact_subsidiary_scale_min,
-                self.compact_subsidiary_scale_max,
-                self.compact_subsidiary_aspect_min,
-                self.compact_subsidiary_aspect_max,
-                self.compact_subsidiary_offset_max,
-                self.compact_subsidiary_angle_max_radians,
-            ] {
-                hash::update_bytes(identity, &value.to_bits().to_le_bytes());
-            }
+            self.append_fields(identity);
+        }
+    }
+
+    fn append_fields(&self, identity: &mut u64) {
+        for value in [
+            self.cell_width_mm,
+            self.cell_height_mm,
+            self.slot_probability,
+            self.softness_min_mm,
+            self.softness_max_mm,
+            self.softness_size_cap_fraction,
+            self.support_x_mm,
+            self.support_y_mm,
+            self.fiber_fraction,
+            self.fiber_drift_fraction,
+            self.fiber_first_knot_min,
+            self.fiber_first_knot_max,
+            self.fiber_second_knot_min,
+            self.fiber_second_knot_max,
+            self.fiber_interior_width_min_fraction,
+            self.fiber_interior_width_max_fraction,
+            self.diameter_min_mm,
+            self.diameter_bulk_max_mm,
+            self.diameter_max_mm,
+            self.diameter_tail_fraction,
+            self.fiber_length_min_mm,
+            self.fiber_length_max_mm,
+            self.fiber_width_min_mm,
+            self.fiber_width_max_mm,
+            self.opacity_faint_cumulative,
+            self.opacity_intermediate_cumulative,
+            self.compact_opacity_min,
+            self.compact_opacity_faint_end,
+            self.compact_opacity_intermediate_end,
+            self.compact_opacity_max,
+            self.fiber_opacity_min,
+            self.fiber_opacity_faint_end,
+            self.fiber_opacity_intermediate_end,
+            self.fiber_opacity_max,
+            self.compact_dominant_aspect_min,
+            self.compact_dominant_aspect_max,
+            self.compact_subsidiary_scale_min,
+            self.compact_subsidiary_scale_max,
+            self.compact_subsidiary_aspect_min,
+            self.compact_subsidiary_aspect_max,
+            self.compact_subsidiary_offset_max,
+            self.compact_subsidiary_angle_max_radians,
+        ] {
+            hash::update_bytes(identity, &value.to_bits().to_le_bytes());
         }
     }
 }
@@ -650,46 +681,50 @@ impl Scratch {
         let enabled = self.slot_probability > 0.0;
         hash::update_bytes(identity, &[u8::from(enabled)]);
         if enabled {
-            for value in [
-                self.cell_width_mm,
-                self.cell_height_mm,
-                self.slot_probability,
-                self.softness_min_mm,
-                self.softness_max_mm,
-                self.softness_size_cap_fraction,
-                self.support_x_mm,
-                self.support_y_mm,
-                self.length_min_mm,
-                self.length_bulk_max_mm,
-                self.length_max_mm,
-                self.length_tail_fraction,
-                self.width_min_mm,
-                self.width_bulk_max_mm,
-                self.width_max_mm,
-                self.width_tail_fraction,
-                self.drift_fraction,
-                self.first_knot_min,
-                self.first_knot_max,
-                self.second_knot_min,
-                self.second_knot_max,
-                self.interior_width_min_fraction,
-                self.interior_width_max_fraction,
-                self.interior_depth_min_fraction,
-                self.interior_depth_max_fraction,
-                self.endpoint_abrupt_probability,
-                self.interruption_probability,
-                self.gap_center_min,
-                self.gap_center_max,
-                self.gap_span_min,
-                self.gap_span_max,
-                self.scuff_probability,
-                self.scuff_length_max_mm,
-                self.scuff_angle_max_radians,
-                self.strength_min,
-                self.strength_max,
-            ] {
-                hash::update_bytes(identity, &value.to_bits().to_le_bytes());
-            }
+            self.append_fields(identity);
+        }
+    }
+
+    fn append_fields(&self, identity: &mut u64) {
+        for value in [
+            self.cell_width_mm,
+            self.cell_height_mm,
+            self.slot_probability,
+            self.softness_min_mm,
+            self.softness_max_mm,
+            self.softness_size_cap_fraction,
+            self.support_x_mm,
+            self.support_y_mm,
+            self.length_min_mm,
+            self.length_bulk_max_mm,
+            self.length_max_mm,
+            self.length_tail_fraction,
+            self.width_min_mm,
+            self.width_bulk_max_mm,
+            self.width_max_mm,
+            self.width_tail_fraction,
+            self.drift_fraction,
+            self.first_knot_min,
+            self.first_knot_max,
+            self.second_knot_min,
+            self.second_knot_max,
+            self.interior_width_min_fraction,
+            self.interior_width_max_fraction,
+            self.interior_depth_min_fraction,
+            self.interior_depth_max_fraction,
+            self.endpoint_abrupt_probability,
+            self.interruption_probability,
+            self.gap_center_min,
+            self.gap_center_max,
+            self.gap_span_min,
+            self.gap_span_max,
+            self.scuff_probability,
+            self.scuff_length_max_mm,
+            self.scuff_angle_max_radians,
+            self.strength_min,
+            self.strength_max,
+        ] {
+            hash::update_bytes(identity, &value.to_bits().to_le_bytes());
         }
     }
 }
@@ -699,10 +734,10 @@ fn recipe_hash(recipe: &Recipe) -> u64 {
         return 0;
     }
     let mut identity = hash::FNV_OFFSET;
-    recipe.film_dust.append_hash(&mut identity);
-    recipe.film_scratch.append_hash(&mut identity);
-    recipe.gate_dust.append_hash(&mut identity);
-    recipe.gate_scratch.append_hash(&mut identity);
+    recipe.film.dust.append_hash(&mut identity);
+    recipe.film.scratch.append_hash(&mut identity);
+    recipe.gate.dust.append_hash(&mut identity);
+    recipe.gate.scratch.append_hash(&mut identity);
     hash::update_bytes(
         &mut identity,
         &recipe.gate_weave_amount.to_bits().to_le_bytes(),
@@ -714,18 +749,20 @@ fn recipe_hash(recipe: &Recipe) -> u64 {
 impl Recipe {
     fn zero() -> Self {
         Self {
-            film_dust: Dust::zero(),
-            film_scratch: Scratch::zero(),
-            gate_dust: Dust::zero(),
-            gate_scratch: Scratch::zero(),
+            film: Defects {
+                dust: Dust::zero(),
+                scratch: Scratch::zero(),
+            },
+            gate: Defects {
+                dust: Dust::zero(),
+                scratch: Scratch::zero(),
+            },
             gate_weave_amount: 0.0,
             active: false,
             hash: 0,
         }
     }
     pub fn new(params: Params) -> Result<Self, Error> {
-        #[cfg(any(test, feature = "test-support"))]
-        let probability = test_support::take();
         if params.grain_active && params.grain_debug_view != 0 {
             return Ok(Self::zero());
         }
@@ -757,47 +794,34 @@ impl Recipe {
         );
         let gate_weave_amount = normalize_weave(params.gate_weave_amount);
         let mut recipe = Self {
-            film_dust,
-            film_scratch,
-            gate_dust,
-            gate_scratch,
+            film: Defects {
+                dust: film_dust,
+                scratch: film_scratch,
+            },
+            gate: Defects {
+                dust: gate_dust,
+                scratch: gate_scratch,
+            },
             gate_weave_amount,
             active: false,
             hash: 0,
         };
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(probability) = probability {
-            recipe.film_dust.slot_probability = probability;
-        }
-        for probability in [
-            recipe.film_dust.slot_probability,
-            recipe.gate_dust.slot_probability,
-            recipe.film_scratch.slot_probability,
-            recipe.gate_scratch.slot_probability,
-        ] {
-            if !probability.is_finite() || probability < 0.0 || probability >= 0.25 {
-                return Err(Error::Probability);
-            }
-        }
-        recipe.active = recipe.film_dust.slot_probability > 0.0
-            || recipe.film_scratch.slot_probability > 0.0
-            || recipe.gate_dust.slot_probability > 0.0
-            || recipe.gate_scratch.slot_probability > 0.0
-            || recipe.gate_weave_amount > 0.0;
+        validate_probabilities([
+            recipe.film.dust.slot_probability,
+            recipe.gate.dust.slot_probability,
+            recipe.film.scratch.slot_probability,
+            recipe.gate.scratch.slot_probability,
+        ])?;
+        recipe.active =
+            recipe.film.active() || recipe.gate.active() || recipe.gate_weave_amount > 0.0;
         recipe.hash = recipe_hash(&recipe);
         Ok(recipe)
     }
-    pub fn film_dust(&self) -> &Dust {
-        &self.film_dust
+    pub fn film(&self) -> &Defects {
+        &self.film
     }
-    pub fn film_scratch(&self) -> &Scratch {
-        &self.film_scratch
-    }
-    pub fn gate_dust(&self) -> &Dust {
-        &self.gate_dust
-    }
-    pub fn gate_scratch(&self) -> &Scratch {
-        &self.gate_scratch
+    pub fn gate(&self) -> &Defects {
+        &self.gate
     }
     pub fn gate_weave_amount(&self) -> f64 {
         self.gate_weave_amount
@@ -810,51 +834,16 @@ impl Recipe {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support {
-    use std::cell::Cell;
-    thread_local! {static PROBABILITY: Cell<Option<f32>> = const {Cell::new(None)};}
-    /// Substitute one computed probability immediately before the real guard.
-    pub fn substitute_next_probability(probability: f32) {
-        PROBABILITY.set(Some(probability));
+fn validate_probabilities(probabilities: [f32; 4]) -> Result<(), Error> {
+    if probabilities.into_iter().any(|p| !(0.0..0.25).contains(&p)) {
+        return Err(Error::Probability);
     }
-    pub(super) fn take() -> Option<f32> {
-        PROBABILITY.take()
-    }
-}
-
-fn bounded(value: f64, fallback: f64, lo: f64, hi: f64) -> f64 {
-    if value.is_finite() {
-        value.clamp(lo, hi)
-    } else {
-        fallback
-    }
-}
-fn bounded_float(value: f64, fallback: f32, lo: f64, hi: f64) -> f32 {
-    bounded(value, f64::from(fallback), lo, hi) as f32
-}
-
-pub struct CaptureControls {
-    pub film_dust: f64,
-    pub gate_dust: f64,
-    pub film_scratch: f64,
-    pub gate_scratch: f64,
-    pub gate_weave: f64,
-}
-impl CaptureControls {
-    pub fn complete(self, p: &mut crate::recipe::Params) {
-        p.film_dust_amount = bounded_float(self.film_dust, 0.0, 0.0, 10.0);
-        p.gate_dust_amount = bounded_float(self.gate_dust, 0.0, 0.0, 10.0);
-        p.film_scratch_amount = bounded_float(self.film_scratch, 0.0, 0.0, 10.0);
-        p.gate_scratch_amount = bounded_float(self.gate_scratch, 0.0, 0.0, 10.0);
-        p.gate_weave_amount = bounded(self.gate_weave, 0.0, 0.0, 10.0);
-    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_cases::RowCases;
     use serde_json::{Value, json};
     use std::path::PathBuf;
 
@@ -866,7 +855,7 @@ mod tests {
             (false, false) => "linux-release",
         };
         let directory =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/film/effects-fixtures");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/film/effects");
         let manifest: Value =
             serde_json::from_slice(&std::fs::read(directory.join("manifest.json")).unwrap())
                 .unwrap();
@@ -978,8 +967,8 @@ mod tests {
         ]
     }
     fn project(value: &Recipe) -> Value {
-        json!({"film_dust": dust(value.film_dust()), "film_scratch": scratch(value.film_scratch()),
-            "gate_dust": dust(value.gate_dust()), "gate_scratch": scratch(value.gate_scratch()),
+        json!({"film_dust": dust(value.film().dust()), "film_scratch": scratch(value.film().scratch()),
+            "gate_dust": dust(value.gate().dust()), "gate_scratch": scratch(value.gate().scratch()),
             "weave": value.gate_weave_amount().to_bits(), "active": value.active(), "hash": value.hash()})
     }
     #[test]
@@ -987,13 +976,19 @@ mod tests {
         let fixture = fixture();
         let rows = fixture["cases"].as_array().unwrap();
         assert_eq!(rows.len(), 220);
-        let mut cases = RowCases::new(
-            "film-effects-recipes",
-            rows.iter().map(|row| row["id"].as_str().unwrap()),
-        );
+        let cases_ids: Vec<_> =
+            IntoIterator::into_iter(rows.iter().map(|row| row["id"].as_str().unwrap()))
+                .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+                .collect();
+        assert!(!cases_ids.is_empty(), "film-effects-recipes");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(cases_remaining.len(), cases_count, "film-effects-recipes");
         let mut mismatches = Vec::new();
         for row in rows {
-            let case = cases.case(row["id"].as_str().unwrap());
+            let case = AsRef::<str>::as_ref(&(row["id"].as_str().unwrap())).to_owned();
             let actual = project(&Recipe::new(params(&row["controls"])).unwrap());
             if actual != row["recipe"] {
                 let mut fields = Vec::new();
@@ -1022,7 +1017,10 @@ mod tests {
                 }
                 mismatches.push(format!("{}: {}", row["id"], fields.join(", ")));
             } else {
-                case.passed();
+                assert!(
+                    cases_remaining.remove(&case),
+                    "unexpected or repeated comparison: {case}"
+                );
             }
         }
         println!(
@@ -1031,7 +1029,10 @@ mod tests {
             mismatches.len()
         );
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
     #[test]
     fn actual_probability_guard_and_entry_consumption_are_thread_local() {
@@ -1049,16 +1050,25 @@ mod tests {
             ("negative-one", -1.0),
             ("quarter", 0.25),
         ];
-        let mut cases = RowCases::new(
-            "effects-probability-guard",
-            probabilities.iter().map(|(id, _)| *id),
+        let cases_ids: Vec<_> = IntoIterator::into_iter(probabilities.iter().map(|(id, _)| *id))
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(!cases_ids.is_empty(), "effects-probability-guard");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "effects-probability-guard"
         );
         for (id, probability) in probabilities {
-            let case = cases.case(id);
-            test_support::substitute_next_probability(probability);
-            assert_eq!(Recipe::new(controls).unwrap_err(), Error::Probability);
-            assert!(Recipe::new(controls).is_ok());
-            test_support::substitute_next_probability(probability);
+            let case = AsRef::<str>::as_ref(&(id)).to_owned();
+            assert_eq!(
+                validate_probabilities([probability, 0.0, 0.0, 0.0]),
+                Err(Error::Probability)
+            );
             let suppressed = Recipe::new(Params {
                 grain_active: true,
                 grain_debug_view: i32::MIN,
@@ -1067,17 +1077,15 @@ mod tests {
             .unwrap();
             assert_eq!(project(&suppressed), project(&Recipe::zero()));
             assert!(Recipe::new(controls).is_ok());
-            if id == "quarter" {
-                test_support::substitute_next_probability(0.25);
-                std::thread::spawn(move || assert!(Recipe::new(controls).is_ok()))
-                    .join()
-                    .unwrap();
-                assert_eq!(Recipe::new(controls).unwrap_err(), Error::Probability);
-                assert!(Recipe::new(controls).is_ok());
-            }
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
     #[test]
     fn owned_result_and_zero_identity_do_not_encode_readiness() {
@@ -1098,7 +1106,7 @@ mod tests {
             let recipe = Recipe::new(controls).unwrap();
             let expected = project(&recipe);
             controls.film_dust_amount = 0.0;
-            assert!(recipe.film_dust().slot_probability() > controls.film_dust_amount);
+            assert!(recipe.film().dust().slot_probability() > controls.film_dust_amount);
             (recipe, expected)
         };
         assert_eq!(project(&recipe), expected);

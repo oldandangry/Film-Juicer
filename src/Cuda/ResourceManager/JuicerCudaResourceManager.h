@@ -20,16 +20,19 @@ namespace JuicerCuda {
 
         struct RegistryContextSnapshot {
             std::uint64_t contextEpoch = 0;
+            bool inspectionOnly = false;
         };
 
         // Exact-context admission and explicit two-phase retirement.
-        bool registry_begin_submission(
-            const DeviceContextKey& key,
-            RegistryContextSnapshot& outSnapshot) noexcept;
+        std::uint64_t registry_inspect_context(const DeviceContextKey& key);
+        bool registry_accepts_epoch(const DeviceContextKey& key, std::uint64_t epoch);
+        bool registry_begin_submission(const DeviceContextKey& key, std::uint64_t epoch);
+        void registry_fail_epoch(const DeviceContextKey& key, const FjCudaRetirement& identity) noexcept;
         bool registry_note_submission_end(const DeviceContextKey& key) noexcept;
         bool registry_begin_owner_retire(
             const DeviceContextKey& key,
-            RegistryContextSnapshot& outSnapshot) noexcept;
+            const FjCudaRetirement* identity,
+            RegistryContextSnapshot& outSnapshot);
         bool registry_retire(const DeviceContextKey& key) noexcept;
         void registry_snapshot_context_keys(std::vector<DeviceContextKey>& outKeys);
 
@@ -51,7 +54,8 @@ namespace JuicerCuda {
             const ScratchRequestDescriptor& scratchRequest,
             void* cudaStreamOpaque,
             const char* commandName,
-            Failure& outError);
+            Failure& outError,
+            HalationCarrierHandoff* handoff = nullptr);
 
         bool command_ensure_spatial_dir_cached_log_raw_stage(
             SubmissionTransaction& transaction,
@@ -76,20 +80,24 @@ namespace JuicerCuda {
             void* cudaStreamOpaque,
             Failure& outError);
 
+        bool command_prepare_spatial_dir_raw_pair(
+            SubmissionTransaction& transaction,
+            JuicerCuda::Resources& resources,
+            const ScratchRequestDescriptor& scratchRequest,
+            void* cudaStreamOpaque,
+            JuicerCuda::SpatialDirRawPair& out,
+            bool& outCanRetry,
+            Failure& outError);
+
         bool command_ensure_spatial_dir_scratch(
             SubmissionTransaction& transaction,
             JuicerCuda::Resources& resources,
             const ScratchRequestDescriptor& scratchRequest,
             void* cudaStreamOpaque,
+            JuicerCuda::SpatialDirRawPair borrowedRaw,
+            bool& outCanRetry,
             Failure& outError);
 
-
-#if defined(JUICER_ALLOCATION_RETRY_TEST_HOOK)
-        bool test_allocation_retry(
-            bool (*action)(Failure&),
-            bool (*reclaim)(std::size_t&, Failure&),
-            Failure& failure);
-#endif
 
         void rollback_submission(SubmissionTransaction& transaction) noexcept;
 

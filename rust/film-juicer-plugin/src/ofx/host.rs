@@ -1,5 +1,6 @@
 //! Raw host storage and callback-local capabilities. No foreign call holds MODULE.
 
+use super::ofx_str;
 use std::ffi::{CStr, c_char, c_void};
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -9,11 +10,27 @@ use std::sync::Arc;
 use crate::runtime::Runtime;
 
 use super::sys;
+#[cfg(all(windows, debug_assertions, not(test)))]
+use crate::cuda::edge::trace_startup;
+
+const IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT: &[u8] =
+    ofx_str(sys::kOfxImageEffectActionDescribeInContext).to_bytes();
+const IMAGE_EFFECT_CONTEXT_FILTER: &[u8] = ofx_str(sys::kOfxImageEffectContextFilter).to_bytes();
+const ACTION_LOAD: &[u8] = ofx_str(sys::kOfxActionLoad).to_bytes();
+const ACTION_UNLOAD: &[u8] = ofx_str(sys::kOfxActionUnload).to_bytes();
+const ACTION_DESCRIBE: &[u8] = ofx_str(sys::kOfxActionDescribe).to_bytes();
+const ACTION_CREATE_INSTANCE: &[u8] = ofx_str(sys::kOfxActionCreateInstance).to_bytes();
+const ACTION_DESTROY_INSTANCE: &[u8] = ofx_str(sys::kOfxActionDestroyInstance).to_bytes();
+const ACTION_BEGIN_INSTANCE_CHANGED: &[u8] =
+    ofx_str(sys::kOfxActionBeginInstanceChanged).to_bytes();
+const ACTION_INSTANCE_CHANGED: &[u8] = ofx_str(sys::kOfxActionInstanceChanged).to_bytes();
+const ACTION_END_INSTANCE_CHANGED: &[u8] = ofx_str(sys::kOfxActionEndInstanceChanged).to_bytes();
+const IMAGE_EFFECT_ACTION_RENDER: &[u8] = ofx_str(sys::kOfxImageEffectActionRender).to_bytes();
 
 mod instance_access;
 mod image;
 mod default_actions;
-
+pub(super) use image::{Image, RenderArgs};
 pub(crate) use instance_access::{InstanceHandles, ParameterAccess, copy_bytes};
 
 #[derive(Clone, Copy, Debug)]
@@ -49,12 +66,29 @@ impl Status {
         })
     }
 
-    pub(super) fn runtime(error: crate::cuda::Failure) -> Self {
+    pub(super) fn runtime(error: &crate::cuda::Failure) -> Self {
         if error.status.category == crate::cuda::sys::FJ_STATUS_ALLOCATION_FAILURE {
             Self(sys::kOfxStatErrMemory)
         } else {
             Self::FAILED
         }
+    }
+}
+
+impl Suites {
+    pub(super) fn log_lifecycle_failure(self, id: &CStr, failure: &crate::cuda::Failure) {
+        let text = failure.diagnostic_c_str();
+        // SAFETY: The acquired V1 function remains live. This synchronous call
+        // has no effect handle, and only the fixed format interprets percent signs.
+        let _ = unsafe {
+            (self.message)(
+                std::ptr::null_mut(),
+                ofx_str(sys::kOfxMessageLog).as_ptr(),
+                id.as_ptr(),
+                c"%s".as_ptr(),
+                text.as_ptr(),
+            )
+        };
     }
 }
 
@@ -136,6 +170,7 @@ pub(super) struct Suites {
     parameter_property:
         unsafe extern "C" fn(sys::OfxParamHandle, *mut sys::OfxPropertySetHandle) -> i32,
     parameter_get: unsafe extern "C" fn(sys::OfxParamHandle, ...) -> i32,
+    parameter_get_at_time: unsafe extern "C" fn(sys::OfxParamHandle, sys::OfxTime, ...) -> i32,
     parameter_set: unsafe extern "C" fn(sys::OfxParamHandle, ...) -> i32,
 }
 
@@ -145,14 +180,25 @@ impl Binding {
         // Load is reserved, but no lock is held across these reentrant calls.
         let (property, effect, parameter, message) = unsafe {
             (
-                (self.fetch)(self.handle, c"OfxPropertySuite".as_ptr(), 1),
-                (self.fetch)(self.handle, c"OfxImageEffectSuite".as_ptr(), 1),
-                (self.fetch)(self.handle, c"OfxParameterSuite".as_ptr(), 1),
-                (self.fetch)(self.handle, c"OfxMessageSuite".as_ptr(), 1),
+                (self.fetch)(self.handle, ofx_str(sys::kOfxPropertySuite).as_ptr(), 1),
+                (self.fetch)(self.handle, ofx_str(sys::kOfxImageEffectSuite).as_ptr(), 1),
+                (self.fetch)(self.handle, ofx_str(sys::kOfxParameterSuite).as_ptr(), 1),
+                (self.fetch)(self.handle, ofx_str(sys::kOfxMessageSuite).as_ptr(), 1),
             )
         };
-        if property.is_null() || effect.is_null() || parameter.is_null() || message.is_null() {
-            return Err(Status::MISSING_FEATURE);
+        for (suite, name) in [
+            (property, "OfxPropertySuite"),
+            (effect, "OfxImageEffectSuite"),
+            (parameter, "OfxParameterSuite"),
+            (message, "OfxMessageSuite"),
+        ] {
+            if suite.is_null() {
+                #[cfg(all(windows, debug_assertions, not(test)))]
+                trace_startup(format_args!("fetchSuite {name} V1 unavailable"));
+                #[cfg(not(all(windows, debug_assertions, not(test))))]
+                let _ = name;
+                return Err(Status::MISSING_FEATURE);
+            }
         }
         // SAFETY: Each successful V1 fetch names the corresponding initialized
         // vendored suite. Copy tables locally; no host-storage reference escapes.
@@ -164,40 +210,47 @@ impl Binding {
                 message.cast::<sys::OfxMessageSuiteV1>().read(),
             )
         };
-        // Message V1 remains a required Load slot. Core route resolution is
-        // total; no unreachable message branch or unused function is retained.
-        message.message.ok_or(Status::MISSING_FEATURE)?;
+        macro_rules! required {
+            ($suite:ident.$slot:ident) => {
+                $suite.$slot.ok_or_else(|| {
+                    #[cfg(all(windows, debug_assertions, not(test)))]
+                    trace_startup(format_args!(concat!(
+                        "missing V1 function ",
+                        stringify!($suite),
+                        ".",
+                        stringify!($slot)
+                    )));
+                    Status::MISSING_FEATURE
+                })?
+            };
+        }
+        let message = required!(message.message);
         Ok(Suites {
-            effect_properties: effect.getPropertySet.ok_or(Status::MISSING_FEATURE)?,
-            parameters: effect.getParamSet.ok_or(Status::MISSING_FEATURE)?,
-            parameter_properties: parameter
-                .paramSetGetPropertySet
-                .ok_or(Status::MISSING_FEATURE)?,
-            set_string: property.propSetString.ok_or(Status::MISSING_FEATURE)?,
-            set_int: property.propSetInt.ok_or(Status::MISSING_FEATURE)?,
-            dimension: property.propGetDimension.ok_or(Status::MISSING_FEATURE)?,
-            get_string: property.propGetString.ok_or(Status::MISSING_FEATURE)?,
-            set_double: property.propSetDouble.ok_or(Status::MISSING_FEATURE)?,
-            define_clip: effect.clipDefine.ok_or(Status::MISSING_FEATURE)?,
-            define_parameter: parameter.paramDefine.ok_or(Status::MISSING_FEATURE)?,
-            get_pointer: property.propGetPointer.ok_or(Status::MISSING_FEATURE)?,
-            set_pointer: property.propSetPointer.ok_or(Status::MISSING_FEATURE)?,
-            get_int: property.propGetInt.ok_or(Status::MISSING_FEATURE)?,
-            clip_image: effect.clipGetImage.ok_or(Status::MISSING_FEATURE)?,
-            release_image: effect.clipReleaseImage.ok_or(Status::MISSING_FEATURE)?,
-            clip_region: effect
-                .clipGetRegionOfDefinition
-                .ok_or(Status::MISSING_FEATURE)?,
-            abort: effect.abort.ok_or(Status::MISSING_FEATURE)?,
-            message: message.message.ok_or(Status::MISSING_FEATURE)?,
-            get_double: property.propGetDouble.ok_or(Status::MISSING_FEATURE)?,
-            clip_handle: effect.clipGetHandle.ok_or(Status::MISSING_FEATURE)?,
-            parameter_handle: parameter.paramGetHandle.ok_or(Status::MISSING_FEATURE)?,
-            parameter_property: parameter
-                .paramGetPropertySet
-                .ok_or(Status::MISSING_FEATURE)?,
-            parameter_get: parameter.paramGetValue.ok_or(Status::MISSING_FEATURE)?,
-            parameter_set: parameter.paramSetValue.ok_or(Status::MISSING_FEATURE)?,
+            effect_properties: required!(effect.getPropertySet),
+            parameters: required!(effect.getParamSet),
+            parameter_properties: required!(parameter.paramSetGetPropertySet),
+            set_string: required!(property.propSetString),
+            set_int: required!(property.propSetInt),
+            dimension: required!(property.propGetDimension),
+            get_string: required!(property.propGetString),
+            set_double: required!(property.propSetDouble),
+            define_clip: required!(effect.clipDefine),
+            define_parameter: required!(parameter.paramDefine),
+            get_pointer: required!(property.propGetPointer),
+            set_pointer: required!(property.propSetPointer),
+            get_int: required!(property.propGetInt),
+            clip_image: required!(effect.clipGetImage),
+            release_image: required!(effect.clipReleaseImage),
+            clip_region: required!(effect.clipGetRegionOfDefinition),
+            abort: required!(effect.abort),
+            message,
+            get_double: required!(property.propGetDouble),
+            clip_handle: required!(effect.clipGetHandle),
+            parameter_handle: required!(parameter.paramGetHandle),
+            parameter_property: required!(parameter.paramGetPropertySet),
+            parameter_get: required!(parameter.paramGetValue),
+            parameter_get_at_time: required!(parameter.paramGetValueAtTime),
+            parameter_set: required!(parameter.paramSetValue),
         })
     }
 }
@@ -271,18 +324,8 @@ impl<'a> Callback<'a> {
         Ok((first, parameters))
     }
 
-    fn validate_descriptor(&self) -> Result<(), Status> {
-        let mut unused = std::ptr::null_mut();
-        // SAFETY: OFXS validates via a second acquisition before authored writes.
-        // This unused output may be null or differ; the first handle owns writes.
-        Status::acquisition(unsafe {
-            (self.loaded.suites.effect_properties)(self.effect, &mut unused)
-        })
-    }
-
     pub(crate) fn descriptor_properties(&self) -> Result<Properties<'_>, Status> {
         let (first, _) = self.descriptor_handles()?;
-        self.validate_descriptor()?;
         Ok(Properties {
             callback: self,
             handle: first,
@@ -297,7 +340,7 @@ impl<'a> Callback<'a> {
         Status::property(unsafe {
             (self.loaded.suites.get_string)(
                 self.input,
-                c"OfxImageEffectPropContext".as_ptr(),
+                ofx_str(sys::kOfxImageEffectPropContext).as_ptr(),
                 0,
                 &mut context,
             )
@@ -308,7 +351,7 @@ impl<'a> Callback<'a> {
         // SAFETY: Accepted nonnull propGetString supplies a terminated string
         // until the next host call. No reference to its storage escapes here.
         let filter = match unsafe { CStr::from_ptr(context) }.to_bytes() {
-            b"OfxImageEffectContextFilter" => true,
+            IMAGE_EFFECT_CONTEXT_FILTER => true,
             b"OfxImageEffectContextGenerator"
             | b"OfxImageEffectContextTransition"
             | b"OfxImageEffectContextPaint"
@@ -316,7 +359,6 @@ impl<'a> Callback<'a> {
             | b"OfxImageEffectContextRetimer" => false,
             _ => return Err(Status::FAILED),
         };
-        self.validate_descriptor()?;
         if !filter {
             return Ok(None);
         }
@@ -341,15 +383,7 @@ impl<'a> Callback<'a> {
     pub(crate) fn catalog(
         &self,
     ) -> Result<Option<Arc<film_juicer_core::profile::Catalog>>, Status> {
-        #[cfg(feature = "test-support")]
-        if test_support::context_fault(2) {
-            return Err(Status::MEMORY);
-        }
         let catalog = self.loaded.runtime.assets().catalog();
-        #[cfg(feature = "test-support")]
-        if test_support::context_fault(1) {
-            return Ok(None);
-        }
         match catalog {
             Ok(catalog) => {
                 if i32::try_from(catalog.films().len()).is_err()
@@ -359,7 +393,13 @@ impl<'a> Callback<'a> {
                 }
                 Ok(Some(catalog))
             }
-            Err(film_juicer_core::assets::AssetError::Catalog(_)) => Ok(None),
+            Err(film_juicer_core::assets::AssetError::Catalog(error)) => {
+                #[cfg(all(windows, debug_assertions, not(test)))]
+                trace_startup(format_args!("Filter catalog: {error}"));
+                #[cfg(not(all(windows, debug_assertions, not(test))))]
+                drop(error);
+                Ok(None)
+            }
             Err(_) => Err(Status::FAILED),
         }
     }
@@ -378,10 +418,6 @@ impl<'a> Parameters<'a> {
     pub(crate) fn define(&self, kind: &CStr, name: &CStr) -> Result<Properties<'_>, Status> {
         if self.handle.is_null() {
             return Err(Status::BAD_HANDLE);
-        }
-        #[cfg(feature = "test-support")]
-        if test_support::context_fault(4) {
-            panic!("OFX context declaration panic");
         }
         let mut handle = std::ptr::null_mut();
         // SAFETY: The admitted nonnull parameter set and immediate C strings
@@ -409,17 +445,41 @@ pub(crate) struct Properties<'a> {
     handle: sys::OfxPropertySetHandle,
 }
 
+pub(super) enum OptionalProperty<'a> {
+    ShortLabel(&'a CStr),
+    LongLabel(&'a CStr),
+    Hint(&'a CStr),
+    ClosedGroup,
+}
+
 impl Properties<'_> {
+    pub(super) fn set_optional(&self, property: OptionalProperty<'_>) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "OFXS treats host rejection of these presentation properties as nonfatal. Callers prepare any fallible storage first."
+        )]
+        let _ = match property {
+            OptionalProperty::ShortLabel(label) => {
+                self.set_string(ofx_str(sys::kOfxPropShortLabel), 0, label)
+            }
+            OptionalProperty::LongLabel(label) => {
+                self.set_string(ofx_str(sys::kOfxPropLongLabel), 0, label)
+            }
+            OptionalProperty::Hint(hint) => {
+                self.set_string(ofx_str(sys::kOfxParamPropHint), 0, hint)
+            }
+            OptionalProperty::ClosedGroup => {
+                self.set_int(ofx_str(sys::kOfxParamPropGroupOpen), 0, 0)
+            }
+        };
+    }
+
     pub(crate) fn set_catalog_string(
         &self,
         name: &CStr,
         index: i32,
         text: &str,
     ) -> Result<(), Status> {
-        #[cfg(feature = "test-support")]
-        if test_support::context_fault(3) {
-            return Err(Status::MEMORY);
-        }
         // Preserve std::string::c_str() prefix semantics without changing the
         // catalog's full keys or retaining owned foreign-string storage.
         let bytes = text.as_bytes();
@@ -447,14 +507,21 @@ impl Properties<'_> {
     pub(crate) fn set_string(&self, name: &CStr, index: i32, value: &CStr) -> Result<(), Status> {
         // SAFETY: Required property handle and copied suite remain callback-live;
         // C strings are immutable through this immediate foreign call.
-        Status::property(unsafe {
+        let code = unsafe {
             (self.callback.loaded.suites.set_string)(
                 self.handle,
                 name.as_ptr(),
                 index,
                 value.as_ptr(),
             )
-        })
+        };
+        #[cfg(all(windows, debug_assertions, not(test)))]
+        if name.to_bytes() == ofx_str(sys::kOfxImageEffectPropCudaStreamSupported).to_bytes()
+            && Status::acquisition(code).is_err()
+        {
+            trace_startup(format_args!("propSetString {name:?} raw_status={code}"));
+        }
+        Status::property(code)
     }
 
     pub(crate) fn set_int(&self, name: &CStr, index: i32, value: i32) -> Result<(), Status> {
@@ -476,8 +543,6 @@ impl Properties<'_> {
 
 fn contained(operation: impl FnOnce() -> Result<(), Status>) -> i32 {
     let result = catch_unwind(AssertUnwindSafe(operation));
-    #[cfg(feature = "test-support")]
-    test_support::pause(1);
     match result {
         Ok(result) => result.map_or_else(Status::code, |()| sys::kOfxStatOK),
         Err(_) => sys::kOfxStatFailed,
@@ -490,8 +555,6 @@ fn contained(operation: impl FnOnce() -> Result<(), Status>) -> i32 {
 unsafe extern "C" fn set_host(host: *mut sys::OfxHost) {
     let _ = contained(|| {
         super::bind(|| {
-            #[cfg(feature = "test-support")]
-            test_support::checkpoint(2);
             if host.is_null() {
                 None
             } else {
@@ -520,26 +583,38 @@ unsafe extern "C" fn main_entry(
     input: sys::OfxPropertySetHandle,
     output: sys::OfxPropertySetHandle,
 ) -> i32 {
-    contained(|| {
+    #[cfg(all(windows, debug_assertions, not(test)))]
+    let mut startup_action = None;
+    let result = contained(|| {
         if action.is_null() {
             return Err(Status::BAD_HANDLE);
         }
         // SAFETY: A nonnull OFX action is a caller-owned terminated string live
         // through return. No numeric pointer test can establish that contract.
         let action = unsafe { CStr::from_ptr(action) };
+        #[cfg(all(windows, debug_assertions, not(test)))]
+        {
+            startup_action = match action.to_bytes() {
+                ACTION_LOAD => Some("Load"),
+                ACTION_DESCRIBE => Some("Describe"),
+                IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT => Some("DescribeInContext"),
+                _ => None,
+            };
+            if let Some(name) = startup_action {
+                trace_startup(format_args!("{name} enter"));
+            }
+        }
         match action.to_bytes() {
-            b"OfxActionLoad" => super::load(),
-            b"OfxActionUnload" => super::unload(),
-            b"OfxActionDescribe" | b"OfxImageEffectActionDescribeInContext" => {
-                let in_context = action.to_bytes() == b"OfxImageEffectActionDescribeInContext";
+            ACTION_LOAD => super::load(),
+            ACTION_UNLOAD => super::unload(),
+            ACTION_DESCRIBE | IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT => {
+                let in_context = action.to_bytes() == IMAGE_EFFECT_ACTION_DESCRIBE_IN_CONTEXT;
                 if handle.is_null() || (in_context && input.is_null()) {
                     return Err(Status::BAD_HANDLE);
                 }
                 let admission = super::admit()?;
                 let callback = Callback::new(&admission, handle.cast_mut().cast(), input);
                 match catch_unwind(AssertUnwindSafe(|| {
-                    #[cfg(feature = "test-support")]
-                    test_support::checkpoint(1);
                     if in_context {
                         super::actions::describe_in_context(&callback)
                     } else {
@@ -548,26 +623,20 @@ unsafe extern "C" fn main_entry(
                 })) {
                     Ok(result) => result,
                     Err(_) => {
-                        #[cfg(feature = "test-support")]
-                        test_support::pause(2);
                         // Keep Admission live until matching-owner invalidation
                         // completes; terminal close cannot pass through this gap.
                         super::fail_admission(&admission);
-                        #[cfg(feature = "test-support")]
-                        if in_context {
-                            test_support::pause(16);
-                        }
                         Err(Status::FAILED)
                     }
                 }
             }
-            b"OfxActionCreateInstance"
-            | b"OfxActionDestroyInstance"
-            | b"OfxActionBeginInstanceChanged"
-            | b"OfxActionInstanceChanged"
-            | b"OfxActionEndInstanceChanged" => {
-                let create = action.to_bytes() == b"OfxActionCreateInstance";
-                let destroy = action.to_bytes() == b"OfxActionDestroyInstance";
+            ACTION_CREATE_INSTANCE
+            | ACTION_DESTROY_INSTANCE
+            | ACTION_BEGIN_INSTANCE_CHANGED
+            | ACTION_INSTANCE_CHANGED
+            | ACTION_END_INSTANCE_CHANGED => {
+                let create = action.to_bytes() == ACTION_CREATE_INSTANCE;
+                let destroy = action.to_bytes() == ACTION_DESTROY_INSTANCE;
                 if handle.is_null() || (!create && !destroy && input.is_null()) {
                     return Err(Status::BAD_HANDLE);
                 }
@@ -579,7 +648,7 @@ unsafe extern "C" fn main_entry(
                     } else if destroy {
                         callback.destroy()
                     } else {
-                        callback.change_action(action.to_bytes() == b"OfxActionInstanceChanged")?;
+                        callback.change_action(action.to_bytes() == ACTION_INSTANCE_CHANGED)?;
                         Err(Status(sys::kOfxStatReplyDefault))
                     }
                 })) {
@@ -592,7 +661,7 @@ unsafe extern "C" fn main_entry(
                     }
                 }
             }
-            b"OfxImageEffectActionRender" => {
+            IMAGE_EFFECT_ACTION_RENDER => {
                 if handle.is_null() || input.is_null() {
                     return Err(Status::BAD_HANDLE);
                 }
@@ -630,7 +699,12 @@ unsafe extern "C" fn main_entry(
             }
             _ => Err(Status(sys::kOfxStatReplyDefault)),
         }
-    })
+    });
+    #[cfg(all(windows, debug_assertions, not(test)))]
+    if let Some(name) = startup_action {
+        trace_startup(format_args!("{name} status={result}"));
+    }
+    result
 }
 
 struct Descriptor(sys::OfxPlugin);
@@ -641,7 +715,7 @@ struct Descriptor(sys::OfxPlugin);
 unsafe impl Sync for Descriptor {}
 
 static DESCRIPTOR: Descriptor = Descriptor(sys::OfxPlugin {
-    pluginApi: c"OfxImageEffectPluginAPI".as_ptr(),
+    pluginApi: ofx_str(sys::kOfxImageEffectPluginApi).as_ptr(),
     apiVersion: 1,
     pluginIdentifier: c"com.juicer.Juicer".as_ptr(),
     pluginVersionMajor: 1,
@@ -667,6 +741,3 @@ extern "C" fn fj_ofx_plugin(index: i32) -> *mut sys::OfxPlugin {
 
 const _: extern "C" fn() -> i32 = fj_ofx_plugin_count;
 const _: extern "C" fn(i32) -> *mut sys::OfxPlugin = fj_ofx_plugin;
-
-#[cfg(feature = "test-support")]
-pub(super) mod test_support;

@@ -1,3 +1,6 @@
+#include "Cuda/Diffusion/CufftBinding.h"
+#include <cstdio>
+#include "Cuda/JuicerCudaResourceOperations.h"
 #include "Cuda/Diffusion/JuicerCudaDiffusion.h"
 
 #include <array>
@@ -7,7 +10,15 @@
 #include <limits>
 #include <utility>
 
-namespace JuicerCuda::Diffusion::Detail {
+#if defined(JUICER_TEST_SEAMS)
+namespace JuicerTest {
+    void observe_diffusion_tile_load(const float* input, std::size_t stride, cudaStream_t stream) noexcept;
+    void observe_diffusion_tile_crop(const float* input, const float* output, std::size_t stride, cudaStream_t stream) noexcept;
+    cudaError_t diffusion_kernel_status(const char* stage, cudaError_t status) noexcept;
+} // namespace JuicerTest
+#endif
+
+namespace {
 
     constexpr int kThreadsPerBlock = 256;
     constexpr double kTwoPi =
@@ -45,28 +56,26 @@ namespace JuicerCuda::Diffusion::Detail {
         float normalization = 0.0f;
     };
 
-    JuicerCuda::Diffusion::LaunchResult validation_failure(
-        const char* stage,
-        int code) noexcept {
-        return {JuicerCuda::Diffusion::FailureApi::Validation, code, stage};
+    JuicerCuda::Diffusion::LaunchResult launch_failure(
+        const char* stage, FjStatus status, const char* api, int code) noexcept {
+        JuicerCuda::Diffusion::LaunchResult result;
+        result.stage = stage;
+        std::array<char, 256> message{};
+        std::snprintf(message.data(), message.size(), "DiffusionLaunchFailure api=%s code=%d stage=%s", api, code, stage);
+        JuicerCuda::set_failure(result.failure, status, message.data());
+        return result;
     }
 
-    JuicerCuda::Diffusion::LaunchResult cuda_failure(
-        const char* stage,
-        cudaError_t code) noexcept {
-        return {
-            JuicerCuda::Diffusion::FailureApi::Cuda,
-            static_cast<int>(code),
-            stage};
+    JuicerCuda::Diffusion::LaunchResult validation_failure(const char* stage, int code) noexcept {
+        return launch_failure(stage, {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0}, "validation", code);
     }
 
-    JuicerCuda::Diffusion::LaunchResult cufft_failure(
-        const char* stage,
-        cufftResult code) noexcept {
-        return {
-            JuicerCuda::Diffusion::FailureApi::Cufft,
-            static_cast<int>(code),
-            stage};
+    JuicerCuda::Diffusion::LaunchResult cuda_failure(const char* stage, cudaError_t code) noexcept {
+        return launch_failure(stage, JuicerCuda::runtime_failure_status(code), "cuda", static_cast<int>(code));
+    }
+
+    JuicerCuda::Diffusion::LaunchResult cufft_failure(const char* stage, cufftResult code) noexcept {
+        return launch_failure(stage, JuicerCuda::cufft_failure_status(code), "cufft", static_cast<int>(code));
     }
 
     JuicerCuda::Diffusion::LaunchResult success() noexcept {
@@ -80,9 +89,8 @@ namespace JuicerCuda::Diffusion::Detail {
             case SemanticRgbChannel::Green:
             case SemanticRgbChannel::Blue:
                 return true;
-            default:
-                return false;
         }
+        return false;
     }
 
     const std::array<double, Spektrafilm::DiffusionPsfComponents::kCount>&
@@ -182,7 +190,7 @@ namespace JuicerCuda::Diffusion::Detail {
 
     JuicerCuda::Diffusion::LaunchResult validate_package_request(
         const JuicerCuda::Diffusion::SpectrumBuildRequest& request) noexcept {
-        const auto planeValidation = validate_plane_request(
+        auto planeValidation = validate_plane_request(
             request,
             JuicerCuda::Diffusion::SemanticRgbChannel::Red);
         if (!planeValidation.ok()) {
@@ -327,7 +335,7 @@ namespace JuicerCuda::Diffusion::Detail {
         }
         blockValues[threadIdx.x] = storedAsDouble;
         __syncthreads();
-        for (int stride = kThreadsPerBlock / 2; stride > 0; stride /= 2) {
+        for (unsigned int stride = kThreadsPerBlock / 2; stride > 0; stride /= 2) {
             if (threadIdx.x < stride) {
                 blockValues[threadIdx.x] += blockValues[threadIdx.x + stride];
             }
@@ -349,7 +357,7 @@ namespace JuicerCuda::Diffusion::Detail {
         }
         blockValues[threadIdx.x] = local;
         __syncthreads();
-        for (int stride = kThreadsPerBlock / 2; stride > 0; stride /= 2) {
+        for (unsigned int stride = kThreadsPerBlock / 2; stride > 0; stride /= 2) {
             if (threadIdx.x < stride) {
                 blockValues[threadIdx.x] += blockValues[threadIdx.x + stride];
             }
@@ -399,7 +407,7 @@ namespace JuicerCuda::Diffusion::Detail {
         transform[row + layout.width + 1] = 0.0f;
     }
 
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) The signed index precedes its axis extent.
     __device__ long long reflect_index(long long index, int extent) {
         const long long period = 2LL * static_cast<long long>(extent - 1);
         long long value = index % period;
@@ -488,7 +496,11 @@ namespace JuicerCuda::Diffusion::Detail {
 
     JuicerCuda::Diffusion::LaunchResult check_kernel_launch(
         const char* stage) noexcept {
+#if defined(JUICER_TEST_SEAMS)
+        const cudaError_t result = JuicerTest::diffusion_kernel_status(stage, cudaPeekAtLastError());
+#else
         const cudaError_t result = cudaPeekAtLastError();
+#endif
         return result == cudaSuccess ? success() : cuda_failure(stage, result);
     }
 
@@ -526,6 +538,21 @@ namespace JuicerCuda::Diffusion::Detail {
             1.0f /
             static_cast<float>(request.layout.width * request.layout.height);
 
+        const cudaStream_t stream = request.stream;
+        const auto submitLoad = [&](const StageKernelLayout& layout) {
+#if defined(JUICER_TEST_SEAMS)
+            JuicerTest::observe_diffusion_tile_load(input, layout.frameRowStride, stream);
+#endif
+            load_reflect_tile_kernel<<<physicalBlocks, kThreadsPerBlock, 0, stream>>>(
+                request.execution.transformBuffer, input, layout);
+        };
+        const auto submitCrop = [&](const StageKernelLayout& layout, unsigned int blocks) {
+#if defined(JUICER_TEST_SEAMS)
+            JuicerTest::observe_diffusion_tile_crop(input, output, layout.frameRowStride, stream);
+#endif
+            crop_mix_tile_kernel<<<blocks, kThreadsPerBlock, 0, stream>>>(
+                input, output, request.execution.transformBuffer, layout);
+        };
         for (int tileY = 0; tileY < request.geometry.tileCountY; ++tileY) {
             const int originY = tileY * request.geometry.validTileHeight;
             const int remainingHeight = request.fullFrame.height - originY;
@@ -554,20 +581,13 @@ namespace JuicerCuda::Diffusion::Detail {
                     outputHeight,
                     static_cast<float>(request.geometry.scatterFraction)};
 
-                load_reflect_tile_kernel<<<
-                    physicalBlocks,
-                    kThreadsPerBlock,
-                    0,
-                    request.stream>>>(
-                    request.execution.transformBuffer,
-                    input,
-                    kernelLayout);
+                submitLoad(kernelLayout);
                 auto launch = check_kernel_launch("launch_load_reflect_tile");
                 if (!launch.ok()) {
                     return launch;
                 }
 
-                const cufftResult r2cResult = cufftExecR2C(
+                const cufftResult r2cResult = JuicerCuda::cufft_api().execR2c(
                     request.execution.r2cPlan,
                     request.execution.transformBuffer,
                     reinterpret_cast<cufftComplex*>(
@@ -590,7 +610,7 @@ namespace JuicerCuda::Diffusion::Detail {
                     return launch;
                 }
 
-                const cufftResult c2rResult = cufftExecC2R(
+                const cufftResult c2rResult = JuicerCuda::cufft_api().execC2r(
                     request.execution.c2rPlan,
                     reinterpret_cast<cufftComplex*>(
                         request.execution.transformBuffer),
@@ -606,15 +626,7 @@ namespace JuicerCuda::Diffusion::Detail {
                 if (!kernel_block_count(outputCount, outputBlocks)) {
                     return validation_failure("validate_stage_output_extent", 26);
                 }
-                crop_mix_tile_kernel<<<
-                    outputBlocks,
-                    kThreadsPerBlock,
-                    0,
-                    request.stream>>>(
-                    input,
-                    output,
-                    request.execution.transformBuffer,
-                    kernelLayout);
+                submitCrop(kernelLayout, outputBlocks);
                 launch = check_kernel_launch("launch_crop_mix_tile");
                 if (!launch.ok()) {
                     return launch;
@@ -624,31 +636,14 @@ namespace JuicerCuda::Diffusion::Detail {
         return success();
     }
 
-} // namespace JuicerCuda::Diffusion::Detail
+} // namespace
 
 namespace JuicerCuda::Diffusion {
-
-    using Detail::build_wrapped_psf_kernel;
-    using Detail::check_kernel_launch;
-    using Detail::clear_psf_padding_kernel;
-    using Detail::cuda_failure;
-    using Detail::cufft_failure;
-    using Detail::kernel_components;
-    using Detail::kThreadsPerBlock;
-    using Detail::launch_all_tiles;
-    using Detail::normalize_wrapped_psf_kernel;
-    using Detail::PsfKernelLayout;
-    using Detail::reduce_psf_sum_kernel;
-    using Detail::success;
-    using Detail::validate_package_request;
-    using Detail::validate_plane_request;
-    using Detail::validate_stage_request;
-    using Detail::validation_failure;
 
     LaunchResult build_psf_plane(
         const SpectrumBuildRequest& request,
         SemanticRgbChannel channel) noexcept {
-        const LaunchResult validation = validate_plane_request(request, channel);
+        LaunchResult validation = validate_plane_request(request, channel);
         if (!validation.ok()) {
             return validation;
         }
@@ -723,7 +718,7 @@ namespace JuicerCuda::Diffusion {
 
     LaunchResult build_spectrum_package(
         const SpectrumBuildRequest& request) noexcept {
-        const LaunchResult validation = validate_package_request(request);
+        LaunchResult validation = validate_package_request(request);
         if (!validation.ok()) {
             return validation;
         }
@@ -751,12 +746,12 @@ namespace JuicerCuda::Diffusion {
                 reinterpret_cast<double*>(destinations[channel]);
             planeRequest.normalizationScratchBytes =
                 static_cast<std::size_t>(request.layout.transformBytes);
-            const LaunchResult plane =
+            LaunchResult plane =
                 build_psf_plane(planeRequest, kChannels[channel]);
             if (!plane.ok()) {
                 return plane;
             }
-            const cufftResult transformResult = cufftExecR2C(
+            const cufftResult transformResult = ResourceOperations::execute_spectrum_r2c(
                 request.r2cPlan,
                 request.transformBuffer,
                 reinterpret_cast<cufftComplex*>(request.transformBuffer));
@@ -777,7 +772,7 @@ namespace JuicerCuda::Diffusion {
     }
 
     LaunchResult launch_stage(StageLaunchRequest& request) noexcept {
-        const LaunchResult validation = validate_stage_request(request);
+        LaunchResult validation = validate_stage_request(request);
         if (!validation.ok()) {
             return validation;
         }
@@ -792,7 +787,7 @@ namespace JuicerCuda::Diffusion {
             request.spectra.blue};
 
         for (int channel = 0; channel < 3; ++channel) {
-            const LaunchResult launched = launch_all_tiles(
+            LaunchResult launched = launch_all_tiles(
                 request,
                 *current[channel],
                 request.planes->auxiliary,

@@ -6,11 +6,13 @@ Toolkit 13.2. CMake invokes Cargo for the two-crate Rust workspace and links the
 resulting `film-juicer-plugin` static library into the OFX module.
 See the [ownership and maintenance map](../CONTRIBUTING.md#ownership-and-maintenance-map)
 for model, host, ABI and native execution entry points.
-The consumed OpenFX 1.4/Resolve OFXS variant and nlohmann JSON 3.12.0 are vendored;
-no sibling SDK checkout, Eigen, or package manager is required.
+The OpenFX 1.4 headers and the native tests’ nlohmann JSON headers are vendored.
 
 Use CMake 4.3 or newer and Ninja. Install the Visual Studio C++/CMake and Clang
-tools, MSVC v145, the Windows SDK, and CUDA 13.2. Set `CUDA_PATH_V13_2` to that toolkit.
+tools, MSVC 14.51 or 14.44, the Windows SDK, and CUDA 13.2. Set `CUDA_PATH_V13_2` to that toolkit.
+CUDA 13.2 crashes with MSVC 14.52, the default in Visual Studio 18.12. There,
+install MSVC 14.51 or 14.44 as an individual component and select it with
+`-vcvars_ver`. GitHub Actions uses 14.44 because its Windows image includes it.
 Visual Studio supplies the x64 developer environment when selecting a Windows
 preset. Command-line Windows builds need an x64 developer command prompt with
 CMake, Ninja and the VS LLVM tools available. ClangCl builds use MSVC explicitly
@@ -61,18 +63,98 @@ compile out the sink and trace calls.
 For example:
 
 ```sh
-cmake --preset linux-release
-cmake --build --preset linux-release
-cmake --install out/build/linux-release
-cmake --build --preset linux-release --target bundle-archive
+cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF
+cmake --build --preset linux-release --target bundle-stage
 ```
 
-Replace the preset name for Windows. Configure caches live in `out/build`,
-staged bundles and archives in `out/stage/<preset>` (the configured install prefix).
-Install stages locally; it does not write to a system OFX directory. The archive
-target rebuilds and stages into a clean bundle tree before packaging resources
-and notices. Windows packaging includes the required CUDA and MSVC runtime
-files; the existing installer may consume the staged bundle.
+Use `windows-clang-release` on Windows. The preset's build cache lives in
+`out/build/<preset>`. Look under `out/stage/<preset>` for the packaged output.
+
+| Folder | Contents and use |
+| --- | --- |
+| `candidate/` | Release built with tests and benchmarks off. All Release module tests and benchmarks read this copy. |
+| `diagnostic/` | Debug bundle for diagnostics and tests. |
+
+Each contains `juicer.ofx.bundle` and `BUILD-INFO.txt`.
+The text file records the platform, profile, branch, commit, tracked file state
+at packaging, wall-clock UTC time, purpose, build options and SHA-256 hashes
+of the inputs, static libraries, module and installed bundle. Setting `SOURCE_DATE_EPOCH`
+does not change the recorded packaging time.
+Git fields can be unavailable for source distributions. Detached checkouts
+show the commit. The record stays outside the bundle and its archive. The
+record identifies a build and confers no release approval.
+
+With both options off, `bundle-stage` installs a clean tree when Ninja
+detects changed inputs, membership, branch or commit, or a declared stage
+output is missing. A current stage can skip installation. Ninja compares
+timestamps. The mandatory bundle audit compares the bytes. Check
+[stage identity](../tests/README.md#stage-identity-and-reuse) before the
+next use, including linked Release tests. Preserve required controls and
+failure evidence first. Restaging invalidates the previous archive.
+The record binds every installed file by relative path and SHA-256 and
+initially records `Archive SHA256: none`.
+
+The install rules alone decide what the bundle holds. The environment
+variables `CMAKE_INSTALL_MODE` and `DESTDIR` have no effect. Staging and
+archiving follow this order.
+
+1. The producer checks the input mapping and library list against the
+   configured paths before recording identity. The module must be
+   `juicer.ofx` at the root of the originating build directory.
+   The producer checks declared stage directories even on
+   a current stage, before Ninja can create missing directories. It refuses
+   redirected stage directories and links, directories, pipes or empty
+   files in place of records or an archive.
+   Use a prefix without `[` because the bundle checks use glob patterns.
+   Links above the stage directory are the builder's choice.
+2. Before replacing a bundle, the producer checks the built module and
+   looks for obstructions. On Windows these include read-only files in
+   the old bundle, read-only outputs and names ending in a dot or space.
+   Clearing a read-only attribute would affect every hard link to that file.
+3. The producer withdraws both records before recursive removal or
+   installation. Each install starts with an empty bundle. Both record
+   destinations must still be vacant. The producer publishes the stamp
+   first and `BUILD-INFO.txt` last.
+
+An early refusal can leave both old records intact even if Ninja recreated
+a directory or the producer changed scratch files or metadata. An interrupted
+replacement cannot leave a matching pair endorsing partial output. Correct
+the cause, repeat the request and audit before use. Missing stage outputs
+force another install. An early refusal alone need not force one.
+
+Use the loose stage for validation. Create a compressed Linux product
+only on explicit request for a Linux Release package. For a requested
+distribution, build `bundle-archive` on the Release producer
+before the production audit. This target stages any pending changes and
+reinstalls the loose inputs and the built module even when the stage is
+current. This picks up loose file edits with unchanged timestamps. Neither
+reinstallation nor the audit proves that a backdated source file was
+recompiled. The producer writes `juicer-<arch>.tar.gz` and records its
+SHA-256. After installation the producer clears the temporary archive name
+and checks the archive and saved records before reuse. Both records must
+match the complete expected bytes, including the original packaging event
+and platform line endings. On Windows the saved records must also be
+writable because they become the published files. Close programs that
+use the stage first.
+Pass `--require-archive` to the bundle audit when an archive is required.
+A recorded archive is always checked, including during testing.
+Debug has no archive target. For a correction confined to archive
+publication or cleanup, follow the [archive-only checks](../tests/README.md#archive-only-corrections).
+
+With either option enabled, Release imports the existing static libraries.
+It cannot compile, relink, install or repackage the product. Its read-only
+audit uses Python 3.13 and the same binary inspection tools as the production
+audit. It checks the current source, build settings and revision against
+the original production record as well as the complete stage and any recorded
+archive. If production inputs change or a check fails, correct the
+cause and repeat the [production checks](#testing-off-production-package)
+before using the new package. Preserve any package still under review first.
+
+Windows links the
+Microsoft runtime statically. Its package places `cufft64_12.dll` and
+`cudart64_13.dll` beside `juicer.ofx`. OFX Load opens the configured cuFFT
+sibling and retains it through native shutdown. Replace the whole bundle
+with Resolve and scanning processes closed.
 
 Linux presets use `/usr/bin/g++-13` for C++ and NVCC host compilation. They do
 not encode a CUDA installation path. If CUDA 13.2 is not the system default,
@@ -96,37 +178,39 @@ checkout; existing CMake/Cargo caches contain absolute paths and cannot be moved
 while retaining their preparation evidence.
 
 Ninja uses separate pools of at most eight compile jobs and two link jobs.
-The verification runner defaults to at most eight available CPU workers and
-honours a positive `CMAKE_BUILD_PARALLEL_LEVEL`; ordinary CMake builds also accept
-`--parallel <count>`. Changing this scheduling limit preserves compiled artifacts.
-The desktop `CODEX_TOOL_CALL_ID` is removed from compiler/test subprocess environments and
-freshness identities. Preparation consumes `CMAKE_BUILD_PARALLEL_LEVEL` before
-removing it from configure/compiler subprocess environments, so it cannot become
-an untracked compiler input. Other environment inputs remain tracked.
-CMake creates the required `CACHEDIR.TAG` in its dedicated Cargo directory so
-the pinned Cargo can perform package-scoped cleanup safely when preparation
-requires it. CUDA library discovery uses the toolkit already selected by NVCC
-and system library locations, avoiding unrelated environment `PATH` scans.
+Limit total concurrency with `cmake --build --parallel <count>` or
+`CMAKE_BUILD_PARALLEL_LEVEL`. Use a fresh `-B` directory and separate
+`CMAKE_INSTALL_PREFIX` to check an independent closure beside an existing stage.
 
-For local compiler analysis, prepare `juicer_analysis_inputs` through the native
-owner instead of the complete product/test build:
+The product uses the project's own Rust workspace and headers. If set,
+`JUICER_RUST_SOURCE_DIR` and `JUICER_SETTINGS_ROOT` must resolve to the
+project root. CMake normalizes equivalent paths before using them.
+
+For production analysis in Release, use the producer's compile database
+**before enabling either testing or benchmarks**. With both options OFF,
+`juicer_analysis_inputs` builds the native CUDA and host object targets
+and the production Rust archive. After the Python-free build, run
+`python3.13 scripts/check.py tidy --build-dir out/build/linux-release`
+with the analysis tools available.
+
+For coverage of the native product and tests together, use Debug with
+testing ON. Use the corresponding Windows preset and Python in the
+developer shell on Windows.
 
 ```sh
-python -B scripts/verify.py prepare --preset linux-debug --testing ON --targets juicer_analysis_inputs
-python -B scripts/check-quality.py --base <accepted-base> --preset linux-debug
+cmake --preset linux-debug -DBUILD_TESTING=ON
+cmake --build --preset linux-debug --target juicer_analysis_inputs
+python3.13 scripts/check.py tidy --build-dir out/build/linux-debug --clang-tidy clang-tidy-22
 ```
 
-The same target works with the Windows preset. It builds the ordinary native
-and retained host objects required by isolation checks, the production Rust
-archive and generated diffusion reference header consumed by compiler analysis.
-The compilation database still contains every configured test-hook variant.
-Quality analysis defaults to at most four CPUs available to the process;
-`--jobs <count>` provides an explicit limit, including `--jobs 1` for serial
-diagnosis. Compiler commands, checks and before/after content verification are
-unchanged by the worker count.
-Preparation configures and builds the selected closure; it does not run tests or
-create a qualification result. Select checks using the
-[validation cadence](../tests/README.md#validation-cadence).
+Release consumers import the production archives. Their compile database
+omits product commands and can include instrumented copies of the same
+source. Both `juicer_analysis_inputs` and unfiltered `tidy` refuse that
+configuration. Pass explicit files to `tidy` for focused checks of the
+available variants. Full analysis requires the matching CMake cache.
+
+Use `scripts/format_touched_files.sh` for native formatting. See
+[native ABI and binding maintenance](ffi.md) for pinned bindgen commands.
 
 The build preserves explicit SM 7.5 machine code plus compute_75 PTX. It does
 not select the build machine's CPU/GPU architecture. Windows uses the CUDA
@@ -136,48 +220,102 @@ statically and localizes those implementation symbols at the OFX C boundary so
 host libraries cannot interpose an incompatible libstdc++ implementation. See
 [Linux installation](linux.md) for host requirements.
 
+## Grain v2 banks
+
+See [Grain v2 bank authoring](grain-v2-bank-authoring.md) to generate and compare a
+stock bank with the pinned Swift tool in scratch.
+
+The standard Film-Juicer bundle includes the spectral scanner, Grain v2 banks
+and notices for Kodak Portra 160, 400 and 800 (normal, Push 1 and Push 2),
+Kodak Gold 200, Kodak Ektar 100, Fujifilm C200,
+Fujifilm Pro 400H, Fujifilm X-Tra 400, Kodak Ultramax 400, Kodak Verita 200D,
+Kodak Vision3 50D, 200T, 250D and 500T, Fujifilm Provia 100F and Velvia 100,
+Kodak Ektachrome 100 and Kodak Kodachrome 64. It uses the
+established OFX identifier, `com.juicer.Juicer`. The grain model defaults to
+**Legacy**.
+Use the Release preset and `bundle-stage`. See the
+[Grain v2 settings and limits](../README.md#grain-v2-beta).
+
+Archived Grain Preview projects use `com.juicer.Juicer.GrainPreview`. On a
+project copy, open the project with its archived plug-in available and record
+the preview node's settings, keyframes and connections. Add the regular Juicer
+effect, reproduce those settings and animations, and compare at proxy and Full
+resolution before removing the preview node from the copy. Keep the source
+project export and its corresponding bundle for recovery. Standard Juicer nodes
+keep their existing identifier and saved grain-model selection. Nodes without
+a saved selection default to **Legacy**.
+
 ## Public test suite
 
-Public tests are organized by domain under `tests/` and use CTest as the
-scheduler. Test binaries and Rust test metadata are excluded from the default
-product build. Use the maintained verifier to configure `BUILD_TESTING=ON`, build
-the selected dependencies and run a focused check, for example:
+The testing-enabled build supplies CTest's executables and fixtures.
+Release module tests use the production candidate from the same preset. Run Windows and WSL GPU checks
+one OS at a time. CTest uses a 300-second per-test timeout.
+The examples below show full selections. Follow the
+[local scope and filters](../tests/README.md#routine-local-selections).
+For a focused check, build just the selected executables and prerequisites
+in the existing preset, including resources, staging and audits where
+required. Filtering CTest alone leaves the default build unchanged.
+
+A Windows-only Release check needs only the complete Windows
+[production and test sequence](../tests/README.md#release-package-checks).
+When both platforms are required, finish both production checks before
+enabling tests in either Release tree. Build the selected tests, re-audit
+the same stage before CTest and keep the Release setup fixture enabled.
+
+The following example uses WSL Debug. The testing-enabled build supplies the
+registered binaries, runtime resources and staged module used by the production
+render probe.
 
 ```sh
-python -B scripts/verify.py development --preset linux-release --tests Ofx.Host.Module --runtime host
+cmake --preset linux-debug -DBUILD_TESTING=ON &&
+cmake --build --preset linux-debug &&
+python3.13 scripts/check.py bundle --stage out/stage/linux-debug/diagnostic --build-dir out/build/linux-debug &&
+ctest --preset linux-debug -L '^host$' --no-tests=error --output-on-failure
 ```
 
-Replace the preset name for Windows or Debug. Use `qualification` with an explicit
-selection and reason at a named broader checkpoint; see
-[validation cadence](../tests/README.md#validation-cadence) and
-[shared native verification](../tests/README.md#shared-native-verification).
-Direct CTest expects all selected binaries and metadata to be prepared first.
-The `host` label needs no NVIDIA driver/device at runtime, but product-linked
-configuration and compilation still require CUDA 13.2. The `gpu` label requires
-a supported driver/device; `reference` describes fixture authority. Python tests
-require Python 3.13 and `tests/requirements.txt`.
-
-For CUDA-independent Rust model checks, use the maintained `tests/host` entry:
+Require a successful build and same-preset audit before running any staged
+CTest selection. After a build or audit failure, correct the cause and repeat
+both steps before continuing. Run the Rust workspace checks and GPU selection
+with the matching tools and preset once the build and audit pass.
 
 ```sh
-python -B scripts/verify.py development --preset linux-debug --cuda-free --tests Rust.Core
+export CARGO_TARGET_DIR="$PWD/out/build/linux-debug/cargo"
+cargo nextest run --workspace --locked
+cargo test --workspace --doc --locked
+ctest --preset linux-debug -L '^gpu$' -LE '^multi-gpu$' --no-tests=error --output-on-failure
 ```
 
-This builds/runs the selected core registration without CUDA discovery, sharing
-the preset's Cargo artifacts and native build owner. It is focused test-support
-core evidence, not production-feature, GPU or installed-host qualification. The
-[test guide](../tests/README.md#build-and-run) lists the other supported CUDA-free
-targets and distinguishes product-linked host tests.
+For Release, follow the [package and test sequence](../tests/README.md#release-package-checks)
+before running the matching host and GPU selections. Use these Cargo commands.
 
-Ordinary build, analysis, compiler-probe and CTest execution has no elapsed kill
-deadline (`timeout=None`, ordinary CTest `TIMEOUT 0`). Explicit fault-control
-bounds and hosted job limits remain. Quiet output alone is not a hang; follow
-the native owner's cancellation and descendant-drainage rules.
+```sh
+export CARGO_TARGET_DIR="$PWD/out/build/linux-release/cargo"
+cargo nextest run --workspace --locked --release
+cargo test --workspace --doc --locked --release
+```
 
-See [the public test guide](../tests/README.md) for environment setup, domain
-selection, fixture policy, diagnostics, benchmarks, and reference maintenance.
-Fast math is forbidden for correctness tests. Automated results do not replace
-Resolve render and lifecycle acceptance when a change touches that boundary.
+## Testing-OFF production package
+
+Stage once per required Release preset and production identity with
+testing and benchmarks off.
+Run the package build in a toolchain environment without Python. Run both
+strict C11 probes with CUDA hidden. Use Python 3.13 afterwards to inspect
+the staged files, dependencies, exports, resources and notices.
+
+```sh
+cmake --preset linux-release -DBUILD_TESTING=OFF -DJUICER_BUILD_BENCHMARKS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
+cmake --build --preset linux-release --target bundle-stage JuicerProductionOfxProbe JuicerProductionCudaAbiProbe
+CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionOfxProbe out/stage/linux-release/candidate/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx
+CUDA_VISIBLE_DEVICES=-1 out/build/linux-release/tests/bin/JuicerProductionCudaAbiProbe
+python3.13 scripts/check.py bundle --stage out/stage/linux-release/candidate --build-dir out/build/linux-release
+```
+
+On Windows follow the [isolated probe commands](../tests/README.md#release-package-checks).
+Keep the CUDA Toolkit available to the build. Run the bundle check from the VS x64 developer
+shell with `dumpbin` available. Supply the build directory that produced the
+stage. The audit reads its configured module, runtime and SDK license paths,
+checks the staged files against those paths and the repository inputs, then
+checks any recorded archive against the verified stage.
 
 When qualifying a native Linux Resolve environment, run the focused OFX
 host-compatibility probe both normally and with Resolve's `libProResRAW.so`
@@ -186,5 +324,5 @@ protects Load/Describe/Unload from host C++ runtime symbol collisions; it still
 does not replace a Resolve render.
 
 Visual Studio uses this CMake project directly; the retired MSBuild solution and
-project files are not required. MSVC v145 and the Windows SDK remain required as
+project files are not required. MSVC and the Windows SDK remain required as
 the Windows ABI, standard-library, and NVCC host toolchain.

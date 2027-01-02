@@ -20,6 +20,19 @@ pub enum ScanRoute {
     PositivePrint,
 }
 
+impl ScanRoute {
+    pub const fn is_print(self) -> bool {
+        matches!(self, Self::NegativePrint | Self::PositivePrint)
+    }
+
+    pub(crate) const fn capture_polarity(self) -> CapturePolarity {
+        match self {
+            Self::NegativeDirect | Self::NegativePrint => CapturePolarity::Negative,
+            Self::PositiveDirect | Self::PositivePrint => CapturePolarity::Positive,
+        }
+    }
+}
+
 pub fn resolve(capture_polarity: CapturePolarity, selection: RouteSelection) -> ScanRoute {
     match (capture_polarity, selection) {
         (CapturePolarity::Negative, RouteSelection::Direct) => ScanRoute::NegativeDirect,
@@ -31,12 +44,11 @@ pub fn resolve(capture_polarity: CapturePolarity, selection: RouteSelection) -> 
 
 #[cfg(test)]
 mod tests {
-    use crate::test_cases::RowCases;
     use super::{CapturePolarity, RouteSelection, ScanRoute, resolve};
 
     #[test]
     fn resolves_all_polarity_and_selection_pairs() {
-        let cases = [
+        let cases: [(CapturePolarity, RouteSelection, ScanRoute); 4] = [
             (
                 CapturePolarity::Negative,
                 RouteSelection::Direct,
@@ -58,18 +70,12 @@ mod tests {
                 ScanRoute::PositivePrint,
             ),
         ];
-        let ids = [
-            "negative/direct",
-            "negative/print",
-            "positive/direct",
-            "positive/print",
-        ];
-        let mut row_cases = RowCases::new("route-resolution", ids);
-        for ((polarity, selection, expected), id) in cases.into_iter().zip(ids) {
-            let case = row_cases.case(id);
-            assert_eq!(resolve(polarity, selection), expected);
-            case.passed();
+        for (polarity, selection, expected) in cases {
+            assert_eq!(
+                resolve(polarity, selection),
+                expected,
+                "{polarity:?} / {selection:?}"
+            );
         }
-        row_cases.finish();
     }
 }

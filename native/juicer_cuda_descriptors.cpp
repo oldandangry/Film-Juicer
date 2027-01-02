@@ -1,11 +1,14 @@
 #include "juicer_cuda_descriptors.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <limits>
+
+#include "Cuda/JuicerCudaExecutor.h"
 
 namespace {
 
@@ -15,17 +18,13 @@ namespace {
     static_assert(static_cast<std::uint32_t>(Spektrafilm::ScanRoute::PositivePrintScan) == FJ_ROUTE_POSITIVE_PRINT);
     static_assert(static_cast<std::uint32_t>(Spektrafilm::ProfilePolarity::Negative) == FJ_POLARITY_NEGATIVE);
     static_assert(static_cast<std::uint32_t>(Spektrafilm::ProfilePolarity::Positive) == FJ_POLARITY_POSITIVE);
-    static_assert(static_cast<std::uint32_t>(Spektrafilm::DiffusionFilterFamily::Glimmerglass) == FJ_DIFFUSION_GLIMMERGLASS);
-    static_assert(static_cast<std::uint32_t>(Spektrafilm::DiffusionFilterFamily::BlackProMist) == FJ_DIFFUSION_BLACK_PRO_MIST);
-    static_assert(static_cast<std::uint32_t>(Spektrafilm::DiffusionFilterFamily::ProMist) == FJ_DIFFUSION_PRO_MIST);
-    static_assert(static_cast<std::uint32_t>(Spektrafilm::DiffusionFilterFamily::Cinebloom) == FJ_DIFFUSION_CINEBLOOM);
-    static_assert(static_cast<std::uint32_t>(Spektrafilm::DirReferenceOperator::None) == FJ_DIR_OPERATOR_NONE);
-    static_assert(static_cast<std::uint32_t>(Spektrafilm::DirReferenceOperator::Identity) == FJ_DIR_OPERATOR_IDENTITY);
-    static_assert(static_cast<std::uint32_t>(Spektrafilm::DirReferenceOperator::SpektrafilmSmallFirReflect) == FJ_DIR_OPERATOR_FIR_REFLECT);
-    static_assert(static_cast<std::uint32_t>(Spektrafilm::DirReferenceOperator::SpektrafilmLargeYvvReflect) == FJ_DIR_OPERATOR_YVV_REFLECT);
+    static_assert(static_cast<std::uint32_t>(JuicerCuda::DirFilter::Identity) == FJ_DIR_IDENTITY);
+    static_assert(static_cast<std::uint32_t>(JuicerCuda::DirFilter::Short) == FJ_DIR_SHORT);
+    static_assert(static_cast<std::uint32_t>(JuicerCuda::DirFilter::Wide) == FJ_DIR_WIDE);
     static_assert(static_cast<std::uint32_t>(ScatterHalationGaussianKind::Identity) == FJ_HALATION_IDENTITY);
     static_assert(static_cast<std::uint32_t>(ScatterHalationGaussianKind::FirReflect) == FJ_HALATION_FIR_REFLECT);
     static_assert(static_cast<std::uint32_t>(ScatterHalationGaussianKind::YvvReplicate) == FJ_HALATION_YVV_REPLICATE);
+    static_assert(static_cast<std::uint32_t>(ScatterHalationGaussianKind::YvvReplicateWide) == FJ_HALATION_YVV_REPLICATE_WIDE);
     static_assert(static_cast<std::uint32_t>(ScatterHalationGaussianKind::YvvReplicateFactored) == FJ_HALATION_YVV_REPLICATE_FACTORED);
     static_assert(kHalationTailComponents == FJ_HALATION_TAIL_COMPONENTS);
     static_assert(kHalationMaxBounces == FJ_HALATION_MAX_BOUNCES);
@@ -38,6 +37,7 @@ namespace {
     static_assert(static_cast<std::uint32_t>(OutputEncoding::ColorSpace::ACES2065_1) == FJ_OUTPUT_ACES2065_1);
     static_assert(static_cast<std::uint32_t>(OutputEncoding::ColorSpace::DaVinciWideGamutIntermediate) == FJ_OUTPUT_DWG_INTERMEDIATE);
     static_assert(static_cast<std::uint32_t>(OutputEncoding::ColorSpace::Rec709) == FJ_OUTPUT_REC709);
+    static_assert(static_cast<std::uint32_t>(OutputEncoding::ColorSpace::AcesCct) == FJ_OUTPUT_ACESCCT);
 
     bool invalid_descriptor(std::string& diagnostic, const char* field) {
         diagnostic = "MalformedPreparedHostData field=";
@@ -50,8 +50,8 @@ namespace {
         return {source.x, source.y, source.width, source.height};
     }
 
-    DefectDustRecipe decode_dust(const FjDust& source) {
-        DefectDustRecipe out{};
+    DefectDust decode_dust(const FjDust& source) {
+        DefectDust out{};
         out.cellWidthMm = source.cell_width_mm;
         out.cellHeightMm = source.cell_height_mm;
         out.slotProbability = source.slot_probability;
@@ -142,9 +142,16 @@ namespace {
         const FjHalationGaussian& source,
         ScatterHalationGaussianDescriptor& out,
         std::string& diagnostic) {
-        const bool fir = source.kind == FJ_HALATION_FIR_REFLECT;
-        if (source.kind > FJ_HALATION_YVV_REPLICATE_FACTORED ||
-            (fir ? source.radius < 1 || source.radius > 9 : source.radius != 0)) {
+        constexpr std::size_t kFirWeightCount = ScatterHalationGaussianDescriptor{}.firWeights.size();
+        static_assert(kFirWeightCount == std::size(FjHalationGaussian{}.fir_weights));
+        constexpr int kMaxFirRadius = static_cast<int>((kFirWeightCount - 1) / 2);
+        out.halfGrid = (source.kind & FJ_HALATION_HALF_GRID) != 0;
+        const auto kind = source.kind & ~FJ_HALATION_HALF_GRID;
+        const bool fir = kind == FJ_HALATION_FIR_REFLECT;
+        const bool wide = kind == FJ_HALATION_YVV_REPLICATE_WIDE;
+        const bool yvv = wide || kind == FJ_HALATION_YVV_REPLICATE || kind == FJ_HALATION_YVV_REPLICATE_FACTORED;
+        if ((!fir && !yvv && kind != FJ_HALATION_IDENTITY) || (out.halfGrid && !yvv) ||
+            (fir ? source.radius < 1 || source.radius > kMaxFirRadius : source.radius != 0)) {
             return invalid_descriptor(diagnostic, "optics.scatter_halation.gaussian");
         }
         const std::size_t firCount = fir ? static_cast<std::size_t>(2 * source.radius + 1) : 0;
@@ -155,13 +162,19 @@ namespace {
                 return invalid_descriptor(diagnostic, "optics.scatter_halation.fir_weights");
             }
         }
-        if (source.kind == FJ_HALATION_YVV_REPLICATE || source.kind == FJ_HALATION_YVV_REPLICATE_FACTORED) {
+        if (yvv) {
             if (!std::all_of(std::begin(source.yvv), std::end(source.yvv), [](float value) {
                     return std::isfinite(value);
                 })) {
                 return invalid_descriptor(diagnostic, "optics.scatter_halation.yvv");
             }
-            if (source.kind == FJ_HALATION_YVV_REPLICATE_FACTORED &&
+            if (wide && (!std::all_of(source.yvv, source.yvv + 3, [](float factor) {
+                    return factor > 0.0f && factor < 1.0f;
+                }) || source.yvv[3] != 0.0f ||
+                         std::signbit(source.yvv[3]))) {
+                return invalid_descriptor(diagnostic, "optics.scatter_halation.wide_factors");
+            }
+            if (kind == FJ_HALATION_YVV_REPLICATE_FACTORED &&
                 (!(source.yvv[0] > 0.0f && source.yvv[0] < 1.0f &&
                    source.yvv[1] > 0.0f && static_cast<double>(source.yvv[1]) < 2.0 * (1.0 + source.yvv[2]) &&
                    source.yvv[2] > 0.0f && source.yvv[2] < 1.0f) ||
@@ -173,7 +186,7 @@ namespace {
                    })) {
             return invalid_descriptor(diagnostic, "optics.scatter_halation.unused_yvv");
         }
-        out.kind = static_cast<ScatterHalationGaussianKind>(source.kind);
+        out.kind = static_cast<ScatterHalationGaussianKind>(kind);
         out.radius = source.radius;
         std::copy_n(source.fir_weights, out.firWeights.size(), out.firWeights.begin());
         std::copy_n(source.yvv, out.yvv.size(), out.yvv.begin());
@@ -185,28 +198,35 @@ namespace {
         Spektrafilm::DiffusionLinearStage stage,
         Spektrafilm::DiffusionStageFrameDescriptor& out,
         std::string& diagnostic) {
-        if (source.family > FJ_DIFFUSION_CINEBLOOM ||
-            source.hash == 0 || source.sample_hash == 0) {
+        if (source.hash == 0 || source.sample_hash == 0 || source.radius_px <= 0 ||
+            !std::isfinite(source.scatter_fraction) ||
+            !std::ranges::all_of(source.lambda_px, [](double value) {
+                return std::isfinite(value) && value > 0.0;
+            })) {
             return invalid_descriptor(diagnostic, "optics.diffusion");
+        }
+        const auto validWeight = [](double value) {
+            return std::isfinite(value) && value >= 0.0;
+        };
+        if (!std::ranges::all_of(source.red_weights, validWeight) ||
+            !std::ranges::all_of(source.green_weights, validWeight) ||
+            !std::ranges::all_of(source.blue_weights, validWeight)) {
+            return invalid_descriptor(diagnostic, "optics.diffusion.weights");
         }
         out.stage = stage;
         out.scatterFraction = source.scatter_fraction;
         out.hash = source.hash;
-        out.sample.family = static_cast<Spektrafilm::DiffusionFilterFamily>(source.family);
-        std::copy_n(source.group_weights, 3, out.sample.groupWeightsCoreHaloBloom.begin());
-        std::copy_n(source.group_lambda_um, 3, out.sample.groupCenterLambdaUm.begin());
-        out.sample.effectiveWarmth = source.warmth;
-        out.sample.spatialScale = source.spatial_scale;
-        out.sample.pixelSizeUm = source.pixel_size_um;
+        std::ranges::copy(source.lambda_px, out.sample.components.lambdaPixels.begin());
+        std::ranges::copy(source.red_weights, out.sample.components.redWeights.begin());
+        std::ranges::copy(source.green_weights, out.sample.components.greenWeights.begin());
+        std::ranges::copy(source.blue_weights, out.sample.components.blueWeights.begin());
         out.sample.radiusPixels = source.radius_px;
         out.sample.hash = source.sample_hash;
         return true;
     }
 
     bool decode_optics(
-        const FjOptics& source,
-        JuicerCuda::PreparedDescriptors& out,
-        std::string& diagnostic) {
+        const FjOptics& source, const JuicerCuda::FrameRect& renderWindow, JuicerCuda::PreparedDescriptors& out, std::string& diagnostic) {
         constexpr std::uint32_t kOpticsFlags =
             FJ_OPTICS_CAMERA_DIFFUSION | FJ_OPTICS_ENLARGER_DIFFUSION | FJ_OPTICS_SCATTER_HALATION | FJ_OPTICS_HIGHLIGHT_BOOST;
         if ((source.flags & ~kOpticsFlags) != 0 ||
@@ -244,6 +264,9 @@ namespace {
         }
         if ((source.flags & FJ_OPTICS_SCATTER_HALATION) != 0) {
             const FjScatterHalation& halation = source.scatter_halation;
+            const auto width = static_cast<std::int64_t>(renderWindow.x2) - renderWindow.x1;
+            const auto height = static_cast<std::int64_t>(renderWindow.y2) - renderWindow.y1;
+            const bool evenGrid = width >= 8 && height >= 8 && width % 2 == 0 && height % 2 == 0;
             if (halation.recipe_hash == 0) {
                 return invalid_descriptor(diagnostic, "optics.scatter_halation.recipe_hash");
             }
@@ -289,12 +312,21 @@ namespace {
                         return false;
                     }
                 }
+                if (output.core.halfGrid || std::any_of(output.tail.begin(), output.tail.end(), [](const auto& tail) {
+                        return tail.halfGrid;
+                    })) {
+                    return invalid_descriptor(diagnostic, "optics.scatter_halation.scatter_grid");
+                }
                 for (std::size_t component = 0; component < output.bounce.size(); ++component) {
                     if (component >= descriptor.bounceCount && input.bounce[component].kind != FJ_HALATION_IDENTITY) {
                         return invalid_descriptor(diagnostic, "optics.scatter_halation.unused_bounce");
                     }
                     if (!decode_halation_gaussian(input.bounce[component], output.bounce[component], diagnostic)) {
                         return false;
+                    }
+                    if (output.bounce[component].halfGrid &&
+                        ((component != 1 && component != 2) || !evenGrid || output.totalStrength == 0.0F)) {
+                        return invalid_descriptor(diagnostic, "optics.scatter_halation.bounce_grid");
                     }
                 }
             }
@@ -326,50 +358,73 @@ namespace {
         const FjSpatialDir& source,
         JuicerCuda::PreparedDescriptors& out,
         std::string& diagnostic) {
-        if (source.component_count > static_cast<std::size_t>(Spektrafilm::DirFilterPlan::kMaxComponents)) {
-            return invalid_descriptor(diagnostic, "spatial_dir.component_count");
-        }
-        if (source.hash == 0) {
-            return (source.component_count == 0 && source.recipe_hash == 0) ||
+        const auto& extent = source.full_frame_extent;
+        if (!source.active) {
+            return (source.hash == 0 && source.recipe_hash == 0 &&
+                    std::none_of(std::begin(source.parts), std::end(source.parts), [](const auto& part) {
+                        return part.participating || part.share != 0;
+                    })) ||
                    invalid_descriptor(diagnostic, "spatial_dir.inactive");
         }
-        if (source.component_count == 0 || source.recipe_hash == 0) {
+        if (source.active != 1 || source.recipe_hash < 2 ||
+            !std::isfinite(source.pixel_size_um) || source.pixel_size_um <= 0 ||
+            extent.width <= 0 || extent.height <= 0) {
             return invalid_descriptor(diagnostic, "spatial_dir.identity");
         }
-        Spektrafilm::SpatialDirDescriptor& descriptor = out.spatialDir;
+        auto& descriptor = out.spatialDir;
         descriptor.dirRecipeHash = source.recipe_hash;
         descriptor.support = Spektrafilm::DirDescriptorSupport::Supported;
-        descriptor.renderExtent = decode_extent<Spektrafilm::DirFrameExtent>(source.render_extent);
-        descriptor.fullFrameExtent = decode_extent<Spektrafilm::DirFrameExtent>(source.full_frame_extent);
-        descriptor.filterDomainExtent = decode_extent<Spektrafilm::DirFrameExtent>(source.filter_domain_extent);
+        descriptor.fullFrameExtent = decode_extent<Spektrafilm::DirFrameExtent>(extent);
         descriptor.traceRouteLabel = Spektrafilm::scan_route_is_print(out.route) ? "print" : "direct";
-        descriptor.hash = source.hash;
-        descriptor.filterPlan.componentCount = static_cast<int>(source.component_count);
-        for (std::size_t index = 0; index < source.component_count; ++index) {
-            const FjDirGaussian& input = source.components[index];
-            if (input.reference_operator == FJ_DIR_OPERATOR_NONE ||
-                input.reference_operator > FJ_DIR_OPERATOR_YVV_REFLECT) {
-                return invalid_descriptor(diagnostic, "spatial_dir.reference_operator");
+        bool reduced = false;
+        bool active = false;
+        const auto finite = [](auto x) {
+            return std::isfinite(x);
+        };
+        for (std::size_t i = 0; i < descriptor.slots.size(); ++i) {
+            const auto& input = source.parts[i];
+            const bool wide = input.filter == FJ_DIR_WIDE;
+            if (input.participating != static_cast<unsigned>(input.share > 0) ||
+                !finite(input.share) || input.share < 0 ||
+                !finite(input.factor) || input.factor < 0 || input.factor > 1 ||
+                !finite(input.sigma_px) || input.sigma_px < 0 ||
+                input.filter > FJ_DIR_WIDE || (!input.participating && input.filter != FJ_DIR_IDENTITY) ||
+                (input.filter == FJ_DIR_SHORT ? input.reach < 1 || input.reach > 9 : input.reach != 0) ||
+                (input.participating && (wide != (input.sigma_px >= 3))) || (!wide && input.start_identity != 0) ||
+                !std::all_of(std::begin(input.weights), std::end(input.weights), finite) ||
+                !std::all_of(std::begin(input.step), std::end(input.step), finite) ||
+                !std::all_of(std::begin(input.turn), std::end(input.turn), finite)) {
+                return invalid_descriptor(diagnostic, "spatial_dir.part");
             }
-            Spektrafilm::DirGaussianComponentPlan& output = descriptor.filterPlan.components[index];
-            output.sigmaPixels = input.sigma_px;
-            output.weight = input.weight;
-            output.radius = input.radius;
-            output.referenceOperator = static_cast<Spektrafilm::DirReferenceOperator>(input.reference_operator);
-            output.iir.feedforward = input.feedforward;
-            std::copy_n(input.feedback, 3, output.iir.feedback.begin());
-            output.iir.normalizationDenominator = input.normalization_denominator;
-            output.iir.feedforwardNumerator = input.feedforward_numerator;
-            std::copy_n(input.feedback_numerators, 3, output.iir.feedbackNumerators.begin());
-            output.boundaryTruncationAccuracy = input.boundary_truncation_accuracy;
-            output.boundaryCertificationTolerance = input.boundary_certification_tolerance;
-            output.boundaryDerivationVersion = input.boundary_derivation_version;
+            if (input.reduced > 1 ||
+                (input.reduced && (i == 0 || input.sigma_px < (i == 1 ? 8.0 : 16.0) || (input.participating && !wide) ||
+                                   extent.width < 8 || extent.height < 8 || extent.width % 2 != 0 || extent.height % 2 != 0)) ||
+                (reduced && input.participating && !input.reduced)) {
+                return invalid_descriptor(diagnostic, "spatial_dir.grid");
+            }
+            auto& slot = descriptor.slots[i];
+            slot.sigmaPixels = input.sigma_px;
+            slot.startIdentity = input.start_identity;
+            auto& part = slot.part;
+            part.participating = input.participating != 0;
+            part.reduced = input.reduced != 0;
+            part.filter = static_cast<JuicerCuda::DirFilter>(input.filter);
+            part.reach = input.reach;
+            part.factor = input.factor;
+            std::copy_n(input.weights, 19, part.weights);
+            std::copy_n(input.step, 3, part.step);
+            std::copy_n(input.turn, 9, part.turn);
+            active |= part.participating;
+            reduced |= part.reduced && part.participating;
         }
-        Spektrafilm::resolve_spatial_dir_scratch(descriptor);
+        if (!active) {
+            return invalid_descriptor(diagnostic, "spatial_dir.empty");
+        }
+        Spektrafilm::finish_spatial_dir_descriptor(source.hash, descriptor);
         return true;
     }
 
-    Spektrafilm::VisualGrainGaussian decode_grain_gaussian(const FjGrainGaussian& source) {
+    Spektrafilm::LegacyGrainGaussian decode_grain_gaussian(const FjGrainGaussian& source) {
         return {source.sigma_px, source.radius, source.hash};
     }
 
@@ -389,38 +444,42 @@ namespace {
             return invalid_descriptor(diagnostic, "grain.flags_or_count");
         }
         if ((source.flags & FJ_GRAIN_ACTIVE) == 0) {
-            return (source.flags == 0 && source.hash == 0 && source.recipe_hash == 0) ||
+            return (source.flags == 0 && source.recipe_hash == 0) ||
                    invalid_descriptor(diagnostic, "grain.inactive");
         }
-        if (source.hash == 0 || source.recipe_hash == 0) {
+        if (source.recipe_hash == 0 || source.sublayer_count == 0 ||
+            (((source.flags & FJ_GRAIN_SUBLAYERS) != 0) != (source.density_layers_hash != 0)) ||
+            source.render_extent.width <= 0 || source.render_extent.height <= 0 ||
+            source.full_frame_extent.width <= 0 || source.full_frame_extent.height <= 0 ||
+            source.pitch_px != source.full_frame_extent.height) {
             return invalid_descriptor(diagnostic, "grain.identity");
         }
-        JuicerCuda::VisualGrainPayloadInput& payload = out.grainPayload;
+        JuicerCuda::LegacyGrainPayloadInput& payload = out.grainPayload;
         payload.recipeHash = source.recipe_hash;
         payload.densityLayersHash = source.density_layers_hash;
         FjGrainCoefficients& coefficients = payload.coefficients;
         coefficients.flags = source.flags & kCoefficientFlags;
-        coefficients.debug_view = source.debug_view;
-        coefficients.sublayer_count = source.sublayer_count;
-        std::copy_n(source.micro_structure, 2, coefficients.micro_structure);
-        coefficients.clump_temporal_mix = source.clump_temporal_mix;
-        coefficients.size_mix_scale = source.size_mix_scale;
+        coefficients.debugView = source.debug_view;
+        coefficients.sublayerCount = source.sublayer_count;
+        std::copy_n(source.micro_structure, 2, coefficients.microStructure);
+        coefficients.clumpTemporalMix = source.clump_temporal_mix;
+        coefficients.sizeMixScale = source.size_mix_scale;
         coefficients.amplitude = source.amplitude;
-        coefficients.chroma_mix = source.chroma_mix;
-        coefficients.chroma_shared_weight = source.chroma_shared_weight;
-        coefficients.chroma_independent_weight = source.chroma_independent_weight;
-        std::copy_n(source.particle_density_min_cmy, 3, coefficients.particle_density_min_cmy);
-        std::copy_n(source.uniformity_cmy, 3, coefficients.uniformity_cmy);
+        coefficients.chromaMix = source.chroma_mix;
+        coefficients.chromaSharedWeight = source.chroma_shared_weight;
+        coefficients.chromaIndependentWeight = source.chroma_independent_weight;
+        std::copy_n(source.particle_density_min_cmy, 3, coefficients.particleDensityMinCmy);
+        std::copy_n(source.uniformity_cmy, 3, coefficients.uniformityCmy);
         constexpr std::uint32_t kAxisFlags[] = {
             FJ_GRAIN_AXIS_FINITE_C, FJ_GRAIN_AXIS_FINITE_M, FJ_GRAIN_AXIS_FINITE_Y};
         for (std::size_t channel = 0; channel < std::size(kAxisFlags); ++channel) {
-            std::copy_n(source.layer_axis_block_prefix_max[channel], 16, coefficients.layer_axis_block_prefix_max[channel]);
+            std::copy_n(source.layer_axis_block_prefix_max[channel], 16, coefficients.layerAxisBlockPrefixMax[channel]);
         }
-        Spektrafilm::VisualGrainFrameDescriptor descriptor{};
+        Spektrafilm::LegacyGrainFrameDescriptor descriptor{};
         descriptor.active = true;
         descriptor.capturePolarity = out.capturePolarity;
-        descriptor.renderExtent = decode_extent<Spektrafilm::VisualGrainFrameExtent>(source.render_extent);
-        descriptor.fullFrameExtent = decode_extent<Spektrafilm::VisualGrainFrameExtent>(source.full_frame_extent);
+        descriptor.renderExtent = decode_extent<Spektrafilm::LegacyGrainFrameExtent>(source.render_extent);
+        descriptor.fullFrameExtent = decode_extent<Spektrafilm::LegacyGrainFrameExtent>(source.full_frame_extent);
         descriptor.pixelSizeUm = source.pixel_size_um;
         descriptor.frame0 = source.frame0;
         descriptor.frameAlpha = source.frame_alpha;
@@ -445,8 +504,7 @@ namespace {
         descriptor.requiresFullFrame = (source.flags & FJ_GRAIN_FULL_FRAME) != 0;
         descriptor.recipeHash = source.recipe_hash;
         descriptor.densityCurvesLayersHash = source.density_layers_hash;
-        descriptor.hash = source.hash;
-        descriptor.scratchShape = Spektrafilm::visual_grain_scratch_shape(coefficients);
+        descriptor.scratchShape = Spektrafilm::legacy_grain_scratch_shape(coefficients);
         std::copy_n(source.density_max_cmy, 3, descriptor.densityMaxCmy.begin());
         std::copy_n(source.n_particles_cmy, 3, descriptor.nParticlesCmy.begin());
         std::copy_n(source.od_particle_cmy, 3, descriptor.odParticleCmy.begin());
@@ -459,6 +517,23 @@ namespace {
             for (std::size_t channel = 0; channel < descriptor.dyeCloud[layer].size(); ++channel) {
                 descriptor.dyeCloud[layer][channel] = decode_grain_gaussian(source.dye_cloud[layer][channel]);
             }
+        }
+        const auto validGaussian = [](const FjGrainGaussian& value) {
+            return value.radius == 0
+                       ? (std::bit_cast<std::uint32_t>(value.sigma_px) == 0 && value.hash == 0)
+                       : value.radius >= 1 && value.radius <= 75 && std::isfinite(value.sigma_px) && value.sigma_px > 0.0f;
+        };
+        bool requiresFullFrame = false;
+        const auto checkGaussian = [&](const FjGrainGaussian& value) {
+            requiresFullFrame = requiresFullFrame || value.radius > 0;
+            return validGaussian(value);
+        };
+        if (!std::ranges::all_of(source.correlation, checkGaussian) ||
+            !std::ranges::all_of(source.dye_cloud, [&](const auto& layer) {
+                return std::ranges::all_of(layer, checkGaussian);
+            }) ||
+            requiresFullFrame != descriptor.requiresFullFrame || (requiresFullFrame && (source.render_extent.x != source.full_frame_extent.x || source.render_extent.y != source.full_frame_extent.y || source.render_extent.width != source.full_frame_extent.width || source.render_extent.height != source.full_frame_extent.height)) || !Spektrafilm::finish_legacy_grain_descriptor(descriptor)) {
+            return invalid_descriptor(diagnostic, "grain.gaussian_or_domain");
         }
         out.grain = descriptor;
         return true;
@@ -481,6 +556,40 @@ namespace {
         if (source.hash == 0 || source.recipe_hash == 0) {
             return invalid_descriptor(diagnostic, "effects.identity");
         }
+        const auto zero = [](float value) {
+            return std::bit_cast<std::uint32_t>(value) == 0;
+        };
+        const bool weave = (source.flags & FJ_EFFECTS_WEAVE) != 0;
+        const bool film = (source.flags & FJ_EFFECTS_FILM) != 0;
+        const bool gate = (source.flags & FJ_EFFECTS_GATE_TRANSMITTANCE) != 0;
+        const bool output = (source.flags & FJ_EFFECTS_GATE_OUTPUT) != 0;
+        const bool full = (source.flags & FJ_EFFECTS_FULL_FRAME) != 0;
+        if (output != (weave || gate) || full != weave ||
+            (weave && (source.render_extent.x != source.full_frame_extent.x ||
+                       source.render_extent.y != source.full_frame_extent.y ||
+                       source.render_extent.width != source.full_frame_extent.width ||
+                       source.render_extent.height != source.full_frame_extent.height)) ||
+            ((film || gate) && (!std::isfinite(source.sample_step_x_mm) || !(source.sample_step_x_mm > 0) ||
+                                !std::isfinite(source.sample_step_y_mm) || !(source.sample_step_y_mm > 0))) ||
+            (!(film || gate) && (!zero(source.sample_step_x_mm) || !zero(source.sample_step_y_mm))) ||
+            source.roi_offset_x < 0 || source.roi_offset_y < 0 ||
+            (gate ? (source.gate_width <= 0 || source.gate_height <= 0 ||
+                     source.gate_width > source.full_frame_extent.width || source.gate_height > source.full_frame_extent.height)
+                  : (source.gate_width != 0 || source.gate_height != 0)) ||
+            !std::isfinite(source.weave_dx_px) || !std::isfinite(source.weave_dy_px) ||
+            !std::isfinite(source.weave_cos_rot) || !std::isfinite(source.weave_sin_rot) ||
+            (!weave && (!zero(source.weave_dx_px) || !zero(source.weave_dy_px) ||
+                        source.weave_cos_rot != 1.0f || !zero(source.weave_sin_rot)))) {
+            return invalid_descriptor(diagnostic, "effects.geometry");
+        }
+        for (const FjDefectOrigin& origin : source.origins) {
+            if (std::abs(static_cast<double>(origin.cell_x)) >= 4503599627370496.0 ||
+                std::abs(static_cast<double>(origin.cell_y)) >= 4503599627370496.0 ||
+                !std::isfinite(origin.local_x_mm) || origin.local_x_mm < 0 ||
+                !std::isfinite(origin.local_y_mm) || origin.local_y_mm < 0) {
+                return invalid_descriptor(diagnostic, "effects.origin");
+            }
+        }
         Spektrafilm::FilmJuicerEffectsFrameDescriptor descriptor{};
         descriptor.renderExtent = decode_extent<Spektrafilm::FilmJuicerEffectsFrameExtent>(source.render_extent);
         descriptor.fullFrameExtent = decode_extent<Spektrafilm::FilmJuicerEffectsFrameExtent>(source.full_frame_extent);
@@ -500,15 +609,15 @@ namespace {
         descriptor.gateHeight = source.gate_height;
         descriptor.sessionSeed = source.session_seed;
         descriptor.clipToken = source.clip_token;
-        descriptor.weaveActive = (source.flags & FJ_EFFECTS_WEAVE) != 0;
+        descriptor.weaveActive = weave;
         descriptor.weaveDxPx = source.weave_dx_px;
         descriptor.weaveDyPx = source.weave_dy_px;
         descriptor.weaveCosRot = source.weave_cos_rot;
         descriptor.weaveSinRot = source.weave_sin_rot;
-        descriptor.filmActive = (source.flags & FJ_EFFECTS_FILM) != 0;
-        descriptor.gateTransmittanceActive = (source.flags & FJ_EFFECTS_GATE_TRANSMITTANCE) != 0;
-        descriptor.gateOutputActive = (source.flags & FJ_EFFECTS_GATE_OUTPUT) != 0;
-        descriptor.requiresFullFrame = (source.flags & FJ_EFFECTS_FULL_FRAME) != 0;
+        descriptor.filmActive = film;
+        descriptor.gateTransmittanceActive = gate;
+        descriptor.gateOutputActive = output;
+        descriptor.requiresFullFrame = full;
         descriptor.recipeHash = source.recipe_hash;
         descriptor.hash = source.hash;
         out.effects = descriptor;
@@ -522,7 +631,8 @@ namespace JuicerCuda {
     bool decode_prepared_descriptors(
         const FjPreparedHostData& source,
         PreparedDescriptors& out,
-        std::string& diagnostic) {
+        std::string& diagnostic,
+        const FrameRect& renderWindow) {
         out = {};
         diagnostic.clear();
         if (source.route > FJ_ROUTE_POSITIVE_PRINT ||
@@ -539,14 +649,6 @@ namespace JuicerCuda {
             (source.scanner_post.flags & ~FJ_POST_GLARE) != 0) {
             return invalid_descriptor(diagnostic, "scanner.flags");
         }
-        decoded.scanner.route = decoded.route;
-        decoded.scanner.medium = Spektrafilm::scan_route_is_print(decoded.route)
-                                     ? Scanner::ScannedMediumKind::Print
-                                     : Scanner::ScannedMediumKind::Film;
-        decoded.scanner.polarity = decoded.capturePolarity;
-        decoded.scanner.densityBoundsHash = source.scanner_lut.density_bounds_hash;
-        decoded.scanner.lutResolution = source.scanner_lut.resolution;
-        decoded.scanner.hash = source.scanner_lut.hash;
         decoded.correction.route = decoded.route;
         decoded.correction.active = (source.scanner_correction.flags & FJ_CORRECTION_ACTIVE) != 0;
         decoded.correction.xyzSlope = source.scanner_correction.xyz_slope;
@@ -565,13 +667,13 @@ namespace JuicerCuda {
         decoded.post.unsharpAmount = source.scanner_post.unsharp_amount;
         decoded.post.hash = source.scanner_post.hash;
         constexpr std::uint32_t kColorFlags =
-            FJ_COLOR_ENCODE_CCTF | FJ_COLOR_INPUT_IS_OUTPUT_SPACE | FJ_COLOR_GAMUT_COMPRESSION;
+            FJ_COLOR_ENCODE_CCTF | FJ_COLOR_INPUT_IS_OUTPUT_SPACE | FJ_COLOR_GAMUT_COMPRESSION | FJ_COLOR_UNBOUNDED_LINEAR;
         const FjOutputColor& color = source.output_color;
-        if (color.color_space > FJ_OUTPUT_REC709 || (color.flags & ~kColorFlags) != 0) {
+        if (color.color_space > FJ_OUTPUT_ACESCCT || (color.flags & ~kColorFlags) != 0) {
             return invalid_descriptor(diagnostic, "output_color.tags");
         }
         if (color.encoding.schema != FJ_OUTPUT_ENCODING_SCHEMA ||
-            color.encoding.cctf_kind > FJ_CCTF_DWG_INTERMEDIATE) {
+            color.encoding.cctf_kind > FJ_CCTF_ACESCCT) {
             return invalid_descriptor(diagnostic, "output_color.encoding");
         }
         decoded.color.preparedEncoding = color.encoding;
@@ -579,11 +681,11 @@ namespace JuicerCuda {
         std::copy_n(color.xyz_to_rgb, 9, decoded.color.xyzToRgb);
         std::copy_n(color.illuminant_xyz, 3, decoded.color.illuminantXYZ);
         decoded.color.encoding.colorSpace = static_cast<OutputEncoding::ColorSpace>(color.color_space);
-        decoded.color.encoding.applyCctfEncoding = (color.flags & FJ_COLOR_ENCODE_CCTF) != 0;
+        decoded.color.encoding.applyCctf = (color.flags & FJ_COLOR_ENCODE_CCTF) != 0;
+        decoded.color.encoding.clip = (color.flags & FJ_COLOR_UNBOUNDED_LINEAR) == 0;
         decoded.color.encoding.inputIsOutputSpace = (color.flags & FJ_COLOR_INPUT_IS_OUTPUT_SPACE) != 0;
         OutputGamutRecipe& gamut = decoded.outputGamut;
         gamut.enabled = (color.flags & FJ_COLOR_GAMUT_COMPRESSION) != 0;
-        gamut.outputColorSpace = static_cast<int>(color.color_space);
         gamut.hash = color.gamut_recipe_hash;
         // The recipe keeps its identity when disabled; the color runtime names active resources.
         decoded.color.outputGamutRecipeHash = gamut.enabled ? gamut.hash : 0;
@@ -595,8 +697,7 @@ namespace JuicerCuda {
         gamut.chromaKneePower = color.chroma_knee[2];
         std::copy_n(color.native_rgb_to_d65_xyz, 9, gamut.transform.nativeRgbToD65Xyz.begin());
         std::copy_n(color.d65_xyz_to_native_rgb, 9, gamut.transform.d65XyzToNativeRgb.begin());
-        gamut.transform.outputColorSpace = decoded.color.encoding.colorSpace;
-        if (!decode_optics(source.optics, decoded, diagnostic) ||
+        if (!decode_optics(source.optics, renderWindow, decoded, diagnostic) ||
             !decode_spatial_dir(source.spatial_dir, decoded, diagnostic) ||
             !decode_grain(source.grain, decoded, diagnostic) ||
             !decode_effects(source.effects, decoded, diagnostic)) {

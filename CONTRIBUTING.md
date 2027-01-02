@@ -40,25 +40,26 @@ implemented Metal backend.
 | --- | --- |
 | OFX discovery and callbacks | [`native/ofx_exports.cpp`](native/ofx_exports.cpp) defines the two standard discovery exports and delegates to [Rust OFX](rust/film-juicer-plugin/src/ofx/mod.rs). Rust owns descriptors, parameters, actions and callback-local image release. The vendored OpenFX C SDK headers supply the ABI declarations. Historical OFXS Support files are documented in the [vendor provenance](third_party/ofxs/PROVENANCE.json). |
 | Process and instance | [Runtime](rust/film-juicer-plugin/src/runtime.rs) composes Assets and the native CUDA owner; Assets remains alive through native close. [Instance](rust/film-juicer-plugin/src/instance.rs), [submission](rust/film-juicer-plugin/src/submission.rs), [OFX instance handling](rust/film-juicer-plugin/src/ofx/instance.rs) and core [Publication](rust/film-juicer-core/src/state.rs) own capture, publication/admission and session policy. |
-| Photographic model and assets | Core [Assets](rust/film-juicer-core/src/assets.rs), [profiles](rust/film-juicer-core/src/profile.rs) and [recipes](rust/film-juicer-core/src/recipe.rs), with the film, print, optics and scanner modules, own source/derived data and resolved policy. Complete immutable `RenderState` retains the backing its consumers need. The core [forbids unsafe](rust/film-juicer-core/src/lib.rs) and has no OFX/CUDA dependency. |
+| Photographic model and assets | Core [Assets](rust/film-juicer-core/src/assets.rs), [profiles](rust/film-juicer-core/src/profile.rs) and [recipes](rust/film-juicer-core/src/recipe/mod.rs), with the film, print, optics and scanner modules, own source/derived data and resolved policy. Complete immutable `RenderState` retains the backing its consumers need. The core [forbids unsafe](rust/film-juicer-core/src/lib.rs) and has no OFX/CUDA dependency. |
 | Foreign submission and GPU execution | Plug-in [CUDA](rust/film-juicer-plugin/src/cuda/mod.rs) borrows admitted state through the [native C API](native/juicer_cuda_api.h). [RenderValues](src/RenderValues.h) binds resolved policy; [Root](src/ProcessRoot.h), [CUDA resources](src/Cuda/JuicerCudaResources.h) and kernels own execution and exact-context-plus-epoch residency. `PreparedCudaFrame` retains resources through finish/abort and asynchronous retirement. Native render code does not discover asset files. |
-| Build and test boundaries | [CMake/Cargo integration](cmake/JuicerRust.cmake) builds the two-crate workspace. Shipping and production witnesses link `cargo/production`; facade/fault consumers select `cargo/test-support`. [ABI and binding maintenance](tests/ffi/README.md) documents committed bindings, regeneration and the [test-preparation C facade](tests/ffi/juicer_test_api.h). Independent native oracles and nonshipping measurement helpers retain their test consumers. |
+| Build and test boundaries | [CMake/Cargo integration](cmake/JuicerRust.cmake) builds the two-crate workspace. Shipping and linked native tests use `cargo/production`. [ABI maintenance](docs/ffi.md) covers the committed bindings, C11 inventories and regeneration. |
 
 For a maintenance change, follow the authoritative value to its actual consumer:
 
 | Change | Trace |
 | --- | --- |
-| Grain mapping/defaults | [OFX controls](rust/film-juicer-plugin/src/ofx/controls.rs) → [grain policy/conversion](rust/film-juicer-core/src/film/grain.rs) → [recipe identity](rust/film-juicer-core/src/recipe.rs) → [frame binding](rust/film-juicer-plugin/src/cuda/frame.rs) → [native film payloads](src/Cuda/JuicerCudaFilmPayloads.cpp). |
+| Grain mapping/defaults | [OFX controls](rust/film-juicer-plugin/src/ofx/controls.rs) → [grain policy/conversion](rust/film-juicer-core/src/film/grain.rs) → [recipe identity](rust/film-juicer-core/src/recipe/mod.rs) → [frame binding](rust/film-juicer-plugin/src/cuda/frame.rs) → [native film payloads](src/Cuda/JuicerCudaFilmPayloads.cpp). |
 | Scanner encoding | [Scanner policy](rust/film-juicer-core/src/scanner.rs) and recipe `scanner_params` → completed scanner/color identity → [native scanner binding](src/Scanner.h). Encoding changes must preserve unrelated spectral-medium reuse. |
 | Profile-derived preparation | Assets/profile → recipe foundation and gamma-derived preparation → retained `RenderState` backing. Releasing cache holds must not invalidate admitted frames; original f64 exposure and interpolation f32 axes have different consumers. |
-| Admission | Core `Publication::admit` takes pending inputs, prepares outside the publication lock, then rechecks before publishing the complete state. Follow the [plug-in consumer](rust/film-juicer-plugin/src/instance.rs) for capture failure and reentry. |
+| State admission | Core `Publication::install_frame` installs captured controls. `Publication::admit_render_frame` admits the selected frame input, prepares outside the state lock, and rechecks input identity before replacing the cached state. Follow the [plug-in consumer](rust/film-juicer-plugin/src/instance.rs) for capture failure and reentry. |
+| Native epoch admission and retirement | `fj_cuda_inspect`, `fj_cuda_render` and `fj_cuda_retire_context` in [`juicer_cuda_api.cpp`](native/juicer_cuda_api.cpp) → exact-context epoch [registry](src/Cuda/ResourceManager/JuicerCudaManagerRegistry.cpp) → `begin_submission` in [`PreparedCudaFrame.cpp`](src/PreparedCudaFrame.cpp) → epoch-scoped [`Root::retire_context`](src/ProcessRoot.cpp). The plug-in publishes its [submission latch](rust/film-juicer-plugin/src/submission.rs) only after native admission and clears it only for the matching producing identity. `Scanner.Gpu.Routes` runs these interleavings, including the OFX stale-selection cases. |
 | Native workspace attachment | [`WorkspaceLayout::create`](src/Cuda/ResourceManager/JuicerCudaResourceCore.cpp) → Root frame preparation → exact-context leases and execution consumers → completion-aware release/alias reuse in [`ProcessRoot.cpp`](src/ProcessRoot.cpp). |
 
 Preserve arithmetic order, encodings, identities/seeds and fixture-specific bounds.
-The approved [density policy](tests/profile/fixtures/README.md) uses pinned
-`libm::erfcf`; [filtered print](tests/print/illuminant-fixtures/README.md) uses
+The approved [density policy](rust/film-juicer-core/tests/fixtures/profile/README.md) uses pinned
+`libm::erfcf`. [Filtered print](rust/film-juicer-core/tests/fixtures/print/illuminant/README.md) uses
 `libm::erff` with exact selected Rust expectations and resulting identities.
-The [input-color contract](tests/ffi/README.md#input-color-preparation) retains
+The [tagged input-color contract](https://github.com/oldandangry/Film-Juicer/blob/archive/spectral-cutover-2026-11/tests/ffi/README.md#input-color-preparation) retains
 separate-f32 inverse authority. These are bounded numerical policies, not a
 general tolerance or permission to replace portable math for speed.
 
@@ -69,7 +70,7 @@ consume-once correctness. Panic containment does not make every allocation
 fallible. Native failure retention does not retain foreign images, streams,
 contexts or unloaded module code; driver loss and forced unload have no universal
 safety guarantee. Review the [ABI/lifetime contract](native/juicer_cuda_api.h)
-and [fixture limitations](tests/ffi/README.md) when changing those edges. The
+and [ABI and binding guide](docs/ffi.md) when changing those edges. The
 plug-in as a whole is not entirely memory-safe.
 
 ## Naming
@@ -82,8 +83,8 @@ Review declarations and representative consumers together, and keep shared
 concepts searchable through their owning module or explicit boundary mapping.
 Rust types and variants use `PascalCase`; functions, modules, fields, and values
 use `snake_case`; constants use `SCREAMING_SNAKE_CASE`. Familiar type acronyms
-are `Rgb`, `Lut`, `Ofx`, and `Cuda`. New native free functions use
-`snake_case`, while retained owners may keep their established readable member
+are `Rgb`, `Lut`, `Ofx`, and `Cuda`. Native functions and methods use
+`snake_case`, while retained owners may keep their established readable field
 casing. Preserve unit and representation names such as `camera_ev`,
 `sigma_px`, `radius_um`, `row_bytes`, `density_cmy`, and `context_epoch`.
 External OFX strings, profile keys, ABI tags, and fixture identifiers do not
@@ -140,190 +141,142 @@ consequence. Do not request equivalent renames or unrelated cleanup. Automated
 checks provide mechanical evidence; they do not establish contextual review.
 Within the required response format, briefly state whether contextual review was
 completed for the requested scope and identify any limits, even when no findings
-were found. Do not invent findings to demonstrate coverage. Migration handoffs
-retain this assessment as their G-Names and contextual G-Quality result.
+were found. Do not invent findings to demonstrate coverage.
+
+Keep every required independent review tied to the exact revision and
+decision, including intermediate steps, rejected trials and corrections.
+Check the validation scope, omissions, evidence for reuse and failures.
+Source review may start early where allowed. Complete the required checks
+before requesting a verdict that depends on their results. Do not advance
+past a review gate without the required pass. A hold remains until independent
+re-review clears it. Keep final review, approval, installation, publication
+and merge separate.
 
 ## Required checks
 
-The test guide's [validation cadence](tests/README.md#validation-cadence) is the
-common rule for selecting checks during editing, family cutover and broader
-integration/release checkpoints. Documentation-only work needs whitespace,
-link/reference checks and contextual review. A focused handoff does not require
-complete aggregate qualification. The commands below describe available checks;
-they are not a list to run for every change.
+### Workflow
 
-Supporting-code checks need Python 3.13 and the pinned tools installed explicitly:
+Base each PR on the current `testing` tip. Qualify one candidate commit for
+independent review and land the reviewed commit on `testing`.
 
-```sh
-python -m pip install -r scripts/quality-requirements.txt
-python -m unittest discover -s tests/quality -p test_tooling_lint.py -v
-python scripts/check-tooling.py
-```
+Start with the [nearest consumer](tests/README.md#validation-cadence)
+on Windows. Record the scope and reason once from the diff and its
+consumers. Revisit them when the change or evidence changes. Follow the
+[local selection rules](tests/README.md#routine-local-selections) for full
+qualification, isolated exceptions and routine broad checks. Every retained
+product-code change requires fresh qualification on Windows and WSL in
+Debug and Release. Keep all host checks and workspace doctests in both
+broad modes. Hosted checks keep their full selections.
 
-The command checks maintained Python and shell under `scripts/` and `tests/`,
-plus GitHub workflows. It includes eligible untracked files and excludes fixture,
-generated, vendor, private and output trees. Ruff lints with `E4,E7,E9,F` and
-checks formatting with `ruff format --check` (`ruff.toml`: 120 columns, LF);
-ShellCheck resolves sourced scripts; actionlint uses the selected ShellCheck with
-Pyflakes disabled. It neither modifies source nor installs tools, and missing/wrong
-tools, lint or format failures or input changes fail the command. To apply Python
-formatting, run the pinned `ruff format` from the repository root; `ruff.toml`
-limits its discovery to the same maintained scope, so it never rewrites the
-hash-checked Python resources under `Resources/`. The independent Linux lint job
-requires no CUDA setup. Its unit tests also run as `Quality.ToolingLint` in CTest;
-ordinary CTest does not require the lint executables. Private workbench checks
-are separate and are never inputs to public CI. Lints complement contextual review.
+Use [CMake presets](docs/building.md) for native builds, the shipping Rust
+archive and staging. Run native cases with CTest and Rust cases directly
+with locked workspace nextest and Cargo doctests. CTest enforces a
+300-second per-test timeout. Use `bundle-stage` for validation. Reserve
+`bundle-archive` for an explicitly requested distribution.
 
-Rust is pinned by `rust-toolchain.toml` to 1.98.1 with its rustfmt and Clippy
-components. Native formatting and tidy use LLVM 22; on Windows the qualified
-tools are under
-`C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\Llvm\x64\bin`.
-`scripts/format_touched_files.sh [file ...]` applies that clang-format to changed
-C++/CUDA files from Git Bash or WSL; `--check` verifies without modifying them.
-Preserve `.clang-format`, pinned rustfmt, configured Clippy/tidy and compiler
-warnings-as-errors; do not weaken checks or language standards to land a change.
-Use the shared verifier for native preparation, focused development checks and
-qualification. Keep the existing preset checkout path and cache; configure and
-build through the native owner. A `prepare` command configures and builds only its
-selected target or file closure and does not run tests or create a qualification
-result:
+Run the [Release sequence](tests/README.md#release-package-checks) on
+Windows alone for a Windows-only check. When both systems are required,
+finish both production builds with tests and benchmarks off, isolated
+probes and audits before enabling tests in either Release tree. Build the
+selected tests, audit the same candidate again before CTest and keep
+the Release setup fixture enabled. Benchmarks also require the original
+production package and a successful full audit. Only Debug stages its own
+diagnostic bundle during a test build.
 
-```sh
-python -B scripts/verify.py prepare --preset linux-debug --targets JuicerFilmRecipeTests --testing ON
-python -B scripts/verify.py prepare --preset linux-release --clean-first \
-  --production-contract --targets juicer JuicerProductionPreparedRenderProbe --testing OFF
-```
+For any new recurring case, identify what existing tests cover, what they
+miss and why the proposed frequency is necessary. Include measured time
+and disk writes when available.
 
-`development` selects files, tests or targets for a focused run. It can specify
-`--runtime host`, `gpu` or `all`, and an optional `--run-id`:
+Nextest runs each Rust test in its own process, with as many at once as the
+machine has processors. Include the process ID in the name of every file or
+folder a test writes.
 
-```sh
-python -B scripts/verify.py development --preset linux-debug \
-  --files src/ScanRoute.cpp --runtime host --run-id route-change
-```
+Use standard runner results. A failed case or an empty requested selection
+fails its job. The `archive/spectral-cutover-2026-11` tag preserves the
+migration baseline and its
+[historical checks](https://github.com/oldandangry/Film-Juicer/blob/archive/spectral-cutover-2026-11/CONTRIBUTING.md#required-checks).
 
-`qualification` runs named CTest relevance groups on the selected preset. The
-native owner builds the selected closure before tests, compares source inputs at
-entry and exit, supervises the exact test functions/rows/operations, and publishes
-a flat result only after descendant drainage. `--selection` accepts `product`,
-`boundary`, `tooling` and `corpus`; `--runtime` accepts `host`, `gpu` or `all`.
-`--build-dir` selects an already configured standalone tooling tree. `--label`
-accepts a CTest regex and makes the result focused; it cannot establish a complete
-selection.
+### Rules the checks enforce
 
-The owner-authorized Step 6 workflow uses `--clean-first` within the standard
-preset owner for Debug and the Release OFF closure; Release ON reuses the clean
-production objects. Run product/boundary host selections in all four presets, tooling
-once per native Debug OS, and corpus once in Linux Debug. Run both native Release
-OFF production-contract commands before restoring either Release cache to ON.
-The available RTX 4080 is single-GPU only: run the affected GPU registrations as
-explicit focused checks. By owner decision on 5 November 2026,
-`Ffi.Gpu.CudaInspect.MultiDevice` is optional hardware coverage outside the
-single-GPU target's acceptance requirements. Preserve its unexecuted status;
-it is not an acceptance blocker or deferred hardware-acquisition requirement.
-The complete command set, membership and output limits are in
-[the test guide](tests/README.md#owner-authorized-step-6-final-qualification).
-These host and focused GPU results do not claim a full all-runtime checkpoint or
-Resolve acceptance.
+- `scripts/check.py rust`:
+  - Library code outside tests does not use `unwrap()`, `unwrap_err()`, `panic!`,
+    `unreachable!` or the print macros. A function that returns `Result` does not
+    call `expect()` on another `Result`.
+  - A `match` on a project enum names the remaining variants instead of using `_`.
+  - Discarding an error uses `let _ =` with a stated reason, not `.ok()`. The check
+    cannot see `drop(...)`, so do not use it for this.
+  - An exception uses `#[expect(..., reason = "...")]`, never `#[allow]`. It then
+    fails the check once it is no longer needed.
+  - Functions take at most three `bool` parameters, except `extern "C"` functions.
+    Test names have no `test_` prefix.
+- `scripts/check.py format`: native `if`, `else` and loop bodies always have braces.
+  The formatter does not add them inside macro definitions, so review those.
+- `scripts/check.py tidy`:
+  - Native types, aliases, enumerators and template parameters use `PascalCase`,
+    functions and methods `snake_case`, macros `UPPER_CASE` and global constants
+    `kPascalCase`. Variables, parameters and members use `camelCase`, and private or
+    static members `_camelCase`. A lambda stored in a variable is named like a variable.
+  - The C interface in `native/` uses `snake_case` fields and parameters. The
+    `IgnoredRegexp` entries in `.clang-tidy` list the accepted scientific, colour and
+    OFX spellings, such as `K`, `D_cmy` and `logE`.
+  - A local variable that never changes is `const`. Pointers are exempt because the
+    check misjudges them. It does not see variables declared with `auto`.
+  - A `const` member function that only returns a value is `[[nodiscard]]`. The check
+    skips some functions, such as `__device__` ones and those that take a pointer.
+  - A function or type that only one source file uses is `static` or in an unnamed
+    namespace. Any other is declared in a header, never by hand in a source file.
+  - A class that declares a destructor, copy or move operation declares all five. The
+    move operations may be left out when copying is deleted.
+  - A conditional operator does not contain another one.
+  - A `switch` that names every value of an enum has no `default`, so a new value is
+    reported. A `switch` over any other type has one.
+  - An `std::optional` is checked before it is read, and a thrown type derives from
+    `std::exception`.
+  - CUDA sources have no `-Wall -Wextra` warnings on the GPU or the host side. The
+    build itself checks C++ sources.
+  - Tests are exempt from the rules for private helpers and `std::optional`. The checks
+    do not see that shipping code calls a test hook, or that `ASSERT_TRUE` ends a test.
+- `scripts/check.py hygiene` reports:
+  - A `NOLINT` without words beside it or in a `//` comment on the line above.
+    Whether the words explain the warning is for review.
+  - In `src/` and `native/`, an include or name used to open files or read the
+    environment (`HOST_ACCESS` in the script) outside `src/Logging.cpp`, with
+    one exception. In `src/Cuda/Diffusion/CufftBinding.cpp`, `CreateFileW`
+    may open existing DLLs for attributes only. The check matches the call
+    form in `CUFFT_IDENTITY_OPEN`. Review that it compares only the requested
+    and mapped cuFFT files during owner creation. Asset discovery, file
+    contents, environment access and render-time opens remain out of scope.
+  - A private workbench path (`private_references` in the script) in a tracked
+    file. `.gitignore`, `ruff.toml` and fixture JSON may name them.
+  - A local link in a Markdown document outside `third_party` that leads to no
+    tracked file or folder, or to no `#` heading in such a document.
 
-```sh
-python -B scripts/verify.py qualification --preset linux-debug \
-  --reason 'Boundary change' --selection boundary --runtime host --run-id boundary-change
-python -B scripts/verify.py qualification --preset linux-debug \
-  --build-dir out/build/tooling-linux --reason 'Tooling checks' \
-  --selection tooling --runtime host --run-id tooling-check
-```
+  With `--base`, the first two cover only changed and untracked native files. The
+  last two always cover every tracked file and skip untracked drafts.
 
-Only actual GPU work holds the shared physical-device lease. Results are written
-to `out/validation/<preset>/results/<run-id>/` and can be inspected offline.
-`collect-qualification --bundles <paths...> --output <path>` accepts optional
-`--selection`, `--runtime` and `--presets`; it validates one complete fresh
-checkpoint per requested preset and does not assemble focused results into a pass.
+### Selecting checks
 
-The supported tooling environment uses Python 3.13, Rust/Cargo 1.98.1,
-rustfmt/Clippy from that toolchain, cargo-nextest 0.9.143, and the native compiler
-and CUDA 13.2 toolchain for the selected platform. CMake/CTest remains the product
-build/test orchestrator. With `BUILD_TESTING=ON`, CMake builds `Rust.Core` and
-`Rust.Bridge` test binaries and nextest metadata through the configured target;
-quality commands do not invoke nested `cargo test` builds. Compiler boundary
-probes run from their existing CTest registrations.
-
-Tests and Rust test metadata are excluded from the default product build;
-the verifier builds their selected dependencies. Use `verify.py development
---preset <preset> --cuda-free --tests ...` for the CUDA-independent Rust,
-tooling and native ABI/owner/value targets listed in tests/README.md. Its small
-CMake configuration shares the preset's Cargo artifacts and build owner, while
-product-linked host tests retain their CUDA compilation requirements. CUDA-free
-results stay focused and cannot supply a full product checkpoint.
-
-The shipping Rust archive always uses production features under the preset's
-`cargo/production`; facade and fault consumers link the separate `cargo/test-support`
-archive. Native objects remain shared. Ordinary test runs do not switch the
-shipping feature set. Inspect both final link assignments and production symbols
-with `Ffi.Host.BuildArtifacts`, and execute the production prepared-render probe
-with its GPU registration. The complete native Release OFF closures and installed
-production checks remain required at their designated qualification checkpoints.
-
-The native quality entry is `scripts/check-quality.py`. For example:
-
-```sh
-python -B scripts/check-quality.py --base <accepted-parent> --preset linux-debug
-python -B scripts/check-quality.py --files Cargo.toml --preset linux-release
-```
-
-Quality commands use the same native process owner and write fresh logs and
-diagnostics below `out/validation/<preset>/results/quality-<id>/`. They run
-formatting, Clippy and configured native/CUDA analysis without installed-tool
-admission or reuse of older results. Preserve the full compiler database and
-configured include variants. CUDA analysis uses Clang's CUDA frontend with CUDA
-13.2, C++20, `sm_75`/`compute_75`, GCC 13 on Linux and the active Visual Studio
-18 environment on Windows. The existing narrow CUDA parser adaptations and
-warnings-as-errors remain enabled.
-
-After review and acceptance, use `scripts/verify.py closeout --preset <preset>
---run <run-id> --accept --review closed` on that native platform. Explicit review,
-failure and reproduction holds serialize with the preset owner. Unheld successful
-optional diagnostics become eligible seven days after closeout; the next native
-invocation or a plain `closeout --preset <preset>` visits at most 32 direct runs.
-Required results, candidate identity and scientific artifacts remain. See
-[result retention](tests/README.md#validation-cadence) for commands and failure policy.
-
-`Quality.RustNaming` checks current crate naming policy using temporary copies of
-the real manifests and reports rejected identifiers by diagnostic code/location.
-`Quality.RustBoundaries` checks workspace dependencies, valid consumer compilation,
-borrow expiry, private profile storage and unsafe-policy boundaries. Positive and
-negative cases remain in their owning tests; do not add product APIs just for a
-compiler fixture. Cargo metadata is read from the command output and source
-workspace.
-
-The shared tooling CMake entry registers 14 Debug tests: the three native result
-groups; Dispatcher, ToolingLint, Execution, BuildEvidence, BuildRegistration,
-Verify and Checkpoint; CTest Report and Repetition; the Rust build contract; and the offline OFX measurement report tests.
-Ordinary host/GPU CTest registrations use explicit `TIMEOUT 0`, and the native
-verifier dispatches CTest with `timeout=None`. Live execution rejects finite,
-missing or malformed ordinary timeouts. Historical result readers still accept
-valid finite positive GPU timeouts as well as zero, with the physical-device lock
-and other evidence checks intact. Explicit bounded child fault controls and hosted
-job limits remain. Windows CI runs core, BuildEvidence and Checkpoint as separate
-label-selected shards. Each shard must succeed; a focused label result does not
-establish full tooling membership.
-
-CI runs cumulative Debug native/CUDA/Rust analysis and matching Release Rust quality
-inside their native product jobs, using their prepared dependencies and compiler
-databases. Product/boundary host selections run in Debug and Release on each OS;
-Linux Debug also runs corpus checks. Tooling and supporting-code lint stay
-independent. Required host statuses demand success from both product/quality jobs
-and tooling; no duplicate analysis preparation job or whole-cache upload is used.
-The shared host result does not establish GPU acceptance, the Release testing-OFF artifact
-contract, shipping-feature isolation, or installed Resolve behavior. No OFF probes
-or full platform matrix are part of this workflow cutover. The contributor guide
-does not change scientific fixtures, numerical expectations, external-reference
-provenance, the Release OFF contract, or frozen R4/I8 meanings.
-
-For each change, record the target, selected groups, expected membership and
-relevant native/CUDA/Rust compilation contexts in the existing handoff. Run the
-smallest owning check while editing, retain actual failures and diagnostics, and
-reserve complete affected-family evidence for its named checkpoint. A focused
-result is not full qualification. Documentation-only work needs whitespace,
-link/reference review and contextual review; it does not require native builds or
-product tests solely because prose changed.
+- While editing, exercise the changed behavior and its nearest consumer. At
+  cutover, run the affected host, Rust and GPU checks on Windows and WSL in
+  the applicable profiles. Run GPU checks on the shared device one OS at a
+  time. `host` needs no GPU at runtime. `gpu` requires one. Multi-device
+  coverage is optional on the single-GPU system.
+- For ABI, ownership or package changes, check both native Release packages
+  with testing and benchmarks off and the applicable testing-on consumers.
+  Even [archive-only corrections](tests/README.md#archive-only-corrections)
+  keep both production checks. Compare bindings,
+  linked shipping inputs, exports, resources, lifetimes and typed failures at
+  the boundary that changed. Test features must stay isolated from shipping.
+- Preserve pinned rustfmt, Clippy, clang-format, clang-tidy, Ruff and compiler
+  warnings-as-errors. Analyze native headers through their real translation
+  units and configurations. Review changes to binding inputs against generated
+  output on both platforms. See [binding maintenance](docs/ffi.md#binding-maintenance).
+- Keep scientific expectations independent and checked-in fixtures immutable
+  during tests. Obtain project owner approval before storing new or changed
+  expectations. Never widen tolerances to pass. Report actual selections,
+  outcomes and material limits.
+  Automated results cover their exercised behavior. Resolve installation,
+  visual acceptance and live hardware evidence retain their own scopes.
+- For documentation-only changes, check whitespace, links, referenced
+  commands and meaning in context. Executable changes also need their owning
+  checks.

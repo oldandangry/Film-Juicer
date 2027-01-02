@@ -25,6 +25,7 @@ typedef struct FjCuda FjCuda;
 #define FJ_STATUS_CUFFT_FAILURE 6U
 #define FJ_STATUS_CONTEXT_LOSS 7U
 #define FJ_STATUS_INTERNAL_FAILURE 8U
+#define FJ_STATUS_CONTEXT_EPOCH_RETIRING 9U
 #define FJ_API_NONE 0U
 #define FJ_API_CUDA_RUNTIME 1U
 #define FJ_API_CUDA_DRIVER 2U
@@ -35,15 +36,6 @@ typedef struct FjStatus {
     uint32_t api;      /* FJ_API_*; NONE requires native_code == 0. */
     int32_t native_code;
 } FjStatus;
-
-/* A previous submission reported DIR receiver arithmetic failure.
- * Render-only provenance, independent of diagnostic wording or truncation.
- * All unassigned bits are reserved and returned as zero. */
-#define FJ_RENDER_DEFERRED_DIR_ERROR 1U
-typedef struct FjRenderOutcome {
-    FjStatus status;
-    uint32_t flags; /* FJ_RENDER_*; deferred DIR failure requests a host message. */
-} FjRenderOutcome;
 
 typedef struct FjErrorBuffer {
     /* char[capacity], diagnostic bytes produced by the native entry for its caller.
@@ -57,16 +49,14 @@ typedef struct FjErrorBuffer {
 
 typedef struct FjStringView {
     /* char[count], length-delimited UTF-8 bytes (no terminator required).
-     * Expiry follows the consuming export: CUDA inputs expire at return;
-     * catalog outputs borrow their retained catalog owner. */
+     * The caller keeps render and trace input bytes valid until the export returns. */
     const char* data;
     size_t count;
 } FjStringView;
 
-/* Native path units excluding any terminator; nonempty and NUL-free.
- * Only the current platform tag is accepted. Input borrows expire at return;
- * catalog outputs borrow their FjCatalog. Wide data is uint16_t-aligned.
- * Checked byte extent must fit PTRDIFF_MAX; no Unicode admission. */
+/* Nonempty, NUL-free native path units, excluding any terminator.
+ * Use the current platform tag. Wide data is uint16_t-aligned.
+ * Byte extent must fit PTRDIFF_MAX. Path units are opaque. */
 #define FJ_PATH_UNIX_BYTES 1U
 #define FJ_PATH_WINDOWS_WIDE 2U
 typedef struct FjPathView {
@@ -82,6 +72,12 @@ typedef struct FjFloatSpan {
     size_t count;
 } FjFloatSpan;
 
+/* Immutable through the enclosing native call, in elements of double. */
+typedef struct FjDoubleSpan {
+    const double* data;
+    size_t count;
+} FjDoubleSpan;
+
 typedef struct FjByteSpan {
     /* uint8_t[count]; each containing field specifies shape/order and its
      * producer/consumer. Borrowed and immutable until native-call return. */
@@ -93,7 +89,27 @@ typedef struct FjByteSpan {
 typedef struct FjCudaContext {
     int32_t device_id;
     uintptr_t context;
+    uint64_t epoch; /* Nonzero registry identity of this exact context. */
 } FjCudaContext;
+
+typedef struct FjCudaRetirement {
+    FjCudaContext context;
+    /* Both zero for an inspected epoch with no admitted render. */
+    uint64_t instance_token;
+    uint64_t submission_id;
+} FjCudaRetirement;
+
+/* Deferred DIR belongs to a previous submission and is independent of status.
+ * Context loss requests retirement of the producing identity, even if an
+ * earlier operation supplied the primary status. */
+#define FJ_RENDER_DEFERRED_DIR_ERROR 1U
+#define FJ_RENDER_ADMITTED 2U
+#define FJ_RENDER_CONTEXT_LOSS_PENDING 4U
+typedef struct FjRenderOutcome {
+    FjStatus status;
+    uint32_t flags; /* FJ_RENDER_* */
+    FjCudaRetirement retirement;
+} FjRenderOutcome;
 
 typedef struct FjRect {
     int32_t x1;
@@ -117,6 +133,8 @@ typedef struct FjExtent {
 #define FJ_FRAME_STREAM_PRESENT 1U
 #define FJ_FRAME_TRACE_INFO 2U
 #define FJ_FRAME_TRACE_VERBOSE 4U
+/* Render-local grain omission preserves the instance's ordinary grain resources. */
+#define FJ_FRAME_THUMBNAIL 8U
 
 typedef struct FjImage {
     uintptr_t address; /* Image base at its own bounds origin; device storage. */
@@ -165,10 +183,12 @@ typedef struct FjSubmission {
 
 #define FJ_ABORT_CONTINUE 0U
 #define FJ_ABORT_REQUESTED 1U
+#define FJ_ABORT_CALLBACK_FAILURE 2U
 /* Nullable query; non-null is invoked synchronously on the calling thread only.
  * user is solely callback-local abort access, never a model or resource pointer.
  * Both expire at native-call return. No reentry, retention, exception or unwind.
- * A Rust panic must be caught in the callback and recorded locally as failure. */
+ * A Rust panic must be caught in the callback, recorded locally as failure,
+ * and returned as FJ_ABORT_CALLBACK_FAILURE. */
 typedef uint32_t (*FjAbortQuery)(void* user);
 typedef struct FjAbortCallback {
     FjAbortQuery query;
@@ -185,10 +205,17 @@ typedef struct FjAbortCallback {
 #define FJ_RAW_HANATOS_2025 0U
 #define FJ_RAW_MALLETT_2019 1U
 #define FJ_RAW_ARCTIC_2026_BETA04 2U
+#define FJ_RAW_ATHANOR_2027 3U
 #define FJ_INPUT_DWG 0U
 #define FJ_INPUT_BT2020 1U
 #define FJ_INPUT_ACES2065_1 2U
 #define FJ_INPUT_SRGB_REC709 3U
+#define FJ_INPUT_DWG_INTERMEDIATE 4U
+#define FJ_INPUT_ACESCCT 5U
+#define FJ_INPUT_SGAMUT3_CINE_SLOG3 6U
+#define FJ_INPUT_ARRI_LOGC3 7U
+#define FJ_INPUT_ARRI_LOGC4 8U
+#define FJ_INPUT_REC709_GAMMA24 9U
 #define FJ_FILM_DECODE_CCTF 1U
 #define FJ_FILM_ADAPT_INPUT 2U
 #define FJ_FILM_AUTO_EXPOSURE 4U
@@ -220,19 +247,19 @@ typedef struct FjFilmExposure {
     float input_xyz_adapt[9];
     float xyz_to_linear_srgb[9];
     /* float[81*3], wavelength-major RGB, relative linear sensitivity.
-     * PreparedState exposure sensitivities -> prepare_focused_route_resources (B/G/R
+     * RenderState exposure sensitivities -> prepare_focused_route_resources (B/G/R
      * curve split); expires at native-call return. */
     FjFloatSpan sensitivity_rgb;
     /* float[192*192*4] or empty, FilmTcLut::samples() C-order [tc0][tc1][R,G,B,padding].
-     * PreparedState reconstruction -> film TC-LUT upload; integrated reconstruction
+     * RenderState reconstruction -> film TC-LUT upload; integrated reconstruction
      * values, no physical units; expires at native-call return. */
     FjFloatSpan tc_lut_rgba;
     /* float[81] or empty, ascending 380..780 nm in 5 nm steps, relative SPD.
-     * PreparedState exposure illuminant -> Mallett upload;
+     * RenderState exposure illuminant -> Mallett upload;
      * expires at native-call return. */
     FjFloatSpan mallett_illuminant;
     /* float[81*3] or empty, [wavelength][basis R/G/B], relative basis weights.
-     * PreparedState reconstruction basis -> Mallett upload;
+     * RenderState reconstruction basis -> Mallett upload;
      * expires at native-call return. */
     FjFloatSpan mallett_basis;
     uint64_t sensitivity_hash;
@@ -241,15 +268,16 @@ typedef struct FjFilmExposure {
 } FjFilmExposure;
 
 typedef struct FjFilmDevelopment {
-    /* float[N], ascending log10 exposure; PreparedState development ->
+    /* float[N], ascending log10 exposure; RenderState development ->
      * focused density-curve upload; expires at native-call return. */
     FjFloatSpan log_exposure;
-    /* float[N*3], [sample][RGB] optical density; normalizedDensityCurves ->
-     * focused density-curve B/G/R split; expires at native-call return. */
+    /* float[N*3], [sample][RGB] optical density. RenderState supplies C/M/Y curves
+     * in R/G/B channel order. The upload splits them into B/G/R planes.
+     * Expires at native-call return. */
     FjFloatSpan density_rgb;
     /* Nine separate float[N] spans, [layer 0..2][channel 0..2], optical density.
      * Channel indices are unchanged: R/G/B sensitivity, C/M/Y at grain consumption.
-     * PreparedState development layers -> grain layer upload, without
+     * RenderState development layers -> grain layer upload, without
      * flattening the nine owners; empty when unused; expires at native-call return. */
     FjFloatSpan density_layers[3][3];
     float gamma_rgb[3];
@@ -258,61 +286,33 @@ typedef struct FjFilmDevelopment {
     uint64_t hash;
 } FjFilmDevelopment;
 
-#define FJ_DIR_INACTIVE 0U
-#define FJ_DIR_NEGATIVE_DONOR_LANGMUIR 1U
-#define FJ_DIR_POSITIVE_RECEIVER_LANGMUIR 2U
+/* Developed film order, R/G/B donors and receivers (C/M/Y density).
+ * Active spans borrow the Rust recipe for this call. Inactive spans are empty. */
 typedef struct FjDirCouplers {
-    uint32_t mode;       /* FJ_DIR_*; inactive means no compensated spans. */
-    float matrix_rgb[9]; /* [donor RGB][receiver RGB]; packer maps to BGR. */
-    float density_max_rgb[3];
-    float density_ref_rgb[3];
-    float donor_k_rgb[3];
-    float receiver_c_ref_rgb[3];
-    float receiver_kr_rgb[3];
-    /* Three float[N] spans, [RGB][sample], compensated log10 exposure axes.
-     * Held Rust state -> focused DIR curve upload (B/G/R split).
-     * Empty when inactive; expires at native-call return. */
-    FjFloatSpan compensated_axes_rgb[3];
-    uint64_t compensated_axes_hash;
+    uint32_t active;
+    float weights[3][3];
+    FjFloatSpan shares[3]; /* N samples at the finished log exposures. */
+    FjDoubleSpan scale[3]; /* N log exposures for the same finished densities. */
+    FjDoubleSpan hold[3];  /* 4097 log exposure offsets per receiver. */
     uint64_t hash;
 } FjDirCouplers;
 
-/* DensityBoundsRecipe -> scanner/enlarger payload; unmodified optical-density
- * minima and inverse spans in CMY. Direct-route sign convention is applied by
- * native packing, exactly as in prepare_focused_route_resources. */
-typedef struct FjDensityBounds {
-    float min_cmy[3];
-    float inv_span_cmy[3];
-    uint64_t hash;
-} FjDensityBounds;
-
 typedef struct FjScannerSpectra {
-    /* Each float[81], wavelength order 380..780 nm, 5 nm steps, Y/M/C optical
-     * extinction. PreparedState scanner tables -> scanner-LUT callback;
-     * expires at native-call return. */
+    /* Each float[81], wavelength order 380..780 nm, 5 nm steps. The native
+     * frame packs these optical-density coefficients into immutable spectra. */
     FjFloatSpan dye_y;
     FjFloatSpan dye_m;
     FjFloatSpan dye_c;
     /* Each float[81], same wavelength order, illuminant-weighted XYZ CMFs.
-     * scannerTables.Ax/Ay/Az -> canonical scan-LUT host build;
-     * relative tristimulus weights; expires at native-call return. */
+     * Relative tristimulus weights borrowed until the native call returns. */
     FjFloatSpan weighted_x;
     FjFloatSpan weighted_y;
     FjFloatSpan weighted_z;
     /* float[81] optical density in wavelength order, or empty for no baseline.
-     * scannerTables.baseDensityMin -> Scanner::spectral_to_log_xyz;
      * expires at native-call return. */
     FjFloatSpan base_density;
     float inverse_y_normalization;
 } FjScannerSpectra;
-
-/* Consumed ScannerSpectralLutDescriptor identity and resolution. Route/medium/
- * polarity come from FjPreparedHostData; hash constituent metadata stays upstream. */
-typedef struct FjScannerLut {
-    uint64_t density_bounds_hash;
-    uint32_t resolution;
-    uint64_t hash;
-} FjScannerLut;
 
 #define FJ_CORRECTION_ACTIVE 1U
 typedef struct FjScannerCorrection {
@@ -346,9 +346,12 @@ typedef struct FjScannerPostEffects {
 #define FJ_OUTPUT_ACES2065_1 6U
 #define FJ_OUTPUT_DWG_INTERMEDIATE 7U
 #define FJ_OUTPUT_REC709 8U
+#define FJ_OUTPUT_ACESCCT 9U
 #define FJ_COLOR_ENCODE_CCTF 1U
 #define FJ_COLOR_INPUT_IS_OUTPUT_SPACE 2U
 #define FJ_COLOR_GAMUT_COMPRESSION 4U
+// Historical flag name. Skip the final RGB clamp with or without CCTF encoding.
+#define FJ_COLOR_UNBOUNDED_LINEAR 8U
 /* Completed encoding values are the CUDA executor transport contract.
  * Rebuild preparation supplies schema 1 and a closed CCTF kind, including when
  * encoding is disabled. Cold callers retain initialized aligned value records
@@ -360,6 +363,7 @@ typedef struct FjScannerPostEffects {
 #define FJ_CCTF_BT2020 3U
 #define FJ_CCTF_PROPHOTO 4U
 #define FJ_CCTF_DWG_INTERMEDIATE 5U
+#define FJ_CCTF_ACESCCT 6U
 typedef struct FjOutputEncoding {
     uint32_t schema;
     uint32_t cctf_kind;
@@ -398,22 +402,21 @@ typedef struct FjPrint {
     FjFloatSpan film_density_cmy;
     FjFloatSpan film_base_density;
     /* float[81*3], [wavelength][CMY], relative linear sensitivity.
-     * PreparedState print-medium sensitivity -> print sensitivity upload;
+     * RenderState print-medium sensitivity -> print sensitivity upload;
      * expires at native-call return. */
     FjFloatSpan sensitivity_cmy;
     /* float[N], ascending log10 exposure, and float[N*3], [sample][CMY] density.
-     * PreparedState print-medium exposure axis and developed curves ->
+     * RenderState print-medium exposure axis and developed curves ->
      * print development upload; expires at native-call return. */
     FjFloatSpan log_exposure;
     FjFloatSpan density_cmy;
     /* Each float[81], canonical wavelength order, relative filtered SPD.
-     * PreparedState print illuminants -> print illuminant
+     * RenderState print illuminants -> print illuminant
      * upload. Preflash is empty when disabled; expires at native-call return. */
     FjFloatSpan main_illuminant;
     FjFloatSpan preflash_illuminant;
     uint32_t flags; /* FJ_PRINT_* */
     float main_cc_cmy[3];
-    float preflash_cc_cmy[3];
     float exposure;
     float preflash_exposure;
     float preflash_raw_cmy[3]; /* derive_preflash_raw result; relative exposure. */
@@ -422,9 +425,7 @@ typedef struct FjPrint {
     uint64_t profile_tables_hash;
     uint64_t main_illuminant_hash;
     uint64_t preflash_illuminant_hash;
-    uint64_t preflash_raw_hash;
-    uint64_t balance_hash;
-    uint64_t hash;
+    uint64_t glare_hash; /* Resolved Print glare identity. Zero when inactive. */
 } FjPrint;
 
 #define FJ_DIFFUSION_GLIMMERGLASS 0U
@@ -437,13 +438,11 @@ typedef struct FjPrint {
 #define FJ_OPTICS_HIGHLIGHT_BOOST 8U
 
 typedef struct FjDiffusion {
-    uint32_t family; /* FJ_DIFFUSION_* */
     double scatter_fraction;
-    double group_weights[3];   /* core, halo, bloom */
-    double group_lambda_um[3]; /* core, halo, bloom */
-    double warmth;
-    double spatial_scale;
-    double pixel_size_um;
+    double lambda_px[9];
+    double red_weights[9];
+    double green_weights[9];
+    double blue_weights[9];
     int32_t radius_px;
     uint64_t sample_hash;
     uint64_t hash;
@@ -453,13 +452,17 @@ typedef struct FjDiffusion {
 #define FJ_HALATION_FIR_REFLECT 1U
 #define FJ_HALATION_YVV_REPLICATE 2U
 #define FJ_HALATION_YVV_REPLICATE_FACTORED 3U
+/* OR into kind only for active YVV bounces 1 and 2 (zero-based).
+ * Both dimensions and the sigma used for the supplied coefficients are halved. */
+#define FJ_HALATION_HALF_GRID 4U
+#define FJ_HALATION_YVV_REPLICATE_WIDE 8U
 #define FJ_HALATION_TAIL_COMPONENTS 3U
 #define FJ_HALATION_MAX_BOUNCES 5U
 typedef struct FjHalationGaussian {
     uint32_t kind; /* FJ_HALATION_* */
     int32_t radius;
     float fir_weights[19];
-    /* Legacy: B, B1, B2, B3. Factored: h, g, t, zero. */
+    /* Legacy: B, B1, B2, B3. Factored: h, g, t, zero. Wide: h, g, loss, +0. */
     float yvv[4];
 } FjHalationGaussian;
 
@@ -497,35 +500,32 @@ typedef struct FjOptics {
     FjHighlightBoost highlight_boost;
 } FjOptics;
 
-#define FJ_DIR_OPERATOR_NONE 0U
-#define FJ_DIR_OPERATOR_IDENTITY 1U
-#define FJ_DIR_OPERATOR_FIR_REFLECT 2U
-#define FJ_DIR_OPERATOR_YVV_REFLECT 3U
-typedef struct FjDirGaussian {
-    float sigma_px;
-    float weight;
-    int32_t radius;
-    uint32_t reference_operator; /* FJ_DIR_OPERATOR_* */
-    double feedforward;
-    double feedback[3];
-    double normalization_denominator;
-    double feedforward_numerator;
-    double feedback_numerators[3];
-    double boundary_truncation_accuracy;
-    double boundary_certification_tolerance;
-    uint32_t boundary_derivation_version;
-} FjDirGaussian;
+#define FJ_DIR_IDENTITY 0U
+#define FJ_DIR_SHORT 1U
+#define FJ_DIR_WIDE 2U
 
-/* Resolved host operator only. Scratch tiers, roles, aliases and allocation
- * choices are deliberately absent; they remain native execution policy. */
+typedef struct FjDirPart {
+    uint32_t participating;
+    uint32_t reduced;
+    uint32_t filter; /* FJ_DIR_IDENTITY, FJ_DIR_SHORT or FJ_DIR_WIDE */
+    int32_t reach;
+    double sigma_px; /* On the selected grid. */
+    double share;
+    float factor;
+    float weights[19]; /* From -reach to +reach. */
+    double step[3];    /* Slow, pull, drag. */
+    double turn[9];    /* Row-major, on average, speed, place. */
+    uint64_t start_identity;
+} FjDirPart;
+
+/* Scratch roles and aliases belong to native execution. */
 typedef struct FjSpatialDir {
-    FjExtent render_extent;
+    uint32_t active;
     FjExtent full_frame_extent;
-    FjExtent filter_domain_extent;
-    size_t component_count; /* 0..4 initialized entries in components. */
-    FjDirGaussian components[4];
+    double pixel_size_um;
     uint64_t recipe_hash;
     uint64_t hash;
+    FjDirPart parts[4]; /* Core followed by three tails, including idle slots. */
 } FjSpatialDir;
 
 #define FJ_GRAIN_ACTIVE 1U
@@ -548,8 +548,8 @@ typedef struct FjGrainGaussian {
     uint64_t hash;
 } FjGrainGaussian;
 
-/* VisualGrainFrameDescriptor and consumed VisualGrainRecipe coefficients ->
- * pack_visual_grain_payload. Layer arrays keep [layer][CMY]; no BGR conversion.
+/* Legacy grain frame descriptor and recipe coefficients for pack_legacy_grain_payload.
+ * Layer arrays keep [layer][CMY].
  * Scratch shape is native-derived, never a foreign allocation instruction. */
 typedef struct FjVisualGrain {
     uint32_t flags;      /* FJ_GRAIN_* except DEBUG tags. */
@@ -597,7 +597,6 @@ typedef struct FjVisualGrain {
     float layer_axis_block_prefix_max[3][16]; /* CMY, axis block */
     uint64_t recipe_hash;
     uint64_t density_layers_hash;
-    uint64_t hash;
 } FjVisualGrain;
 
 /* Fixed resolved defect coefficients consumed by pack_film_juicer_effects_payload.
@@ -750,6 +749,38 @@ typedef struct FjStaticNoise {
     int32_t wang_colors;
 } FjStaticNoise;
 
+typedef struct FjFilmGrainRecord {
+    float minimum_gross;
+    float maximum_gross;
+    float offset;
+    float mean_light[17];
+    float mean_density[17];
+    float correlation[17];
+} FjFilmGrainRecord;
+
+/* Exact-footprint calibration and callback-local sampler values. The canonical
+ * [record][level][y][x] SAT span and this record are borrowed through return. */
+typedef struct FjFilmGrain {
+    uint64_t bank_hash;
+    FjFloatSpan sums;
+    FjFilmGrainRecord records[3];
+    uint32_t seed;
+    uint32_t next_seed;
+    float pitch; /* Rendered placement spacing in bank texels. */
+    float temporal_fraction;
+    float gain;
+    float chroma_fraction;
+    float sample_pitch; /* Resolved table width in bank texels. */
+    /* Empty left, top, right, bottom borders of a calibrated render (0 or 1
+       per edge). The Full integrator instead derives empty cells from its grid. */
+    uint8_t calibrated_border[4];
+    /* Two zero steps select rendered sampling and require matching widths.
+       Integrated sampling requires two positive steps. */
+    double sample_extent[2]; /* Full image extent in Full cells. */
+    double sample_step[2];   /* Full cells per rendered pixel. */
+    double sample_origin[2]; /* Signed first rendered edge in Full cells. */
+} FjFilmGrain;
+
 /* Complete invocation-local host input. Fixed records copy resolved coefficients;
  * spans borrow immutable producer storage. Unselected families are zero/empty.
  * Presence is explicit in family flags (print is selected by route); no model
@@ -768,10 +799,7 @@ typedef struct FjPreparedHostData {
     FjAutoExposure auto_exposure;
     FjFilmDevelopment film_development;
     FjDirCouplers dir_couplers;
-    FjDensityBounds scanner_bounds;
-    FjDensityBounds enlarger_film_bounds;
     FjScannerSpectra scanner_spectra;
-    FjScannerLut scanner_lut;
     FjScannerCorrection scanner_correction;
     FjScannerPostEffects scanner_post;
     FjOutputColor output_color;
@@ -781,6 +809,10 @@ typedef struct FjPreparedHostData {
     FjVisualGrain grain;
     FjFilmEffects effects;
     FjStaticNoise noise;
+    const FjFilmGrain* film_grain; /* Grain v2 inputs when selected. */
+    /* Absolute per-component linear exposure limit from the resolved Print
+     * recipe -> enlarger FFT admission. Zero when no bound is supplied. */
+    double enlarger_exposure_abs_bound;
 } FjPreparedHostData;
 
 /* Calls serialize on one owner gate. inspect through render stays on the same
@@ -788,7 +820,62 @@ typedef struct FjPreparedHostData {
  * No function resets a live host-owned CUDA context; no exception may escape.
  * Non-null record pointers denote one live initialized record for this call. */
 
-/* Native metadata only: no resource path, host Assets or CUDA discovery.
+#define FJ_GAUSSIAN_KERNEL_NONE 0U
+#define FJ_GAUSSIAN_KERNEL_RAW 1U
+#define FJ_GAUSSIAN_KERNEL_RADIUS 2U
+#define FJ_GAUSSIAN_KERNEL_SIGMA 3U
+#define FJ_GAUSSIAN_KERNEL_ALLOCATION 4U
+#define FJ_GAUSSIAN_KERNEL_PANIC 5U
+
+typedef struct FjGaussianKernelInput {
+    int32_t radius;
+    float sigma_px;
+} FjGaussianKernelInput;
+
+typedef struct FjGaussianKernelView {
+    int32_t radius;
+    float sigma_px;
+    FjFloatSpan weights;
+} FjGaussianKernelView;
+
+typedef struct FjGaussianKernelFailure {
+    uint32_t reason;
+} FjGaussianKernelFailure;
+
+#define FJ_DIR_START_NONE 0U
+#define FJ_DIR_START_RAW 1U
+#define FJ_DIR_START_REQUEST 2U
+#define FJ_DIR_START_RESULT 3U
+#define FJ_DIR_START_ALLOCATION 4U
+#define FJ_DIR_START_PANIC 5U
+
+typedef struct FjDirStartInput {
+    double sigma_px;
+    int32_t width, height; /* Sample counts on the executing grid. */
+    uint64_t identity;
+} FjDirStartInput;
+typedef struct FjDirStartView {
+    FjDoubleSpan weights;
+    uint64_t identity;
+    int32_t width, height;
+} FjDirStartView;
+typedef struct FjDirStartFailure {
+    uint32_t reason;
+} FjDirStartFailure;
+/* Invoke serially on the render thread. Three doubles per sample,
+ * horizontal then vertical. The view borrows the outer fj_cuda_render
+ * across later callbacks. Native copies all queued reads before return. */
+typedef FjStatus (*FjDirStartQuery)(void*, const FjDirStartInput*, FjDirStartView*, FjDirStartFailure*, FjErrorBuffer*);
+typedef FjStatus (*FjGaussianQuery)(void*, const FjGaussianKernelInput*, FjGaussianKernelView*, FjGaussianKernelFailure*, FjErrorBuffer*);
+typedef struct FjHostPreparation {
+    void* user;
+    FjGaussianQuery gaussian;
+    FjDirStartQuery dir_start;
+} FjHostPreparation;
+
+/* Native metadata only: no resource path, host Assets or CUDA device discovery.
+ * Windows requires the cuFFT DLL beside the calling image. The owner retains
+ * it until successful consuming close drains all native work and plans.
  * Success publishes exactly one owner in
  * out_cuda; failure publishes none. A duplicate active runtime is rejected. */
 FjStatus fj_cuda_create(FjCuda** out_cuda, FjErrorBuffer* error);
@@ -796,37 +883,49 @@ FjStatus fj_cuda_create(FjCuda** out_cuda, FjErrorBuffer* error);
 /* Non-consuming registration/reentry precheck; no drain or lifetime exclusion. */
 FjStatus fj_cuda_check_terminal(FjCuda* cuda, FjErrorBuffer* error);
 
-/* Borrows owner/frame; writes exact discovered identity on success only.
- * Coverage, supported strides/aliases and stream completion are qualified by
- * the inspection package before this boundary can be used for production. */
+/* Finds or creates an idle context epoch and writes the inspected identity
+ * on success. A marked epoch returns FJ_STATUS_CONTEXT_EPOCH_RETIRING.
+ * No render transaction begins and admission ends at return. */
 FjStatus fj_cuda_inspect(FjCuda* cuda, const FjFrame* frame, FjCudaContext* out_context, FjErrorBuffer* error);
 
 /* All prepared spans and abort access expire at return, even on failure.
  * Enqueue/finish/abort and outstanding native-owned staging remain native.
- * Rendering re-inspects the current context under the same native admission as
- * execution. Abort queries run at bounded checkpoints; only CONTINUE/REQUESTED
- * are valid. A null query continues regardless of its unused user value. */
-FjRenderOutcome fj_cuda_render(FjCuda* cuda, const FjCudaContext* context, const FjFrame* frame, const FjSubmission* submission, const FjPreparedHostData* prepared, FjAbortCallback abort_callback, FjErrorBuffer* error);
+ * Render revalidates the inspected epoch, current context, images and stream
+ * before native workspace mutation. Without FJ_FRAME_STREAM_PRESENT, the
+ * native entry waits before returning. Supplied streams may retain work,
+ * including an explicitly supplied zero/default stream. Abort queries run at
+ * bounded checkpoints and reject nested native entry. */
+FjRenderOutcome fj_cuda_render(FjCuda* cuda, const FjCudaContext* context, const FjFrame* frame, const FjSubmission* submission, const FjPreparedHostData* prepared, const FjHostPreparation* host_preparation, FjAbortCallback abort_callback, FjErrorBuffer* error);
+
+/* Returns success for retirement of the matching epoch. A stale or repeated
+ * identity is rejected before changing any resource owner. */
+FjStatus fj_cuda_retire_context(FjCuda* cuda, const FjCudaRetirement* identity, FjErrorBuffer* error);
+
+FjStatus fj_cuda_metering(const FjRect* bounds, uint32_t method, FjAutoExposure* out, FjErrorBuffer* error);
+/* Startup is a query capability. Only the two FJ_FRAME_TRACE bits are frame flags. */
+#define FJ_TRACE_STARTUP 16U
+uint32_t fj_cuda_trace_flags(void);
+void fj_cuda_trace_cutoff(FjStringView text);
+void fj_cuda_trace_failure(FjStringView text);
+void fj_cuda_trace_startup(FjStringView text);
+void fj_cuda_trace_submission(const FjFrame* frame, const FjSubmission* submission, uint32_t reused);
 
 /* Retires only this instance's static-grain membership; borrows the owner. */
 FjStatus fj_cuda_retire_instance(FjCuda* cuda, uint64_t instance_token, FjErrorBuffer* error);
 
-/* Borrows: success leaves a closed caller-owned handle, failure a blocked
- * caller-owned handle retaining the graph. A post-close host-cache failure
- * returns its separate once-published result while native state remains Closed;
- * subsequent shutdown does not repeat CUDA retirement or host-cache release. */
+/* Borrows the registered handle. Native close leaves the caller-owned handle
+ * closed on success or blocked with its graph retained on failure.
+ * Repeated shutdown observes the terminal outcome without retrying CUDA retirement. */
 FjStatus fj_cuda_shutdown(FjCuda* cuda, FjErrorBuffer* error);
 
-/* Legal terminal use excludes ALL host asset/options/profile/rebuild readers,
- * render/preparation calls and outstanding views, independently of GPU drain.
- * Registered reentry retains active host borrows and rejects terminal overlap.
- * Under that host contract, consumes exactly once. Clear the owning pointer before the
- * call. An accepting owner gets one close attempt; blocked/uncertain graphs
- * remain under native quarantine without retry, allocation or destructor walk.
- * Whole-Library host ownership is detached before throwable admission and
- * consumed outside native locks even on native failure. The uncertain graph
- * retains no Library/Rust owner/borrow. Asset access cannot recreate Library.
- * Failed native retention never extends host image/context/module lifetime. */
+/* Consumes the registered handle once. Clear the owning pointer before calling.
+ * Exclude active host asset, option, profile and rebuild readers, render and
+ * preparation calls, and outstanding views, independently of GPU drain.
+ * Registered reentry is rejected with active host borrows intact.
+ * An accepting owner gets one close attempt. Successful close releases native
+ * metadata. Uncertain graphs stay in native quarantine without retry, allocation
+ * or a destructor walk. Rust keeps Assets through the attempt and drops them afterward.
+ * Host image, context and module lifetimes stay independent of quarantine. */
 FjStatus fj_cuda_destroy(FjCuda* cuda, FjErrorBuffer* error);
 
 #ifdef __cplusplus

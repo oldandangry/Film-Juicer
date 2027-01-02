@@ -2,7 +2,6 @@
 
 #include <mutex>
 #include <string>
-#include <string_view>
 
 #include "juicer_cuda_api.h"
 
@@ -11,18 +10,25 @@ namespace JuicerProcess {
     class Root;
 }
 
+#if defined(JUICER_TEST_SEAMS)
+namespace JuicerTest {
+    void before_render_admission(FjCuda* owner, const FjCudaContext* context, const FjSubmission* submission);
+    void after_render_work(const FjFrame& frame, void* stream);
+    void observe_render_outcome(const FjRenderOutcome& outcome, const FjErrorBuffer* error, const char* lossStage);
+    void before_native_gate_release(const FjCuda* owner, bool gateHeld) noexcept;
+} // namespace JuicerTest
+#endif
+
 namespace JuicerCuda {
+
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+    bool registered_owner_closed(FjCuda* cuda);
+#endif
 
     struct PendingContextLossRecovery;
 
-    // Callback-local binding from the supplied registered handle; never creates.
-    JuicerProcess::Root& borrow_root(FjCuda* cuda);
-
     // Registration/reentry precheck only: no lock, reservation or lifecycle admission.
     void check_native_call_admission(FjCuda* cuda);
-#if defined(JUICER_NATIVE_CALL_TEST_HOOK)
-    bool calling_thread_native_gate_active() noexcept;
-#endif
 
     // Private callback-local admission. Owns no runtime or CUDA context. The
     // host lifetime excludes owner destruction until this borrow ends.
@@ -33,7 +39,7 @@ namespace JuicerCuda {
         NativeCall(const NativeCall&) = delete;
         NativeCall& operator=(const NativeCall&) = delete;
 
-        JuicerProcess::Root& root() const noexcept;
+        [[nodiscard]] JuicerProcess::Root& root() const noexcept;
 
         FjStatus inspect(const FjFrame* frame, FjCudaContext* outContext, FjErrorBuffer* error);
 
@@ -47,22 +53,5 @@ namespace JuicerCuda {
         FjCuda* _cuda;
     };
 
-#if defined(JUICER_CUDA_RENDER_TEST_HOOK)
-    namespace RenderTest {
-        void before_execute();
-        void after_execute();
-        int completion_status(int actual) noexcept;
-    } // namespace RenderTest
-#endif
-
-#if defined(JUICER_CUDA_TERMINAL_TEST_HOOK)
-    namespace TerminalTest {
-        void after_construct();
-        void before_owner_lock();
-        void before_shutdown();
-        void before_retire_instance();
-        void owner_destroyed() noexcept;
-    } // namespace TerminalTest
-#endif
 
 } // namespace JuicerCuda

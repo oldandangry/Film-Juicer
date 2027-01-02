@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -56,7 +57,7 @@ namespace JuicerCuda {
         float filmRouteCorrectionScale = 1.0f;
         float printExposure = 0.0f;
         float preflashExposure = 0.0f;
-        std::uint64_t recipeHash = 0;
+        std::uint64_t glareHash = 0;
         bool cameraAutoEnabled = false;
         const ExecutionFrame& frame;
         ResourceManager::SubmissionSnapshot& snapshot;
@@ -64,17 +65,26 @@ namespace JuicerCuda {
     };
 
     // Internal exception mapped by the caller after prepared-frame unwinding.
-    struct ExecutionFailure {
+    struct ExecutionFailure final : std::exception {
+        explicit ExecutionFailure(Failure detail, bool deferred = false) noexcept;
+        [[nodiscard]] const char* what() const noexcept override;
+
         Failure failure;
-        bool deferredDirError = false;
+        bool deferredDirError;
     };
 
     struct PendingContextLossRecovery {
-        bool pending = false;
-        Failure failure;
-        const char* stage = nullptr;
+        void observe(const char* stageTag, const Failure& observed) noexcept;
+
+        bool submissionAdmitted = false;
+        const char* lossStage = nullptr;
     };
 
+
+    bool pack_scan_color(
+        ScanColorPayload& destination,
+        const JuicerProcess::Root::PreparedCudaFrame::FocusedPreparedView& prepared,
+        const OutputGamutRecipe& recipe);
 
     AutoExposurePreviewDescriptor make_auto_exposure_preview_descriptor(
         const FrameRect& sourceBounds,
@@ -87,146 +97,5 @@ namespace JuicerCuda {
         PendingContextLossRecovery& recovery,
         FjAbortCallback abortCallback = {});
 
-#if defined(JUICER_CUDA_RENDER_TEST_HOOK)
-    namespace RenderTest {
-        void before_abort_query();
-    }
-#endif
-
-#if defined(JUICER_EXECUTOR_FAILURE_TEST_HOOK)
-    namespace ExecutorTest {
-        enum class CarrierStage : std::uint8_t {
-            Exposure,
-            Boost,
-            CameraDiffusion,
-            Spatial,
-            DirLog,
-            Count
-        };
-        struct CarrierObservation {
-            CarrierStage stage = CarrierStage::Exposure;
-            CameraFilmLinearExposurePlanes planes{};
-            int width = 0;
-            int height = 0;
-            void* stream = nullptr;
-            float routeCorrection = 1.0f;
-        };
-        void observe_carrier(CarrierObservation observation);
-        enum class WorkspaceHandoff : unsigned char {
-            Monolithic,
-            MaterializedDensity,
-            FusedDirScanner
-        };
-        void observe_workspace_handoff(WorkspaceHandoff handoff) noexcept;
-        enum class WorkspaceRejection : unsigned char {
-            Capacity,
-            InvalidValue,
-            ContextLoss
-        };
-        struct WorkspaceCandidateObservation {
-            std::optional<ResourceManager::WorkspaceLayout> layout;
-            unsigned backendCalls = 0;
-            FjStatus result{};
-            bool succeeded = false;
-        };
-        struct WorkspaceTransitionObservation {
-            std::optional<ResourceManager::WorkspaceLayout> requested;
-            std::optional<ResourceManager::WorkspaceLayout> admitted;
-            std::optional<ResourceManager::WorkspaceLayout> finalDevelopment;
-            std::optional<ResourceManager::WorkspaceLayout> postFrame;
-            std::array<WorkspaceCandidateObservation, 6> candidates;
-            unsigned candidateCount = 0;
-            unsigned resourcesAcquired = 0;
-            unsigned finishes = 0;
-            unsigned aborts = 0;
-            unsigned sourceCacheChannels = 0;
-            unsigned finalCacheChannels = 0;
-            bool bindingsObserved = false;
-            bool scannerMapping = false;
-            bool grainMapping = false;
-            bool captureEnqueued = false;
-            bool scannerEnqueued = false;
-            FjStatus classified{};
-            bool recoveryPending = false;
-        };
-        void reset_workspace_transitions() noexcept;
-        WorkspaceTransitionObservation workspace_transitions() noexcept;
-        bool arm_workspace_rejection(unsigned count, WorkspaceRejection kind) noexcept;
-        void begin_workspace_candidate(unsigned index, const ResourceManager::WorkspaceLayout& layout) noexcept;
-        void end_workspace_candidate(bool success, const Failure& failure) noexcept;
-        bool inject_workspace_candidate_failure(Failure& failure);
-        void observe_workspace_requested(const std::optional<ResourceManager::WorkspaceLayout>& layout) noexcept;
-        void observe_workspace_resource_acquired() noexcept;
-        void observe_workspace_admitted(const ResourceManager::WorkspaceLayout& layout) noexcept;
-        void observe_workspace_final(const ResourceManager::WorkspaceLayout& layout) noexcept;
-        void observe_workspace_post_frame(const std::optional<ResourceManager::WorkspaceLayout>& layout) noexcept;
-        void observe_workspace_finish() noexcept;
-        void observe_workspace_bindings(JuicerProcess::Root::PreparedCudaFrame& frame,
-                                        const JuicerProcess::Root::PreparedCudaFrame::WorkspaceLeaseMarker& marker) noexcept;
-        struct WorkspaceCacheChannels {
-            unsigned source = 0;
-            unsigned final = 0;
-        };
-        void observe_workspace_dir_build(WorkspaceCacheChannels channels) noexcept;
-        void observe_workspace_capture() noexcept;
-        void observe_workspace_scanner() noexcept;
-        struct EffectsFrameObservation {
-            Spektrafilm::ScanRoute route = Spektrafilm::kDefaultScanRoute;
-            unsigned count = 0;
-            Spektrafilm::FilmJuicerEffectsFrameExtent renderExtent;
-            Spektrafilm::FilmJuicerEffectsFrameExtent fullFrameExtent;
-            Spektrafilm::FilmJuicerEffectsGeometry geometry;
-            float filmFormatLongEdgeMm = 0.0f;
-            float pixelSizeUm = 0.0f;
-            double frameTime = 0.0;
-            double frameRate = 0.0;
-            std::uint64_t sessionSeed = 0;
-            std::uint64_t clipToken = 0;
-            bool success = false;
-            std::optional<Spektrafilm::FilmJuicerEffectsFrameDescriptor> descriptor;
-        };
-        void reset_effects_frame_observation() noexcept;
-        EffectsFrameObservation effects_frame_observation() noexcept;
-        void observe_effects_frame(EffectsFrameObservation observation) noexcept;
-        struct GrainFrameObservation {
-            Spektrafilm::ScanRoute route = Spektrafilm::kDefaultScanRoute;
-            unsigned count = 0;
-            Spektrafilm::VisualGrainFrameExtent renderExtent;
-            Spektrafilm::VisualGrainFrameExtent fullFrameExtent;
-            float pixelSizeUm = 0.0f;
-            double frameTime = 0.0;
-            double frameRate = 0.0;
-            std::uint64_t sessionSeed = 0;
-            std::uint64_t clipToken = 0;
-            bool success = false;
-            std::optional<Spektrafilm::VisualGrainFrameDescriptor> descriptor;
-        };
-        void reset_grain_frame_observation() noexcept;
-        GrainFrameObservation grain_frame_observation() noexcept;
-        void observe_grain_frame(GrainFrameObservation observation) noexcept;
-        struct DirFrameObservation {
-            Spektrafilm::ScanRoute route = Spektrafilm::kDefaultScanRoute;
-            unsigned count = 0;
-            std::uint32_t pixelSizeBits = 0;
-            Spektrafilm::DirFrameExtent renderExtent;
-            Spektrafilm::DirFrameExtent fullFrameExtent;
-            bool success = false;
-            Spektrafilm::SpatialDirDescriptor descriptor;
-        };
-        void reset_dir_frame_observation() noexcept;
-        DirFrameObservation dir_frame_observation() noexcept;
-        void observe_dir_frame(Spektrafilm::ScanRoute route, float pixelSizeUm, Spektrafilm::DirFrameExtent renderExtent, Spektrafilm::DirFrameExtent fullFrameExtent, bool success, const Spektrafilm::SpatialDirDescriptor& descriptor) noexcept;
-        bool inject_scan_error(Failure& failure, JuicerProcess::Root::PreparedCudaFrame::ScanErrorStageResult& result);
-        bool inject_grain_upload_failure(const char* label, Failure& failure);
-        bool inject_defect_event_create(cudaError_t& error) noexcept;
-        bool inject_defect_event_record(cudaError_t& error) noexcept;
-        void observe_classification(const char* stage, const Failure& failure, bool recoveryPending) noexcept;
-        void observe_frame_abort() noexcept;
-        void observe_recovery_start(bool pending) noexcept;
-        void observe_recovery_end() noexcept;
-        void observe_context_retirement(bool accepted, FjStatus invalidation, bool cleared) noexcept;
-        void observe_adapter_completion(FjRenderOutcome, bool fatal, std::string_view diagnostic) noexcept;
-    } // namespace ExecutorTest
-#endif
 
 } // namespace JuicerCuda

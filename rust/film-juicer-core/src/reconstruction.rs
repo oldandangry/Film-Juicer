@@ -4,40 +4,6 @@ use std::fmt;
 
 pub const SPECTRA_SAMPLE_COUNT: usize = 192 * 192 * 81;
 
-#[cfg(feature = "test-support")]
-pub mod testing {
-    use std::cell::Cell;
-    thread_local! {
-        static FAULT: Cell<Option<(u32, u32, u32)>> = const { Cell::new(None) };
-        static CONSUMED: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
-    }
-    pub fn arm(operation: u32, index: u32, fault: u32) {
-        FAULT.set(Some((operation, index, fault)));
-    }
-    pub fn clear() {
-        FAULT.set(None);
-        CONSUMED.set(None);
-    }
-    pub fn take_consumed() -> Option<(u32, u32)> {
-        CONSUMED.take()
-    }
-    pub fn take(operation: u32) -> Option<u32> {
-        if let Some((armed, index, fault)) = FAULT.get() {
-            if armed != operation {
-                return None;
-            }
-            if index > 1 {
-                FAULT.set(Some((armed, index - 1, fault)));
-                return None;
-            }
-            FAULT.set(None);
-            CONSUMED.set(Some((operation, fault)));
-            return Some(fault);
-        }
-        None
-    }
-}
-
 pub struct ReferenceWhite {
     samples: [f32; 81],
 }
@@ -73,53 +39,6 @@ impl fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CheckedReferenceWhiteError {
-    #[cfg(feature = "test-support")]
-    BoundaryUnsupported,
-    Preparation(Error),
-    Reconstruction(Error),
-}
-
-impl fmt::Display for CheckedReferenceWhiteError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            #[cfg(feature = "test-support")]
-            Self::BoundaryUnsupported => f.write_str("exposure production boundary fault"),
-            Self::Preparation(error) | Self::Reconstruction(error) => error.fmt(f),
-        }
-    }
-}
-impl std::error::Error for CheckedReferenceWhiteError {}
-
-pub fn check_reference_white_boundary() -> Result<(), CheckedReferenceWhiteError> {
-    #[cfg(feature = "test-support")]
-    if let Some(fault) = crate::film::input::testing::exposure_fault(1) {
-        return match fault {
-            1 => Err(CheckedReferenceWhiteError::BoundaryUnsupported),
-            2 => panic!("exposure production boundary fault"),
-            3 => Err(CheckedReferenceWhiteError::Reconstruction(
-                Error::AllocationFailure,
-            )),
-            4 => Err(CheckedReferenceWhiteError::Preparation(
-                Error::InvalidKernel,
-            )),
-            _ => unreachable!("closed exposure fault"),
-        };
-    }
-    Ok(())
-}
-
-pub fn checked_reference_white(
-    spectra: &[f32; SPECTRA_SAMPLE_COUNT],
-    spectral_blur: f32,
-    white_xyz: [f32; 3],
-) -> Result<ReferenceWhite, CheckedReferenceWhiteError> {
-    check_reference_white_boundary()?;
-    reference_white(spectra, spectral_blur, white_xyz)
-        .map_err(CheckedReferenceWhiteError::Reconstruction)
-}
 
 fn projected_white(white: [f32; 3]) -> Result<[f32; 2], Error> {
     let sum = (white[0] + white[1]) + white[2];
@@ -224,30 +143,46 @@ fn sample_reference(
     Ok(samples)
 }
 
-fn gaussian_kernel(sigma: f32) -> Result<Vec<f32>, Error> {
+enum KernelError {
+    Invalid,
+    Size,
+    Allocation,
+}
+
+impl From<KernelError> for Error {
+    fn from(error: KernelError) -> Self {
+        match error {
+            KernelError::Invalid => Self::InvalidKernel,
+            KernelError::Size => Self::ImpossibleKernelSize,
+            KernelError::Allocation => Self::AllocationFailure,
+        }
+    }
+}
+
+fn gaussian_kernel(sigma: f32) -> Result<Vec<f32>, KernelError> {
     let rounded = 4.0_f32 * sigma + 0.5_f32;
     if !rounded.is_finite() || rounded < 1.0 {
-        return Err(Error::InvalidKernel);
+        return Err(KernelError::Invalid);
     }
     if f64::from(rounded) >= i64::MAX as f64 {
-        return Err(Error::ImpossibleKernelSize);
+        return Err(KernelError::Size);
     }
     let radius = rounded as i64;
-    let radius_usize = usize::try_from(radius).map_err(|_| Error::ImpossibleKernelSize)?;
+    let radius_usize = usize::try_from(radius).map_err(|_| KernelError::Size)?;
     let count = radius_usize
         .checked_mul(2)
         .and_then(|n| n.checked_add(1))
-        .ok_or(Error::ImpossibleKernelSize)?;
+        .ok_or(KernelError::Size)?;
     let bytes = count
         .checked_mul(size_of::<f32>())
-        .ok_or(Error::ImpossibleKernelSize)?;
+        .ok_or(KernelError::Size)?;
     if bytes > isize::MAX as usize {
-        return Err(Error::ImpossibleKernelSize);
+        return Err(KernelError::Size);
     }
     let mut kernel = Vec::new();
     kernel
         .try_reserve_exact(count)
-        .map_err(|_| Error::AllocationFailure)?;
+        .map_err(|_| KernelError::Allocation)?;
     let sigma_squared = sigma * sigma;
     let mut sum = 0.0_f32;
     for index in 0..count {
@@ -259,7 +194,7 @@ fn gaussian_kernel(sigma: f32) -> Result<Vec<f32>, Error> {
         sum += weight;
     }
     if !sum.is_finite() || sum <= 0.0 {
-        return Err(Error::InvalidKernel);
+        return Err(KernelError::Invalid);
     }
     for weight in &mut kernel {
         *weight /= sum;
@@ -335,13 +270,13 @@ mod tests {
     #[test]
     fn size_impossibility_and_real_reservation_failure_are_distinct() {
         assert_eq!(
-            gaussian_kernel(f32::from_bits(0x5e00_0000)),
+            gaussian_kernel(f32::from_bits(0x5e00_0000)).map_err(Error::from),
             Err(Error::ImpossibleKernelSize)
         );
         // A representable ~4 EiB layout exceeds supported userspace address
         // spaces. This actually calls try_reserve_exact; it is not fault metadata.
         assert_eq!(
-            gaussian_kernel(f32::from_bits(0x5c00_0000)),
+            gaussian_kernel(f32::from_bits(0x5c00_0000)).map_err(Error::from),
             Err(Error::AllocationFailure)
         );
     }
@@ -349,7 +284,7 @@ mod tests {
 
 pub const TC_LUT_SAMPLE_COUNT: usize = 192 * 192 * 4;
 
-pub(crate) fn tri2quad(tx: f32, ty: f32) -> [f32; 2] {
+fn tri2quad(tx: f32, ty: f32) -> [f32; 2] {
     let x = 1.0 - tx;
     let denominator = if x < 1e-10 { 1e-10 } else { x };
     [(x * x).clamp(0.0, 1.0), (ty / denominator).clamp(0.0, 1.0)]
@@ -360,7 +295,7 @@ pub enum Method<'a> {
         spectral_blur: f32,
         surface_rgb: Option<&'a [[f32; 15]; 3]>,
     },
-    Arctic,
+    Reflectance,
 }
 pub struct Input<'a> {
     pub spectra: &'a [f32; SPECTRA_SAMPLE_COUNT],
@@ -371,7 +306,57 @@ pub struct Input<'a> {
     pub input_compression_active: bool,
     pub input_hull: Option<crate::gamut::InputHull<'a>>,
 }
+impl Input<'_> {
+    pub(crate) fn same_table_inputs(&self, other: &Self) -> bool {
+        fn same_bits(left: &[f32], right: &[f32]) -> bool {
+            left.iter()
+                .map(|value| value.to_bits())
+                .eq(right.iter().map(|value| value.to_bits()))
+        }
+
+        let same_method = match (&self.method, &other.method) {
+            (Method::Reflectance, Method::Reflectance) => true,
+            (
+                Method::Hanatos {
+                    spectral_blur: left,
+                    surface_rgb: left_surface,
+                },
+                Method::Hanatos {
+                    spectral_blur: right,
+                    surface_rgb: right_surface,
+                },
+            ) => {
+                left.to_bits() == right.to_bits()
+                    && match (left_surface, right_surface) {
+                        (None, None) => true,
+                        (Some(left), Some(right)) => {
+                            same_bits(left.as_flattened(), right.as_flattened())
+                        }
+                        _ => false,
+                    }
+            }
+            _ => false,
+        };
+
+        same_method
+            && std::ptr::eq(self.spectra, other.spectra)
+            && same_bits(
+                self.sensitivity_rgb.as_flattened(),
+                other.sensitivity_rgb.as_flattened(),
+            )
+            && same_bits(self.reference_illuminant, other.reference_illuminant)
+            && same_bits(&self.projection_white_xyz, &other.projection_white_xyz)
+            && self.input_compression_active == other.input_compression_active
+            && (!self.input_compression_active
+                || self
+                    .input_hull
+                    .as_ref()
+                    .zip(other.input_hull.as_ref())
+                    .is_some_and(|(left, right)| left.same_samples(right)))
+    }
+}
 pub struct FilmTcLut {
+    // [TC C][TC M][slot] holds RGB in the first three slots and zero padding in the fourth.
     samples: Vec<f32>,
 }
 impl FilmTcLut {
@@ -389,7 +374,7 @@ pub enum TcError {
     InvalidKernel,
     ImpossibleKernelSize,
     AllocationFailure,
-    InvalidArcticWhite,
+    InvalidReflectanceWhite,
     InvalidNeutralResponse,
     InvalidSurfaceWhite,
     NonfiniteIntegratedSample,
@@ -400,44 +385,6 @@ pub enum TcError {
     UnusableSamplingCoordinates,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CheckedTcError {
-    #[cfg(feature = "test-support")]
-    BoundaryUnsupported,
-    Tc(TcError),
-}
-
-impl fmt::Display for CheckedTcError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            #[cfg(feature = "test-support")]
-            Self::BoundaryUnsupported => f.write_str("TC production boundary fault"),
-            Self::Tc(error) => f.write_str(error.diagnostic()),
-        }
-    }
-}
-impl std::error::Error for CheckedTcError {}
-
-#[cfg(feature = "test-support")]
-fn check_tc_fault(operation: u32) -> Result<(), CheckedTcError> {
-    match testing::take(operation) {
-        Some(1) => Err(CheckedTcError::BoundaryUnsupported),
-        Some(2) => panic!("TC production boundary fault"),
-        Some(3) => Err(CheckedTcError::Tc(TcError::AllocationFailure)),
-        Some(4) => Err(CheckedTcError::Tc(TcError::NonfiniteIntegratedSample)),
-        Some(_) => unreachable!("closed TC fault"),
-        None => Ok(()),
-    }
-}
-
-#[cfg(not(feature = "test-support"))]
-fn check_tc_fault(_operation: u32) -> Result<(), CheckedTcError> {
-    Ok(())
-}
-
-pub fn check_tc_boundary(operation: u32) -> Result<(), CheckedTcError> {
-    check_tc_fault(operation)
-}
 impl TcError {
     pub fn diagnostic(&self) -> &'static str {
         match self {
@@ -445,29 +392,29 @@ impl TcError {
                 "MalformedRequiredResource component=film_tc_lut requirement=finite_nonnegative_reference_illuminant"
             }
             Self::InvalidBlur => {
-                "MalformedRequiredResource component=film_tc_lut method=hanatos2025 requirement=finite_blur"
+                "MalformedRequiredResource component=film_tc_lut requirement=finite_blur"
             }
             Self::InvalidKernel => {
-                "MalformedRequiredResource component=film_tc_lut method=hanatos2025 requirement=finite_blur_kernel"
+                "MalformedRequiredResource component=film_tc_lut requirement=finite_blur_kernel"
             }
             Self::ImpossibleKernelSize => {
                 "MalformedRequiredResource component=film_tc_lut requirement=representable_blur_kernel"
             }
             Self::AllocationFailure => "film_tc_lut allocation failure",
-            Self::InvalidArcticWhite => {
-                "MalformedRequiredResource component=film_tc_lut method=arctic2026beta04 requirement=finite_d65_projection_white"
+            Self::InvalidReflectanceWhite => {
+                "MalformedRequiredResource component=film_tc_lut requirement=finite_d65_projection_white"
             }
             Self::InvalidNeutralResponse => {
-                "MalformedRequiredResource component=film_tc_lut method=arctic2026beta04 requirement=finite_positive_neutral_response"
+                "MalformedRequiredResource component=film_tc_lut requirement=finite_positive_neutral_response"
             }
             Self::InvalidSurfaceWhite => {
-                "MalformedRequiredResource component=film_tc_lut method=hanatos2025 requirement=finite_surface_reference_white"
+                "MalformedRequiredResource component=film_tc_lut requirement=finite_surface_reference_white"
             }
             Self::NonfiniteIntegratedSample => {
                 "MalformedRequiredResource component=film_tc_lut requirement=finite_integrated_samples"
             }
             Self::NonfiniteBlurredSample => {
-                "MalformedRequiredResource component=film_tc_lut method=hanatos2025 requirement=finite_blurred_spectra"
+                "MalformedRequiredResource component=film_tc_lut requirement=finite_blurred_spectra"
             }
             Self::MissingInputHull => {
                 "MissingRequiredResource component=film_tc_lut requirement=input_compression_hull"
@@ -484,7 +431,7 @@ impl TcError {
         }
     }
 }
-pub(crate) fn tc_scratch(count: usize) -> Result<Vec<f32>, TcError> {
+fn tc_scratch(count: usize) -> Result<Vec<f32>, TcError> {
     if count
         .checked_mul(size_of::<f32>())
         .is_none_or(|bytes| bytes > isize::MAX as usize)
@@ -542,10 +489,9 @@ fn blur_spectra(source: &[f32; SPECTRA_SAMPLE_COUNT], sigma: f32) -> Result<Vec<
         return Err(TcError::InvalidBlur);
     }
     let kernel = gaussian_kernel(sigma).map_err(|error| match error {
-        Error::InvalidKernel => TcError::InvalidKernel,
-        Error::ImpossibleKernelSize => TcError::ImpossibleKernelSize,
-        Error::AllocationFailure => TcError::AllocationFailure,
-        _ => unreachable!("kernel returns only arithmetic, size or reservation failures"),
+        KernelError::Invalid => TcError::InvalidKernel,
+        KernelError::Size => TcError::ImpossibleKernelSize,
+        KernelError::Allocation => TcError::AllocationFailure,
     })?;
     let radius = (kernel.len() / 2) as i128;
     let mut output = tc_scratch(SPECTRA_SAMPLE_COUNT)?;
@@ -591,6 +537,47 @@ fn eval_hanatos_surface(params: &[f32; 15], tc: [f32; 2], center: [f32; 2]) -> f
     let normalized = raw / 2.0;
     raw / (1.0 + normalized * normalized).sqrt()
 }
+fn bilinear(samples: &[f32], tc: [f32; 2], channel: usize) -> Result<f32, TcError> {
+    let cp = tc[0].clamp(0.0, 1.0) * 191.0;
+    let mp = tc[1].clamp(0.0, 1.0) * 191.0;
+    if !cp.is_finite() || !mp.is_finite() {
+        return Err(TcError::UnusableSamplingCoordinates);
+    }
+    let c0 = cp.floor() as usize;
+    let m0 = mp.floor() as usize;
+    let c1 = (c0 + 1).min(191);
+    let m1 = (m0 + 1).min(191);
+    let cf = cp - c0 as f32;
+    let mf = mp - m0 as f32;
+    let value = |c: usize, m: usize| samples[(c * 192 + m) * 4 + channel];
+    let row0 = value(c0, m0) + cf * (value(c1, m0) - value(c0, m0));
+    let row1 = value(c0, m1) + cf * (value(c1, m1) - value(c0, m1));
+    Ok(row0 + mf * (row1 - row0))
+}
+fn remap_tc_lut(
+    samples: &[f32; TC_LUT_SAMPLE_COUNT],
+    hull: crate::gamut::InputHull<'_>,
+) -> Result<Vec<f32>, TcError> {
+    let mut output = tc_scratch(TC_LUT_SAMPLE_COUNT)?;
+    for c in 0..192 {
+        let root = (c as f32 / 191.0).sqrt();
+        for m in 0..192 {
+            let xy = [1.0 - root, (m as f32 / 191.0) * root];
+            let compressed =
+                crate::gamut::compress(hull, xy).ok_or(TcError::UnusableCompressedCoordinates)?;
+            let tc = tri2quad(compressed[0], compressed[1]);
+            for channel in 0..3 {
+                let value = bilinear(samples, tc, channel)?;
+                if !value.is_finite() {
+                    return Err(TcError::NonfiniteRemappedSample);
+                }
+                output[(c * 192 + m) * 4 + channel] = value;
+            }
+        }
+    }
+    Ok(output)
+}
+
 pub fn build_tc_lut(input: Input<'_>) -> Result<FilmTcLut, TcError> {
     if !input
         .reference_illuminant
@@ -604,13 +591,13 @@ pub fn build_tc_lut(input: Input<'_>) -> Result<FilmTcLut, TcError> {
             spectral_blur: sigma,
             ..
         } if sigma > 0.0 => Some(blur_spectra(input.spectra, sigma)?),
-        _ => None,
+        Method::Hanatos { .. } | Method::Reflectance => None,
     };
     let selected = blurred.as_deref().unwrap_or(input.spectra);
     let mut denominator = [1.0; 3];
-    if matches!(input.method, Method::Arctic) {
-        let tc =
-            projected_white(input.projection_white_xyz).map_err(|_| TcError::InvalidArcticWhite)?;
+    if matches!(input.method, Method::Reflectance) {
+        let tc = projected_white(input.projection_white_xyz)
+            .map_err(|_| TcError::InvalidReflectanceWhite)?;
         denominator = [0.0; 3];
         for sample in 0..81 {
             let reflectance = sample_mitchell(selected, tc, 81, sample)?;
@@ -633,7 +620,7 @@ pub fn build_tc_lut(input: Input<'_>) -> Result<FilmTcLut, TcError> {
             projected_white(input.projection_white_xyz)
                 .map_err(|_| TcError::InvalidSurfaceWhite)?,
         )),
-        _ => None,
+        Method::Hanatos { .. } | Method::Reflectance => None,
     };
     for c in 0..192 {
         let tc_c = c as f32 / 191.0;
@@ -643,7 +630,7 @@ pub fn build_tc_lut(input: Input<'_>) -> Result<FilmTcLut, TcError> {
             let spectral_base = (c * 192 + m) * 81;
             for sample in 0..81 {
                 let mut energy = selected[spectral_base + sample];
-                if matches!(input.method, Method::Arctic) {
+                if matches!(input.method, Method::Reflectance) {
                     energy *= input.reference_illuminant[sample];
                 }
                 for (channel, out) in raw.iter_mut().enumerate() {
@@ -662,23 +649,16 @@ pub fn build_tc_lut(input: Input<'_>) -> Result<FilmTcLut, TcError> {
             }
         }
     }
+    let mut lut = FilmTcLut {
+        samples: integrated,
+    };
     if input.input_compression_active {
-        integrated = crate::gamut::remap_tc_lut(
-            integrated
-                .as_slice()
-                .try_into()
-                .expect("complete pre-remap table"),
+        lut.samples = remap_tc_lut(
+            lut.samples(),
             input.input_hull.ok_or(TcError::MissingInputHull)?,
         )?;
     }
-    Ok(FilmTcLut {
-        samples: integrated,
-    })
-}
-
-pub fn build_tc_lut_checked(input: Input<'_>) -> Result<FilmTcLut, CheckedTcError> {
-    check_tc_boundary(1)?;
-    build_tc_lut(input).map_err(CheckedTcError::Tc)
+    Ok(lut)
 }
 
 pub fn sample_tc_lut(
@@ -702,16 +682,8 @@ pub fn sample_tc_lut(
     Ok(out)
 }
 
-pub fn sample_tc_lut_checked(
-    samples: &[f32; TC_LUT_SAMPLE_COUNT],
-    xyz: [f32; 3],
-) -> Result<[f32; 3], CheckedTcError> {
-    check_tc_boundary(2)?;
-    sample_tc_lut(samples, xyz).map_err(CheckedTcError::Tc)
-}
-
-impl std::fmt::Display for TcError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for TcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.diagnostic())
     }
 }

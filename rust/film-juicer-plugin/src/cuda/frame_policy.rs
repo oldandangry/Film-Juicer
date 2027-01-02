@@ -13,8 +13,6 @@ use film_juicer_core::{
 use super::sys;
 
 pub(super) struct Error {
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) category: u32,
     pub(super) diagnostic: String,
 }
 
@@ -68,33 +66,30 @@ fn diffusion_input(value: &optics::Diffusion) -> diffusion_frame::StageInput {
 
 fn empty_diffusion() -> sys::FjDiffusion {
     sys::FjDiffusion {
-        family: 0,
         scatter_fraction: 0.0,
-        group_weights: [0.0; 3],
-        group_lambda_um: [0.0; 3],
-        warmth: 0.0,
-        spatial_scale: 0.0,
-        pixel_size_um: 0.0,
+        lambda_px: [0.0; 9],
+        red_weights: [0.0; 9],
+        green_weights: [0.0; 9],
+        blue_weights: [0.0; 9],
         radius_px: 0,
         sample_hash: 0,
         hash: 0,
     }
 }
 
-fn diffusion_stage(value: &diffusion_frame::Stage) -> sys::FjDiffusion {
+fn diffusion_stage(value: &diffusion_frame::Stage) -> Result<sys::FjDiffusion, Error> {
     let fields = value.sample().fields();
-    sys::FjDiffusion {
-        family: fields.family,
+    let components = diffusion_frame::Components::new(fields).map_err(optics_error)?;
+    Ok(sys::FjDiffusion {
         scatter_fraction: value.scatter_fraction(),
-        group_weights: fields.group_weights,
-        group_lambda_um: fields.group_lambda_um,
-        warmth: fields.warmth,
-        spatial_scale: fields.spatial_scale,
-        pixel_size_um: fields.pixel_size_um,
+        lambda_px: *components.lambda_px(),
+        red_weights: *components.red_weights(),
+        green_weights: *components.green_weights(),
+        blue_weights: *components.blue_weights(),
         radius_px: fields.radius_px,
         sample_hash: fields.hash,
         hash: value.hash(),
-    }
+    })
 }
 
 const EMPTY_HALATION_GAUSSIAN: sys::FjHalationGaussian = sys::FjHalationGaussian {
@@ -121,6 +116,11 @@ fn halation_gaussian(value: &optics::HalationGaussian) -> sys::FjHalationGaussia
             optics::HalationGaussianKind::YvvReplicateFactored => {
                 sys::FJ_HALATION_YVV_REPLICATE_FACTORED
             }
+            optics::HalationGaussianKind::YvvReplicateWide => sys::FJ_HALATION_YVV_REPLICATE_WIDE,
+        } | if value.half_grid() {
+            sys::FJ_HALATION_HALF_GRID
+        } else {
+            0
         },
         radius: value.radius(),
         fir_weights: *value.fir_weights(),
@@ -161,8 +161,6 @@ pub(crate) fn empty_halation() -> sys::FjScatterHalation {
 
 fn optics_error(error: diffusion_frame::Error) -> Error {
     Error {
-        #[cfg(any(test, feature = "test-support"))]
-        category: sys::FJ_STATUS_PREPARATION_FAILURE,
         diagnostic: error.diagnostic().to_owned(),
     }
 }
@@ -174,21 +172,6 @@ fn halation_error(error: optics::HalationFrameError) -> Error {
         }
         optics::HalationFrameError::BounceCount => {
             "ResourceDescriptorMismatch component=scatter_halation field=bounce_count"
-        }
-        optics::HalationFrameError::AdvancedRadius {
-            field,
-            channel,
-            index,
-            sigma_px,
-        } => {
-            return Error {
-                #[cfg(any(test, feature = "test-support"))]
-                category: sys::FJ_STATUS_PREPARATION_FAILURE,
-                diagnostic: format!(
-                    "ResourceDescriptorMismatch component=scatter_halation field={} channel={channel} index={index:?} sigma_px={sigma_px} reason=advanced_radius",
-                    field.name(),
-                ),
-            };
         }
         optics::HalationFrameError::Gaussian {
             field: optics::HalationFrameField::ScatterCore,
@@ -204,8 +187,6 @@ fn halation_error(error: optics::HalationFrameError) -> Error {
         } => "ResourceDescriptorMismatch component=scatter_halation field=back_reflection_bounce",
     };
     Error {
-        #[cfg(any(test, feature = "test-support"))]
-        category: sys::FJ_STATUS_PREPARATION_FAILURE,
         diagnostic: diagnostic.to_owned(),
     }
 }
@@ -213,25 +194,19 @@ fn halation_error(error: optics::HalationFrameError) -> Error {
 pub(super) fn prepare(
     state: &recipe::RenderState,
     full_frame: sys::FjExtent,
-) -> Result<super::edge::FjPreparedFramePolicy, Error> {
+) -> Result<super::edge::PreparedFramePolicy, Error> {
     let geometry = catch_unwind(AssertUnwindSafe(|| {
-        crate::frame_bridge::checked_geometry(
+        crate::cuda::geometry::checked_geometry(
             domain(full_frame),
-            state.input().film_format_long_edge_mm(),
+            state.input().film_format_long_edge_mm() as f32,
         )
     }))
     .map_err(|_| Error {
-        #[cfg(any(test, feature = "test-support"))]
-        category: sys::FJ_STATUS_INTERNAL_FAILURE,
         diagnostic: "frame geometry preparation panicked".to_owned(),
     })?;
 
     let optics_recipe = state.optics();
     let route = route_tag(state.development().route());
-    #[cfg(feature = "test-support")]
-    let diffusion_fault = crate::diffusion_bridge::diffusion_frame_faults::take(3);
-    #[cfg(not(feature = "test-support"))]
-    let diffusion_fault = 0;
     let diffusion_input = diffusion_frame::FrameInput {
         route,
         full_frame: [
@@ -245,30 +220,22 @@ pub(super) fn prepare(
         enlarger: diffusion_input(optics_recipe.enlarger_diffusion()),
     };
     let diffusion = catch_unwind(AssertUnwindSafe(|| {
-        crate::diffusion_bridge::checked_frame_set(diffusion_input, diffusion_fault)
+        diffusion_frame::FrameSet::new(diffusion_input)
     }))
     .map_err(|_| Error {
-        #[cfg(any(test, feature = "test-support"))]
-        category: sys::FJ_STATUS_INTERNAL_FAILURE,
         diagnostic: "diffusion frame preparation panicked".to_owned(),
     })?
     .map_err(optics_error)?;
 
-    #[cfg(feature = "test-support")]
-    let halation_fault = crate::optics_bridge::halation_frame_faults::take();
-    #[cfg(not(feature = "test-support"))]
-    let halation_fault = 0;
     let halation_input = optics::HalationFrameInput::from(optics_recipe.scatter_halation());
     let halation = catch_unwind(AssertUnwindSafe(|| {
-        crate::optics_bridge::checked_halation_frame(
+        optics::HalationFrame::new(
             halation_input,
             geometry.pixel_size_um(),
-            halation_fault,
+            [full_frame.width, full_frame.height],
         )
     }))
     .map_err(|_| Error {
-        #[cfg(any(test, feature = "test-support"))]
-        category: sys::FJ_STATUS_INTERNAL_FAILURE,
         diagnostic: "scatter/halation frame preparation panicked".to_owned(),
     })?
     .map_err(halation_error)?;
@@ -297,11 +264,11 @@ pub(super) fn prepare(
         projected_optics.diffusion_hash = frame.hash();
         if let Some(camera) = frame.camera() {
             projected_optics.flags |= sys::FJ_OPTICS_CAMERA_DIFFUSION;
-            projected_optics.camera = diffusion_stage(camera);
+            projected_optics.camera = diffusion_stage(camera)?;
         }
         if let Some(enlarger) = frame.enlarger() {
             projected_optics.flags |= sys::FJ_OPTICS_ENLARGER_DIFFUSION;
-            projected_optics.enlarger = diffusion_stage(enlarger);
+            projected_optics.enlarger = diffusion_stage(enlarger)?;
         }
     } else {
         projected_optics.full_frame = sys::FjExtent {
@@ -326,12 +293,134 @@ pub(super) fn prepare(
         };
     }
 
-    Ok(super::edge::FjPreparedFramePolicy {
-        geometry: crate::frame_bridge::FjFrameGeometry {
+    Ok(super::edge::PreparedFramePolicy {
+        geometry: crate::cuda::geometry::FrameGeometry {
             full_frame,
             pixel_size_um: geometry.pixel_size_um(),
         },
         optics: projected_optics,
-        recipe_hash: state.hash(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn halation_input(legacy: bool) -> optics::HalationFrameInput {
+        optics::HalationFrameInput {
+            recipe_hash: 1,
+            scatter_active: true,
+            back_reflection_active: true,
+            scatter_amount: 1.0,
+            scatter_spatial_scale: 1.0,
+            halation_spatial_scale: 1.0,
+            first_sigma_um: [65.0; 3],
+            total_strength: [0.05, 0.015, 0.0],
+            scatter_core_um: [2.0; 3],
+            scatter_tail_um: [9.0; 3],
+            scatter_tail_weight: [0.5; 3],
+            bounce_count: 3,
+            bounce_weights: [4.0 / 7.0, 2.0 / 7.0, 1.0 / 7.0, 0.0, 0.0],
+            renormalize: true,
+            legacy_scatter: true,
+            legacy_reflection: legacy,
+        }
+    }
+
+    #[test]
+    fn wide_at_grid_threshold() {
+        let wide = [0x3d16556e, 0x3b501afb, 0x3d903d99, 0];
+        let custom = [0x3d16eea8, 0x3b50830b, 0x3f6e018b, 0];
+        let stock = [0x38f5de56, 0x4038f087, 0xc032418b, 0x3f653c5e];
+        for (width, mm, first, size, slot, kind, words) in [
+            (1000, 8.0, 256.0, 1_f32.next_down(), 0, 3, custom),
+            (1000, 8.0, 256.0, 1.0, 0, 8, wide),
+            (594, 8.0, 273.20468, 1.8215234_f32.next_down(), 2, 7, custom),
+            (594, 8.0, 273.20468, 1.8215234, 2, 12, wide),
+            (4000, 8.125, 65.0, 1_f32.next_down(), 0, 2, stock),
+            (4000, 8.125, 65.0, 1.0, 0, 8, wide),
+            (
+                3938,
+                8.0,
+                65.0,
+                1.0,
+                0,
+                2,
+                [0x38f5f43c, 0x4038f050, 0xc0324121, 0x3f653b96],
+            ),
+            (
+                3940,
+                8.0,
+                65.0,
+                1.0,
+                0,
+                8,
+                [0x3d16467f, 0x3b4ff1a6, 0x3d902f26, 0],
+            ),
+        ] {
+            let legacy = first == 65.0;
+            let input = halation_input(legacy);
+            let plan = optics::HalationFrame::new(
+                optics::HalationFrameInput {
+                    scatter_active: false,
+                    first_sigma_um: [first; 3],
+                    total_strength: if legacy {
+                        [0.015, 0.005, 0.0]
+                    } else {
+                        [0.05, 0.0, 0.0]
+                    },
+                    halation_spatial_scale: size,
+                    ..input
+                },
+                (mm * 1000.0 / f64::from(width)) as f32,
+                [width, 8],
+            )
+            .unwrap()
+            .unwrap();
+            let projected = halation_projection(&plan);
+            assert_eq!(projected.channels[2].total_strength, 0.0);
+            for channel in &projected.channels[..if legacy { 2 } else { 1 }] {
+                assert_eq!(channel.bounce[slot].kind, kind, "width={width}");
+                assert_eq!(channel.bounce[slot].yvv.map(f32::to_bits), words);
+                if legacy {
+                    assert_eq!(channel.bounce[1].kind, 6);
+                    assert_eq!(channel.bounce[2].kind, 6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn half_grid_bounce_eligibility() {
+        for legacy in [true, false] {
+            let input = halation_input(legacy);
+            let plan = optics::HalationFrame::new(input, 5.787037, [6048, 4032])
+                .unwrap()
+                .unwrap();
+            let projected = halation_projection(&plan);
+            assert_eq!(projected.bounce_weights, *plan.bounce_weights());
+            for (c, channel) in projected.channels.iter().enumerate() {
+                assert_eq!(channel.core.kind & sys::FJ_HALATION_HALF_GRID, 0);
+                assert!(
+                    channel
+                        .tail
+                        .iter()
+                        .all(|g| g.kind & sys::FJ_HALATION_HALF_GRID == 0)
+                );
+                for (i, filter) in channel.bounce.iter().enumerate() {
+                    let reduced = c < 2 && matches!(i, 1 | 2);
+                    assert_eq!(filter.kind & sys::FJ_HALATION_HALF_GRID != 0, reduced);
+                    assert_eq!(filter.yvv, *plan.channels()[c].bounce()[i].yvv());
+                    if reduced {
+                        let kind = if legacy {
+                            sys::FJ_HALATION_YVV_REPLICATE
+                        } else {
+                            sys::FJ_HALATION_YVV_REPLICATE_FACTORED
+                        };
+                        assert_eq!(filter.kind, kind | sys::FJ_HALATION_HALF_GRID);
+                    }
+                }
+            }
+        }
+    }
 }

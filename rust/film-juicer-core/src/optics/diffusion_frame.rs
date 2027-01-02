@@ -41,108 +41,116 @@ pub struct Components {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum Field {
-    PixelSizeUm = 1,
-    FullFrameExtent = 2,
-    Family = 3,
-    RadiusPixels = 4,
-    SampleDescriptorHash = 5,
-    SampleDescriptorInactive = 6,
-    GroupWeights = 7,
-    GroupCentersUm = 8,
-    EffectiveWarmth = 9,
-    SpatialScale = 10,
-    ComponentExpansion = 11,
-    ComponentCount = 12,
-    HaloChannelWeights = 13,
-    ComponentOutput = 14,
-    Route = 15,
-    FullFrameDomain = 16,
-    EnlargerRoute = 17,
-    LinearDomain = 18,
-    StageSample = 19,
-    StageHash = 20,
-    FrameSetHash = 21,
+enum SampleField {
+    PixelSizeUm,
+    FullFrameExtent,
+    Family,
+    RadiusPixels,
+    SampleDescriptorHash,
+    SampleDescriptorInactive,
+    GroupWeights,
+    GroupCentersUm,
+    EffectiveWarmth,
+    SpatialScale,
+    ComponentExpansion,
+    ComponentCount,
+    HaloChannelWeights,
+    ComponentOutput,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameField {
+    PixelSizeUm,
+    Route,
+    FullFrameDomain,
+    EnlargerRoute,
+    LinearDomain,
+    StageSample,
+    StageHash,
+    FrameSetHash,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Error(ErrorKind);
 
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.diagnostic())
+    }
+}
+
+impl std::error::Error for Error {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ErrorKind {
-    Sample(Field),
-    Frame { stage: u32, field: Field },
+    Sample(SampleField),
+    Frame { stage: u32, field: FrameField },
 }
 
 impl Error {
-    fn sample(field: Field) -> Self {
+    fn sample(field: SampleField) -> Self {
         Self(ErrorKind::Sample(field))
     }
-    fn frame(stage: u32, field: Field) -> Self {
+    fn frame(stage: u32, field: FrameField) -> Self {
         Self(ErrorKind::Frame { stage, field })
-    }
-    pub fn field(self) -> Field {
-        match self.0 {
-            ErrorKind::Sample(field) | ErrorKind::Frame { field, .. } => field,
-        }
-    }
-
-    pub fn stage(self) -> u32 {
-        match self.0 {
-            ErrorKind::Sample(_) => 0,
-            ErrorKind::Frame { stage, .. } => stage,
-        }
     }
 
     pub fn diagnostic(self) -> &'static str {
         match self.0 {
             ErrorKind::Sample(field) => match field {
-                Field::PixelSizeUm => "InvalidDiffusionHostBehavior field=pixel_size_um",
-                Field::FullFrameExtent => "InvalidDiffusionHostBehavior field=full_frame_extent",
-                Field::Family => "InvalidDiffusionHostBehavior field=family",
-                Field::RadiusPixels => "InvalidDiffusionHostBehavior field=radius_pixels",
-                Field::SampleDescriptorHash => {
+                SampleField::PixelSizeUm => "InvalidDiffusionHostBehavior field=pixel_size_um",
+                SampleField::FullFrameExtent => {
+                    "InvalidDiffusionHostBehavior field=full_frame_extent"
+                }
+                SampleField::Family => "InvalidDiffusionHostBehavior field=family",
+                SampleField::RadiusPixels => "InvalidDiffusionHostBehavior field=radius_pixels",
+                SampleField::SampleDescriptorHash => {
                     "InvalidDiffusionHostBehavior field=sample_descriptor_hash"
                 }
-                Field::SampleDescriptorInactive => {
+                SampleField::SampleDescriptorInactive => {
                     "InvalidDiffusionHostBehavior field=sample_descriptor_inactive"
                 }
-                Field::GroupWeights => "InvalidDiffusionHostBehavior field=group_weights",
-                Field::GroupCentersUm => "InvalidDiffusionHostBehavior field=group_centers_um",
-                Field::EffectiveWarmth => "InvalidDiffusionHostBehavior field=effective_warmth",
-                Field::SpatialScale => "InvalidDiffusionHostBehavior field=spatial_scale",
-                Field::ComponentExpansion => {
+                SampleField::GroupWeights => "InvalidDiffusionHostBehavior field=group_weights",
+                SampleField::GroupCentersUm => {
+                    "InvalidDiffusionHostBehavior field=group_centers_um"
+                }
+                SampleField::EffectiveWarmth => {
+                    "InvalidDiffusionHostBehavior field=effective_warmth"
+                }
+                SampleField::SpatialScale => "InvalidDiffusionHostBehavior field=spatial_scale",
+                SampleField::ComponentExpansion => {
                     "InvalidDiffusionHostBehavior field=component_expansion"
                 }
-                Field::ComponentCount => "InvalidDiffusionHostBehavior field=component_count",
-                Field::HaloChannelWeights => {
+                SampleField::ComponentCount => "InvalidDiffusionHostBehavior field=component_count",
+                SampleField::HaloChannelWeights => {
                     "InvalidDiffusionHostBehavior field=halo_channel_weights"
                 }
-                Field::ComponentOutput => "InvalidDiffusionHostBehavior field=component_output",
-                _ => unreachable!("sample error has a sample field"),
+                SampleField::ComponentOutput => {
+                    "InvalidDiffusionHostBehavior field=component_output"
+                }
             },
             ErrorKind::Frame { stage, field } => match field {
-                Field::PixelSizeUm => "InvalidDiffusionFrameDescriptor field=pixel_size_um",
-                Field::Route => "InvalidDiffusionFrameDescriptor field=route",
-                Field::FullFrameDomain => "InvalidDiffusionFrameDescriptor field=full_frame_domain",
-                Field::EnlargerRoute => "InvalidDiffusionFrameDescriptor field=enlarger_route",
-                Field::LinearDomain if stage == 1 => {
+                FrameField::PixelSizeUm => "InvalidDiffusionFrameDescriptor field=pixel_size_um",
+                FrameField::Route => "InvalidDiffusionFrameDescriptor field=route",
+                FrameField::FullFrameDomain => {
+                    "InvalidDiffusionFrameDescriptor field=full_frame_domain"
+                }
+                FrameField::EnlargerRoute => "InvalidDiffusionFrameDescriptor field=enlarger_route",
+                FrameField::LinearDomain if stage == 1 => {
                     "InvalidDiffusionFrameDescriptor field=camera_linear_domain"
                 }
-                Field::LinearDomain => {
+                FrameField::LinearDomain => {
                     "InvalidDiffusionFrameDescriptor field=enlarger_linear_domain"
                 }
-                Field::StageSample if stage == 1 => {
+                FrameField::StageSample if stage == 1 => {
                     "InvalidDiffusionFrameDescriptor field=camera_sample"
                 }
-                Field::StageSample => "InvalidDiffusionFrameDescriptor field=enlarger_sample",
-                Field::StageHash if stage == 1 => {
+                FrameField::StageSample => "InvalidDiffusionFrameDescriptor field=enlarger_sample",
+                FrameField::StageHash if stage == 1 => {
                     "InvalidDiffusionFrameDescriptor field=camera_hash"
                 }
-                Field::StageHash => "InvalidDiffusionFrameDescriptor field=enlarger_hash",
-                Field::FrameSetHash => "InvalidDiffusionFrameDescriptor field=frame_set_hash",
-                _ => unreachable!("frame error has a frame field"),
+                FrameField::StageHash => "InvalidDiffusionFrameDescriptor field=enlarger_hash",
+                FrameField::FrameSetHash => "InvalidDiffusionFrameDescriptor field=frame_set_hash",
             },
         }
     }
@@ -181,13 +189,13 @@ fn sample_hash(fields: &SampleFields) -> u64 {
 impl Sample {
     pub fn new(input: SampleInput) -> Result<Self, Error> {
         if !(input.pixel_size_um.is_finite() && input.pixel_size_um > 0.0) {
-            return Err(Error::sample(Field::PixelSizeUm));
+            return Err(Error::sample(SampleField::PixelSizeUm));
         }
         if input.width <= 0 || input.height <= 0 {
-            return Err(Error::sample(Field::FullFrameExtent));
+            return Err(Error::sample(SampleField::FullFrameExtent));
         }
         if input.family > 3 {
-            return Err(Error::sample(Field::Family));
+            return Err(Error::sample(SampleField::Family));
         }
         let bloom_maximum_lambda_um = input.group_lambda_um[2] * 2.5;
         let requested_radius = ordered_max(
@@ -196,7 +204,7 @@ impl Sample {
         )
         .ceil();
         if !(requested_radius.is_finite() && requested_radius > 0.0) {
-            return Err(Error::sample(Field::RadiusPixels));
+            return Err(Error::sample(SampleField::RadiusPixels));
         }
         let cap = (input.width.min(input.height) / 2 - 1).max(1);
         let radius_px = if requested_radius >= f64::from(cap) {
@@ -205,7 +213,7 @@ impl Sample {
             requested_radius as i32
         };
         if radius_px <= 0 {
-            return Err(Error::sample(Field::RadiusPixels));
+            return Err(Error::sample(SampleField::RadiusPixels));
         }
         let mut fields = SampleFields {
             family: input.family,
@@ -219,7 +227,7 @@ impl Sample {
         };
         fields.hash = sample_hash(&fields);
         if fields.hash == 0 {
-            return Err(Error::sample(Field::SampleDescriptorHash));
+            return Err(Error::sample(SampleField::SampleDescriptorHash));
         }
         Ok(Self { fields })
     }
@@ -238,40 +246,40 @@ impl From<&Sample> for SampleFields {
 fn admit_components(fields: &SampleFields) -> Result<(), Error> {
     let reject = |field| Err(Error::sample(field));
     if fields.hash == 0 {
-        return reject(Field::SampleDescriptorInactive);
+        return reject(SampleField::SampleDescriptorInactive);
     }
     if fields.family > 3 {
-        return reject(Field::Family);
+        return reject(SampleField::Family);
     }
     let mut total = 0.0;
     for weight in fields.group_weights {
         if !weight.is_finite() || weight < 0.0 {
-            return reject(Field::GroupWeights);
+            return reject(SampleField::GroupWeights);
         }
         total += weight;
     }
     if !(total.is_finite() && total > 0.0) {
-        return reject(Field::GroupWeights);
+        return reject(SampleField::GroupWeights);
     }
     for center in fields.group_lambda_um {
         if !(center.is_finite() && center > 0.0) {
-            return reject(Field::GroupCentersUm);
+            return reject(SampleField::GroupCentersUm);
         }
     }
     if !fields.warmth.is_finite() || fields.warmth < -1.5 || fields.warmth > 1.5 {
-        return reject(Field::EffectiveWarmth);
+        return reject(SampleField::EffectiveWarmth);
     }
     if !(fields.spatial_scale.is_finite() && fields.spatial_scale > 0.0) {
-        return reject(Field::SpatialScale);
+        return reject(SampleField::SpatialScale);
     }
     if !(fields.pixel_size_um.is_finite() && fields.pixel_size_um > 0.0) {
-        return reject(Field::PixelSizeUm);
+        return reject(SampleField::PixelSizeUm);
     }
     if fields.radius_px <= 0 {
-        return reject(Field::RadiusPixels);
+        return reject(SampleField::RadiusPixels);
     }
     if sample_hash(fields) != fields.hash {
-        return reject(Field::SampleDescriptorHash);
+        return reject(SampleField::SampleDescriptorHash);
     }
     Ok(())
 }
@@ -296,7 +304,7 @@ fn expand_group(
     let log_low = (center / spread).ln();
     let log_high = (center * spread).ln();
     if !(log_low.is_finite() && log_high.is_finite()) {
-        return Err(Error::sample(Field::ComponentExpansion));
+        return Err(Error::sample(SampleField::ComponentExpansion));
     }
     for index in 0..count {
         let log_lambda = if index + 1 == count {
@@ -317,7 +325,7 @@ fn expand_group(
             && out.weights[index].is_finite()
             && out.weights[index] >= 0.0)
         {
-            return Err(Error::sample(Field::ComponentExpansion));
+            return Err(Error::sample(SampleField::ComponentExpansion));
         }
     }
     let mut total = 0.0;
@@ -325,7 +333,7 @@ fn expand_group(
         total += out.weights[index];
     }
     if !(total.is_finite() && total > 0.0) {
-        return Err(Error::sample(Field::ComponentExpansion));
+        return Err(Error::sample(SampleField::ComponentExpansion));
     }
     for index in 0..count {
         out.weights[index] /= total;
@@ -343,7 +351,7 @@ fn halo_weights(halo: &Group, warmth: f64) -> Result<[[f64; 4]; 3], Error> {
         weighted_gradient += halo.weights[index] * *entry;
     }
     if !(target_total.is_finite() && target_total > 0.0) {
-        return Err(Error::sample(Field::HaloChannelWeights));
+        return Err(Error::sample(SampleField::HaloChannelWeights));
     }
     weighted_gradient /= target_total;
     for entry in gradient.iter_mut().take(halo.count) {
@@ -376,7 +384,7 @@ impl Components {
         let alpha = [3.2, 3.5, 2.9, 2.5][fields.family as usize];
         let bloom = expand_group(fields.group_lambda_um[2], 2.5, 4, Some(alpha))?;
         if core.count != 2 || halo.count != 3 || bloom.count != 4 {
-            return Err(Error::sample(Field::ComponentCount));
+            return Err(Error::sample(SampleField::ComponentCount));
         }
         let halo_rgb = halo_weights(&halo, fields.warmth)?;
         let scale = ordered_max(fields.spatial_scale, 1e-6);
@@ -414,7 +422,7 @@ impl Components {
                 .iter()
                 .any(|w| !w.is_finite() || *w < 0.0)
             {
-                return Err(Error::sample(Field::ComponentOutput));
+                return Err(Error::sample(SampleField::ComponentOutput));
             }
         }
         Ok(out)
@@ -467,7 +475,7 @@ impl Stage {
     fn new(input: StageInput, frame: &FrameInput, stage: u32) -> Result<Self, Error> {
         let reject = |field| Error::frame(stage + 1, field);
         if input.domain != stage {
-            return Err(reject(Field::LinearDomain));
+            return Err(reject(FrameField::LinearDomain));
         }
         let sample = Sample::new(SampleInput {
             family: input.family,
@@ -479,7 +487,7 @@ impl Stage {
             width: frame.full_frame[2],
             height: frame.full_frame[3],
         })
-        .map_err(|_| reject(Field::StageSample))?;
+        .map_err(|_| reject(FrameField::StageSample))?;
         let mut hash = hash::FNV_OFFSET;
         hash::update_bytes(&mut hash, b"diffusion-stage-frame\0");
         hash::update_bytes(&mut hash, &2_u32.to_le_bytes());
@@ -487,7 +495,7 @@ impl Stage {
         hash_double(&mut hash, input.scatter_fraction);
         hash::update_bytes(&mut hash, &sample.fields.hash.to_le_bytes());
         if hash == 0 {
-            return Err(reject(Field::StageHash));
+            return Err(reject(FrameField::StageHash));
         }
         Ok(Self {
             stage,
@@ -528,16 +536,16 @@ impl FrameSet {
         }
         let reject = |field| Error::frame(0, field);
         if input.route > 3 {
-            return Err(reject(Field::Route));
+            return Err(reject(FrameField::Route));
         }
         if input.full_frame[2] < 2 || input.full_frame[3] < 2 {
-            return Err(reject(Field::FullFrameDomain));
+            return Err(reject(FrameField::FullFrameDomain));
         }
         if !(input.pixel_size_um.is_finite() && input.pixel_size_um > 0.0) {
-            return Err(reject(Field::PixelSizeUm));
+            return Err(reject(FrameField::PixelSizeUm));
         }
         if enlarger_active && input.route.is_multiple_of(2) {
-            return Err(reject(Field::EnlargerRoute));
+            return Err(reject(FrameField::EnlargerRoute));
         }
         let camera = if camera_active {
             Some(Stage::new(input.camera, &input, 0)?)
@@ -563,7 +571,7 @@ impl FrameSet {
             }
         }
         if hash == 0 {
-            return Err(reject(Field::FrameSetHash));
+            return Err(reject(FrameField::FrameSetHash));
         }
         Ok(Some(Self {
             route: input.route,
@@ -592,7 +600,6 @@ impl FrameSet {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_cases::RowCases;
     use super::*;
     use serde_json::{Value, json};
 
@@ -656,7 +663,7 @@ mod tests {
     fn native_capture() {
         let captured: Value = {
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../tests/diffusion/frame-fixtures");
+                .join("tests/fixtures/optics/diffusion-frame");
             let read = |name: &str| -> Value {
                 serde_json::from_slice(&std::fs::read(root.join(name)).unwrap()).unwrap()
             };
@@ -710,17 +717,33 @@ mod tests {
                     }),
             )
             .collect();
-        let mut sample_cases = RowCases::new(
-            "diffusion-samples",
+        let sample_cases_ids: Vec<_> = IntoIterator::into_iter(
             samples
                 .iter()
                 .map(|(group, row)| format!("{group}/{}", row["input"]["name"].as_str().unwrap())),
+        )
+        .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+        .collect();
+        assert!(
+            !sample_cases_ids.is_empty(),
+            "empty case set: {}",
+            "diffusion-samples"
+        );
+        let sample_cases_count = sample_cases_ids.len();
+        let mut sample_cases_remaining = sample_cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            sample_cases_remaining.len(),
+            sample_cases_count,
+            "duplicate case IDs: {}",
+            "diffusion-samples"
         );
         for (group, row) in samples {
-            let case = sample_cases.case(format!(
-                "{group}/{}",
-                row["input"]["name"].as_str().unwrap()
-            ));
+            let case = AsRef::<str>::as_ref(
+                &(format!("{group}/{}", row["input"]["name"].as_str().unwrap())),
+            )
+            .to_owned();
             let mismatch_count = mismatches.len();
             let input = &row["input"];
             let label = input["name"].as_str().unwrap();
@@ -797,7 +820,10 @@ mod tests {
                 }
             }
             if mismatches.len() == mismatch_count {
-                case.passed();
+                assert!(
+                    sample_cases_remaining.remove(&case),
+                    "unexpected or repeated comparison: {case}"
+                );
             }
         }
         let frames: Vec<(&str, &Value)> = captured["frames"]
@@ -813,17 +839,33 @@ mod tests {
                     .map(|row| ("product-frame", row)),
             )
             .collect();
-        let mut frame_cases = RowCases::new(
-            "diffusion-frames",
+        let frame_cases_ids: Vec<_> = IntoIterator::into_iter(
             frames
                 .iter()
                 .map(|(group, row)| format!("{group}/{}", row["input"]["name"].as_str().unwrap())),
+        )
+        .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+        .collect();
+        assert!(
+            !frame_cases_ids.is_empty(),
+            "empty case set: {}",
+            "diffusion-frames"
+        );
+        let frame_cases_count = frame_cases_ids.len();
+        let mut frame_cases_remaining = frame_cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            frame_cases_remaining.len(),
+            frame_cases_count,
+            "duplicate case IDs: {}",
+            "diffusion-frames"
         );
         for (group, row) in frames {
-            let case = frame_cases.case(format!(
-                "{group}/{}",
-                row["input"]["name"].as_str().unwrap()
-            ));
+            let case = AsRef::<str>::as_ref(
+                &(format!("{group}/{}", row["input"]["name"].as_str().unwrap())),
+            )
+            .to_owned();
             let mismatch_count = mismatches.len();
             let input = &row["input"];
             let label = input["name"].as_str().unwrap();
@@ -857,19 +899,38 @@ mod tests {
                 &row["diagnostic"],
             );
             if mismatches.len() == mismatch_count {
-                case.passed();
+                assert!(
+                    frame_cases_remaining.remove(&case),
+                    "unexpected or repeated comparison: {case}"
+                );
             }
         }
         let primitives = captured["primitives"].as_array().unwrap();
-        let mut primitive_cases = RowCases::new(
-            "diffusion-primitives",
+        let primitive_cases_ids: Vec<_> = IntoIterator::into_iter(
             primitives
                 .iter()
                 .enumerate()
                 .map(|(index, _)| format!("primitive/{index}")),
+        )
+        .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+        .collect();
+        assert!(
+            !primitive_cases_ids.is_empty(),
+            "empty case set: {}",
+            "diffusion-primitives"
+        );
+        let primitive_cases_count = primitive_cases_ids.len();
+        let mut primitive_cases_remaining = primitive_cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            primitive_cases_remaining.len(),
+            primitive_cases_count,
+            "duplicate case IDs: {}",
+            "diffusion-primitives"
         );
         for (index, row) in primitives.iter().enumerate() {
-            let case = primitive_cases.case(format!("primitive/{index}"));
+            let case = AsRef::<str>::as_ref(&(format!("primitive/{index}"))).to_owned();
             let mismatch_count = mismatches.len();
             let value = scalar(&row["input"]["value"]);
             let exponent = scalar(&row["input"]["exponent"]);
@@ -886,7 +947,10 @@ mod tests {
                 );
             }
             if mismatches.len() == mismatch_count {
-                case.passed();
+                assert!(
+                    primitive_cases_remaining.remove(&case),
+                    "unexpected or repeated comparison: {case}"
+                );
             }
         }
         assert_eq!(captured["samples"].as_array().unwrap().len(), 96);
@@ -899,8 +963,17 @@ mod tests {
             mismatches.len(),
             mismatches.join("\n")
         );
-        sample_cases.finish();
-        frame_cases.finish();
-        primitive_cases.finish();
+        assert!(
+            sample_cases_remaining.is_empty(),
+            "missing comparisons: {sample_cases_remaining:?}"
+        );
+        assert!(
+            frame_cases_remaining.is_empty(),
+            "missing comparisons: {frame_cases_remaining:?}"
+        );
+        assert!(
+            primitive_cases_remaining.is_empty(),
+            "missing comparisons: {primitive_cases_remaining:?}"
+        );
     }
 }

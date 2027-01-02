@@ -14,14 +14,105 @@ use film_juicer_core::{
 };
 
 use super::{edge, sys};
+use film_juicer_core::film::grain::grain_v2::Sampling;
+pub(super) fn grain_v2(
+    state: &recipe::RenderState,
+    frame: &sys::FjFrame,
+) -> Result<Option<sys::FjFilmGrain>, edge::Failure> {
+    let Some(recipe) = state.grain_v2() else {
+        return Ok(None);
+    };
+    let rendered_extent = checked_extent(frame.full_frame_extent, "full frame")?;
+    if recipe.raster().rendered_long_edge_px != rendered_extent.width.max(rendered_extent.height) {
+        return Err(fail(
+            sys::FJ_STATUS_UNSUPPORTED_INPUT,
+            "Grain v2 frame geometry does not match its prepared density bounds",
+        ));
+    }
+    let (seed, next_seed, fraction) =
+        grain_v2_seed_pair(frame.time_frames, frame.session_seed, frame.clip_token)?;
+    let table = recipe.table();
+    let records = std::array::from_fn(|index| {
+        let source = &recipe.bank().records()[index];
+        sys::FjFilmGrainRecord {
+            minimum_gross: source.minimum_gross,
+            maximum_gross: source.maximum_gross,
+            offset: source.offset,
+            mean_light: source.mean_light,
+            mean_density: table.mean_density()[index],
+            correlation: table.correlation()[index],
+        }
+    });
+    let sums = recipe.bank().sums();
+    let (aperture_grid, calibrated_border) = match recipe.sampling() {
+        Sampling::Calibrated(border) => (None, border),
+        Sampling::Integrated(grid) => (Some(grid), [0; 4]),
+    };
+    Ok(Some(sys::FjFilmGrain {
+        bank_hash: recipe.bank().identity(),
+        sums: sys::FjFloatSpan {
+            data: sums.as_ptr(),
+            count: sums.len(),
+        },
+        records,
+        seed,
+        next_seed,
+        pitch: recipe.rendered_footprint_texels(),
+        temporal_fraction: fraction,
+        gain: recipe.gain(),
+        chroma_fraction: recipe.chroma_fraction(),
+        sample_pitch: table.footprint(),
+        calibrated_border,
+        sample_extent: aperture_grid.map_or([0.0; 2], |grid| grid.extent),
+        sample_step: aperture_grid.map_or([0.0; 2], |grid| grid.step),
+        sample_origin: aperture_grid.map_or([0.0; 2], |grid| grid.origin),
+    }))
+}
+fn grain_v2_seed_pair(
+    time: f64,
+    session: u64,
+    clip: u64,
+) -> Result<(u32, u32, f32), edge::Failure> {
+    if !super::GRAIN_V2_TIME_RANGE.contains(&time) {
+        return Err(fail(
+            sys::FJ_STATUS_UNSUPPORTED_INPUT,
+            "Grain v2 frame time must be finite and within the supported range",
+        ));
+    }
+    let time_floor = time.floor();
+    let mut index = time_floor as i64;
+    let mut fraction = (time - time_floor) as f32;
+    // A Float32 endpoint represents the next integral frame, not a blend.
+    if fraction == 1.0 {
+        index += 1;
+        fraction = 0.0;
+    }
+    let seed = grain_v2_seed(session, clip, index);
+    let next_seed = if fraction == 0.0 {
+        seed
+    } else {
+        grain_v2_seed(session, clip, index + 1)
+    };
+    Ok((seed, next_seed, fraction))
+}
+fn grain_v2_seed(session: u64, clip: u64, index: i64) -> u32 {
+    let mut word = (session ^ clip.rotate_left(17)).wrapping_add(
+        (index as u64)
+            .wrapping_add(1)
+            .wrapping_mul(0x9e3779b97f4a7c15),
+    );
+    word = (word ^ (word >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    word = (word ^ (word >> 27)).wrapping_mul(0x94d049bb133111eb);
+    (word ^ (word >> 31)) as u32
+}
 
-fn fail(category: u32, diagnostic: impl Into<String>) -> edge::Failure {
+pub(super) fn fail(category: u32, diagnostic: impl Into<String>) -> edge::Failure {
     edge::Failure::new(category, diagnostic)
 }
 
 fn checked_extent(rect: sys::FjRect, field: &str) -> Result<Domain, edge::Failure> {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        crate::frame_bridge::checked_domain(Bounds {
+        crate::cuda::geometry::checked_domain(Bounds {
             x1: rect.x1,
             y1: rect.y1,
             x2: rect.x2,
@@ -37,7 +128,7 @@ fn checked_extent(rect: sys::FjRect, field: &str) -> Result<Domain, edge::Failur
     result.map_err(|_| {
         fail(
             sys::FJ_STATUS_PREPARATION_FAILURE,
-            format!("ResourceDescriptorMismatch phase=frame_descriptor field={field}"),
+            format!("The {field} has invalid dimensions."),
         )
     })
 }
@@ -49,95 +140,50 @@ fn polarity(route: ScanRoute) -> Polarity {
     }
 }
 
-fn grain_coefficients(recipe: &grain::Recipe) -> edge::FjGrainCoefficients {
-    let finite = recipe.axis_finite_cmy();
-    let flags = u32::from(recipe.active())
-        | (u32::from(recipe.sublayers_active()) << 1)
-        | (u32::from(finite[0]) << 3)
-        | (u32::from(finite[1]) << 4)
-        | (u32::from(finite[2]) << 5);
-    edge::FjGrainCoefficients {
-        flags,
-        debug_view: recipe.debug_view() as u32,
-        sublayer_count: recipe.sublayer_count() as usize,
-        micro_structure: *recipe.micro_structure(),
-        clump_temporal_mix: recipe.clump_temporal_mix(),
-        size_mix_scale: recipe.size_mix_scale(),
-        amplitude: recipe.amplitude(),
-        chroma_mix: recipe.chroma_mix(),
-        chroma_shared_weight: recipe.chroma_shared_weight(),
-        chroma_independent_weight: recipe.chroma_independent_weight(),
-        particle_density_min_cmy: *recipe.particle_density_min_cmy(),
-        uniformity_cmy: *recipe.uniformity_cmy(),
-        layer_axis_block_prefix_max: *recipe.axis_block_prefix_max_cmy(),
-    }
-}
-
-#[expect(
-    clippy::result_large_err,
-    reason = "contain the core's bounded four-slot failure trace without a fallible heap owner"
-)]
 fn dir_math(
     state: &recipe::RenderState,
-    frame: &sys::FjFrame,
     render: Domain,
     full: Domain,
-) -> Result<crate::dir_frame_bridge::FjDirFrameMath, edge::Failure> {
+) -> Result<sys::FjSpatialDir, edge::Failure> {
     let source = state.dir();
-    #[cfg(feature = "test-support")]
-    let fault = crate::dir_frame_bridge::dir_frame_faults::take();
-    #[cfg(not(feature = "test-support"))]
-    let fault = 0;
-    let input = dir::frame::Input {
+    let input = dir::spread::Input {
         active: source.active(),
         diffusion_size_um: source.diffusion_size_um(),
         diffusion_tail_um: source.diffusion_tail_um(),
         diffusion_tail_weight: source.diffusion_tail_weight(),
-        pixel_size_um: frame.pixel_size_um,
+        film_mm: state.input().film_format_long_edge_mm(),
         render_extent: render,
         full_frame_extent: full,
         recipe_hash: source.hash(),
     };
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        crate::dir_frame_bridge::checked_plan(input, fault)
-    }))
-    .map_err(|_| {
-        fail(
-            sys::FJ_STATUS_INTERNAL_FAILURE,
-            "spatial DIR frame preparation panicked",
-        )
-    })?;
+    let result =
+        catch_unwind(AssertUnwindSafe(|| dir::spread::Plan::new(input))).map_err(|_| {
+            fail(
+                sys::FJ_STATUS_INTERNAL_FAILURE,
+                "spatial DIR frame preparation panicked",
+            )
+        })?;
     match result {
-        Ok(Some(plan)) => Ok(crate::dir_frame_bridge::projection(
-            plan.recipe_hash(),
-            plan.render_extent(),
-            plan.full_frame_extent(),
-            plan.component_count(),
-            plan.components(),
-        )),
-        Ok(None) => Ok(crate::dir_frame_bridge::empty_math()),
+        Ok(Some(plan)) => crate::cuda::dir_frame::projection(&plan),
+        Ok(None) => Ok(crate::cuda::dir_frame::empty_math()),
         Err(error) => Err(fail(
             sys::FJ_STATUS_PREPARATION_FAILURE,
-            crate::dir_frame_bridge::failure_diagnostic(error.field()),
+            crate::cuda::dir_frame::failure_diagnostic(error),
         )),
     }
 }
 
-fn grain_math(
+fn legacy_grain_math(
     state: &recipe::RenderState,
     frame: &sys::FjFrame,
     render: Domain,
     full: Domain,
-) -> Result<crate::grain_frame_bridge::FjGrainFrameMath, edge::Failure> {
-    let source = state.grain();
+) -> Result<sys::FjVisualGrain, edge::Failure> {
+    let source = state.legacy_grain();
     if !source.active() {
         // Match the caller's inactive optional-descriptor omission.
-        return Ok(crate::grain_frame_bridge::empty_math());
+        return Ok(crate::cuda::grain_frame::empty());
     }
-    #[cfg(feature = "test-support")]
-    let fault = crate::grain_frame_bridge::faults::take();
-    #[cfg(not(feature = "test-support"))]
-    let fault = 0;
     let development = state.development();
     let curves = development.density_curves_layers();
     let input = grain::frame::Input {
@@ -171,31 +217,27 @@ fn grain_math(
         film_layers_hash: development.layers_hash(),
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
-        crate::grain_frame_bridge::checked_plan(
-            input,
-            |layer, channel| {
-                Ok::<&[f32], grain::frame::LayerAccessError>(
-                    curves.map_or(&[], |all| all[layer][channel].as_slice()),
-                )
-            },
-            fault,
-        )
+        grain::frame::Plan::new(input, |layer, channel| {
+            Ok::<&[f32], grain::frame::LayerAccessError>(
+                curves.map_or(&[], |all| all[layer][channel].as_slice()),
+            )
+        })
     }))
     .map_err(|_| {
         fail(
             sys::FJ_STATUS_INTERNAL_FAILURE,
-            "visual grain frame preparation panicked",
+            "Legacy grain frame preparation panicked",
         )
     })?;
     match result {
-        Ok(Some(plan)) => Ok(crate::grain_frame_bridge::projection(&plan)),
-        Ok(None) => Ok(crate::grain_frame_bridge::empty_math()),
+        Ok(Some(plan)) => Ok(crate::cuda::grain_frame::projection(&plan, source)),
+        Ok(None) => Ok(crate::cuda::grain_frame::empty()),
         Err(error) => {
             let raw = error.layer_access();
             let message = if raw {
-                "visual grain frame arguments are invalid"
+                "Legacy grain frame arguments are invalid"
             } else {
-                crate::grain_frame_bridge::failure_diagnostic(error.field())
+                crate::cuda::grain_frame::failure_diagnostic(error.field())
             };
             Err(fail(
                 if raw {
@@ -213,19 +255,14 @@ fn effects_math(
     state: &recipe::RenderState,
     frame: &sys::FjFrame,
     render: Domain,
-) -> Result<crate::effects_frame_bridge::FjEffectsFrameMath, edge::Failure> {
+) -> Result<sys::FjFilmEffects, edge::Failure> {
     let recipe = state.effects();
     if !recipe.active() {
         // Preserve the native caller's inactive omission: no frame math runs.
-        return Ok(crate::effects_frame_bridge::empty_math());
+        return Ok(crate::cuda::effects_frame::empty());
     }
-    #[cfg(feature = "test-support")]
-    let fault = crate::effects_frame_bridge::faults::take();
-    #[cfg(not(feature = "test-support"))]
-    let fault = 0;
     let geometry = frame.effects_geometry;
     let input = effects::frame::Input {
-        active: recipe.active(),
         render_extent: render,
         pixel_definition: Domain {
             x: geometry.pixel_definition.x,
@@ -234,7 +271,7 @@ fn effects_math(
             height: geometry.pixel_definition.height,
         },
         pixel_size_um: frame.pixel_size_um,
-        film_format_long_edge_mm: state.input().film_format_long_edge_mm(),
+        film_format_long_edge_mm: state.input().film_format_long_edge_mm() as f32,
         canonical_x: geometry.canonical_x,
         canonical_y: geometry.canonical_y,
         canonical_width: geometry.canonical_width,
@@ -244,17 +281,11 @@ fn effects_math(
         pixel_aspect_ratio: geometry.pixel_aspect_ratio,
         frame_time: frame.time_frames,
         frame_rate: frame.frame_rate,
-        gate_weave_amount: recipe.gate_weave_amount(),
         session_seed: frame.session_seed,
         clip_token: frame.clip_token,
-        recipe_hash: recipe.hash(),
-        film_dust: effects::frame::DustInput::from(recipe.film_dust()),
-        film_scratch: effects::frame::ScratchInput::from(recipe.film_scratch()),
-        gate_dust: effects::frame::DustInput::from(recipe.gate_dust()),
-        gate_scratch: effects::frame::ScratchInput::from(recipe.gate_scratch()),
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
-        crate::effects_frame_bridge::checked_frame(input, fault)
+        effects::frame::Frame::new(input, recipe)
     }))
     .map_err(|_| {
         fail(
@@ -263,40 +294,98 @@ fn effects_math(
         )
     })?;
     match result {
-        Ok(Some(value)) => Ok(crate::effects_frame_bridge::project(&value)),
-        Ok(None) => Ok(crate::effects_frame_bridge::empty_math()),
+        Ok(Some(value)) => Ok(crate::cuda::effects_frame::project(&value)),
+        Ok(None) => Ok(crate::cuda::effects_frame::empty()),
         Err(effects::frame::Error::InactiveIdentity) => {
             Err(fail(sys::FJ_STATUS_PREPARATION_FAILURE, ""))
         }
-        Err(effects::frame::Error::GeometryOrPolicy) => Err(fail(
-            sys::FJ_STATUS_PREPARATION_FAILURE,
-            "ResourceDescriptorMismatch phase=effects_descriptor field=geometry_or_policy",
-        )),
+        Err(error @ effects::frame::Error::GeometryOrPolicy) => {
+            Err(fail(sys::FJ_STATUS_PREPARATION_FAILURE, error.to_string()))
+        }
     }
 }
 
 pub(super) fn prepare(
     state: &recipe::RenderState,
     frame: &sys::FjFrame,
-    policy: &edge::FjPreparedFramePolicy,
-) -> Result<edge::FjFrameMathInput, edge::Failure> {
-    let render = checked_extent(frame.render_window, "render_extent")?;
-    let full = checked_extent(frame.full_frame_extent, "full_frame_extent")?;
-    let _ = policy;
-    let dir = dir_math(state, frame, render, full)?;
-    let grain = grain_math(state, frame, render, full)?;
-    let effects = effects_math(state, frame, render)?;
-    let grain_recipe = state.grain();
-    let effects_recipe = state.effects();
-
-    Ok(edge::FjFrameMathInput {
-        dir,
-        grain,
-        effects,
-        grain_coefficients: grain_coefficients(grain_recipe),
-        film_dust: crate::film_recipe_bridge::project_dust(effects_recipe.film_dust()),
-        gate_dust: crate::film_recipe_bridge::project_dust(effects_recipe.gate_dust()),
-        film_scratch: crate::film_recipe_bridge::project_scratch(effects_recipe.film_scratch()),
-        gate_scratch: crate::film_recipe_bridge::project_scratch(effects_recipe.gate_scratch()),
+) -> Result<edge::FrameDescriptors, edge::Failure> {
+    let render = checked_extent(frame.render_window, "render window")?;
+    let full = checked_extent(frame.full_frame_extent, "full frame")?;
+    Ok(edge::FrameDescriptors {
+        spatial_dir: dir_math(state, render, full)?,
+        grain: legacy_grain_math(state, frame, render, full)?,
+        effects: effects_math(state, frame, render)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{grain_v2_seed_pair, sys};
+
+    fn assert_grain_v2_seed_pair(time: f64, expected: (u32, u32, u32)) {
+        let (seed, next_seed, fraction) =
+            grain_v2_seed_pair(time, 17, 23).unwrap_or_else(|error| panic!("{}", error.diagnostic));
+        assert_eq!(
+            (seed, next_seed, fraction.to_bits()),
+            expected,
+            "time={time}"
+        );
+    }
+
+    #[test]
+    fn grain_v2_seed_pair_carries_rounded_endpoints() {
+        // Independent words from the C++ reference integer mapping.
+        for (time, seed) in [
+            (0.29 * 100.0, 2_010_141_349),
+            (37.999_999_99, 857_065_782),
+            (-1e-8, 3_099_808_472),
+            (-1.000_000_01, 1_701_653_862),
+            (1.0 - 2.0_f64.powi(-25), 1_854_463_680),
+        ] {
+            assert_grain_v2_seed_pair(time, (seed, seed, 0));
+        }
+    }
+
+    #[test]
+    fn grain_v2_seed_pair_preserves_integral_and_fractional_words() {
+        let below_tie = (1.0_f64 - 2.0_f64.powi(-25)).next_down();
+        for (time, seed, next_seed, fraction) in [
+            (-1.0, 1_701_653_862, 1_701_653_862, 0),
+            (-0.5, 1_701_653_862, 3_099_808_472, 0x3f00_0000),
+            (-0.0, 3_099_808_472, 3_099_808_472, 0),
+            (0.0, 3_099_808_472, 3_099_808_472, 0),
+            (below_tie, 3_099_808_472, 1_854_463_680, 0x3f7f_ffff),
+            (1.0, 1_854_463_680, 1_854_463_680, 0),
+            (28.5, 1_138_692_069, 2_010_141_349, 0x3f00_0000),
+            (28.999_99, 1_138_692_069, 2_010_141_349, 0x3f7f_ff58),
+            (29.0, 2_010_141_349, 2_010_141_349, 0),
+            (37.375, 2_044_520_963, 857_065_782, 0x3ec0_0000),
+            (38.0, 857_065_782, 857_065_782, 0),
+        ] {
+            assert_grain_v2_seed_pair(time, (seed, next_seed, fraction));
+        }
+    }
+
+    #[test]
+    fn grain_v2_seed_pair_checks_original_time_at_both_limits() {
+        let lower = -1_000_000.0_f64;
+        let upper = 1_000_000.0_f64;
+        assert_grain_v2_seed_pair(lower, (1_360_295_736, 1_360_295_736, 0));
+        assert_grain_v2_seed_pair(upper, (134_912_488, 134_912_488, 0));
+        for time in [
+            lower.next_down(),
+            upper.next_up(),
+            f64::NAN,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+        ] {
+            let error = grain_v2_seed_pair(time, 17, 23).unwrap_err();
+            assert_eq!(error.status.category, sys::FJ_STATUS_UNSUPPORTED_INPUT);
+            assert!(
+                error.diagnostic.starts_with("Grain v2 frame time"),
+                "time={time}: {}",
+                error.diagnostic,
+            );
+        }
+    }
 }

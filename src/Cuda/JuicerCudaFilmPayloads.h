@@ -7,11 +7,28 @@
 #include "Cuda/JuicerCudaPayloads.h"
 #include "FilmEffectsFrameDescriptors.h"
 #include "RenderValues.h"
-#include "juicer_cuda_frame_values.h"
+#include "juicer_cuda_api.h"
+
+struct FjGrainCoefficients {
+    uint32_t flags;
+    uint32_t debugView;
+    size_t sublayerCount;
+    float microStructure[2];
+    float clumpTemporalMix;
+    float sizeMixScale;
+    float amplitude;
+    float chromaMix;
+    float chromaSharedWeight;
+    float chromaIndependentWeight;
+    float particleDensityMinCmy[3];
+    float uniformityCmy[3];
+    float layerAxisBlockPrefixMax[3][16];
+};
+
 
 namespace JuicerCuda {
 
-    struct VisualGrainPayloadInput {
+    struct LegacyGrainPayloadInput {
         FjGrainCoefficients coefficients{};
         std::uint64_t recipeHash = 0;
         std::uint64_t densityLayersHash = 0;
@@ -24,9 +41,7 @@ namespace JuicerCuda {
         DeviceCurveView normalizedDensB{};
         DeviceCurveView normalizedDensG{};
         DeviceCurveView normalizedDensR{};
-        DeviceCurveView dirDensB{};
-        DeviceCurveView dirDensG{};
-        DeviceCurveView dirDensR{};
+        DirTables dir{};
         const float* tablesIllum = nullptr;
         int tablesK = 0;
         const float* filmTcLut = nullptr;
@@ -46,7 +61,6 @@ namespace JuicerCuda {
         FilmRawPayload filmRaw{};
         FilmExposurePayload filmExposure{};
         FilmDevelopPayload filmDevelop{};
-        std::uint64_t densityBoundsHash = 0;
     };
 
     // Invocation-local resolved coefficients. Density tables remain in the resource input.
@@ -60,16 +74,9 @@ namespace JuicerCuda {
         std::uint64_t densityCurvesHash = 0;
         std::size_t densitySampleCount = 0;
         std::array<float, 3> gammaRgb{};
-        DirNonlinearMode dirMode = DirNonlinearMode::Inactive;
-        std::array<std::array<float, 3>, 3> dirMatrixRgb{};
-        std::array<float, 3> densityMaxRgb{};
-        std::array<float, 3> densityRefRgb{};
-        std::array<float, 3> donorKRgb{};
-        std::array<float, 3> receiverCRefRgb{};
-        std::array<float, 3> receiverKrRgb{};
-        std::uint64_t dirAxesHash = 0;
+        bool dirActive = false;
+        std::array<std::array<float, 3>, 3> dirWeights{};
         std::uint64_t dirHash = 0;
-        std::uint64_t densityBoundsHash = 0;
     };
 
     bool pack_film_payloads(
@@ -80,7 +87,7 @@ namespace JuicerCuda {
         FilmPayloadPack& out,
         std::string& diagnostic);
 
-    struct VisualGrainStaticAssetsView {
+    struct LegacyGrainStaticAssetsView {
         const std::uint8_t* stbn = nullptr;
         int stbnWidth = 0;
         int stbnHeight = 0;
@@ -93,7 +100,7 @@ namespace JuicerCuda {
         int wangColors = 0;
     };
 
-    struct VisualGrainPreparedGaussianView {
+    struct LegacyGrainPreparedGaussianView {
         const float* weights = nullptr;
         int radius = 0;
         float sigma = 0.0f;
@@ -101,7 +108,7 @@ namespace JuicerCuda {
         bool active = false;
     };
 
-    struct VisualGrainPreparedDensityLayersView {
+    struct LegacyGrainPreparedDensityLayersView {
         DeviceCurveView baseCurvesCmy[3] = {};
         const float* curves[3][3] = {
             {nullptr, nullptr, nullptr},
@@ -111,18 +118,18 @@ namespace JuicerCuda {
         bool active = false;
     };
 
-    struct PreparedVisualGrainView {
-        VisualGrainStaticAssetsView staticNoise{};
-        std::array<VisualGrainPreparedGaussianView, 3> correlation{};
-        VisualGrainPreparedGaussianView dyeCloud[3][3] = {};
-        VisualGrainPreparedDensityLayersView densityLayers{};
-        const Spektrafilm::VisualGrainFrameDescriptor* descriptor = nullptr;
+    struct PreparedLegacyGrainView {
+        LegacyGrainStaticAssetsView staticNoise{};
+        std::array<LegacyGrainPreparedGaussianView, 3> correlation{};
+        LegacyGrainPreparedGaussianView dyeCloud[3][3] = {};
+        LegacyGrainPreparedDensityLayersView densityLayers{};
+        const Spektrafilm::LegacyGrainFrameDescriptor* descriptor = nullptr;
         bool active = false;
     };
 
-    bool pack_visual_grain_payload(
-        const VisualGrainPayloadInput& input,
-        const PreparedVisualGrainView& prepared,
+    bool pack_legacy_grain_payload(
+        const LegacyGrainPayloadInput& input,
+        const PreparedLegacyGrainView& prepared,
         GrainPayload& outGrain,
         GrainKernelPayload& outKernels,
         std::string& diagnostic);

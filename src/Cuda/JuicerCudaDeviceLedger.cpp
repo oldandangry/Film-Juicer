@@ -1,12 +1,6 @@
 // Cuda/JuicerCudaDeviceLedger.cpp
 
 #include "Cuda/JuicerCudaDeviceLedger.h"
-#if defined(JUICER_PERFORMANCE_OBSERVATION)
-#include "Cuda/JuicerCudaPerformanceObservation.h"
-#define FJ_OBSERVE_LEDGER() PerformanceObservation::ledger(_deviceId, PerformanceObservation::LedgerSnapshot{_reservedBytes, _committedBytes, _retiringBytes, static_cast<std::uint64_t>(_records.size())})
-#else
-#define FJ_OBSERVE_LEDGER() ((void)0)
-#endif
 
 #include <exception>
 #include <limits>
@@ -120,10 +114,23 @@ namespace JuicerCuda {
                         : fail(outError, "reservation_not_active");
     }
 
-    bool DeviceByteReservation::mark_retiring(std::string& outError) {
+    bool DeviceByteReservation::mark_retiring(std::string& outError, const DeviceByteReservation* companion) {
         outError.clear();
-        return active() ? _ledger->mark_record_retiring(_recordId, outError)
-                        : fail(outError, "reservation_not_active");
+        if (!active()) {
+            return fail(outError, "reservation_not_active");
+        }
+        if (companion && (!companion->active() || companion->_ledger != _ledger || companion->_recordId == _recordId)) {
+            return fail(outError, "invalid_companion_reservation");
+        }
+        return _ledger->mark_records_retiring(_recordId, companion ? companion->_recordId : 0, outError);
+    }
+
+    bool DeviceByteReservation::recommit_after_completion(const DeviceAllocationLedger& owner, const DeviceReservationRequest& request, Failure& failure) {
+        if (_ledger.get() != &owner) {
+            set_failure(failure, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "completed allocation has a different ledger");
+            return false;
+        }
+        return _ledger->recommit_record(_recordId, request, failure);
     }
 
     bool DeviceByteReservation::release_after_physical_free(
@@ -185,7 +192,7 @@ namespace JuicerCuda {
         if (softTargetBytes == 0 || softTargetBytes > _deviceBudgetBytes) {
             return fail(outError, "invalid_device_cap");
         }
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         if (_capBytes == softTargetBytes) {
             return true;
         }
@@ -226,7 +233,7 @@ namespace JuicerCuda {
             return fail(outError.diagnostic, "ledger_not_shared_owned");
         }
 
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         if (_capBytes == 0 || _deviceBudgetBytes == 0) {
             return fail(outError.diagnostic, "device_cap_not_bound");
         }
@@ -254,14 +261,11 @@ namespace JuicerCuda {
                 return fail(outError.diagnostic, "record_id_collision");
             }
         } catch (const std::bad_alloc&) {
-            return fail(outError.diagnostic, "record_allocation_failed");
+            set_failure(outError, {FJ_STATUS_ALLOCATION_FAILURE, FJ_API_NONE, 0}, "record_allocation_failed");
+            return false;
         }
         _nextRecordId += 1;
         _reservedBytes += request.bytes;
-#if defined(JUICER_PERFORMANCE_OBSERVATION)
-        PerformanceObservation::context(_deviceId, request.contextKey.contextOpaque, request.contextEpoch);
-#endif
-        FJ_OBSERVE_LEDGER();
         outReservation = DeviceByteReservation(std::move(self), recordId);
         return true;
     }
@@ -274,7 +278,7 @@ namespace JuicerCuda {
         if (request.childBytes == 0) {
             return fail(outError, "zero_byte_split");
         }
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         auto parentIt = _records.find(request.parentRecordId);
         if (parentIt == _records.end() ||
             parentIt->second.state != DeviceReservationState::Reserved ||
@@ -308,7 +312,6 @@ namespace JuicerCuda {
         }
         _nextRecordId += 1;
         parent.bytes -= request.childBytes;
-        FJ_OBSERVE_LEDGER();
         outResult.childRecordId = childRecordId;
         return true;
     }
@@ -319,7 +322,7 @@ namespace JuicerCuda {
         if (request.actualBytes == 0) {
             return fail(outError, "zero_byte_commit");
         }
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         auto it = _records.find(request.recordId);
         if (it == _records.end() ||
             it->second.state != DeviceReservationState::Reserved ||
@@ -334,33 +337,60 @@ namespace JuicerCuda {
         _committedBytes += request.actualBytes;
         record.bytes = request.actualBytes;
         record.state = DeviceReservationState::Committed;
-        FJ_OBSERVE_LEDGER();
         return true;
     }
 
-    bool DeviceAllocationLedger::mark_record_retiring(
+    bool DeviceAllocationLedger::mark_records_retiring(
         std::uint64_t recordId,
+        std::uint64_t companionId,
         std::string& outError) {
-        std::scoped_lock lock(_mutex);
-        auto it = _records.find(recordId);
-        if (it == _records.end() ||
-            it->second.state != DeviceReservationState::Committed ||
-            it->second.abandoned) {
+        const std::scoped_lock lock(_mutex);
+        const auto committed = [&](std::uint64_t id) -> Record* {
+            const auto it = _records.find(id);
+            return it != _records.end() && it->second.state == DeviceReservationState::Committed && !it->second.abandoned
+                       ? &it->second
+                       : nullptr;
+        };
+        auto* record = committed(recordId);
+        auto* companion = companionId == 0 ? nullptr : committed(companionId);
+        if (!record || (companionId != 0 && !companion)) {
             return fail(outError, "record_not_committed");
         }
-        Record& record = it->second;
-        _committedBytes -= record.bytes;
-        _retiringBytes += record.bytes;
-        record.state = DeviceReservationState::Retiring;
-        FJ_OBSERVE_LEDGER();
+        const auto retire = [&](Record& retiring) {
+            _committedBytes -= retiring.bytes;
+            _retiringBytes += retiring.bytes;
+            retiring.state = DeviceReservationState::Retiring;
+        };
+        retire(*record);
+        if (companion) {
+            retire(*companion);
+        }
         return true;
+    }
+
+    bool DeviceAllocationLedger::recommit_record(std::uint64_t recordId, const DeviceReservationRequest& request, Failure& failure) {
+        {
+            const std::scoped_lock lock(_mutex);
+            const auto it = _records.find(recordId);
+            if (it != _records.end() && !it->second.abandoned && it->second.state == DeviceReservationState::Retiring &&
+                it->second.contextKey == request.contextKey && it->second.contextEpoch == request.contextEpoch &&
+                it->second.bytes == request.bytes) {
+                // Reclassify the existing charge without reserving the same bytes twice.
+                _retiringBytes -= request.bytes;
+                _committedBytes += request.bytes;
+                it->second.state = DeviceReservationState::Committed;
+                return true;
+            }
+        }
+        set_failure(failure, {FJ_STATUS_INTERNAL_FAILURE, FJ_API_NONE, 0}, "completed allocation retirement identity mismatch");
+        return false;
     }
 
     bool DeviceAllocationLedger::release_record_after_free(
         std::uint64_t recordId,
         bool physicalFreeSucceeded,
         std::string& outError) {
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         auto it = _records.find(recordId);
         if (it == _records.end() || it->second.abandoned ||
             (it->second.state != DeviceReservationState::Committed &&
@@ -376,14 +406,16 @@ namespace JuicerCuda {
             _retiringBytes -= it->second.bytes;
         }
         _records.erase(it);
-        FJ_OBSERVE_LEDGER();
         return true;
     }
 
     void DeviceAllocationLedger::abandon_or_rollback_record(
         std::uint64_t recordId) noexcept {
         try {
-            std::scoped_lock lock(_mutex);
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+            JuicerTest::failure_point(JuicerTest::FailurePoint::LedgerRollback);
+#endif
+            const std::scoped_lock lock(_mutex);
             auto it = _records.find(recordId);
             if (it == _records.end()) {
                 return;
@@ -391,20 +423,20 @@ namespace JuicerCuda {
             if (it->second.state == DeviceReservationState::Reserved) {
                 _reservedBytes -= it->second.bytes;
                 _records.erase(it);
-                FJ_OBSERVE_LEDGER();
             } else {
                 it->second.abandoned = true;
-                FJ_OBSERVE_LEDGER();
             }
         } catch (...) {
-            std::terminate();
+            // Failure to acquire the ledger leaves the record charged. Its
+            // exact-context retirement remains the authority for reclamation.
+            return;
         }
     }
 
     std::uint64_t DeviceAllocationLedger::record_bytes(
         std::uint64_t recordId) const noexcept {
         try {
-            std::scoped_lock lock(_mutex);
+            const std::scoped_lock lock(_mutex);
             const auto it = _records.find(recordId);
             return it != _records.end() ? it->second.bytes : 0;
         } catch (...) {
@@ -415,7 +447,7 @@ namespace JuicerCuda {
     DeviceReservationState DeviceAllocationLedger::record_state(
         std::uint64_t recordId) const noexcept {
         try {
-            std::scoped_lock lock(_mutex);
+            const std::scoped_lock lock(_mutex);
             const auto it = _records.find(recordId);
             return it != _records.end() ? it->second.state
                                         : DeviceReservationState::Released;
@@ -425,7 +457,7 @@ namespace JuicerCuda {
     }
 
     DeviceLedgerSnapshot DeviceAllocationLedger::snapshot() const {
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         DeviceLedgerSnapshot result{};
         result.capBytes = _capBytes;
         result.reservedBytes = _reservedBytes;
@@ -439,7 +471,7 @@ namespace JuicerCuda {
     std::uint64_t DeviceAllocationLedger::record_count_for_context(
         const ResourceManager::DeviceContextKey& contextKey,
         std::uint64_t contextEpoch) const noexcept {
-        std::scoped_lock lock(_mutex);
+        const std::scoped_lock lock(_mutex);
         std::uint64_t count = 0;
         for (const auto& [recordId, record] : _records) {
             (void)recordId;
@@ -459,14 +491,21 @@ namespace JuicerCuda {
         outReleasedBytes = 0;
         outError.clear();
         try {
+#if defined(JUICER_FAILURE_TEST_SEAMS)
+            if (JuicerTest::failure_point(JuicerTest::FailurePoint::LedgerLossRelease)) {
+                std::string{}.swap(outError);
+                outError = "injected_proven_context_loss_release_failure";
+                return false;
+            }
+#endif
             if (contextKey.deviceId != _deviceId ||
                 contextKey.contextOpaque == nullptr || contextEpoch == 0) {
                 outError = "invalid_proven_context_loss_identity";
                 return false;
             }
-            std::scoped_lock lock(_mutex);
+            const std::scoped_lock lock(_mutex);
             for (auto it = _records.begin(); it != _records.end();) {
-                Record& record = it->second;
+                const Record& record = it->second;
                 if (!(record.contextKey == contextKey) ||
                     record.contextEpoch != contextEpoch) {
                     ++it;
@@ -483,7 +522,6 @@ namespace JuicerCuda {
                         _retiringBytes -= record.bytes;
                         break;
                     case DeviceReservationState::Released:
-                    default:
                         outError = "invalid_proven_context_loss_record_state";
                         return false;
                 }
@@ -495,14 +533,13 @@ namespace JuicerCuda {
                 }
                 outReleasedBytes += record.bytes;
                 it = _records.erase(it);
-                FJ_OBSERVE_LEDGER();
             }
             return true;
         } catch (...) {
             try {
                 outError = "proven_context_loss_release_failed";
             } catch (...) {
-                std::terminate();
+                outError.clear();
             }
             return false;
         }

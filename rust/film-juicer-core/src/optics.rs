@@ -14,9 +14,8 @@ pub use halation_frame::{
     HalationGaussian, HalationGaussianKind,
 };
 
-// Matches the frozen native v1 resolved-hash contract. Native authored-control
-// and PSF-sample hashes are distinct identities; their schema is
-// kDiffusionHostBehaviorSchemaVersion in DiffusionHostBehavior.h.
+// Matches the frozen native v1 resolved-hash contract. The authored controls
+// and PSF samples have their own distinct identities.
 const DIFFUSION_RESOLVED_HASH_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug)]
@@ -24,6 +23,7 @@ pub struct DiffusionParams {
     pub active: bool,
     pub family: u32,
     pub strength: f64,
+    /// Dimensionless multiplier on the diffusion profile's decay lengths.
     pub spatial_scale: f64,
     pub halo_warmth: f64,
     pub core_intensity: f64,
@@ -273,6 +273,79 @@ pub struct Error {
     field: Field,
     channel: Option<usize>,
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (diffusion, prefix) = match self.component() {
+            Component::CameraDiffusion => ("camera diffusion", "Camera"),
+            Component::EnlargerDiffusion => ("print diffusion", "Print"),
+            Component::CameraLensBlur => {
+                return write!(
+                    f,
+                    "Film-Juicer could not prepare camera lens blur. The {} setting is invalid.",
+                    self.field().name()
+                );
+            }
+            Component::ScatterHalation => {
+                return write!(
+                    f,
+                    "ResourceDescriptorMismatch component=scatter_halation field={} channel={}",
+                    self.field().name(),
+                    self.channel().unwrap_or(3)
+                );
+            }
+        };
+        let control = match self.field() {
+            Field::Family => "Family",
+            Field::Strength => "Strength",
+            Field::SpatialScale => "Spatial Scale",
+            Field::HaloWarmth => "Halo Warmth",
+            Field::CoreIntensity => "Core Intensity",
+            Field::CoreSize => "Core Size",
+            Field::HaloIntensity => "Halo Intensity",
+            Field::HaloSize => "Halo Size",
+            Field::BloomIntensity => "Bloom Intensity",
+            Field::BloomSize => "Bloom Size",
+            Field::ScatterFraction => {
+                return write!(
+                    f,
+                    "Film-Juicer could not compute the {diffusion} scatter fraction."
+                );
+            }
+            Field::GroupWeights => {
+                return write!(
+                    f,
+                    "Film-Juicer could not compute the {diffusion} group weights."
+                );
+            }
+            Field::GroupCenters => {
+                return write!(
+                    f,
+                    "Film-Juicer could not compute the {diffusion} group centers."
+                );
+            }
+            Field::ResolvedHash => {
+                return write!(
+                    f,
+                    "Film-Juicer could not establish the identity of the resolved {diffusion} settings."
+                );
+            }
+            Field::SigmaUm
+            | Field::TotalStrength
+            | Field::ScatterCore
+            | Field::ScatterTail
+            | Field::ScatterTailWeight
+            | Field::FirstBounceSigma
+            | Field::ReflectionStrength
+            | Field::BounceCount
+            | Field::BounceDecay => return write!(f, "Film-Juicer could not prepare {diffusion}."),
+        };
+        write!(f, "The {prefix} {control} control is invalid.")
+    }
+}
+
+impl std::error::Error for Error {}
+
 impl Error {
     fn new(component: Component, field: Field) -> Self {
         Self {
@@ -299,6 +372,7 @@ pub struct Diffusion {
     family: Family,
     scatter_fraction: f64,
     group_weights: [f64; 3],
+    // Physical exponential decay lengths for core, halo and bloom in µm.
     group_lambda_um: [f64; 3],
     warmth: f64,
     spatial_scale: f64,
@@ -425,12 +499,7 @@ impl Diffusion {
             hash: 0,
         }
     }
-    fn new(
-        params: DiffusionParams,
-        domain: Domain,
-        component: Component,
-        #[cfg(any(test, feature = "test-support"))] zero_hash: bool,
-    ) -> Result<Self, Error> {
+    fn new(params: DiffusionParams, domain: Domain, component: Component) -> Result<Self, Error> {
         let family = match params.family {
             0 => Family::Glimmerglass,
             1 => Family::BlackProMist,
@@ -513,8 +582,6 @@ impl Diffusion {
         ] {
             hash_double(&mut resolved_hash, value);
         }
-        #[cfg(any(test, feature = "test-support"))]
-        let resolved_hash = if zero_hash { 0 } else { resolved_hash };
         if resolved_hash == 0 {
             return Err(Error::new(component, Field::ResolvedHash));
         }
@@ -683,14 +750,10 @@ impl Halation {
 }
 impl Recipe {
     pub fn new(params: Params) -> Result<Self, Error> {
-        #[cfg(any(test, feature = "test-support"))]
-        let zero_hash = test_support::take();
         let camera_diffusion = Diffusion::new(
             params.camera_diffusion,
             Domain::FilmLinearExposure,
             Component::CameraDiffusion,
-            #[cfg(any(test, feature = "test-support"))]
-            zero_hash,
         )?;
         let camera_lens_blur = LensBlur::new(params.camera_lens_blur_um)?;
         let scatter_halation = Halation::new(params.scatter_halation)?;
@@ -699,8 +762,6 @@ impl Recipe {
                 params.enlarger_diffusion,
                 Domain::PrintLinearExposure,
                 Component::EnlargerDiffusion,
-                #[cfg(any(test, feature = "test-support"))]
-                zero_hash,
             )?
         } else {
             Diffusion::inactive()
@@ -732,25 +793,6 @@ impl Recipe {
             enlarger_diffusion,
             hash: if contributed { hash } else { 0 },
         })
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support {
-    use std::cell::Cell;
-    thread_local! { static ZERO_HASH: Cell<bool> = const { Cell::new(false) }; }
-    thread_local! { static GAUSSIAN_RESERVATION: Cell<bool> = const { Cell::new(false) }; }
-    pub fn reject_gaussian_reservation(reject: bool) {
-        GAUSSIAN_RESERVATION.set(reject);
-    }
-    pub(super) fn take_gaussian_reservation() -> bool {
-        GAUSSIAN_RESERVATION.replace(false)
-    }
-    pub fn zero_next_resolved_hash() {
-        ZERO_HASH.set(true);
-    }
-    pub(super) fn take() -> bool {
-        ZERO_HASH.replace(false)
     }
 }
 
@@ -845,21 +887,34 @@ impl Recipe {
 }
 
 /// Identity of host-authored diffusion controls, distinct from the resolved recipe.
-pub fn hash_diffusion_authored_controls(p: &DiffusionParams) -> u64 {
+pub fn hash_diffusion_authored_controls(params: &DiffusionParams) -> u64 {
+    let &DiffusionParams {
+        active,
+        family,
+        strength,
+        spatial_scale,
+        halo_warmth,
+        core_intensity,
+        core_size,
+        halo_intensity,
+        halo_size,
+        bloom_intensity,
+        bloom_size,
+    } = params;
     let mut h = hash::FNV_OFFSET;
     hash::update_bytes(&mut h, b"diffusion-authored\0");
     hash::update_bytes(&mut h, &1_u32.to_le_bytes());
-    hash::update_bytes(&mut h, &[u8::from(p.active), p.family as u8]);
+    hash::update_bytes(&mut h, &[u8::from(active), family as u8]);
     for value in [
-        p.strength,
-        p.spatial_scale,
-        p.halo_warmth,
-        p.core_intensity,
-        p.core_size,
-        p.halo_intensity,
-        p.halo_size,
-        p.bloom_intensity,
-        p.bloom_size,
+        strength,
+        spatial_scale,
+        halo_warmth,
+        core_intensity,
+        core_size,
+        halo_intensity,
+        halo_size,
+        bloom_intensity,
+        bloom_size,
     ] {
         let bits = if value == 0.0 { 0 } else { value.to_bits() };
         hash::update_bytes(&mut h, &bits.to_le_bytes());
@@ -867,88 +922,84 @@ pub fn hash_diffusion_authored_controls(p: &DiffusionParams) -> u64 {
     h
 }
 
-pub fn halation(
-    active: bool,
-    values: [f64; 4],
-) -> Result<crate::recipe::HalationControls, &'static str> {
-    let mut result = crate::recipe::HalationControls {
-        active,
-        ..Default::default()
-    };
-    if !active {
-        return Ok(result);
-    }
-    const DIAGNOSTICS: [[&str; 3]; 4] = [
-        [
-            "InvalidAuthoredControl component=scatter_halation field=scatter_amount reason=non_finite",
-            "InvalidAuthoredControl component=scatter_halation field=scatter_amount reason=below_minimum",
-            "InvalidAuthoredControl component=scatter_halation field=scatter_amount reason=above_maximum",
-        ],
-        [
-            "InvalidAuthoredControl component=scatter_halation field=scatter_spatial_scale reason=non_finite",
-            "InvalidAuthoredControl component=scatter_halation field=scatter_spatial_scale reason=below_minimum",
-            "InvalidAuthoredControl component=scatter_halation field=scatter_spatial_scale reason=above_maximum",
-        ],
-        [
-            "InvalidAuthoredControl component=scatter_halation field=halation_amount reason=non_finite",
-            "InvalidAuthoredControl component=scatter_halation field=halation_amount reason=below_minimum",
-            "InvalidAuthoredControl component=scatter_halation field=halation_amount reason=above_maximum",
-        ],
-        [
-            "InvalidAuthoredControl component=scatter_halation field=halation_spatial_scale reason=non_finite",
-            "InvalidAuthoredControl component=scatter_halation field=halation_spatial_scale reason=below_minimum",
-            "InvalidAuthoredControl component=scatter_halation field=halation_spatial_scale reason=above_maximum",
-        ],
-    ];
-    let mut out = [0.0; 4];
-    for (i, raw) in values.into_iter().enumerate() {
-        let reason = if !raw.is_finite() {
-            Some(0)
-        } else if raw < 0.0 {
-            Some(1)
-        } else if raw > 2.0 {
-            Some(2)
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            return Err(DIAGNOSTICS[i][reason]);
-        }
-        let v = raw as f32;
-        out[i] = if v == 0.0 { 0.0 } else { v };
-    }
-    [
-        result.scatter_amount,
-        result.scatter_spatial_scale,
-        result.halation_amount,
-        result.halation_spatial_scale,
-    ] = out;
-    Ok(result)
-}
+#[cfg(test)]
+mod native_capture {
+    use serde_json::Value;
+    use std::path::{Path, PathBuf};
 
-pub fn diffusion(active: bool, family: i32, values: [f64; 9]) -> DiffusionParams {
-    DiffusionParams {
-        active,
-        family: family.clamp(0, 3) as u32,
-        strength: values[0],
-        spatial_scale: values[1],
-        halo_warmth: values[2],
-        core_intensity: values[3],
-        core_size: values[4],
-        halo_intensity: values[5],
-        halo_size: values[6],
-        bloom_intensity: values[7],
-        bloom_size: values[8],
+    pub(super) fn root(family: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/optics")
+            .join(family)
+    }
+
+    pub(super) fn read(path: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    pub(super) fn load(root: &Path) -> (Value, Value) {
+        let manifest = read(&root.join("manifest.json"));
+        let preset = match (cfg!(windows), cfg!(debug_assertions)) {
+            (false, true) => "linux-debug",
+            (false, false) => "linux-release",
+            (true, true) => "windows-clang-debug",
+            (true, false) => "windows-clang-release",
+        };
+        let logical = manifest["presets"][preset]["native"].as_str().unwrap();
+        let context = manifest["contexts"][logical].as_str().unwrap();
+        let payload = manifest["payloads"][logical].as_str().unwrap();
+        assert_eq!(read(&root.join(context))["preset"], preset);
+        println!("Native capture: {preset} {context} {payload}");
+        let captured = read(&root.join(payload));
+        (manifest, captured)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_cases::RowCases;
     use serde_json::{Value, json};
     use std::path::PathBuf;
 
+    #[test]
+    fn diffusion_diagnostics_distinguish_controls_from_calculated_values() {
+        let mut params = crate::capture::defaults().camera_diffusion;
+        params.active = true;
+        params.core_size = f64::NAN;
+        for (domain, component, message) in [
+            (
+                Domain::FilmLinearExposure,
+                Component::CameraDiffusion,
+                "The Camera Core Size control is invalid.",
+            ),
+            (
+                Domain::PrintLinearExposure,
+                Component::EnlargerDiffusion,
+                "The Print Core Size control is invalid.",
+            ),
+        ] {
+            let error = Diffusion::new(params, domain, component).unwrap_err();
+            assert_eq!(error.field(), Field::CoreSize);
+            assert_eq!(error.to_string(), message);
+        }
+
+        params.core_size = 1.0e308;
+        let error = Diffusion::new(
+            params,
+            Domain::FilmLinearExposure,
+            Component::CameraDiffusion,
+        )
+        .unwrap_err();
+        assert_eq!(error.field(), Field::GroupCenters);
+        assert_eq!(
+            error.to_string(),
+            "Film-Juicer could not compute the camera diffusion group centers."
+        );
+        assert_eq!(
+            Error::new(Component::EnlargerDiffusion, Field::ResolvedHash).to_string(),
+            "Film-Juicer could not establish the identity of the resolved print diffusion settings."
+        );
+    }
     fn active_halation(shape: HalationShape) -> Halation {
         Halation::new(HalationParams {
             active: true,
@@ -969,7 +1020,7 @@ mod tests {
         let defaults = HalationShape::default();
         let expected = active_halation(defaults);
         let mut params = crate::capture::defaults();
-        params.scatter_halation = halation(true, [1.0; 4]).unwrap();
+        params.scatter_halation = crate::capture::halation(true, [1.0; 4]).unwrap();
         let identity = crate::capture::hash_params(&params, b"kodak_portra_400", b"print");
         // Every mixture of literal and host-rounded default channels must agree.
         for mask in 0..512 {
@@ -997,10 +1048,10 @@ mod tests {
             assert_eq!(actual.hash, expected.hash);
             // Include the captured clip geometry and separate FIR/YVV regimes.
             for pixel_size_um in [35000.0_f32 / 6048.0, 100.0, 0.5] {
-                let frame = HalationFrame::new((&actual).into(), pixel_size_um)
+                let frame = HalationFrame::new((&actual).into(), pixel_size_um, [8, 8])
                     .unwrap()
                     .unwrap();
-                let expected_frame = HalationFrame::new((&expected).into(), pixel_size_um)
+                let expected_frame = HalationFrame::new((&expected).into(), pixel_size_um, [8, 8])
                     .unwrap()
                     .unwrap();
                 assert_eq!(frame.recipe_hash(), expected_frame.recipe_hash());
@@ -1040,7 +1091,7 @@ mod tests {
     fn halation_default_recognition_preserves_adjacent_custom_values() {
         let defaults = HalationShape::default();
         let mut params = crate::capture::defaults();
-        params.scatter_halation = halation(true, [1.0; 4]).unwrap();
+        params.scatter_halation = crate::capture::halation(true, [1.0; 4]).unwrap();
         let identity = crate::capture::hash_params(&params, b"film", b"print");
         for (field, values) in [
             defaults.scatter_core_um,
@@ -1100,7 +1151,7 @@ mod tests {
             (false, false) => "linux-release",
         };
         let directory =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/film/optics-fixtures");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/film/optics");
         let manifest: Value =
             serde_json::from_slice(&std::fs::read(directory.join("manifest.json")).unwrap())
                 .unwrap();
@@ -1182,13 +1233,26 @@ mod tests {
         let rows = captured["cases"].as_array().unwrap();
         assert_eq!(rows.len(), 553);
         let mut mismatches = Vec::new();
-        let mut cases = RowCases::new(
-            "optics-frozen-native-words-identities-failures",
-            rows.iter().map(|row| row["id"].as_str().unwrap()),
+        let cases_ids: Vec<_> =
+            IntoIterator::into_iter(rows.iter().map(|row| row["id"].as_str().unwrap()))
+                .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+                .collect();
+        assert!(
+            !cases_ids.is_empty(),
+            "optics-frozen-native-words-identities-failures"
+        );
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "optics-frozen-native-words-identities-failures"
         );
         for row in rows {
             let id = row["id"].as_str().unwrap();
-            let case = cases.case(id);
+            let case = AsRef::<str>::as_ref(&(id)).to_owned();
             match Recipe::new(params(&row["input"])) {
                 Ok(recipe) => {
                     let actual = project(&recipe);
@@ -1196,7 +1260,10 @@ mod tests {
                         mismatches
                             .push(json!({"id":row["id"],"expected":row["recipe"],"actual":actual}));
                     } else {
-                        case.passed();
+                        assert!(
+                            cases_remaining.remove(&case),
+                            "unexpected or repeated comparison: {case}"
+                        );
                     }
                 }
                 Err(error) => {
@@ -1206,7 +1273,10 @@ mod tests {
                             json!({"id":row["id"],"error":actual,"expected":row["diagnostic"]}),
                         );
                     } else {
-                        case.passed();
+                        assert!(
+                            cases_remaining.remove(&case),
+                            "unexpected or repeated comparison: {case}"
+                        );
                     }
                 }
             }
@@ -1222,22 +1292,34 @@ mod tests {
             "{} frozen native optics mismatches",
             mismatches.len()
         );
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
     #[test]
     fn completed_profile_defaults_are_copied_and_owned() {
         let captured = fixture("defaults");
         let rows = captured["completed_profile_defaults"].as_array().unwrap();
         assert_eq!(rows.len(), 12);
-        let mut cases = RowCases::new(
-            "optics-completed-profile-defaults",
-            rows.iter().map(|row| {
-                format!(
-                    "{}/print={}",
-                    row["key"].as_str().unwrap(),
-                    row["input"]["print"].as_bool().unwrap()
-                )
-            }),
+        let cases_ids: Vec<_> = IntoIterator::into_iter(rows.iter().map(|row| {
+            format!(
+                "{}/print={}",
+                row["key"].as_str().unwrap(),
+                row["input"]["print"].as_bool().unwrap()
+            )
+        }))
+        .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+        .collect();
+        assert!(!cases_ids.is_empty(), "optics-completed-profile-defaults");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "optics-completed-profile-defaults"
         );
         for row in rows {
             let id = format!(
@@ -1245,52 +1327,20 @@ mod tests {
                 row["key"].as_str().unwrap(),
                 row["input"]["print"].as_bool().unwrap()
             );
-            let case = cases.case(id);
+            let case = AsRef::<str>::as_ref(&(id)).to_owned();
             let recipe = {
                 let input = params(&row["input"]);
                 Recipe::new(input).unwrap()
             };
             assert_eq!(project(&recipe), row["recipe"], "{}", row["key"]);
-            case.passed();
-        }
-        cases.finish();
-    }
-    #[test]
-    fn real_resolved_hash_guard_is_call_bounded_and_thread_local() {
-        let captured = fixture("literal");
-        let rows = captured["cases"].as_array().unwrap();
-        let active = params(
-            &rows
-                .iter()
-                .find(|r| r["id"] == "optics-active-print")
-                .unwrap()["input"],
-        );
-        let inactive =
-            params(&rows.iter().find(|r| r["id"] == "optics-inactive").unwrap()["input"]);
-        test_support::zero_next_resolved_hash();
-        let error = Recipe::new(active).unwrap_err();
-        assert_eq!(
-            (error.component(), error.field(), error.channel()),
-            (Component::CameraDiffusion, Field::ResolvedHash, None)
-        );
-        assert!(Recipe::new(active).is_ok());
-        test_support::zero_next_resolved_hash();
-        assert!(Recipe::new(inactive).is_ok());
-        assert!(Recipe::new(active).is_ok());
-        let mut invalid = inactive;
-        invalid.camera_diffusion.family = 255;
-        test_support::zero_next_resolved_hash();
-        assert_eq!(Recipe::new(invalid).unwrap_err().field(), Field::Family);
-        assert!(Recipe::new(active).is_ok());
-        let thread = std::thread::spawn(move || {
-            test_support::zero_next_resolved_hash();
-            assert_eq!(
-                Recipe::new(active).unwrap_err().field(),
-                Field::ResolvedHash
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
             );
-            assert!(Recipe::new(active).is_ok());
-        });
-        assert!(Recipe::new(active).is_ok());
-        thread.join().unwrap();
+        }
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 }

@@ -1,21 +1,14 @@
 //! Process asset ownership. Published handles outlive cache release and this owner.
 
 mod derived;
+pub(crate) mod grain;
+pub use grain::{GrainV2Bank, GrainV2Error, GrainV2Record, GrainV2Stock, GrainV2Table};
 pub use derived::{DerivedError, Illuminants, InputHull, OutputBoundary};
-#[cfg(feature = "test-support")]
-pub mod testing;
-#[cfg(feature = "test-support")]
-pub use derived::CurveFault;
 
 use std::collections::HashMap;
-#[cfg(feature = "test-support")]
-use std::collections::TryReserveError;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-
-#[cfg(all(feature = "test-support", unix))]
-use std::os::unix::ffi::OsStrExt;
 
 use crate::data_io::{
     CsvPairs, CmfRows, ReadError, load_csv_pairs, load_cmf_csv, load_mallett_basis,
@@ -45,6 +38,7 @@ pub enum AssetError {
     Noise(Arc<noise::Error>),
     NoiseCachePoisoned,
     Derived(DerivedError),
+    GrainV2(GrainV2Stock, GrainV2Error),
 }
 
 impl fmt::Display for AssetError {
@@ -55,8 +49,7 @@ impl fmt::Display for AssetError {
             Self::ProfileDecode(source) => write!(f, "{source}"),
             Self::ProfileCompletion(source) => write!(f, "{source}"),
             Self::ProfileCachePoisoned { role } => write!(f, "{role:?} profile cache poisoned"),
-            Self::Reconstruction(source) => write!(f, "{source}"),
-            Self::Cmf(source) => write!(f, "{source}"),
+            Self::Reconstruction(source) | Self::Cmf(source) => write!(f, "{source}"),
             Self::CsvSource { source, error } => write!(f, "{source:?}: {error}"),
             Self::CsvCachePoisoned { source } => write!(f, "{source:?} CSV source cache poisoned"),
             Self::Calibration(source) => write!(f, "{source}"),
@@ -64,6 +57,9 @@ impl fmt::Display for AssetError {
             Self::Noise(source) => write!(f, "{source}"),
             Self::NoiseCachePoisoned => write!(f, "noise cache poisoned"),
             Self::Derived(source) => write!(f, "{source}"),
+            Self::GrainV2(stock, source) => {
+                write!(f, "Grain v2 for {}: {source}", stock.key())
+            }
         }
     }
 }
@@ -74,12 +70,12 @@ impl std::error::Error for AssetError {
             Self::Catalog(source) => Some(source.as_ref()),
             Self::ProfileDecode(source) => Some(source),
             Self::ProfileCompletion(source) => Some(source),
-            Self::Reconstruction(source) => Some(source.as_ref()),
-            Self::Cmf(source) => Some(source.as_ref()),
+            Self::Reconstruction(source) | Self::Cmf(source) => Some(source.as_ref()),
             Self::CsvSource { error, .. } => Some(error),
             Self::Calibration(source) => Some(source.as_ref()),
             Self::Noise(source) => Some(source.as_ref()),
             Self::Derived(source) => Some(source),
+            Self::GrainV2(_, source) => Some(source),
             Self::MissingProfile { .. }
             | Self::ProfileCachePoisoned { .. }
             | Self::CsvCachePoisoned { .. }
@@ -106,8 +102,12 @@ impl SpectraLut {
         }
     }
 
-    pub fn samples(&self) -> &[f32] {
-        &self.samples
+    pub fn samples(&self) -> &[f32; crate::reconstruction::SPECTRA_SAMPLE_COUNT] {
+        // Only the fixed-shape NPY loader supplies this immutable allocation.
+        self.samples
+            .as_slice()
+            .try_into()
+            .expect("Assets establishes reconstruction shape")
     }
 
     /// Decoded-sample resource fingerprint: canonical zero signs/NaNs, zero maps
@@ -166,123 +166,18 @@ struct CatalogSnapshot {
     prints: HashMap<String, Mutex<Option<Arc<PrintProfile>>>>,
 }
 
-// The accepted reader's wavelength-major RGB representation, without a wrapper.
+// One RGB triplet per wavelength.
 type MallettBasis = [[f32; 3]; 81];
 type CalibrationSnapshot = Result<Arc<NeutralCalibration>, Arc<calibration::Error>>;
 type NoiseSnapshot = Result<Arc<NoiseBundle>, Arc<noise::Error>>;
 
-#[cfg(all(feature = "test-support", unix))]
-thread_local! {
-    static MALLETT_SOURCE_OVERRIDE: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
-    static MALLETT_SOURCE_CONSUMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-#[cfg(all(feature = "test-support", windows))]
-thread_local! {
-    static MALLETT_SOURCE_OVERRIDE: std::cell::RefCell<Option<Vec<u16>>> = const { std::cell::RefCell::new(None) };
-    static MALLETT_SOURCE_CONSUMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(feature = "test-support")]
-#[derive(Debug)]
-pub enum MallettSourceOverrideError {
-    InvalidPath,
-    AlreadyArmed,
-    Allocation(TryReserveError),
-}
-
-/// Arm one decoded-source call on this thread without changing the normal cache.
-#[cfg(all(feature = "test-support", unix))]
-pub fn arm_mallett_source_override(path: &[u8]) -> Result<(), MallettSourceOverrideError> {
-    if path.is_empty() || path.contains(&0) {
-        return Err(MallettSourceOverrideError::InvalidPath);
-    }
-    let mut copy = Vec::new();
-    copy.try_reserve_exact(path.len())
-        .map_err(MallettSourceOverrideError::Allocation)?;
-    copy.extend_from_slice(path);
-    MALLETT_SOURCE_OVERRIDE.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if slot.is_some() {
-            return Err(MallettSourceOverrideError::AlreadyArmed);
-        }
-        *slot = Some(copy);
-        MALLETT_SOURCE_CONSUMED.set(false);
-        Ok(())
-    })
-}
-
-/// Arm one decoded-source call on this thread without changing the normal cache.
-#[cfg(all(feature = "test-support", windows))]
-pub fn arm_mallett_source_override(
-    path: impl Iterator<Item = u16>,
-) -> Result<(), MallettSourceOverrideError> {
-    let mut copy = Vec::new();
-    for unit in path {
-        if unit == 0 {
-            return Err(MallettSourceOverrideError::InvalidPath);
-        }
-        copy.try_reserve(1)
-            .map_err(MallettSourceOverrideError::Allocation)?;
-        copy.push(unit);
-    }
-    if copy.is_empty() {
-        return Err(MallettSourceOverrideError::InvalidPath);
-    }
-    MALLETT_SOURCE_OVERRIDE.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if slot.is_some() {
-            return Err(MallettSourceOverrideError::AlreadyArmed);
-        }
-        *slot = Some(copy);
-        MALLETT_SOURCE_CONSUMED.set(false);
-        Ok(())
-    })
-}
-
-#[cfg(feature = "test-support")]
-pub fn clear_mallett_source_override() {
-    MALLETT_SOURCE_OVERRIDE.with(|slot| *slot.borrow_mut() = None);
-}
-
-#[cfg(feature = "test-support")]
-pub fn mallett_source_override_consumed() -> bool {
-    MALLETT_SOURCE_CONSUMED.take()
-}
-
-#[cfg(feature = "test-support")]
-fn take_mallett_source_override() -> Option<MallettSourcePath> {
-    let path = MALLETT_SOURCE_OVERRIDE.with(|slot| slot.borrow_mut().take());
-    if path.is_some() {
-        MALLETT_SOURCE_CONSUMED.set(true);
-    }
-    path.map(MallettSourcePath)
-}
-
-#[cfg(all(feature = "test-support", unix))]
-struct MallettSourcePath(Vec<u8>);
-#[cfg(all(feature = "test-support", windows))]
-struct MallettSourcePath(Vec<u16>);
-
-#[cfg(all(feature = "test-support", unix))]
-impl MallettSourcePath {
-    fn load(self) -> Result<MallettBasis, ReadError> {
-        load_mallett_basis(Path::new(std::ffi::OsStr::from_bytes(&self.0)))
-    }
-}
-#[cfg(all(feature = "test-support", windows))]
-impl MallettSourcePath {
-    fn load(self) -> Result<MallettBasis, ReadError> {
-        use std::os::windows::ffi::OsStringExt;
-        let path = std::ffi::OsString::from_wide(&self.0);
-        load_mallett_basis(Path::new(&path))
-    }
-}
-
 pub struct Assets {
     resource_dir: PathBuf,
+    grain_v2: [grain::Cache; GrainV2Stock::ALL.len()],
     catalog: OnceLock<Result<CatalogSnapshot, Arc<CatalogError>>>,
     hanatos: OnceLock<Result<Arc<SpectraLut>, Arc<ReadError>>>,
     arctic: OnceLock<Result<Arc<SpectraLut>, Arc<ReadError>>>,
+    athanor: OnceLock<Result<Arc<SpectraLut>, Arc<ReadError>>>,
     mallett: OnceLock<Result<Arc<MallettBasis>, Arc<ReadError>>>,
     cmf: OnceLock<Result<Arc<CmfRows>, Arc<ReadError>>>,
     csv_sources: [Mutex<Option<Arc<CsvPairs>>>; 7],
@@ -291,10 +186,6 @@ pub struct Assets {
     illuminants: Mutex<Option<Arc<Illuminants>>>,
     input_hull: Mutex<Option<Arc<InputHull>>>,
     output_boundaries: Mutex<derived::OutputCache>,
-    #[cfg(feature = "test-support")]
-    curve_fault: Mutex<Option<(CsvSource, CurveFault)>>,
-    #[cfg(feature = "test-support")]
-    cache_observations: Arc<testing::Observations>,
 }
 
 impl Assets {
@@ -302,9 +193,11 @@ impl Assets {
     pub fn new(resource_dir: PathBuf) -> Self {
         Self {
             resource_dir,
+            grain_v2: Default::default(),
             catalog: OnceLock::new(),
             hanatos: OnceLock::new(),
             arctic: OnceLock::new(),
+            athanor: OnceLock::new(),
             mallett: OnceLock::new(),
             cmf: OnceLock::new(),
             csv_sources: std::array::from_fn(|_| Mutex::new(None)),
@@ -313,10 +206,6 @@ impl Assets {
             illuminants: Mutex::new(None),
             input_hull: Mutex::new(None),
             output_boundaries: Mutex::new(derived::OutputCache::new()),
-            #[cfg(feature = "test-support")]
-            curve_fault: Mutex::new(None),
-            #[cfg(feature = "test-support")]
-            cache_observations: Arc::new(testing::Observations::default()),
         }
     }
 
@@ -366,18 +255,23 @@ impl Assets {
 
     /// Requested independently of Hanatos, Mallett and catalog discovery.
     pub fn arctic(&self) -> Result<Arc<SpectraLut>, AssetError> {
-        self.arctic_with(load_spectra)
+        self.spectra_with(
+            &self.arctic,
+            "arctic2026beta04_reflectance_xy_tc.npy",
+            load_spectra,
+        )
+    }
+
+    pub fn athanor(&self) -> Result<Arc<SpectraLut>, AssetError> {
+        self.spectra_with(
+            &self.athanor,
+            "athanor2027_reflectance_xy_tc.npy",
+            load_spectra,
+        )
     }
 
     /// Wavelength-major RGB basis; no standalone resource identity is needed.
     pub fn mallett(&self) -> Result<Arc<MallettBasis>, AssetError> {
-        #[cfg(feature = "test-support")]
-        if let Some(source) = take_mallett_source_override() {
-            return source
-                .load()
-                .map(Arc::new)
-                .map_err(|error| AssetError::Reconstruction(Arc::new(error)));
-        }
         self.mallett_with(|path| load_mallett_basis(path).map(Arc::new))
     }
 
@@ -394,20 +288,6 @@ impl Assets {
     /// Retain the load snapshot until release. Selected branches are checked by lookup.
     pub fn neutral_calibration(&self) -> Result<Arc<NeutralCalibration>, AssetError> {
         self.calibration_with(|path| load_neutral_calibration(path).map(Arc::new))
-    }
-
-    /// Install a real decoded fixture snapshot in a quiescent test owner's
-    /// actual calibration slot. Existing holders retain the detached snapshot.
-    #[cfg(feature = "test-support")]
-    pub fn replace_calibration_source_for_test(&self, source: &Self) -> Result<(), AssetError> {
-        let replacement = source.neutral_calibration()?;
-        let detached = self
-            .calibration
-            .lock()
-            .map_err(|_| AssetError::CalibrationCachePoisoned)?
-            .replace(Ok(replacement));
-        drop(detached);
-        Ok(())
     }
 
     /// Acquire only for an enabled consumer. Capacity failures are not cached.
@@ -468,7 +348,7 @@ impl Assets {
             .unwrap_or_else(|| prepared.map_err(|error| AssetError::CsvSource { source, error }))
     }
 
-    fn calibration_with(
+    pub(crate) fn calibration_with(
         &self,
         load: impl FnOnce(&Path) -> Result<Arc<NeutralCalibration>, calibration::Error>,
     ) -> Result<Arc<NeutralCalibration>, AssetError> {
@@ -488,7 +368,7 @@ impl Assets {
                 .lock()
                 .map_err(|_| AssetError::CalibrationCachePoisoned)?;
             if cached.is_none() {
-                *cached = Some(prepared.clone());
+                *cached = Some(prepared);
             }
             cached
                 .as_ref()
@@ -551,19 +431,21 @@ impl Assets {
             .map_err(|source| AssetError::Reconstruction(Arc::clone(source)))
     }
 
-    fn arctic_with(
+    fn spectra_with(
         &self,
+        slot: &OnceLock<Result<Arc<SpectraLut>, Arc<ReadError>>>,
+        file: &str,
         load: impl FnOnce(&Path) -> Result<Arc<SpectraLut>, ReadError>,
     ) -> Result<Arc<SpectraLut>, AssetError> {
-        if self.arctic.get().is_none() {
+        if slot.get().is_none() {
             let path = self
                 .resource_dir
-                .join("luts/spectral_upsampling/arctic2026beta04_reflectance_xy_tc.npy");
+                .join("luts/spectral_upsampling")
+                .join(file);
             let prepared = load(&path).map_err(Arc::new);
-            drop(self.arctic.set(prepared));
+            drop(slot.set(prepared));
         }
-        self.arctic
-            .get()
+        slot.get()
             .expect("a complete reconstruction outcome has been published")
             .as_ref()
             .map(Arc::clone)
@@ -589,8 +471,8 @@ impl Assets {
             .map_err(|source| AssetError::Reconstruction(Arc::clone(source)))
     }
 
-    // Private synchronous preparation seams also let unit tests order cold
-    // attempts without installing callbacks or fault controls in the owner.
+    // Film and print profiles load outside the slot lock. A concurrent success wins
+    // even if this load fails.
     fn film_with(
         &self,
         key: &str,
@@ -677,16 +559,19 @@ impl Assets {
         derived.and(sources)
     }
 
-    /// Detach derived holds before the retained native conversion layer is cleared.
-    /// Source holds are detached separately after that native phase.
+    /// Detach cached illuminants and output boundaries. Held handles stay valid.
+    /// Successful boundary release advances the generation. Older builds can
+    /// return their results to their callers. Only the current generation can
+    /// refill the cache.
     pub fn release_derived_payloads(&self) -> Result<(), AssetError> {
         let illuminants = self.release_illuminants();
         let boundaries = self.release_output_boundaries();
         illuminants.and(boundaries)
     }
 
-    /// Detach source holds after derived and retained native conversion cleanup.
-    /// Every source is attempted, retaining the first failure and dropping outside locks.
+    /// Detach source cache references and drop them outside their locks.
+    /// Attempt every source and return the first failure. Held handles stay
+    /// valid, and an in-flight load can refill its cache slot.
     pub fn release_source_payloads(&self) -> Result<(), AssetError> {
         let mut first = None;
         let mut record = |result: Result<(), AssetError>| {
@@ -740,8 +625,6 @@ impl Assets {
             .map_err(|_| AssetError::NoiseCachePoisoned)
             .map(|mut slot| slot.take());
         record(noise.map(drop));
-        #[cfg(feature = "test-support")]
-        record(self.cache_observations.after_payload_clear());
         first.map_or(Ok(()), Err)
     }
 }
@@ -784,7 +667,6 @@ fn load_print(path: &Path) -> Result<Arc<PrintProfile>, AssetError> {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_cases::RowCases;
     use std::path::Path;
     use std::sync::{Arc, mpsc};
     use std::thread;
@@ -860,13 +742,24 @@ mod tests {
 
     #[test]
     fn cmf_first_outcome_wins_including_capacity() {
-        let mut cases = RowCases::new("assets-cmf-race-order", ["success-first", "error-first"]);
+        let cases_ids: Vec<_> = IntoIterator::into_iter(["success-first", "error-first"])
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(!cases_ids.is_empty(), "assets-cmf-race-order");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(cases_remaining.len(), cases_count, "assets-cmf-race-order");
         for error_first in [false, true] {
-            let case = cases.case(if error_first {
-                "error-first"
-            } else {
-                "success-first"
-            });
+            let case = AsRef::<str>::as_ref(
+                &(if error_first {
+                    "error-first"
+                } else {
+                    "success-first"
+                }),
+            )
+            .to_owned();
             let assets = assets();
             let (ready_tx, ready_rx) = mpsc::channel();
             let (resume_tx, resume_rx) = mpsc::channel();
@@ -909,16 +802,31 @@ mod tests {
                     assert!(Arc::ptr_eq(&winner, &attempt.join().unwrap().unwrap()));
                 }
             });
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 
     #[test]
     fn csv_cold_success_and_failure_return_same_source_winner() {
-        let mut cases = RowCases::new("assets-csv-race-result", ["success", "capacity-error"]);
+        let cases_ids: Vec<_> = IntoIterator::into_iter(["success", "capacity-error"])
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(!cases_ids.is_empty(), "assets-csv-race-result");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(cases_remaining.len(), cases_count, "assets-csv-race-result");
         for fail in [false, true] {
-            let case = cases.case(if fail { "capacity-error" } else { "success" });
+            let case =
+                AsRef::<str>::as_ref(&(if fail { "capacity-error" } else { "success" })).to_owned();
             let assets = assets();
             let (ready_tx, ready_rx) = mpsc::channel();
             let (resume_tx, resume_rx) = mpsc::channel();
@@ -950,9 +858,15 @@ mod tests {
                     assert!(loser.upgrade().is_none());
                 }
             });
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 
     #[test]
@@ -989,16 +903,28 @@ mod tests {
 
     #[test]
     fn calibration_success_and_error_races_use_first_snapshot() {
-        let mut cases = RowCases::new(
-            "assets-calibration-race-order",
-            ["success-first", "error-first"],
+        let cases_ids: Vec<_> = IntoIterator::into_iter(["success-first", "error-first"])
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(!cases_ids.is_empty(), "assets-calibration-race-order");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "assets-calibration-race-order"
         );
         for error_first in [false, true] {
-            let case = cases.case(if error_first {
-                "error-first"
-            } else {
-                "success-first"
-            });
+            let case = AsRef::<str>::as_ref(
+                &(if error_first {
+                    "error-first"
+                } else {
+                    "success-first"
+                }),
+            )
+            .to_owned();
             let assets = assets();
             let (ready_tx, ready_rx) = mpsc::channel();
             let (resume_tx, resume_rx) = mpsc::channel();
@@ -1039,9 +965,15 @@ mod tests {
                     assert!(Arc::ptr_eq(&winner, &attempt.join().unwrap().unwrap()));
                 }
             });
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 
     #[test]
@@ -1100,9 +1032,18 @@ mod tests {
 
     #[test]
     fn reported_noise_io_oom_is_an_ordinary_error_snapshot() {
-        let mut cases = RowCases::new("assets-noise-io-oom", ["read-oom", "open-oom"]);
+        let cases_ids: Vec<_> = IntoIterator::into_iter(["read-oom", "open-oom"])
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(!cases_ids.is_empty(), "assets-noise-io-oom");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(cases_remaining.len(), cases_count, "assets-noise-io-oom");
         for open in [false, true] {
-            let case = cases.case(if open { "open-oom" } else { "read-oom" });
+            let case =
+                AsRef::<str>::as_ref(&(if open { "open-oom" } else { "read-oom" })).to_owned();
             let assets = assets();
             let Err(AssetError::Noise(first)) =
                 assets.noise_with(|root| Err(noise::test_support::io_oom_error(root, open)))
@@ -1117,9 +1058,15 @@ mod tests {
             assert!(Arc::ptr_eq(&first, &second));
             assets.release_cached_payloads().unwrap();
             assert!(assets.noise().is_ok());
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 
     #[test]
@@ -1150,16 +1097,28 @@ mod tests {
 
     #[test]
     fn wang_failures_reclaim_completed_stbn_before_publication() {
-        let mut cases = RowCases::new(
-            "assets-wang-failure-reclamation",
-            ["read-error", "capacity-error"],
+        let cases_ids: Vec<_> = IntoIterator::into_iter(["read-error", "capacity-error"])
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(!cases_ids.is_empty(), "assets-wang-failure-reclamation");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "assets-wang-failure-reclamation"
         );
         for capacity in [false, true] {
-            let case = cases.case(if capacity {
-                "capacity-error"
-            } else {
-                "read-error"
-            });
+            let case = AsRef::<str>::as_ref(
+                &(if capacity {
+                    "capacity-error"
+                } else {
+                    "read-error"
+                }),
+            )
+            .to_owned();
             let assets = assets();
             let result = assets.noise_with(|root| {
                 let mut probe = None;
@@ -1185,23 +1144,41 @@ mod tests {
             });
             assert!(matches!(result, Err(AssetError::Noise(_))));
             assert_eq!(assets.noise.lock().unwrap().is_none(), capacity);
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 
     #[test]
     fn noise_capacity_attempt_returns_concurrent_success_or_error() {
-        let mut cases = RowCases::new(
-            "assets-noise-capacity-race",
-            ["success-wins", "ordinary-error-wins"],
+        let cases_ids: Vec<_> = IntoIterator::into_iter(["success-wins", "ordinary-error-wins"])
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(!cases_ids.is_empty(), "assets-noise-capacity-race");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "assets-noise-capacity-race"
         );
         for ordinary_error in [false, true] {
-            let case = cases.case(if ordinary_error {
-                "ordinary-error-wins"
-            } else {
-                "success-wins"
-            });
+            let case = AsRef::<str>::as_ref(
+                &(if ordinary_error {
+                    "ordinary-error-wins"
+                } else {
+                    "success-wins"
+                }),
+            )
+            .to_owned();
             let assets = assets();
             let (ready_tx, ready_rx) = mpsc::channel();
             let (resume_tx, resume_rx) = mpsc::channel();
@@ -1238,9 +1215,15 @@ mod tests {
                     assert!(Arc::ptr_eq(&winner, &attempt.join().unwrap().unwrap()));
                 }
             });
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 
     #[test]
@@ -1339,13 +1322,31 @@ mod tests {
         assert_eq!(nonzero_asset_hash(0), 1);
         let hashes = [1, 0x81ebefd4e4cc9926, 0x9262ffb765e3289e, u64::MAX];
         let ids = ["one", "hanatos", "arctic", "max"];
-        let mut cases = RowCases::new("assets-nonzero-hash-preservation", ids);
+        let cases_ids: Vec<_> = IntoIterator::into_iter(ids)
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(!cases_ids.is_empty(), "assets-nonzero-hash-preservation");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "assets-nonzero-hash-preservation"
+        );
         for (hash, id) in hashes.into_iter().zip(ids) {
-            let case = cases.case(id);
+            let case = AsRef::<str>::as_ref(&(id)).to_owned();
             assert_eq!(nonzero_asset_hash(hash), hash);
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 
     #[test]
@@ -1356,9 +1357,21 @@ mod tests {
             ("arctic", assets.arctic().unwrap()),
         ];
         let ids = ["hanatos", "arctic"];
-        let mut cases = RowCases::new("assets-spectral-lut-capacity", ids);
+        let cases_ids: Vec<_> = IntoIterator::into_iter(ids)
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(!cases_ids.is_empty(), "assets-spectral-lut-capacity");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "assets-spectral-lut-capacity"
+        );
         for ((name, lut), id) in luts.into_iter().zip(ids) {
-            let case = cases.case(id);
+            let case = AsRef::<str>::as_ref(&(id)).to_owned();
             assert_eq!(lut.samples.len(), 192 * 192 * 81);
             assert_eq!(lut.samples.capacity(), lut.samples.len());
             println!(
@@ -1370,9 +1383,15 @@ mod tests {
                 size_of::<Arc<SpectraLut>>(),
                 Arc::strong_count(&lut)
             );
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
         let mallett = assets.mallett().unwrap();
         println!(
             "source mallett: fixed_rows={} fixed_sample_bytes={} Arc_handle_bytes={} live_strong_holds={}",
@@ -1434,12 +1453,16 @@ mod tests {
         thread::scope(|scope| {
             let assets = &assets;
             let attempt = scope.spawn(move || {
-                assets.arctic_with(|path| {
-                    let candidate = load_spectra(path)?;
-                    ready_tx.send(Arc::downgrade(&candidate)).unwrap();
-                    resume_rx.recv_timeout(WAIT).unwrap();
-                    Ok(candidate)
-                })
+                assets.spectra_with(
+                    &assets.arctic,
+                    "arctic2026beta04_reflectance_xy_tc.npy",
+                    |path| {
+                        let candidate = load_spectra(path)?;
+                        ready_tx.send(Arc::downgrade(&candidate)).unwrap();
+                        resume_rx.recv_timeout(WAIT).unwrap();
+                        Ok(candidate)
+                    },
+                )
             });
             let loser = ready_rx.recv_timeout(WAIT).unwrap();
             assert!(assets.hanatos.get().is_none());
@@ -1550,13 +1573,17 @@ mod tests {
         thread::scope(|scope| {
             let assets = &assets;
             let attempt = scope.spawn(move || {
-                assets.arctic_with(|path| {
-                    let failure = load_spectra(&path.join("missing"));
-                    assert!(failure.is_err());
-                    ready_tx.send(()).unwrap();
-                    resume_rx.recv_timeout(WAIT).unwrap();
-                    failure
-                })
+                assets.spectra_with(
+                    &assets.arctic,
+                    "arctic2026beta04_reflectance_xy_tc.npy",
+                    |path| {
+                        let failure = load_spectra(&path.join("missing"));
+                        assert!(failure.is_err());
+                        ready_tx.send(()).unwrap();
+                        resume_rx.recv_timeout(WAIT).unwrap();
+                        failure
+                    },
+                )
             });
             ready_rx.recv_timeout(WAIT).unwrap();
             let winner = assets.arctic().unwrap();
@@ -1653,8 +1680,7 @@ mod tests {
             let assets = &assets;
             let attempt = scope.spawn(move || {
                 assets.print_with(PRINT, |_| {
-                    // Bounded local capacity failure; the accepted completion module
-                    // separately exercises its real fallible reservation path.
+                    // Delay the error until the competing load publishes the same profile.
                     let failed = Err(AssetError::ProfileCompletion(ProfileCompletionError {
                         role: Role::Print,
                         stock: PRINT.to_owned(),

@@ -4,9 +4,9 @@ This document records the visual and numerical acceptance boundary for the selec
 
 ## Integrated scope
 
-The integration uses spektrafilm experimental revision `28bf883e1672e884307edc75852549376e13644e` as the authority for Arctic 2026 beta04 reconstruction, input and output gamut compression, the existing colour-profile cohort, neutral print calibration, Gaussian-derived capture and print curves, and supported-colour DIR behavior. Hanatos remains the default reconstruction method and Mallett remains available.
+The integration uses spektrafilm experimental revision `28bf883e1672e884307edc75852549376e13644e` as the authority for Arctic 2026 beta04 reconstruction, input and output gamut compression, the existing colour-profile cohort, neutral print calibration, Gaussian-derived capture and print curves, and the original stock DIR presets. Hanatos remains the default reconstruction method and Mallett remains available.
 
-Film-Juicer retains its product visual effects and unrelated spatial optics. Its CUDA-only capture-film DIR path now adopts the target's stock presets, negative donor Langmuir response, positive receiver Langmuir response, spatial mixture, and supported controls. It does not add B&W DIR, print-medium DIR, experimental film-convert behavior, or a CPU production renderer.
+Film-Juicer retains its product effects and uses its own capture-film DIR model and wide filter. The stock presets originate in the experimental profiles. Development and diffusion run on CUDA. The scope excludes B&W DIR, print-medium DIR and experimental film conversion.
 
 ## Reference comparison configuration
 
@@ -39,7 +39,7 @@ The table below describes the earlier `testing` implementation before the DIR re
 
 Both used a 20 micrometre spatial-DIR core. The differing inhibition matrix, tail weighting, and donor response affected tone, colour separation, and edge-local contrast. That mismatch motivated the current replacement and remains relevant only to the historical measurements below.
 
-## Measured results
+## Historical measurements
 
 All values below compare stored sRGB pixel values at identical 6048 x 4032 coordinates. PSNR uses a unit code-value range.
 
@@ -58,9 +58,15 @@ No pixel shift, crop, channel-order, orientation, or bit-depth discrepancy was f
 
 ## Current DIR contract and numerical evidence
 
-The current implementation resolves the target's still-negative, daylight-cine, tungsten-cine, and positive/stock-override presets from the bundled profile metadata. Negative film applies Langmuir saturation to each donor before the RGB inhibition matrix. Positive film filters the signed donor arrival first and then applies the receiver Langmuir response. The default spatial mixture is a 20 micrometre core plus a 200 micrometre tail at weight `0.03`; a zero core disables all spatial filtering. Small components use the pinned reflect-boundary FIR radius `int(3*sigma + 0.5)` evaluated from the canonical FP32 sigma in double precision, including the identity endpoint. Large components retain the strict replicate-boundary YVV operator.
+The finished development supplies the shared exposure axis and density samples. Film-Juicer derives the response without inhibition from that curve. Each layer supplies a share. For each receiver the weighted shares can diffuse before they reduce development. The calculation subtracts arriving inhibition from the corresponding grey inhibition before adding the difference to the derived coordinate. Equal inhibition selects the original film reading exactly.
 
-The local implementation evidence is generated directly from revision `28bf883e1672e884307edc75852549376e13644e`. Its [fixture manifest](../.juicer-local/validation/experimental-dir/fixtures/manifest.json) records the source and asset closure; the focused Release results are retained under [the experimental DIR validation workbench](../.juicer-local/validation/experimental-dir/). The demonstrated default pointwise maximum absolute error is `1.78814e-07` for Kodak Portra 160 and zero for Fujifilm Provia 100F. Host curve construction matched 14 valid target cases within `1e-6`, rejected the two intentionally non-monotonic cases, and produced two intentionally inactive cases. Exact operator/radius fixtures, including the `float32(5/6)` endpoint and the neighbors of sigma 3, pass independently of image tolerances. These results establish parity only for the generated supported-colour cases and their stated FP32 budgets.
+The core and three tail components use their actual executing grids. Widths below three pixels use short filters, including identity. Wider components use forward and reverse sweeps with paired start tables and turning weights. The [reference](../tests/dir/reference/README.md) covers both film polarities, 88 developments and the 21 previously reversed steps. The [GPU tests](../tests/README.md#dir-identities-and-source-faults) also check the tables supplied by Rust. Review saved grades with active DIR again, especially near edges and in coloured ramps.
+
+### Earlier DIR implementation through `4487d05f`
+
+The previous implementation resolves the target's still-negative, daylight-cine, tungsten-cine, and positive/stock-override presets from the bundled profile metadata. Negative film applies Langmuir saturation to each donor before the RGB inhibition matrix. Positive film filters the signed donor arrival first and then applies the receiver Langmuir response. The default spatial mixture is a 20 micrometre core plus a 200 micrometre tail at weight `0.03`; a zero core disables all spatial filtering. Small components use the pinned reflect-boundary FIR radius `int(3*sigma + 0.5)` evaluated from the canonical FP32 sigma in double precision, including the identity endpoint. Large components retain the strict replicate-boundary YVV operator.
+
+The focused Release validation used fixtures generated from revision `28bf883e1672e884307edc75852549376e13644e`. The demonstrated default pointwise maximum absolute error was `1.78814e-07` for Kodak Portra 160 and zero for Fujifilm Provia 100F. Host curve construction matched 14 valid target cases within `1e-6`, rejected the two intentionally non-monotonic cases, and produced two intentionally inactive cases. Exact operator and radius checks, including the `float32(5/6)` endpoint and the neighbors of sigma 3, passed independently of image tolerances. These results cover the generated supported-colour cases and their stated FP32 budgets.
 
 Donor arrivals may be signed after the spatial operator; negative lobes are therefore valid inputs to the positive receiver stage. An exact receiver pole or a nonfinite receiver result is a GPU execution failure, while adjacent finite values remain subject to the documented conditioning budget. This is not a claim of near-pole FP32 parity for every unrestricted input.
 
@@ -68,6 +74,6 @@ Invalid controls, nonrepresentable values, nonfinite derived constants, and non-
 
 ## Acceptance boundary and follow-up
 
-The historical measurements continue to support the Arctic reconstruction and imported-asset implementation under their stated inputs. The new focused fixtures establish the supported-colour DIR numerical contract, route execution, and selected resource-lifecycle behavior; they do not retroactively turn the earlier Resolve images into post-replacement visual evidence.
+The historical measurements continue to support the Arctic reconstruction and imported-asset implementation under their stated inputs. The replacement fixtures check numerical behavior, routes and selected resource lifetimes. Earlier Resolve images remain evidence for the versions that produced them.
 
 Release Resolve visual comparison, GUI persistence/enabled-state checks, normal-host presentation of both synchronous admission and later-observed GPU failures, and the hardware-specific overlap/retirement matrix remain separate owner evidence. The bounded DIR performance matrix also remains required before making a cost claim. Until those checks are recorded, this work must not be described as complete product, visual, notification, or performance acceptance and must not be promoted to `main` on numerical fixtures or compilation alone.

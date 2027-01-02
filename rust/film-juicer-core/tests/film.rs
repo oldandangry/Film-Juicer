@@ -2,15 +2,62 @@
 
 #![forbid(unsafe_code)]
 
-use std::fs;
 use std::path::PathBuf;
 use film_juicer_core::assets::Assets;
-use film_juicer_core::film::{Development, Error, Params};
+use film_juicer_core::film::{Development, Error, Params, capture_gamma};
 use film_juicer_core::route::ScanRoute;
-#[path = "support/case_results.rs"]
-mod test_cases;
-use test_cases::RowCases;
 use serde_json::{Value, json};
+
+#[path = "support/capture.rs"]
+mod capture;
+
+const PRESET: &str = match (cfg!(windows), cfg!(debug_assertions)) {
+    (true, true) => "windows-clang-debug",
+    (true, false) => "windows-clang-release",
+    (false, true) => "linux-debug",
+    (false, false) => "linux-release",
+};
+
+#[test]
+fn film_gamma_checks_host_precision_before_narrowing() {
+    let assets = Assets::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources"));
+    let profile = assets.film("kodak_portra_400").unwrap();
+    for (raw, narrowed) in [(0.05_f64, 0.05_f32), (4.0, 4.0)] {
+        assert_eq!(capture_gamma(raw).unwrap().to_bits(), raw.to_bits());
+        assert_eq!(
+            (capture_gamma(raw).unwrap() as f32).to_bits(),
+            narrowed.to_bits()
+        );
+        assert!(
+            Development::new(
+                profile.clone(),
+                Params {
+                    gamma_factor: narrowed,
+                    layers_required: false,
+                    requested_route: ScanRoute::NegativeDirect,
+                },
+            )
+            .is_ok()
+        );
+    }
+
+    let above_max = 4.0_f64.next_up();
+    assert_eq!((above_max as f32).to_bits(), 4.0_f32.to_bits());
+    for raw in [
+        0.05_f64.next_down(),
+        above_max,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        assert_eq!(
+            capture_gamma(raw),
+            Err("InvalidAuthoredControl component=film_development field=film_gamma_factor"),
+            "gamma={raw} ({:#018x})",
+            raw.to_bits()
+        );
+    }
+}
 
 fn bits(values: &[f32]) -> Value {
     json!(
@@ -48,30 +95,34 @@ fn development_case_id(case: &Value) -> String {
 }
 #[test]
 fn matches_native_captures_and_retains_the_profile() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let preset = match (cfg!(target_os = "windows"), cfg!(debug_assertions)) {
-        (true, true) => "windows-clang-debug",
-        (true, false) => "windows-clang-release",
-        (false, true) => "linux-debug",
-        (false, false) => "linux-release",
-    };
-    let args = [
-        PathBuf::new(),
-        root.join("Resources"),
-        root.join("tests/film/fixtures")
-            .join(format!("{preset}.json")),
-    ];
-    let assets = Assets::new(PathBuf::from(&args[1]));
-    let fixture: Value = serde_json::from_slice(&fs::read(&args[2]).unwrap()).unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let fixtures = root.join("tests/fixtures/film/development");
+    let manifest = capture::read(&fixtures, "manifest.json");
+    let assets = Assets::new(root.join("../../Resources"));
+    let fixture = capture::read_parts(&fixtures, &manifest["presets"][PRESET]["development"]);
     let mut count = 0;
     let cases = fixture["cases"].as_array().unwrap();
-    let mut ledger_cases = RowCases::new(
-        "native-development-cases",
-        cases.iter().map(development_case_id),
+    let ledger_cases_ids: Vec<_> = IntoIterator::into_iter(cases.iter().map(development_case_id))
+        .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+        .collect();
+    assert!(
+        !ledger_cases_ids.is_empty(),
+        "empty case set: {}",
+        "native-development-cases"
+    );
+    let ledger_cases_count = ledger_cases_ids.len();
+    let mut ledger_cases_remaining = ledger_cases_ids
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        ledger_cases_remaining.len(),
+        ledger_cases_count,
+        "duplicate case IDs: {}",
+        "native-development-cases"
     );
     for case in cases {
         let key = case["key"].as_str().unwrap();
-        let row = ledger_cases.case(development_case_id(case));
+        let row = AsRef::<str>::as_ref(&(development_case_id(case))).to_owned();
         let profile = assets.film(key).unwrap();
         let expected = &case["development"];
         let table = &fixture["profiles"][key];
@@ -142,9 +193,15 @@ fn matches_native_captures_and_retains_the_profile() {
             assert_eq!(development.layers_hash(), 0);
         }
         count += 1;
-        row.passed();
+        assert!(
+            ledger_cases_remaining.remove(&row),
+            "unexpected or repeated comparison: {row}"
+        );
     }
-    ledger_cases.finish();
+    assert!(
+        ledger_cases_remaining.is_empty(),
+        "missing comparisons: {ledger_cases_remaining:?}"
+    );
     assert_eq!(count, 480);
     let profile = assets.film("kodak_portra_400").unwrap();
     let invalid_gammas = [
@@ -152,8 +209,8 @@ fn matches_native_captures_and_retains_the_profile() {
         f32::INFINITY,
         f32::NEG_INFINITY,
         0.0,
-        0.049,
-        4.001,
+        0.05_f32.next_down(),
+        4.0_f32.next_up(),
     ];
     let gamma_ids = [
         "nan",
@@ -163,9 +220,26 @@ fn matches_native_captures_and_retains_the_profile() {
         "below-min",
         "above-max",
     ];
-    let mut invalid_rows = RowCases::new("invalid-gamma-controls", gamma_ids);
+    let invalid_rows_ids: Vec<_> = IntoIterator::into_iter(gamma_ids)
+        .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+        .collect();
+    assert!(
+        !invalid_rows_ids.is_empty(),
+        "empty case set: {}",
+        "invalid-gamma-controls"
+    );
+    let invalid_rows_count = invalid_rows_ids.len();
+    let mut invalid_rows_remaining = invalid_rows_ids
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        invalid_rows_remaining.len(),
+        invalid_rows_count,
+        "duplicate case IDs: {}",
+        "invalid-gamma-controls"
+    );
     for (gamma, id) in invalid_gammas.into_iter().zip(gamma_ids) {
-        let row = invalid_rows.case(id);
+        let row = AsRef::<str>::as_ref(&(id)).to_owned();
         assert!(matches!(
             Development::new(
                 profile.clone(),
@@ -177,14 +251,34 @@ fn matches_native_captures_and_retains_the_profile() {
             ),
             Err(Error::InvalidGamma)
         ));
-        row.passed();
+        assert!(
+            invalid_rows_remaining.remove(&row),
+            "unexpected or repeated comparison: {row}"
+        );
     }
-    invalid_rows.finish();
-    let mut route_row = RowCases::new(
-        "route-polarity-mismatch",
-        ["positive-route-on-negative-film"],
+    assert!(
+        invalid_rows_remaining.is_empty(),
+        "missing comparisons: {invalid_rows_remaining:?}"
     );
-    let mismatch = route_row.case("positive-route-on-negative-film");
+    let route_row_ids: Vec<_> = IntoIterator::into_iter(["positive-route-on-negative-film"])
+        .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+        .collect();
+    assert!(
+        !route_row_ids.is_empty(),
+        "empty case set: {}",
+        "route-polarity-mismatch"
+    );
+    let route_row_count = route_row_ids.len();
+    let mut route_row_remaining = route_row_ids
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        route_row_remaining.len(),
+        route_row_count,
+        "duplicate case IDs: {}",
+        "route-polarity-mismatch"
+    );
+    let mismatch = AsRef::<str>::as_ref(&("positive-route-on-negative-film")).to_owned();
     assert!(matches!(
         Development::new(
             profile,
@@ -196,10 +290,16 @@ fn matches_native_captures_and_retains_the_profile() {
         ),
         Err(Error::RouteMismatch)
     ));
-    mismatch.passed();
-    route_row.finish();
+    assert!(
+        route_row_remaining.remove(&mismatch),
+        "unexpected or repeated comparison: {mismatch}"
+    );
+    assert!(
+        route_row_remaining.is_empty(),
+        "missing comparisons: {route_row_remaining:?}"
+    );
     let retained = {
-        let temporary = Assets::new(PathBuf::from(&args[1]));
+        let temporary = Assets::new(root.join("../../Resources"));
         Development::new(
             temporary.film("kodak_portra_400").unwrap(),
             Params {
@@ -221,37 +321,39 @@ fn matches_native_captures_and_retains_the_profile() {
 
 #[test]
 fn variable_axes_and_reservation_identity_failures() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let preset = match (cfg!(target_os = "windows"), cfg!(debug_assertions)) {
-        (true, true) => "windows-clang-debug",
-        (true, false) => "windows-clang-release",
-        (false, true) => "linux-debug",
-        (false, false) => "linux-release",
-    };
-    let fixtures = root.join("tests/film/fixtures");
-    let captured: Value = serde_json::from_slice(
-        &fs::read(fixtures.join(format!("{preset}-synthetic.json"))).unwrap(),
-    )
-    .unwrap();
+    let fixtures =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/film/development");
+    let manifest = capture::read(&fixtures, "manifest.json");
+    let captured = capture::read(
+        &fixtures,
+        manifest["presets"][PRESET]["synthetic"].as_str().unwrap(),
+    );
     let cases = captured.as_array().unwrap();
     let ids: Vec<_> = cases
         .iter()
         .map(|case| case["case"].as_str().unwrap().to_owned())
         .collect();
-    let mut ledger_cases = RowCases::new("synthetic-development-cases", &ids);
-    #[cfg(feature = "test-support")]
-    let mut fault_ids = Vec::new();
-    #[cfg(feature = "test-support")]
-    for id in &ids {
-        for fault in 1..=3 {
-            fault_ids.push(format!("{id}/reservation-fault/{fault}"));
-        }
-    }
-    #[cfg(feature = "test-support")]
-    let mut fault_rows = RowCases::new("synthetic-reservation-faults", &fault_ids);
+    let ledger_cases_ids: Vec<_> = IntoIterator::into_iter(&ids)
+        .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+        .collect();
+    assert!(
+        !ledger_cases_ids.is_empty(),
+        "empty case set: {}",
+        "synthetic-development-cases"
+    );
+    let ledger_cases_count = ledger_cases_ids.len();
+    let mut ledger_cases_remaining = ledger_cases_ids
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        ledger_cases_remaining.len(),
+        ledger_cases_count,
+        "duplicate case IDs: {}",
+        "synthetic-development-cases"
+    );
     for case in cases {
         let id = case["case"].as_str().unwrap();
-        let row = ledger_cases.case(id);
+        let row = AsRef::<str>::as_ref(&(id)).to_owned();
         let assets = Assets::new(
             fixtures
                 .join("synthetic")
@@ -273,24 +375,13 @@ fn variable_axes_and_reservation_identity_failures() {
         assert_eq!(bits(development.minimum_cmy()), case["minimum"]);
         assert_eq!(bits(development.maximum_cmy()), case["maximum"]);
         assert_eq!(json!(development.normalized_curves_hash()), case["hash"]);
-        #[cfg(feature = "test-support")]
-        for fault in 1..=3 {
-            let fault_row = fault_rows.case(format!("{id}/reservation-fault/{fault}"));
-            film_juicer_core::film::test_support::reject_next(fault);
-            let error = Development::new(profile.clone(), params()).err().unwrap();
-            assert_eq!(
-                error,
-                if fault == 1 {
-                    Error::Allocation
-                } else {
-                    Error::ZeroIdentity
-                }
-            );
-            fault_row.passed();
-        }
-        row.passed();
+        assert!(
+            ledger_cases_remaining.remove(&row),
+            "unexpected or repeated comparison: {row}"
+        );
     }
-    ledger_cases.finish();
-    #[cfg(feature = "test-support")]
-    fault_rows.finish();
+    assert!(
+        ledger_cases_remaining.is_empty(),
+        "missing comparisons: {ledger_cases_remaining:?}"
+    );
 }

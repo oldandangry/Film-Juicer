@@ -65,11 +65,13 @@ namespace JuicerCuda {
             DeviceByteReservation& outChild,
             std::string& outError);
         bool commit(std::uint64_t actualBytes, std::string& outError);
-        bool mark_retiring(std::string& outError);
+        bool mark_retiring(std::string& outError, const DeviceByteReservation* companion = nullptr);
+        bool recommit_after_completion(const DeviceAllocationLedger& owner, const DeviceReservationRequest& request, Failure& failure);
         bool release_after_physical_free(bool physicalFreeSucceeded, std::string& outError);
 
     private:
         friend class DeviceAllocationLedger;
+        friend struct CarrierAccounting;
 
         DeviceByteReservation(
             std::shared_ptr<DeviceAllocationLedger> ledger,
@@ -86,6 +88,7 @@ namespace JuicerCuda {
             DeviceLedgerBudget budget,
             std::string& outError);
 
+        ~DeviceAllocationLedger() = default;
         DeviceAllocationLedger(const DeviceAllocationLedger&) = delete;
         DeviceAllocationLedger& operator=(const DeviceAllocationLedger&) = delete;
 
@@ -109,6 +112,7 @@ namespace JuicerCuda {
 
     private:
         friend class DeviceByteReservation;
+        friend struct CarrierAccounting;
 
         struct Record {
             ResourceManager::DeviceContextKey contextKey{};
@@ -142,7 +146,8 @@ namespace JuicerCuda {
         bool commit_record(
             const CommitRecordRequest& request,
             std::string& outError);
-        bool mark_record_retiring(std::uint64_t recordId, std::string& outError);
+        bool mark_records_retiring(std::uint64_t recordId, std::uint64_t companionId, std::string& outError);
+        bool recommit_record(std::uint64_t recordId, const DeviceReservationRequest& request, Failure& failure);
         bool release_record_after_free(
             std::uint64_t recordId,
             bool physicalFreeSucceeded,

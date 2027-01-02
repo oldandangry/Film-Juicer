@@ -1,6 +1,6 @@
-//! Layout values supplied to the CMake-linked C/C++ fixture.
+//! Generated Rust layout compared with the frozen C11 CUDA inventory.
 
-use core::mem::{align_of, offset_of, size_of};
+use core::mem::offset_of;
 
 use super::sys::*;
 
@@ -18,6 +18,7 @@ static FACTS: &[usize] = &[
     align_of::<FjRenderOutcome>(),
     offset_of!(FjRenderOutcome, status),
     offset_of!(FjRenderOutcome, flags),
+    offset_of!(FjRenderOutcome, retirement),
     FJ_RENDER_DEFERRED_DIR_ERROR as usize,
     size_of::<FjErrorBuffer>(),
     align_of::<FjErrorBuffer>(),
@@ -39,6 +40,10 @@ static FACTS: &[usize] = &[
     align_of::<FjFloatSpan>(),
     offset_of!(FjFloatSpan, data),
     offset_of!(FjFloatSpan, count),
+    size_of::<FjDoubleSpan>(),
+    align_of::<FjDoubleSpan>(),
+    offset_of!(FjDoubleSpan, data),
+    offset_of!(FjDoubleSpan, count),
     size_of::<FjByteSpan>(),
     align_of::<FjByteSpan>(),
     offset_of!(FjByteSpan, data),
@@ -47,6 +52,7 @@ static FACTS: &[usize] = &[
     align_of::<FjCudaContext>(),
     offset_of!(FjCudaContext, device_id),
     offset_of!(FjCudaContext, context),
+    offset_of!(FjCudaContext, epoch),
     size_of::<FjRect>(),
     align_of::<FjRect>(),
     offset_of!(FjRect, x1),
@@ -140,21 +146,12 @@ static FACTS: &[usize] = &[
     offset_of!(FjFilmDevelopment, hash),
     size_of::<FjDirCouplers>(),
     align_of::<FjDirCouplers>(),
-    offset_of!(FjDirCouplers, mode),
-    offset_of!(FjDirCouplers, matrix_rgb),
-    offset_of!(FjDirCouplers, density_max_rgb),
-    offset_of!(FjDirCouplers, density_ref_rgb),
-    offset_of!(FjDirCouplers, donor_k_rgb),
-    offset_of!(FjDirCouplers, receiver_c_ref_rgb),
-    offset_of!(FjDirCouplers, receiver_kr_rgb),
-    offset_of!(FjDirCouplers, compensated_axes_rgb),
-    offset_of!(FjDirCouplers, compensated_axes_hash),
+    offset_of!(FjDirCouplers, active),
+    offset_of!(FjDirCouplers, weights),
+    offset_of!(FjDirCouplers, shares),
+    offset_of!(FjDirCouplers, scale),
+    offset_of!(FjDirCouplers, hold),
     offset_of!(FjDirCouplers, hash),
-    size_of::<FjDensityBounds>(),
-    align_of::<FjDensityBounds>(),
-    offset_of!(FjDensityBounds, min_cmy),
-    offset_of!(FjDensityBounds, inv_span_cmy),
-    offset_of!(FjDensityBounds, hash),
     size_of::<FjScannerSpectra>(),
     align_of::<FjScannerSpectra>(),
     offset_of!(FjScannerSpectra, dye_y),
@@ -165,11 +162,6 @@ static FACTS: &[usize] = &[
     offset_of!(FjScannerSpectra, weighted_z),
     offset_of!(FjScannerSpectra, base_density),
     offset_of!(FjScannerSpectra, inverse_y_normalization),
-    size_of::<FjScannerLut>(),
-    align_of::<FjScannerLut>(),
-    offset_of!(FjScannerLut, density_bounds_hash),
-    offset_of!(FjScannerLut, resolution),
-    offset_of!(FjScannerLut, hash),
     size_of::<FjScannerCorrection>(),
     align_of::<FjScannerCorrection>(),
     offset_of!(FjScannerCorrection, flags),
@@ -226,7 +218,6 @@ static FACTS: &[usize] = &[
     offset_of!(FjPrint, preflash_illuminant),
     offset_of!(FjPrint, flags),
     offset_of!(FjPrint, main_cc_cmy),
-    offset_of!(FjPrint, preflash_cc_cmy),
     offset_of!(FjPrint, exposure),
     offset_of!(FjPrint, preflash_exposure),
     offset_of!(FjPrint, preflash_raw_cmy),
@@ -235,18 +226,14 @@ static FACTS: &[usize] = &[
     offset_of!(FjPrint, profile_tables_hash),
     offset_of!(FjPrint, main_illuminant_hash),
     offset_of!(FjPrint, preflash_illuminant_hash),
-    offset_of!(FjPrint, preflash_raw_hash),
-    offset_of!(FjPrint, balance_hash),
-    offset_of!(FjPrint, hash),
+    offset_of!(FjPrint, glare_hash),
     size_of::<FjDiffusion>(),
     align_of::<FjDiffusion>(),
-    offset_of!(FjDiffusion, family),
     offset_of!(FjDiffusion, scatter_fraction),
-    offset_of!(FjDiffusion, group_weights),
-    offset_of!(FjDiffusion, group_lambda_um),
-    offset_of!(FjDiffusion, warmth),
-    offset_of!(FjDiffusion, spatial_scale),
-    offset_of!(FjDiffusion, pixel_size_um),
+    offset_of!(FjDiffusion, lambda_px),
+    offset_of!(FjDiffusion, red_weights),
+    offset_of!(FjDiffusion, green_weights),
+    offset_of!(FjDiffusion, blue_weights),
     offset_of!(FjDiffusion, radius_px),
     offset_of!(FjDiffusion, sample_hash),
     offset_of!(FjDiffusion, hash),
@@ -286,29 +273,27 @@ static FACTS: &[usize] = &[
     offset_of!(FjOptics, diffusion_hash),
     offset_of!(FjOptics, scatter_halation),
     offset_of!(FjOptics, highlight_boost),
-    size_of::<FjDirGaussian>(),
-    align_of::<FjDirGaussian>(),
-    offset_of!(FjDirGaussian, sigma_px),
-    offset_of!(FjDirGaussian, weight),
-    offset_of!(FjDirGaussian, radius),
-    offset_of!(FjDirGaussian, reference_operator),
-    offset_of!(FjDirGaussian, feedforward),
-    offset_of!(FjDirGaussian, feedback),
-    offset_of!(FjDirGaussian, normalization_denominator),
-    offset_of!(FjDirGaussian, feedforward_numerator),
-    offset_of!(FjDirGaussian, feedback_numerators),
-    offset_of!(FjDirGaussian, boundary_truncation_accuracy),
-    offset_of!(FjDirGaussian, boundary_certification_tolerance),
-    offset_of!(FjDirGaussian, boundary_derivation_version),
+    size_of::<FjDirPart>(),
+    align_of::<FjDirPart>(),
+    offset_of!(FjDirPart, participating),
+    offset_of!(FjDirPart, reduced),
+    offset_of!(FjDirPart, filter),
+    offset_of!(FjDirPart, reach),
+    offset_of!(FjDirPart, sigma_px),
+    offset_of!(FjDirPart, share),
+    offset_of!(FjDirPart, factor),
+    offset_of!(FjDirPart, weights),
+    offset_of!(FjDirPart, step),
+    offset_of!(FjDirPart, turn),
+    offset_of!(FjDirPart, start_identity),
     size_of::<FjSpatialDir>(),
     align_of::<FjSpatialDir>(),
-    offset_of!(FjSpatialDir, render_extent),
+    offset_of!(FjSpatialDir, active),
     offset_of!(FjSpatialDir, full_frame_extent),
-    offset_of!(FjSpatialDir, filter_domain_extent),
-    offset_of!(FjSpatialDir, component_count),
-    offset_of!(FjSpatialDir, components),
+    offset_of!(FjSpatialDir, pixel_size_um),
     offset_of!(FjSpatialDir, recipe_hash),
     offset_of!(FjSpatialDir, hash),
+    offset_of!(FjSpatialDir, parts),
     size_of::<FjGrainGaussian>(),
     align_of::<FjGrainGaussian>(),
     offset_of!(FjGrainGaussian, sigma_px),
@@ -361,7 +346,6 @@ static FACTS: &[usize] = &[
     offset_of!(FjVisualGrain, layer_axis_block_prefix_max),
     offset_of!(FjVisualGrain, recipe_hash),
     offset_of!(FjVisualGrain, density_layers_hash),
-    offset_of!(FjVisualGrain, hash),
     size_of::<FjDust>(),
     align_of::<FjDust>(),
     offset_of!(FjDust, cell_width_mm),
@@ -486,6 +470,30 @@ static FACTS: &[usize] = &[
     offset_of!(FjStaticNoise, wang_height),
     offset_of!(FjStaticNoise, wang_tile_count),
     offset_of!(FjStaticNoise, wang_colors),
+    size_of::<FjFilmGrainRecord>(),
+    align_of::<FjFilmGrainRecord>(),
+    offset_of!(FjFilmGrainRecord, minimum_gross),
+    offset_of!(FjFilmGrainRecord, maximum_gross),
+    offset_of!(FjFilmGrainRecord, offset),
+    offset_of!(FjFilmGrainRecord, mean_light),
+    offset_of!(FjFilmGrainRecord, mean_density),
+    offset_of!(FjFilmGrainRecord, correlation),
+    size_of::<FjFilmGrain>(),
+    align_of::<FjFilmGrain>(),
+    offset_of!(FjFilmGrain, bank_hash),
+    offset_of!(FjFilmGrain, sums),
+    offset_of!(FjFilmGrain, records),
+    offset_of!(FjFilmGrain, seed),
+    offset_of!(FjFilmGrain, next_seed),
+    offset_of!(FjFilmGrain, pitch),
+    offset_of!(FjFilmGrain, temporal_fraction),
+    offset_of!(FjFilmGrain, gain),
+    offset_of!(FjFilmGrain, chroma_fraction),
+    offset_of!(FjFilmGrain, sample_pitch),
+    offset_of!(FjFilmGrain, calibrated_border),
+    offset_of!(FjFilmGrain, sample_extent),
+    offset_of!(FjFilmGrain, sample_step),
+    offset_of!(FjFilmGrain, sample_origin),
     size_of::<FjPreparedHostData>(),
     align_of::<FjPreparedHostData>(),
     offset_of!(FjPreparedHostData, route),
@@ -499,10 +507,7 @@ static FACTS: &[usize] = &[
     offset_of!(FjPreparedHostData, auto_exposure),
     offset_of!(FjPreparedHostData, film_development),
     offset_of!(FjPreparedHostData, dir_couplers),
-    offset_of!(FjPreparedHostData, scanner_bounds),
-    offset_of!(FjPreparedHostData, enlarger_film_bounds),
     offset_of!(FjPreparedHostData, scanner_spectra),
-    offset_of!(FjPreparedHostData, scanner_lut),
     offset_of!(FjPreparedHostData, scanner_correction),
     offset_of!(FjPreparedHostData, scanner_post),
     offset_of!(FjPreparedHostData, output_color),
@@ -512,6 +517,8 @@ static FACTS: &[usize] = &[
     offset_of!(FjPreparedHostData, grain),
     offset_of!(FjPreparedHostData, effects),
     offset_of!(FjPreparedHostData, noise),
+    offset_of!(FjPreparedHostData, film_grain),
+    offset_of!(FjPreparedHostData, enlarger_exposure_abs_bound),
     FJ_STATUS_SUCCESS as usize,
     FJ_STATUS_CANCELLED as usize,
     FJ_STATUS_UNSUPPORTED_INPUT as usize,
@@ -521,6 +528,7 @@ static FACTS: &[usize] = &[
     FJ_STATUS_CUFFT_FAILURE as usize,
     FJ_STATUS_CONTEXT_LOSS as usize,
     FJ_STATUS_INTERNAL_FAILURE as usize,
+    FJ_STATUS_CONTEXT_EPOCH_RETIRING as usize,
     FJ_API_NONE as usize,
     FJ_API_CUDA_RUNTIME as usize,
     FJ_API_CUDA_DRIVER as usize,
@@ -533,8 +541,10 @@ static FACTS: &[usize] = &[
     FJ_FRAME_STREAM_PRESENT as usize,
     FJ_FRAME_TRACE_INFO as usize,
     FJ_FRAME_TRACE_VERBOSE as usize,
+    FJ_FRAME_THUMBNAIL as usize,
     FJ_ABORT_CONTINUE as usize,
     FJ_ABORT_REQUESTED as usize,
+    FJ_ABORT_CALLBACK_FAILURE as usize,
     FJ_ROUTE_NEGATIVE_DIRECT as usize,
     FJ_ROUTE_NEGATIVE_PRINT as usize,
     FJ_ROUTE_POSITIVE_DIRECT as usize,
@@ -545,10 +555,17 @@ static FACTS: &[usize] = &[
     FJ_RAW_HANATOS_2025 as usize,
     FJ_RAW_MALLETT_2019 as usize,
     FJ_RAW_ARCTIC_2026_BETA04 as usize,
+    FJ_RAW_ATHANOR_2027 as usize,
     FJ_INPUT_DWG as usize,
     FJ_INPUT_BT2020 as usize,
     FJ_INPUT_ACES2065_1 as usize,
     FJ_INPUT_SRGB_REC709 as usize,
+    FJ_INPUT_DWG_INTERMEDIATE as usize,
+    FJ_INPUT_ACESCCT as usize,
+    FJ_INPUT_SGAMUT3_CINE_SLOG3 as usize,
+    FJ_INPUT_ARRI_LOGC3 as usize,
+    FJ_INPUT_ARRI_LOGC4 as usize,
+    FJ_INPUT_REC709_GAMMA24 as usize,
     FJ_FILM_DECODE_CCTF as usize,
     FJ_FILM_ADAPT_INPUT as usize,
     FJ_FILM_AUTO_EXPOSURE as usize,
@@ -559,9 +576,6 @@ static FACTS: &[usize] = &[
     FJ_METER_MATRIX as usize,
     FJ_METER_MULTI_ZONE as usize,
     FJ_METER_HIGHLIGHT_WEIGHTED as usize,
-    FJ_DIR_INACTIVE as usize,
-    FJ_DIR_NEGATIVE_DONOR_LANGMUIR as usize,
-    FJ_DIR_POSITIVE_RECEIVER_LANGMUIR as usize,
     FJ_CORRECTION_ACTIVE as usize,
     FJ_POST_GLARE as usize,
     FJ_OUTPUT_SRGB as usize,
@@ -573,6 +587,7 @@ static FACTS: &[usize] = &[
     FJ_OUTPUT_ACES2065_1 as usize,
     FJ_OUTPUT_DWG_INTERMEDIATE as usize,
     FJ_OUTPUT_REC709 as usize,
+    FJ_OUTPUT_ACESCCT as usize,
     FJ_OUTPUT_ENCODING_SCHEMA as usize,
     FJ_CCTF_LINEAR as usize,
     FJ_CCTF_GAMMA as usize,
@@ -580,9 +595,11 @@ static FACTS: &[usize] = &[
     FJ_CCTF_BT2020 as usize,
     FJ_CCTF_PROPHOTO as usize,
     FJ_CCTF_DWG_INTERMEDIATE as usize,
+    FJ_CCTF_ACESCCT as usize,
     FJ_COLOR_ENCODE_CCTF as usize,
     FJ_COLOR_INPUT_IS_OUTPUT_SPACE as usize,
     FJ_COLOR_GAMUT_COMPRESSION as usize,
+    FJ_COLOR_UNBOUNDED_LINEAR as usize,
     FJ_PRINT_PREFLASH as usize,
     FJ_DIFFUSION_GLIMMERGLASS as usize,
     FJ_DIFFUSION_BLACK_PRO_MIST as usize,
@@ -596,12 +613,19 @@ static FACTS: &[usize] = &[
     FJ_HALATION_FIR_REFLECT as usize,
     FJ_HALATION_YVV_REPLICATE as usize,
     FJ_HALATION_YVV_REPLICATE_FACTORED as usize,
+    FJ_HALATION_HALF_GRID as usize,
+    FJ_HALATION_YVV_REPLICATE_WIDE as usize,
     FJ_HALATION_TAIL_COMPONENTS as usize,
     FJ_HALATION_MAX_BOUNCES as usize,
-    FJ_DIR_OPERATOR_NONE as usize,
-    FJ_DIR_OPERATOR_IDENTITY as usize,
-    FJ_DIR_OPERATOR_FIR_REFLECT as usize,
-    FJ_DIR_OPERATOR_YVV_REFLECT as usize,
+    FJ_DIR_IDENTITY as usize,
+    FJ_DIR_SHORT as usize,
+    FJ_DIR_WIDE as usize,
+    FJ_DIR_START_NONE as usize,
+    FJ_DIR_START_RAW as usize,
+    FJ_DIR_START_REQUEST as usize,
+    FJ_DIR_START_RESULT as usize,
+    FJ_DIR_START_ALLOCATION as usize,
+    FJ_DIR_START_PANIC as usize,
     FJ_GRAIN_ACTIVE as usize,
     FJ_GRAIN_SUBLAYERS as usize,
     FJ_GRAIN_FULL_FRAME as usize,
@@ -620,20 +644,50 @@ static FACTS: &[usize] = &[
     FJ_EFFECTS_GATE_TRANSMITTANCE as usize,
     FJ_EFFECTS_GATE_OUTPUT as usize,
     FJ_EFFECTS_FULL_FRAME as usize,
+    size_of::<FjCudaRetirement>(),
+    align_of::<FjCudaRetirement>(),
+    offset_of!(FjCudaRetirement, context),
+    offset_of!(FjCudaRetirement, instance_token),
+    offset_of!(FjCudaRetirement, submission_id),
+    size_of::<FjGaussianKernelInput>(),
+    align_of::<FjGaussianKernelInput>(),
+    offset_of!(FjGaussianKernelInput, radius),
+    offset_of!(FjGaussianKernelInput, sigma_px),
+    size_of::<FjGaussianKernelView>(),
+    align_of::<FjGaussianKernelView>(),
+    offset_of!(FjGaussianKernelView, radius),
+    offset_of!(FjGaussianKernelView, sigma_px),
+    offset_of!(FjGaussianKernelView, weights),
+    size_of::<FjGaussianKernelFailure>(),
+    align_of::<FjGaussianKernelFailure>(),
+    offset_of!(FjGaussianKernelFailure, reason),
+    size_of::<FjDirStartInput>(),
+    align_of::<FjDirStartInput>(),
+    offset_of!(FjDirStartInput, sigma_px),
+    offset_of!(FjDirStartInput, width),
+    offset_of!(FjDirStartInput, height),
+    offset_of!(FjDirStartInput, identity),
+    size_of::<FjDirStartView>(),
+    align_of::<FjDirStartView>(),
+    offset_of!(FjDirStartView, weights),
+    offset_of!(FjDirStartView, identity),
+    offset_of!(FjDirStartView, width),
+    offset_of!(FjDirStartView, height),
+    size_of::<FjDirStartFailure>(),
+    align_of::<FjDirStartFailure>(),
+    offset_of!(FjDirStartFailure, reason),
+    size_of::<FjHostPreparation>(),
+    align_of::<FjHostPreparation>(),
+    offset_of!(FjHostPreparation, user),
+    offset_of!(FjHostPreparation, gaussian),
+    offset_of!(FjHostPreparation, dir_start),
+    size_of::<FjGaussianQuery>(),
+    align_of::<FjGaussianQuery>(),
+    size_of::<FjDirStartQuery>(),
+    align_of::<FjDirStartQuery>(),
+    FJ_RENDER_ADMITTED as usize,
+    FJ_RENDER_CONTEXT_LOSS_PENDING as usize,
 ];
-
-/// Return immutable Rust ABI facts for the CMake-linked fixture.
-///
-/// # Safety
-/// `out_count` points to one writable `usize` for this call. The returned span
-/// has that many elements and remains immutable for the loaded library lifetime.
-#[cfg(feature = "test-support")]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fj_test_cuda_abi_facts(out_count: *mut usize) -> *const usize {
-    // SAFETY: The fixture provides one writable element, separate from FACTS.
-    unsafe { out_count.write(FACTS.len()) };
-    FACTS.as_ptr()
-}
 
 // Unused const items check signatures without requiring native symbols
 // in a linked binary. The C and C++ fixture checks the same types independently.
@@ -653,6 +707,7 @@ const _: unsafe extern "C" fn(
     *const FjFrame,
     *const FjSubmission,
     *const FjPreparedHostData,
+    *const FjHostPreparation,
     FjAbortCallback,
     *mut FjErrorBuffer,
 ) -> FjRenderOutcome = fj_cuda_render;
@@ -666,13 +721,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn facts_cover_generated_records_and_values() {
+    fn generated_abi_coverage() {
         // Cardinality changes require reviewing both native and Rust fact lists.
-        assert_eq!(FACTS.len(), 615);
+        let declaration = include_str!("../../../../tests/ffi/cuda_abi_facts.inc");
+        let expected: Vec<usize> = declaration
+            .lines()
+            .filter_map(|line| line.strip_prefix("FJ_ABI_"))
+            .flat_map(|line| {
+                let (kind, arguments) = line.split_once('(').unwrap();
+                let skip = if kind == "FIELD" { 2 } else { 1 };
+                arguments.trim_end_matches(')').split(',').skip(skip)
+            })
+            .map(|value| value.trim().parse().unwrap())
+            .collect();
+        assert_eq!(expected.len(), 682);
+        assert_eq!(FACTS, expected);
     }
 
     #[test]
-    fn raw_image_types_preserve_signed_strides_and_distinct_stream_presence() {
+    fn signed_stride_and_stream_presence() {
         let image = FjImage {
             address: 0,
             bounds: FjRect {
@@ -687,6 +754,6 @@ mod tests {
         };
         assert_eq!(image.row_bytes, -128);
         assert_eq!(FJ_FRAME_STREAM_PRESENT, 1);
-        assert_eq!(size_of::<FjCudaContext>(), 16);
+        assert_eq!(size_of::<FjCudaContext>(), 24);
     }
 }

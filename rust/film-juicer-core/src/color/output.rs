@@ -3,7 +3,7 @@
 use std::sync::OnceLock;
 
 use crate::hash;
-use super::OutputSpace;
+use super::{OUTPUT_COUNT, OutputSpace};
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -14,6 +14,7 @@ pub enum CctfKind {
     Bt2020,
     ProPhoto,
     DavinciIntermediate,
+    AcesCct,
 }
 
 #[derive(Clone, Copy)]
@@ -28,6 +29,7 @@ pub struct Cctf {
 }
 
 pub struct OutputColor {
+    // Matrices are row-major. The nominal white is Y-relative XYZ.
     rgb_to_xyz: [f32; 9],
     xyz_to_rgb: [f32; 9],
     white_xyz: [f32; 3],
@@ -104,7 +106,7 @@ const SOURCE: Literal = Literal {
     clippy::excessive_precision,
     reason = "Preserve exact authored native f32 literals and fractions"
 )]
-const LITERALS: [Literal; 9] = [
+const LITERALS: [Literal; OUTPUT_COUNT] = [
     Literal {
         base: [
             0.6400, 0.3300, 0.3000, 0.6000, 0.1500, 0.0600, 0.3127, 0.3290, 0.95045593, 1.0,
@@ -332,6 +334,42 @@ const LITERALS: [Literal; 9] = [
         kind: CctfKind::Gamma,
         coefficients: [1.0 / 2.4, 0.0, 0.0, 0.0, 0.0, 0.0],
     },
+    Literal {
+        base: [
+            0.713,
+            0.293,
+            0.165,
+            0.830,
+            0.128,
+            0.044,
+            0.32168,
+            0.33767,
+            super::INPUT_ACES_WHITE[0],
+            1.0,
+            super::INPUT_ACES_WHITE[2],
+        ],
+        rgb_to_xyz: super::AP1_TO_XYZ,
+        xyz_to_rgb: [
+            1.641023379694,
+            -0.324803294185,
+            -0.236424695238,
+            -0.663662858723,
+            1.615331591657,
+            0.016756347686,
+            0.011721894328,
+            -0.008284441996,
+            0.988394858539,
+        ],
+        kind: CctfKind::AcesCct,
+        coefficients: [
+            1.0,
+            10.5402377416545,
+            0.0729055341958355,
+            9.72,
+            17.52,
+            0.0078125,
+        ],
+    },
 ];
 
 fn subhashes(literal: &Literal) -> [u64; 4] {
@@ -381,7 +419,7 @@ fn complete(literal: &Literal) -> OutputColor {
     }
 }
 
-static CATALOGUE: OnceLock<[OutputColor; 9]> = OnceLock::new();
+static CATALOGUE: OnceLock<[OutputColor; OUTPUT_COUNT]> = OnceLock::new();
 
 pub fn output_color(space: OutputSpace) -> &'static OutputColor {
     &CATALOGUE.get_or_init(|| std::array::from_fn(|index| complete(&LITERALS[index])))

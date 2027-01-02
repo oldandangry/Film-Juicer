@@ -1,0 +1,7 @@
+{
+  "schema": "spectral-ordinary-v1",
+  "preset": "linux-debug",
+  "reference_preset": "linux-debug",
+  "reference_sha256": "5c0d762f9bc79966c0588785c647918f7e4cacf7d92ecfa94d8562a8ee51e562",
+  "payload": "ordinary-linux-debug-rows.json"
+}

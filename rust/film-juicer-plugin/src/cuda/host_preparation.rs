@@ -1,4 +1,4 @@
-//! Call-local backing for the native scanner-LUT and Gaussian miss callbacks.
+//! Call-local backing for native Gaussian and DIR start cache misses.
 
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
@@ -7,12 +7,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use crate::cuda::{edge, sys};
-use crate::{optics_bridge, scanner_bridge};
+use crate::cuda::optics;
 
 #[derive(Default)]
-struct Backing {
-    scanner_luts: Vec<scanner_bridge::HostLutCandidate>,
-    gaussians: Vec<optics_bridge::HostGaussianCandidate>,
+pub(super) struct Backing {
+    pub(super) starts: Vec<Vec<[f64; 3]>>,
+    gaussians: Vec<film_juicer_core::optics::GaussianKernel>,
 }
 
 /// One render's candidate arrays. Native staging copies any asynchronous upload
@@ -30,85 +30,20 @@ impl Call {
         }
     }
 
-    pub(super) fn raw(&self) -> edge::FjHostPreparation {
-        edge::FjHostPreparation {
+    pub(super) fn raw(&self) -> sys::FjHostPreparation {
+        sys::FjHostPreparation {
             user: self.backing.get().cast(),
-            scanner_lut: Some(scanner_lut),
             gaussian: Some(gaussian),
+            dir_start: Some(super::dir_start::prepare),
         }
     }
 }
 
 fn valid<T>(pointer: *const T) -> bool {
     !pointer.is_null()
-        && (pointer as usize).is_multiple_of(std::mem::align_of::<T>())
-        && std::mem::size_of::<T>() <= isize::MAX as usize
-        && (pointer as usize)
-            .checked_add(std::mem::size_of::<T>())
-            .is_some()
-}
-
-/// Synchronous native callback that prepares a scanner LUT into call-local backing.
-///
-/// # Safety
-/// The native caller must provide ABI-valid pointers for the callback records and
-/// keep the context supplied by `Call::raw` alive through this invocation.
-unsafe extern "C" fn scanner_lut(
-    user: *mut c_void,
-    input: *const scanner_bridge::FjScannerLutInput,
-    out: *mut scanner_bridge::FjScannerLutView,
-    failure: *mut scanner_bridge::FjScannerLutFailure,
-    error: *mut sys::FjErrorBuffer,
-) -> sys::FjStatus {
-    let acquire_fault = scanner_bridge::take_host_lut_acquire_fault();
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: The callback's native caller provides valid ABI records; the checked
-        // helper validates their extents before dereferencing them or the call context.
-        unsafe { scanner_lut_call(user, input, out, failure, error, acquire_fault) }
-    }));
-    result.unwrap_or_else(|_| {
-        // SAFETY: The native callback supplies writable output records when valid.
-        unsafe { scanner_bridge::fail_host_lut_view(out, failure, 6) };
-        write_diagnostic(error, "scanner LUT preparation panicked");
-        edge::status(sys::FJ_STATUS_INTERNAL_FAILURE)
-    })
-}
-
-/// Validate scanner callback records and populate this call's candidate backing.
-///
-/// # Safety
-/// Each non-null input/output/failure/error pointer must be aligned and reference
-/// initialized/readable or writable storage for its declared C record. `user`
-/// must be null/invalid (which is rejected) or refer to this call's live,
-/// exclusively accessed `Backing`; pointer-shape checks cannot validate allocation provenance.
-unsafe fn scanner_lut_call(
-    user: *mut c_void,
-    input: *const scanner_bridge::FjScannerLutInput,
-    out: *mut scanner_bridge::FjScannerLutView,
-    failure: *mut scanner_bridge::FjScannerLutFailure,
-    error: *mut sys::FjErrorBuffer,
-    acquire_fault: u32,
-) -> sys::FjStatus {
-    if !valid(user.cast::<Backing>()) {
-        // SAFETY: The native callback contract supplies either null or one writable view.
-        unsafe { scanner_bridge::fail_host_lut_view(out, failure, 1) };
-        write_diagnostic(error, "invalid host preparation callback context");
-        return edge::status(sys::FJ_STATUS_UNSUPPORTED_INPUT);
-    }
-    // SAFETY: `user` points to this render's `UnsafeCell<Backing>` and the native
-    // callback is synchronous and serialized within the one render call.
-    let backing = unsafe { &mut *user.cast::<Backing>() };
-    // SAFETY: Candidate vectors remain owned by this call through native return.
-    unsafe {
-        scanner_bridge::prepare_host_lut(
-            input,
-            out,
-            failure,
-            error,
-            &mut backing.scanner_luts,
-            acquire_fault,
-        )
-    }
+        && (pointer as usize).is_multiple_of(align_of::<T>())
+        && isize::try_from(size_of::<T>()).is_ok()
+        && (pointer as usize).checked_add(size_of::<T>()).is_some()
 }
 
 /// Synchronous native callback that prepares a Gaussian kernel into call-local backing.
@@ -118,20 +53,19 @@ unsafe fn scanner_lut_call(
 /// keep the context supplied by `Call::raw` alive through this invocation.
 unsafe extern "C" fn gaussian(
     user: *mut c_void,
-    input: *const optics_bridge::FjGaussianKernelInput,
-    out: *mut optics_bridge::FjGaussianKernelView,
-    failure: *mut optics_bridge::FjGaussianKernelFailure,
+    input: *const sys::FjGaussianKernelInput,
+    out: *mut sys::FjGaussianKernelView,
+    failure: *mut sys::FjGaussianKernelFailure,
     error: *mut sys::FjErrorBuffer,
 ) -> sys::FjStatus {
-    let acquire_fault = optics_bridge::take_host_gaussian_acquire_fault();
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: The callback's native caller provides valid ABI records; the checked
         // helper validates their extents before dereferencing them or the call context.
-        unsafe { gaussian_call(user, input, out, failure, error, acquire_fault) }
+        unsafe { gaussian_call(user, input, out, failure, error) }
     }));
     result.unwrap_or_else(|_| {
         // SAFETY: The native callback supplies writable output records when valid.
-        unsafe { optics_bridge::fail_host_gaussian_view(out, failure, 5) };
+        unsafe { optics::fail_host_gaussian_view(out, failure, 5) };
         write_diagnostic(error, "Gaussian kernel preparation panicked");
         edge::status(sys::FJ_STATUS_INTERNAL_FAILURE)
     })
@@ -146,15 +80,14 @@ unsafe extern "C" fn gaussian(
 /// exclusively accessed `Backing`.
 unsafe fn gaussian_call(
     user: *mut c_void,
-    input: *const optics_bridge::FjGaussianKernelInput,
-    out: *mut optics_bridge::FjGaussianKernelView,
-    failure: *mut optics_bridge::FjGaussianKernelFailure,
+    input: *const sys::FjGaussianKernelInput,
+    out: *mut sys::FjGaussianKernelView,
+    failure: *mut sys::FjGaussianKernelFailure,
     error: *mut sys::FjErrorBuffer,
-    acquire_fault: u32,
 ) -> sys::FjStatus {
     if !valid(user.cast::<Backing>()) {
         // SAFETY: The native callback contract supplies either null or one writable view.
-        unsafe { optics_bridge::fail_host_gaussian_view(out, failure, 1) };
+        unsafe { optics::fail_host_gaussian_view(out, failure, 1) };
         write_diagnostic(error, "invalid host preparation callback context");
         return edge::status(sys::FJ_STATUS_UNSUPPORTED_INPUT);
     }
@@ -162,16 +95,7 @@ unsafe fn gaussian_call(
     // callback is synchronous and serialized within the one render call.
     let backing = unsafe { &mut *user.cast::<Backing>() };
     // SAFETY: Candidate vectors remain owned by this call through native return.
-    unsafe {
-        optics_bridge::prepare_host_gaussian(
-            input,
-            out,
-            failure,
-            error,
-            &mut backing.gaussians,
-            acquire_fault,
-        )
-    }
+    unsafe { optics::prepare_host_gaussian(input, out, failure, error, &mut backing.gaussians) }
 }
 
 fn write_diagnostic(error: *mut sys::FjErrorBuffer, message: &str) {
@@ -182,59 +106,95 @@ fn write_diagnostic(error: *mut sys::FjErrorBuffer, message: &str) {
     }
 }
 
-#[cfg(feature = "test-support")]
-pub(crate) type Consumer = unsafe extern "C" fn(
-    *mut c_void,
-    *const edge::FjHostPreparation,
-    *mut sys::FjErrorBuffer,
-) -> sys::FjStatus;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Invoke one test consumer with the same call-local callback pair used by render.
-///
-/// # Safety
-/// `user` and any storage reached by `consumer` remain live, initialized and
-/// disjoint for the synchronous consumer call. The consumer must not retain the
-/// callback table or any view returned by it.
-#[cfg(feature = "test-support")]
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn fj_test_with_host_preparation(
-    user: *mut c_void,
-    consumer: Option<Consumer>,
-    error: *mut sys::FjErrorBuffer,
-) -> sys::FjStatus {
-    let consumer = {
-        // SAFETY: The caller supplies null or live writable diagnostic storage;
-        // admission validates its pointer, extent and backing before use.
-        let mut diagnostic = match unsafe { edge::Diagnostic::admit(error) } {
-            Ok(diagnostic) => diagnostic,
-            Err(()) => return edge::status(sys::FJ_STATUS_UNSUPPORTED_INPUT),
-        };
-        if user.is_null() {
-            diagnostic.write("invalid host preparation user");
-            return edge::status(sys::FJ_STATUS_UNSUPPORTED_INPUT);
-        }
-        let Some(consumer) = consumer else {
-            diagnostic.write("missing host preparation consumer");
-            return edge::status(sys::FJ_STATUS_UNSUPPORTED_INPUT);
-        };
-        consumer
-    };
+    fn check_diagnostic(text: &str, mut callback: impl FnMut(&mut sys::FjErrorBuffer)) {
+        let mut check = |capacity: usize, fixture: Option<&'static str>, written: &[u8]| {
+            let mut bytes = vec![0xa5u8; capacity + 2];
+            let mut error = sys::FjErrorBuffer {
+                data: bytes[1..].as_mut_ptr().cast(),
+                capacity,
+                length: usize::MAX,
+            };
+            edge::DIAGNOSTIC_TEXT.with(|text| {
+                let previous = text.replace(fixture);
+                callback(&mut error);
+                text.set(previous);
+            });
 
-    let call = Call::new();
-    let preparation = call.raw();
-    // SAFETY: The admitted consumer borrows this stack table and its live Call
-    // only synchronously, serially on this thread, and contains foreign exceptions.
-    match catch_unwind(AssertUnwindSafe(|| unsafe {
-        consumer(user, &preparation, error)
-    })) {
-        Ok(status) => status,
-        Err(_) => {
-            // SAFETY: The same caller-owned diagnostic record remains live after
-            // the contained Rust unwind; admission checks its backing again.
-            if let Ok(mut diagnostic) = unsafe { edge::Diagnostic::admit(error) } {
-                diagnostic.write("host preparation test consumer panicked");
+            assert_eq!(error.length, written.len(), "capacity {capacity}");
+            let mut expected = vec![0xa5u8; capacity + 2];
+            if capacity > 0 {
+                expected[1..1 + written.len()].copy_from_slice(written);
+                expected[1 + written.len()] = 0;
             }
-            edge::status(sys::FJ_STATUS_INTERNAL_FAILURE)
-        }
+            assert_eq!(bytes, expected, "capacity {capacity}");
+        };
+
+        check(0, None, b"");
+        check(1, None, b"");
+        check(4, None, &text.as_bytes()[..3]);
+        check(text.len() + 1, None, text.as_bytes());
+        check(3, Some("AéZ"), b"A");
+        check(4, Some("AéZ"), "Aé".as_bytes());
+        check(5, Some("AéZ"), "AéZ".as_bytes());
+    }
+
+    #[test]
+    fn dir_callback_bounds_diagnostic_bytes() {
+        let preparation = Call::new();
+        let host = preparation.raw();
+        check_diagnostic("spatial DIR start arguments are invalid", |error| {
+            // SAFETY: These ABI records contain only numbers and raw pointers.
+            let (mut view, mut reason) = unsafe {
+                (
+                    std::mem::zeroed::<sys::FjDirStartView>(),
+                    std::mem::zeroed::<sys::FjDirStartFailure>(),
+                )
+            };
+            // SAFETY: The live callback context and outputs are disjoint. A null
+            // input exercises the real callback's typed raw-argument rejection.
+            let result = unsafe {
+                host.dir_start.unwrap()(host.user, std::ptr::null(), &mut view, &mut reason, error)
+            };
+            assert_eq!(
+                (result.category, result.api, result.native_code),
+                (sys::FJ_STATUS_UNSUPPORTED_INPUT, sys::FJ_API_NONE, 0)
+            );
+            assert_eq!(reason.reason, sys::FJ_DIR_START_RAW);
+            assert!(view.weights.data.is_null());
+            assert_eq!(view.weights.count, 0);
+        });
+    }
+
+    #[test]
+    fn gaussian_callback_bounds_diagnostic_bytes() {
+        let preparation = Call::new();
+        let host = preparation.raw();
+        check_diagnostic("invalid Gaussian kernel sigma", |error| {
+            let input = sys::FjGaussianKernelInput {
+                radius: 1,
+                sigma_px: f32::NAN,
+            };
+            // SAFETY: These ABI records contain only numbers and raw pointers.
+            let (mut view, mut reason) = unsafe {
+                (
+                    std::mem::zeroed::<sys::FjGaussianKernelView>(),
+                    std::mem::zeroed::<sys::FjGaussianKernelFailure>(),
+                )
+            };
+            // SAFETY: Context, input, outputs and diagnostic are live and disjoint.
+            let result =
+                unsafe { host.gaussian.unwrap()(host.user, &input, &mut view, &mut reason, error) };
+            assert_eq!(
+                (result.category, result.api, result.native_code),
+                (sys::FJ_STATUS_PREPARATION_FAILURE, sys::FJ_API_NONE, 0)
+            );
+            assert_eq!(reason.reason, 3);
+            assert!(view.weights.data.is_null());
+            assert_eq!(view.weights.count, 0);
+        });
     }
 }

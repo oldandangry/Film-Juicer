@@ -9,13 +9,16 @@ pub const FJ_STATUS_CUDA_FAILURE: u32 = 5;
 pub const FJ_STATUS_CUFFT_FAILURE: u32 = 6;
 pub const FJ_STATUS_CONTEXT_LOSS: u32 = 7;
 pub const FJ_STATUS_INTERNAL_FAILURE: u32 = 8;
+pub const FJ_STATUS_CONTEXT_EPOCH_RETIRING: u32 = 9;
 pub const FJ_API_NONE: u32 = 0;
 pub const FJ_API_CUDA_RUNTIME: u32 = 1;
 pub const FJ_API_CUDA_DRIVER: u32 = 2;
 pub const FJ_API_CUFFT: u32 = 3;
-pub const FJ_RENDER_DEFERRED_DIR_ERROR: u32 = 1;
 pub const FJ_PATH_UNIX_BYTES: u32 = 1;
 pub const FJ_PATH_WINDOWS_WIDE: u32 = 2;
+pub const FJ_RENDER_DEFERRED_DIR_ERROR: u32 = 1;
+pub const FJ_RENDER_ADMITTED: u32 = 2;
+pub const FJ_RENDER_CONTEXT_LOSS_PENDING: u32 = 4;
 pub const FJ_COMPONENTS_UNKNOWN: u32 = 0;
 pub const FJ_COMPONENTS_RGB: u32 = 3;
 pub const FJ_COMPONENTS_RGBA: u32 = 4;
@@ -24,8 +27,10 @@ pub const FJ_DEPTH_FLOAT32: u32 = 1;
 pub const FJ_FRAME_STREAM_PRESENT: u32 = 1;
 pub const FJ_FRAME_TRACE_INFO: u32 = 2;
 pub const FJ_FRAME_TRACE_VERBOSE: u32 = 4;
+pub const FJ_FRAME_THUMBNAIL: u32 = 8;
 pub const FJ_ABORT_CONTINUE: u32 = 0;
 pub const FJ_ABORT_REQUESTED: u32 = 1;
+pub const FJ_ABORT_CALLBACK_FAILURE: u32 = 2;
 pub const FJ_ROUTE_NEGATIVE_DIRECT: u32 = 0;
 pub const FJ_ROUTE_NEGATIVE_PRINT: u32 = 1;
 pub const FJ_ROUTE_POSITIVE_DIRECT: u32 = 2;
@@ -36,10 +41,17 @@ pub const FJ_POLARITY_UNSUPPORTED: u32 = 2;
 pub const FJ_RAW_HANATOS_2025: u32 = 0;
 pub const FJ_RAW_MALLETT_2019: u32 = 1;
 pub const FJ_RAW_ARCTIC_2026_BETA04: u32 = 2;
+pub const FJ_RAW_ATHANOR_2027: u32 = 3;
 pub const FJ_INPUT_DWG: u32 = 0;
 pub const FJ_INPUT_BT2020: u32 = 1;
 pub const FJ_INPUT_ACES2065_1: u32 = 2;
 pub const FJ_INPUT_SRGB_REC709: u32 = 3;
+pub const FJ_INPUT_DWG_INTERMEDIATE: u32 = 4;
+pub const FJ_INPUT_ACESCCT: u32 = 5;
+pub const FJ_INPUT_SGAMUT3_CINE_SLOG3: u32 = 6;
+pub const FJ_INPUT_ARRI_LOGC3: u32 = 7;
+pub const FJ_INPUT_ARRI_LOGC4: u32 = 8;
+pub const FJ_INPUT_REC709_GAMMA24: u32 = 9;
 pub const FJ_FILM_DECODE_CCTF: u32 = 1;
 pub const FJ_FILM_ADAPT_INPUT: u32 = 2;
 pub const FJ_FILM_AUTO_EXPOSURE: u32 = 4;
@@ -50,9 +62,6 @@ pub const FJ_METER_PARTIAL: u32 = 3;
 pub const FJ_METER_MATRIX: u32 = 4;
 pub const FJ_METER_MULTI_ZONE: u32 = 5;
 pub const FJ_METER_HIGHLIGHT_WEIGHTED: u32 = 6;
-pub const FJ_DIR_INACTIVE: u32 = 0;
-pub const FJ_DIR_NEGATIVE_DONOR_LANGMUIR: u32 = 1;
-pub const FJ_DIR_POSITIVE_RECEIVER_LANGMUIR: u32 = 2;
 pub const FJ_CORRECTION_ACTIVE: u32 = 1;
 pub const FJ_POST_GLARE: u32 = 1;
 pub const FJ_OUTPUT_SRGB: u32 = 0;
@@ -64,9 +73,11 @@ pub const FJ_OUTPUT_PROPHOTO_RGB: u32 = 5;
 pub const FJ_OUTPUT_ACES2065_1: u32 = 6;
 pub const FJ_OUTPUT_DWG_INTERMEDIATE: u32 = 7;
 pub const FJ_OUTPUT_REC709: u32 = 8;
+pub const FJ_OUTPUT_ACESCCT: u32 = 9;
 pub const FJ_COLOR_ENCODE_CCTF: u32 = 1;
 pub const FJ_COLOR_INPUT_IS_OUTPUT_SPACE: u32 = 2;
 pub const FJ_COLOR_GAMUT_COMPRESSION: u32 = 4;
+pub const FJ_COLOR_UNBOUNDED_LINEAR: u32 = 8;
 pub const FJ_OUTPUT_ENCODING_SCHEMA: u32 = 1;
 pub const FJ_CCTF_LINEAR: u32 = 0;
 pub const FJ_CCTF_GAMMA: u32 = 1;
@@ -74,6 +85,7 @@ pub const FJ_CCTF_SRGB: u32 = 2;
 pub const FJ_CCTF_BT2020: u32 = 3;
 pub const FJ_CCTF_PROPHOTO: u32 = 4;
 pub const FJ_CCTF_DWG_INTERMEDIATE: u32 = 5;
+pub const FJ_CCTF_ACESCCT: u32 = 6;
 pub const FJ_PRINT_PREFLASH: u32 = 1;
 pub const FJ_DIFFUSION_GLIMMERGLASS: u32 = 0;
 pub const FJ_DIFFUSION_BLACK_PRO_MIST: u32 = 1;
@@ -87,12 +99,13 @@ pub const FJ_HALATION_IDENTITY: u32 = 0;
 pub const FJ_HALATION_FIR_REFLECT: u32 = 1;
 pub const FJ_HALATION_YVV_REPLICATE: u32 = 2;
 pub const FJ_HALATION_YVV_REPLICATE_FACTORED: u32 = 3;
+pub const FJ_HALATION_HALF_GRID: u32 = 4;
+pub const FJ_HALATION_YVV_REPLICATE_WIDE: u32 = 8;
 pub const FJ_HALATION_TAIL_COMPONENTS: u32 = 3;
 pub const FJ_HALATION_MAX_BOUNCES: u32 = 5;
-pub const FJ_DIR_OPERATOR_NONE: u32 = 0;
-pub const FJ_DIR_OPERATOR_IDENTITY: u32 = 1;
-pub const FJ_DIR_OPERATOR_FIR_REFLECT: u32 = 2;
-pub const FJ_DIR_OPERATOR_YVV_REFLECT: u32 = 3;
+pub const FJ_DIR_IDENTITY: u32 = 0;
+pub const FJ_DIR_SHORT: u32 = 1;
+pub const FJ_DIR_WIDE: u32 = 2;
 pub const FJ_GRAIN_ACTIVE: u32 = 1;
 pub const FJ_GRAIN_SUBLAYERS: u32 = 2;
 pub const FJ_GRAIN_FULL_FRAME: u32 = 4;
@@ -111,6 +124,19 @@ pub const FJ_EFFECTS_FILM: u32 = 2;
 pub const FJ_EFFECTS_GATE_TRANSMITTANCE: u32 = 4;
 pub const FJ_EFFECTS_GATE_OUTPUT: u32 = 8;
 pub const FJ_EFFECTS_FULL_FRAME: u32 = 16;
+pub const FJ_GAUSSIAN_KERNEL_NONE: u32 = 0;
+pub const FJ_GAUSSIAN_KERNEL_RAW: u32 = 1;
+pub const FJ_GAUSSIAN_KERNEL_RADIUS: u32 = 2;
+pub const FJ_GAUSSIAN_KERNEL_SIGMA: u32 = 3;
+pub const FJ_GAUSSIAN_KERNEL_ALLOCATION: u32 = 4;
+pub const FJ_GAUSSIAN_KERNEL_PANIC: u32 = 5;
+pub const FJ_DIR_START_NONE: u32 = 0;
+pub const FJ_DIR_START_RAW: u32 = 1;
+pub const FJ_DIR_START_REQUEST: u32 = 2;
+pub const FJ_DIR_START_RESULT: u32 = 3;
+pub const FJ_DIR_START_ALLOCATION: u32 = 4;
+pub const FJ_DIR_START_PANIC: u32 = 5;
+pub const FJ_TRACE_STARTUP: u32 = 16;
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct FjCuda {
@@ -131,21 +157,6 @@ const _: () = {
     ["Offset of field: FjStatus::api"][::core::mem::offset_of!(FjStatus, api) - 4usize];
     ["Offset of field: FjStatus::native_code"]
         [::core::mem::offset_of!(FjStatus, native_code) - 8usize];
-};
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct FjRenderOutcome {
-    pub status: FjStatus,
-    pub flags: u32,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of FjRenderOutcome"][::core::mem::size_of::<FjRenderOutcome>() - 16usize];
-    ["Alignment of FjRenderOutcome"][::core::mem::align_of::<FjRenderOutcome>() - 4usize];
-    ["Offset of field: FjRenderOutcome::status"]
-        [::core::mem::offset_of!(FjRenderOutcome, status) - 0usize];
-    ["Offset of field: FjRenderOutcome::flags"]
-        [::core::mem::offset_of!(FjRenderOutcome, flags) - 12usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -208,6 +219,19 @@ const _: () = {
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
+pub struct FjDoubleSpan {
+    pub data: *const f64,
+    pub count: usize,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of FjDoubleSpan"][::core::mem::size_of::<FjDoubleSpan>() - 16usize];
+    ["Alignment of FjDoubleSpan"][::core::mem::align_of::<FjDoubleSpan>() - 8usize];
+    ["Offset of field: FjDoubleSpan::data"][::core::mem::offset_of!(FjDoubleSpan, data) - 0usize];
+    ["Offset of field: FjDoubleSpan::count"][::core::mem::offset_of!(FjDoubleSpan, count) - 8usize];
+};
+#[repr(C)]
+#[derive(Copy, Clone)]
 pub struct FjByteSpan {
     pub data: *const u8,
     pub count: usize,
@@ -224,15 +248,54 @@ const _: () = {
 pub struct FjCudaContext {
     pub device_id: i32,
     pub context: usize,
+    pub epoch: u64,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of FjCudaContext"][::core::mem::size_of::<FjCudaContext>() - 16usize];
+    ["Size of FjCudaContext"][::core::mem::size_of::<FjCudaContext>() - 24usize];
     ["Alignment of FjCudaContext"][::core::mem::align_of::<FjCudaContext>() - 8usize];
     ["Offset of field: FjCudaContext::device_id"]
         [::core::mem::offset_of!(FjCudaContext, device_id) - 0usize];
     ["Offset of field: FjCudaContext::context"]
         [::core::mem::offset_of!(FjCudaContext, context) - 8usize];
+    ["Offset of field: FjCudaContext::epoch"]
+        [::core::mem::offset_of!(FjCudaContext, epoch) - 16usize];
+};
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FjCudaRetirement {
+    pub context: FjCudaContext,
+    pub instance_token: u64,
+    pub submission_id: u64,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of FjCudaRetirement"][::core::mem::size_of::<FjCudaRetirement>() - 40usize];
+    ["Alignment of FjCudaRetirement"][::core::mem::align_of::<FjCudaRetirement>() - 8usize];
+    ["Offset of field: FjCudaRetirement::context"]
+        [::core::mem::offset_of!(FjCudaRetirement, context) - 0usize];
+    ["Offset of field: FjCudaRetirement::instance_token"]
+        [::core::mem::offset_of!(FjCudaRetirement, instance_token) - 24usize];
+    ["Offset of field: FjCudaRetirement::submission_id"]
+        [::core::mem::offset_of!(FjCudaRetirement, submission_id) - 32usize];
+};
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FjRenderOutcome {
+    pub status: FjStatus,
+    pub flags: u32,
+    pub retirement: FjCudaRetirement,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of FjRenderOutcome"][::core::mem::size_of::<FjRenderOutcome>() - 56usize];
+    ["Alignment of FjRenderOutcome"][::core::mem::align_of::<FjRenderOutcome>() - 8usize];
+    ["Offset of field: FjRenderOutcome::status"]
+        [::core::mem::offset_of!(FjRenderOutcome, status) - 0usize];
+    ["Offset of field: FjRenderOutcome::flags"]
+        [::core::mem::offset_of!(FjRenderOutcome, flags) - 12usize];
+    ["Offset of field: FjRenderOutcome::retirement"]
+        [::core::mem::offset_of!(FjRenderOutcome, retirement) - 16usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -527,58 +590,29 @@ const _: () = {
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct FjDirCouplers {
-    pub mode: u32,
-    pub matrix_rgb: [f32; 9usize],
-    pub density_max_rgb: [f32; 3usize],
-    pub density_ref_rgb: [f32; 3usize],
-    pub donor_k_rgb: [f32; 3usize],
-    pub receiver_c_ref_rgb: [f32; 3usize],
-    pub receiver_kr_rgb: [f32; 3usize],
-    pub compensated_axes_rgb: [FjFloatSpan; 3usize],
-    pub compensated_axes_hash: u64,
+    pub active: u32,
+    pub weights: [[f32; 3usize]; 3usize],
+    pub shares: [FjFloatSpan; 3usize],
+    pub scale: [FjDoubleSpan; 3usize],
+    pub hold: [FjDoubleSpan; 3usize],
     pub hash: u64,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of FjDirCouplers"][::core::mem::size_of::<FjDirCouplers>() - 168usize];
+    ["Size of FjDirCouplers"][::core::mem::size_of::<FjDirCouplers>() - 192usize];
     ["Alignment of FjDirCouplers"][::core::mem::align_of::<FjDirCouplers>() - 8usize];
-    ["Offset of field: FjDirCouplers::mode"][::core::mem::offset_of!(FjDirCouplers, mode) - 0usize];
-    ["Offset of field: FjDirCouplers::matrix_rgb"]
-        [::core::mem::offset_of!(FjDirCouplers, matrix_rgb) - 4usize];
-    ["Offset of field: FjDirCouplers::density_max_rgb"]
-        [::core::mem::offset_of!(FjDirCouplers, density_max_rgb) - 40usize];
-    ["Offset of field: FjDirCouplers::density_ref_rgb"]
-        [::core::mem::offset_of!(FjDirCouplers, density_ref_rgb) - 52usize];
-    ["Offset of field: FjDirCouplers::donor_k_rgb"]
-        [::core::mem::offset_of!(FjDirCouplers, donor_k_rgb) - 64usize];
-    ["Offset of field: FjDirCouplers::receiver_c_ref_rgb"]
-        [::core::mem::offset_of!(FjDirCouplers, receiver_c_ref_rgb) - 76usize];
-    ["Offset of field: FjDirCouplers::receiver_kr_rgb"]
-        [::core::mem::offset_of!(FjDirCouplers, receiver_kr_rgb) - 88usize];
-    ["Offset of field: FjDirCouplers::compensated_axes_rgb"]
-        [::core::mem::offset_of!(FjDirCouplers, compensated_axes_rgb) - 104usize];
-    ["Offset of field: FjDirCouplers::compensated_axes_hash"]
-        [::core::mem::offset_of!(FjDirCouplers, compensated_axes_hash) - 152usize];
+    ["Offset of field: FjDirCouplers::active"]
+        [::core::mem::offset_of!(FjDirCouplers, active) - 0usize];
+    ["Offset of field: FjDirCouplers::weights"]
+        [::core::mem::offset_of!(FjDirCouplers, weights) - 4usize];
+    ["Offset of field: FjDirCouplers::shares"]
+        [::core::mem::offset_of!(FjDirCouplers, shares) - 40usize];
+    ["Offset of field: FjDirCouplers::scale"]
+        [::core::mem::offset_of!(FjDirCouplers, scale) - 88usize];
+    ["Offset of field: FjDirCouplers::hold"]
+        [::core::mem::offset_of!(FjDirCouplers, hold) - 136usize];
     ["Offset of field: FjDirCouplers::hash"]
-        [::core::mem::offset_of!(FjDirCouplers, hash) - 160usize];
-};
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct FjDensityBounds {
-    pub min_cmy: [f32; 3usize],
-    pub inv_span_cmy: [f32; 3usize],
-    pub hash: u64,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of FjDensityBounds"][::core::mem::size_of::<FjDensityBounds>() - 32usize];
-    ["Alignment of FjDensityBounds"][::core::mem::align_of::<FjDensityBounds>() - 8usize];
-    ["Offset of field: FjDensityBounds::min_cmy"]
-        [::core::mem::offset_of!(FjDensityBounds, min_cmy) - 0usize];
-    ["Offset of field: FjDensityBounds::inv_span_cmy"]
-        [::core::mem::offset_of!(FjDensityBounds, inv_span_cmy) - 12usize];
-    ["Offset of field: FjDensityBounds::hash"]
-        [::core::mem::offset_of!(FjDensityBounds, hash) - 24usize];
+        [::core::mem::offset_of!(FjDirCouplers, hash) - 184usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -612,23 +646,6 @@ const _: () = {
         [::core::mem::offset_of!(FjScannerSpectra, base_density) - 96usize];
     ["Offset of field: FjScannerSpectra::inverse_y_normalization"]
         [::core::mem::offset_of!(FjScannerSpectra, inverse_y_normalization) - 112usize];
-};
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct FjScannerLut {
-    pub density_bounds_hash: u64,
-    pub resolution: u32,
-    pub hash: u64,
-}
-#[allow(clippy::unnecessary_operation, clippy::identity_op)]
-const _: () = {
-    ["Size of FjScannerLut"][::core::mem::size_of::<FjScannerLut>() - 24usize];
-    ["Alignment of FjScannerLut"][::core::mem::align_of::<FjScannerLut>() - 8usize];
-    ["Offset of field: FjScannerLut::density_bounds_hash"]
-        [::core::mem::offset_of!(FjScannerLut, density_bounds_hash) - 0usize];
-    ["Offset of field: FjScannerLut::resolution"]
-        [::core::mem::offset_of!(FjScannerLut, resolution) - 8usize];
-    ["Offset of field: FjScannerLut::hash"][::core::mem::offset_of!(FjScannerLut, hash) - 16usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -789,7 +806,6 @@ pub struct FjPrint {
     pub preflash_illuminant: FjFloatSpan,
     pub flags: u32,
     pub main_cc_cmy: [f32; 3usize],
-    pub preflash_cc_cmy: [f32; 3usize],
     pub exposure: f32,
     pub preflash_exposure: f32,
     pub preflash_raw_cmy: [f32; 3usize],
@@ -798,13 +814,11 @@ pub struct FjPrint {
     pub profile_tables_hash: u64,
     pub main_illuminant_hash: u64,
     pub preflash_illuminant_hash: u64,
-    pub preflash_raw_hash: u64,
-    pub balance_hash: u64,
-    pub hash: u64,
+    pub glare_hash: u64,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of FjPrint"][::core::mem::size_of::<FjPrint>() - 224usize];
+    ["Size of FjPrint"][::core::mem::size_of::<FjPrint>() - 192usize];
     ["Alignment of FjPrint"][::core::mem::align_of::<FjPrint>() - 8usize];
     ["Offset of field: FjPrint::film_density_cmy"]
         [::core::mem::offset_of!(FjPrint, film_density_cmy) - 0usize];
@@ -823,65 +837,55 @@ const _: () = {
     ["Offset of field: FjPrint::flags"][::core::mem::offset_of!(FjPrint, flags) - 112usize];
     ["Offset of field: FjPrint::main_cc_cmy"]
         [::core::mem::offset_of!(FjPrint, main_cc_cmy) - 116usize];
-    ["Offset of field: FjPrint::preflash_cc_cmy"]
-        [::core::mem::offset_of!(FjPrint, preflash_cc_cmy) - 128usize];
-    ["Offset of field: FjPrint::exposure"][::core::mem::offset_of!(FjPrint, exposure) - 140usize];
+    ["Offset of field: FjPrint::exposure"][::core::mem::offset_of!(FjPrint, exposure) - 128usize];
     ["Offset of field: FjPrint::preflash_exposure"]
-        [::core::mem::offset_of!(FjPrint, preflash_exposure) - 144usize];
+        [::core::mem::offset_of!(FjPrint, preflash_exposure) - 132usize];
     ["Offset of field: FjPrint::preflash_raw_cmy"]
-        [::core::mem::offset_of!(FjPrint, preflash_raw_cmy) - 148usize];
+        [::core::mem::offset_of!(FjPrint, preflash_raw_cmy) - 136usize];
     ["Offset of field: FjPrint::normalizer"]
-        [::core::mem::offset_of!(FjPrint, normalizer) - 160usize];
+        [::core::mem::offset_of!(FjPrint, normalizer) - 148usize];
     ["Offset of field: FjPrint::film_density_hash"]
-        [::core::mem::offset_of!(FjPrint, film_density_hash) - 168usize];
+        [::core::mem::offset_of!(FjPrint, film_density_hash) - 152usize];
     ["Offset of field: FjPrint::profile_tables_hash"]
-        [::core::mem::offset_of!(FjPrint, profile_tables_hash) - 176usize];
+        [::core::mem::offset_of!(FjPrint, profile_tables_hash) - 160usize];
     ["Offset of field: FjPrint::main_illuminant_hash"]
-        [::core::mem::offset_of!(FjPrint, main_illuminant_hash) - 184usize];
+        [::core::mem::offset_of!(FjPrint, main_illuminant_hash) - 168usize];
     ["Offset of field: FjPrint::preflash_illuminant_hash"]
-        [::core::mem::offset_of!(FjPrint, preflash_illuminant_hash) - 192usize];
-    ["Offset of field: FjPrint::preflash_raw_hash"]
-        [::core::mem::offset_of!(FjPrint, preflash_raw_hash) - 200usize];
-    ["Offset of field: FjPrint::balance_hash"]
-        [::core::mem::offset_of!(FjPrint, balance_hash) - 208usize];
-    ["Offset of field: FjPrint::hash"][::core::mem::offset_of!(FjPrint, hash) - 216usize];
+        [::core::mem::offset_of!(FjPrint, preflash_illuminant_hash) - 176usize];
+    ["Offset of field: FjPrint::glare_hash"]
+        [::core::mem::offset_of!(FjPrint, glare_hash) - 184usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct FjDiffusion {
-    pub family: u32,
     pub scatter_fraction: f64,
-    pub group_weights: [f64; 3usize],
-    pub group_lambda_um: [f64; 3usize],
-    pub warmth: f64,
-    pub spatial_scale: f64,
-    pub pixel_size_um: f64,
+    pub lambda_px: [f64; 9usize],
+    pub red_weights: [f64; 9usize],
+    pub green_weights: [f64; 9usize],
+    pub blue_weights: [f64; 9usize],
     pub radius_px: i32,
     pub sample_hash: u64,
     pub hash: u64,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of FjDiffusion"][::core::mem::size_of::<FjDiffusion>() - 112usize];
+    ["Size of FjDiffusion"][::core::mem::size_of::<FjDiffusion>() - 320usize];
     ["Alignment of FjDiffusion"][::core::mem::align_of::<FjDiffusion>() - 8usize];
-    ["Offset of field: FjDiffusion::family"][::core::mem::offset_of!(FjDiffusion, family) - 0usize];
     ["Offset of field: FjDiffusion::scatter_fraction"]
-        [::core::mem::offset_of!(FjDiffusion, scatter_fraction) - 8usize];
-    ["Offset of field: FjDiffusion::group_weights"]
-        [::core::mem::offset_of!(FjDiffusion, group_weights) - 16usize];
-    ["Offset of field: FjDiffusion::group_lambda_um"]
-        [::core::mem::offset_of!(FjDiffusion, group_lambda_um) - 40usize];
-    ["Offset of field: FjDiffusion::warmth"]
-        [::core::mem::offset_of!(FjDiffusion, warmth) - 64usize];
-    ["Offset of field: FjDiffusion::spatial_scale"]
-        [::core::mem::offset_of!(FjDiffusion, spatial_scale) - 72usize];
-    ["Offset of field: FjDiffusion::pixel_size_um"]
-        [::core::mem::offset_of!(FjDiffusion, pixel_size_um) - 80usize];
+        [::core::mem::offset_of!(FjDiffusion, scatter_fraction) - 0usize];
+    ["Offset of field: FjDiffusion::lambda_px"]
+        [::core::mem::offset_of!(FjDiffusion, lambda_px) - 8usize];
+    ["Offset of field: FjDiffusion::red_weights"]
+        [::core::mem::offset_of!(FjDiffusion, red_weights) - 80usize];
+    ["Offset of field: FjDiffusion::green_weights"]
+        [::core::mem::offset_of!(FjDiffusion, green_weights) - 152usize];
+    ["Offset of field: FjDiffusion::blue_weights"]
+        [::core::mem::offset_of!(FjDiffusion, blue_weights) - 224usize];
     ["Offset of field: FjDiffusion::radius_px"]
-        [::core::mem::offset_of!(FjDiffusion, radius_px) - 88usize];
+        [::core::mem::offset_of!(FjDiffusion, radius_px) - 296usize];
     ["Offset of field: FjDiffusion::sample_hash"]
-        [::core::mem::offset_of!(FjDiffusion, sample_hash) - 96usize];
-    ["Offset of field: FjDiffusion::hash"][::core::mem::offset_of!(FjDiffusion, hash) - 104usize];
+        [::core::mem::offset_of!(FjDiffusion, sample_hash) - 304usize];
+    ["Offset of field: FjDiffusion::hash"][::core::mem::offset_of!(FjDiffusion, hash) - 312usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -989,93 +993,79 @@ pub struct FjOptics {
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of FjOptics"][::core::mem::size_of::<FjOptics>() - 3056usize];
+    ["Size of FjOptics"][::core::mem::size_of::<FjOptics>() - 3472usize];
     ["Alignment of FjOptics"][::core::mem::align_of::<FjOptics>() - 8usize];
     ["Offset of field: FjOptics::flags"][::core::mem::offset_of!(FjOptics, flags) - 0usize];
     ["Offset of field: FjOptics::full_frame"]
         [::core::mem::offset_of!(FjOptics, full_frame) - 4usize];
     ["Offset of field: FjOptics::camera"][::core::mem::offset_of!(FjOptics, camera) - 24usize];
-    ["Offset of field: FjOptics::enlarger"][::core::mem::offset_of!(FjOptics, enlarger) - 136usize];
+    ["Offset of field: FjOptics::enlarger"][::core::mem::offset_of!(FjOptics, enlarger) - 344usize];
     ["Offset of field: FjOptics::diffusion_hash"]
-        [::core::mem::offset_of!(FjOptics, diffusion_hash) - 248usize];
+        [::core::mem::offset_of!(FjOptics, diffusion_hash) - 664usize];
     ["Offset of field: FjOptics::scatter_halation"]
-        [::core::mem::offset_of!(FjOptics, scatter_halation) - 256usize];
+        [::core::mem::offset_of!(FjOptics, scatter_halation) - 672usize];
     ["Offset of field: FjOptics::highlight_boost"]
-        [::core::mem::offset_of!(FjOptics, highlight_boost) - 3024usize];
+        [::core::mem::offset_of!(FjOptics, highlight_boost) - 3440usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
-pub struct FjDirGaussian {
-    pub sigma_px: f32,
-    pub weight: f32,
-    pub radius: i32,
-    pub reference_operator: u32,
-    pub feedforward: f64,
-    pub feedback: [f64; 3usize],
-    pub normalization_denominator: f64,
-    pub feedforward_numerator: f64,
-    pub feedback_numerators: [f64; 3usize],
-    pub boundary_truncation_accuracy: f64,
-    pub boundary_certification_tolerance: f64,
-    pub boundary_derivation_version: u32,
+pub struct FjDirPart {
+    pub participating: u32,
+    pub reduced: u32,
+    pub filter: u32,
+    pub reach: i32,
+    pub sigma_px: f64,
+    pub share: f64,
+    pub factor: f32,
+    pub weights: [f32; 19usize],
+    pub step: [f64; 3usize],
+    pub turn: [f64; 9usize],
+    pub start_identity: u64,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of FjDirGaussian"][::core::mem::size_of::<FjDirGaussian>() - 112usize];
-    ["Alignment of FjDirGaussian"][::core::mem::align_of::<FjDirGaussian>() - 8usize];
-    ["Offset of field: FjDirGaussian::sigma_px"]
-        [::core::mem::offset_of!(FjDirGaussian, sigma_px) - 0usize];
-    ["Offset of field: FjDirGaussian::weight"]
-        [::core::mem::offset_of!(FjDirGaussian, weight) - 4usize];
-    ["Offset of field: FjDirGaussian::radius"]
-        [::core::mem::offset_of!(FjDirGaussian, radius) - 8usize];
-    ["Offset of field: FjDirGaussian::reference_operator"]
-        [::core::mem::offset_of!(FjDirGaussian, reference_operator) - 12usize];
-    ["Offset of field: FjDirGaussian::feedforward"]
-        [::core::mem::offset_of!(FjDirGaussian, feedforward) - 16usize];
-    ["Offset of field: FjDirGaussian::feedback"]
-        [::core::mem::offset_of!(FjDirGaussian, feedback) - 24usize];
-    ["Offset of field: FjDirGaussian::normalization_denominator"]
-        [::core::mem::offset_of!(FjDirGaussian, normalization_denominator) - 48usize];
-    ["Offset of field: FjDirGaussian::feedforward_numerator"]
-        [::core::mem::offset_of!(FjDirGaussian, feedforward_numerator) - 56usize];
-    ["Offset of field: FjDirGaussian::feedback_numerators"]
-        [::core::mem::offset_of!(FjDirGaussian, feedback_numerators) - 64usize];
-    ["Offset of field: FjDirGaussian::boundary_truncation_accuracy"]
-        [::core::mem::offset_of!(FjDirGaussian, boundary_truncation_accuracy) - 88usize];
-    ["Offset of field: FjDirGaussian::boundary_certification_tolerance"]
-        [::core::mem::offset_of!(FjDirGaussian, boundary_certification_tolerance) - 96usize];
-    ["Offset of field: FjDirGaussian::boundary_derivation_version"]
-        [::core::mem::offset_of!(FjDirGaussian, boundary_derivation_version) - 104usize];
+    ["Size of FjDirPart"][::core::mem::size_of::<FjDirPart>() - 216usize];
+    ["Alignment of FjDirPart"][::core::mem::align_of::<FjDirPart>() - 8usize];
+    ["Offset of field: FjDirPart::participating"]
+        [::core::mem::offset_of!(FjDirPart, participating) - 0usize];
+    ["Offset of field: FjDirPart::reduced"][::core::mem::offset_of!(FjDirPart, reduced) - 4usize];
+    ["Offset of field: FjDirPart::filter"][::core::mem::offset_of!(FjDirPart, filter) - 8usize];
+    ["Offset of field: FjDirPart::reach"][::core::mem::offset_of!(FjDirPart, reach) - 12usize];
+    ["Offset of field: FjDirPart::sigma_px"]
+        [::core::mem::offset_of!(FjDirPart, sigma_px) - 16usize];
+    ["Offset of field: FjDirPart::share"][::core::mem::offset_of!(FjDirPart, share) - 24usize];
+    ["Offset of field: FjDirPart::factor"][::core::mem::offset_of!(FjDirPart, factor) - 32usize];
+    ["Offset of field: FjDirPart::weights"][::core::mem::offset_of!(FjDirPart, weights) - 36usize];
+    ["Offset of field: FjDirPart::step"][::core::mem::offset_of!(FjDirPart, step) - 112usize];
+    ["Offset of field: FjDirPart::turn"][::core::mem::offset_of!(FjDirPart, turn) - 136usize];
+    ["Offset of field: FjDirPart::start_identity"]
+        [::core::mem::offset_of!(FjDirPart, start_identity) - 208usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct FjSpatialDir {
-    pub render_extent: FjExtent,
+    pub active: u32,
     pub full_frame_extent: FjExtent,
-    pub filter_domain_extent: FjExtent,
-    pub component_count: usize,
-    pub components: [FjDirGaussian; 4usize],
+    pub pixel_size_um: f64,
     pub recipe_hash: u64,
     pub hash: u64,
+    pub parts: [FjDirPart; 4usize],
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of FjSpatialDir"][::core::mem::size_of::<FjSpatialDir>() - 520usize];
+    ["Size of FjSpatialDir"][::core::mem::size_of::<FjSpatialDir>() - 912usize];
     ["Alignment of FjSpatialDir"][::core::mem::align_of::<FjSpatialDir>() - 8usize];
-    ["Offset of field: FjSpatialDir::render_extent"]
-        [::core::mem::offset_of!(FjSpatialDir, render_extent) - 0usize];
+    ["Offset of field: FjSpatialDir::active"]
+        [::core::mem::offset_of!(FjSpatialDir, active) - 0usize];
     ["Offset of field: FjSpatialDir::full_frame_extent"]
-        [::core::mem::offset_of!(FjSpatialDir, full_frame_extent) - 16usize];
-    ["Offset of field: FjSpatialDir::filter_domain_extent"]
-        [::core::mem::offset_of!(FjSpatialDir, filter_domain_extent) - 32usize];
-    ["Offset of field: FjSpatialDir::component_count"]
-        [::core::mem::offset_of!(FjSpatialDir, component_count) - 48usize];
-    ["Offset of field: FjSpatialDir::components"]
-        [::core::mem::offset_of!(FjSpatialDir, components) - 56usize];
+        [::core::mem::offset_of!(FjSpatialDir, full_frame_extent) - 4usize];
+    ["Offset of field: FjSpatialDir::pixel_size_um"]
+        [::core::mem::offset_of!(FjSpatialDir, pixel_size_um) - 24usize];
     ["Offset of field: FjSpatialDir::recipe_hash"]
-        [::core::mem::offset_of!(FjSpatialDir, recipe_hash) - 504usize];
-    ["Offset of field: FjSpatialDir::hash"][::core::mem::offset_of!(FjSpatialDir, hash) - 512usize];
+        [::core::mem::offset_of!(FjSpatialDir, recipe_hash) - 32usize];
+    ["Offset of field: FjSpatialDir::hash"][::core::mem::offset_of!(FjSpatialDir, hash) - 40usize];
+    ["Offset of field: FjSpatialDir::parts"]
+        [::core::mem::offset_of!(FjSpatialDir, parts) - 48usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -1143,11 +1133,10 @@ pub struct FjVisualGrain {
     pub layer_axis_block_prefix_max: [[f32; 16usize]; 3usize],
     pub recipe_hash: u64,
     pub density_layers_hash: u64,
-    pub hash: u64,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of FjVisualGrain"][::core::mem::size_of::<FjVisualGrain>() - 808usize];
+    ["Size of FjVisualGrain"][::core::mem::size_of::<FjVisualGrain>() - 800usize];
     ["Alignment of FjVisualGrain"][::core::mem::align_of::<FjVisualGrain>() - 8usize];
     ["Offset of field: FjVisualGrain::flags"]
         [::core::mem::offset_of!(FjVisualGrain, flags) - 0usize];
@@ -1239,8 +1228,6 @@ const _: () = {
         [::core::mem::offset_of!(FjVisualGrain, recipe_hash) - 784usize];
     ["Offset of field: FjVisualGrain::density_layers_hash"]
         [::core::mem::offset_of!(FjVisualGrain, density_layers_hash) - 792usize];
-    ["Offset of field: FjVisualGrain::hash"]
-        [::core::mem::offset_of!(FjVisualGrain, hash) - 800usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -1630,6 +1617,80 @@ const _: () = {
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
+pub struct FjFilmGrainRecord {
+    pub minimum_gross: f32,
+    pub maximum_gross: f32,
+    pub offset: f32,
+    pub mean_light: [f32; 17usize],
+    pub mean_density: [f32; 17usize],
+    pub correlation: [f32; 17usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of FjFilmGrainRecord"][::core::mem::size_of::<FjFilmGrainRecord>() - 216usize];
+    ["Alignment of FjFilmGrainRecord"][::core::mem::align_of::<FjFilmGrainRecord>() - 4usize];
+    ["Offset of field: FjFilmGrainRecord::minimum_gross"]
+        [::core::mem::offset_of!(FjFilmGrainRecord, minimum_gross) - 0usize];
+    ["Offset of field: FjFilmGrainRecord::maximum_gross"]
+        [::core::mem::offset_of!(FjFilmGrainRecord, maximum_gross) - 4usize];
+    ["Offset of field: FjFilmGrainRecord::offset"]
+        [::core::mem::offset_of!(FjFilmGrainRecord, offset) - 8usize];
+    ["Offset of field: FjFilmGrainRecord::mean_light"]
+        [::core::mem::offset_of!(FjFilmGrainRecord, mean_light) - 12usize];
+    ["Offset of field: FjFilmGrainRecord::mean_density"]
+        [::core::mem::offset_of!(FjFilmGrainRecord, mean_density) - 80usize];
+    ["Offset of field: FjFilmGrainRecord::correlation"]
+        [::core::mem::offset_of!(FjFilmGrainRecord, correlation) - 148usize];
+};
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FjFilmGrain {
+    pub bank_hash: u64,
+    pub sums: FjFloatSpan,
+    pub records: [FjFilmGrainRecord; 3usize],
+    pub seed: u32,
+    pub next_seed: u32,
+    pub pitch: f32,
+    pub temporal_fraction: f32,
+    pub gain: f32,
+    pub chroma_fraction: f32,
+    pub sample_pitch: f32,
+    pub calibrated_border: [u8; 4usize],
+    pub sample_extent: [f64; 2usize],
+    pub sample_step: [f64; 2usize],
+    pub sample_origin: [f64; 2usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of FjFilmGrain"][::core::mem::size_of::<FjFilmGrain>() - 752usize];
+    ["Alignment of FjFilmGrain"][::core::mem::align_of::<FjFilmGrain>() - 8usize];
+    ["Offset of field: FjFilmGrain::bank_hash"]
+        [::core::mem::offset_of!(FjFilmGrain, bank_hash) - 0usize];
+    ["Offset of field: FjFilmGrain::sums"][::core::mem::offset_of!(FjFilmGrain, sums) - 8usize];
+    ["Offset of field: FjFilmGrain::records"]
+        [::core::mem::offset_of!(FjFilmGrain, records) - 24usize];
+    ["Offset of field: FjFilmGrain::seed"][::core::mem::offset_of!(FjFilmGrain, seed) - 672usize];
+    ["Offset of field: FjFilmGrain::next_seed"]
+        [::core::mem::offset_of!(FjFilmGrain, next_seed) - 676usize];
+    ["Offset of field: FjFilmGrain::pitch"][::core::mem::offset_of!(FjFilmGrain, pitch) - 680usize];
+    ["Offset of field: FjFilmGrain::temporal_fraction"]
+        [::core::mem::offset_of!(FjFilmGrain, temporal_fraction) - 684usize];
+    ["Offset of field: FjFilmGrain::gain"][::core::mem::offset_of!(FjFilmGrain, gain) - 688usize];
+    ["Offset of field: FjFilmGrain::chroma_fraction"]
+        [::core::mem::offset_of!(FjFilmGrain, chroma_fraction) - 692usize];
+    ["Offset of field: FjFilmGrain::sample_pitch"]
+        [::core::mem::offset_of!(FjFilmGrain, sample_pitch) - 696usize];
+    ["Offset of field: FjFilmGrain::calibrated_border"]
+        [::core::mem::offset_of!(FjFilmGrain, calibrated_border) - 700usize];
+    ["Offset of field: FjFilmGrain::sample_extent"]
+        [::core::mem::offset_of!(FjFilmGrain, sample_extent) - 704usize];
+    ["Offset of field: FjFilmGrain::sample_step"]
+        [::core::mem::offset_of!(FjFilmGrain, sample_step) - 720usize];
+    ["Offset of field: FjFilmGrain::sample_origin"]
+        [::core::mem::offset_of!(FjFilmGrain, sample_origin) - 736usize];
+};
+#[repr(C)]
+#[derive(Copy, Clone)]
 pub struct FjPreparedHostData {
     pub route: u32,
     pub capture_polarity: u32,
@@ -1642,10 +1703,7 @@ pub struct FjPreparedHostData {
     pub auto_exposure: FjAutoExposure,
     pub film_development: FjFilmDevelopment,
     pub dir_couplers: FjDirCouplers,
-    pub scanner_bounds: FjDensityBounds,
-    pub enlarger_film_bounds: FjDensityBounds,
     pub scanner_spectra: FjScannerSpectra,
-    pub scanner_lut: FjScannerLut,
     pub scanner_correction: FjScannerCorrection,
     pub scanner_post: FjScannerPostEffects,
     pub output_color: FjOutputColor,
@@ -1655,10 +1713,12 @@ pub struct FjPreparedHostData {
     pub grain: FjVisualGrain,
     pub effects: FjFilmEffects,
     pub noise: FjStaticNoise,
+    pub film_grain: *const FjFilmGrain,
+    pub enlarger_exposure_abs_bound: f64,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of FjPreparedHostData"][::core::mem::size_of::<FjPreparedHostData>() - 6824usize];
+    ["Size of FjPreparedHostData"][::core::mem::size_of::<FjPreparedHostData>() - 7544usize];
     ["Alignment of FjPreparedHostData"][::core::mem::align_of::<FjPreparedHostData>() - 8usize];
     ["Offset of field: FjPreparedHostData::route"]
         [::core::mem::offset_of!(FjPreparedHostData, route) - 0usize];
@@ -1682,32 +1742,167 @@ const _: () = {
         [::core::mem::offset_of!(FjPreparedHostData, film_development) - 344usize];
     ["Offset of field: FjPreparedHostData::dir_couplers"]
         [::core::mem::offset_of!(FjPreparedHostData, dir_couplers) - 560usize];
-    ["Offset of field: FjPreparedHostData::scanner_bounds"]
-        [::core::mem::offset_of!(FjPreparedHostData, scanner_bounds) - 728usize];
-    ["Offset of field: FjPreparedHostData::enlarger_film_bounds"]
-        [::core::mem::offset_of!(FjPreparedHostData, enlarger_film_bounds) - 760usize];
     ["Offset of field: FjPreparedHostData::scanner_spectra"]
-        [::core::mem::offset_of!(FjPreparedHostData, scanner_spectra) - 792usize];
-    ["Offset of field: FjPreparedHostData::scanner_lut"]
-        [::core::mem::offset_of!(FjPreparedHostData, scanner_lut) - 912usize];
+        [::core::mem::offset_of!(FjPreparedHostData, scanner_spectra) - 752usize];
     ["Offset of field: FjPreparedHostData::scanner_correction"]
-        [::core::mem::offset_of!(FjPreparedHostData, scanner_correction) - 936usize];
+        [::core::mem::offset_of!(FjPreparedHostData, scanner_correction) - 872usize];
     ["Offset of field: FjPreparedHostData::scanner_post"]
-        [::core::mem::offset_of!(FjPreparedHostData, scanner_post) - 952usize];
+        [::core::mem::offset_of!(FjPreparedHostData, scanner_post) - 888usize];
     ["Offset of field: FjPreparedHostData::output_color"]
-        [::core::mem::offset_of!(FjPreparedHostData, output_color) - 1000usize];
+        [::core::mem::offset_of!(FjPreparedHostData, output_color) - 936usize];
     ["Offset of field: FjPreparedHostData::print"]
-        [::core::mem::offset_of!(FjPreparedHostData, print) - 1296usize];
+        [::core::mem::offset_of!(FjPreparedHostData, print) - 1232usize];
     ["Offset of field: FjPreparedHostData::optics"]
-        [::core::mem::offset_of!(FjPreparedHostData, optics) - 1520usize];
+        [::core::mem::offset_of!(FjPreparedHostData, optics) - 1424usize];
     ["Offset of field: FjPreparedHostData::spatial_dir"]
-        [::core::mem::offset_of!(FjPreparedHostData, spatial_dir) - 4576usize];
+        [::core::mem::offset_of!(FjPreparedHostData, spatial_dir) - 4896usize];
     ["Offset of field: FjPreparedHostData::grain"]
-        [::core::mem::offset_of!(FjPreparedHostData, grain) - 5096usize];
+        [::core::mem::offset_of!(FjPreparedHostData, grain) - 5808usize];
     ["Offset of field: FjPreparedHostData::effects"]
-        [::core::mem::offset_of!(FjPreparedHostData, effects) - 5904usize];
+        [::core::mem::offset_of!(FjPreparedHostData, effects) - 6608usize];
     ["Offset of field: FjPreparedHostData::noise"]
-        [::core::mem::offset_of!(FjPreparedHostData, noise) - 6736usize];
+        [::core::mem::offset_of!(FjPreparedHostData, noise) - 7440usize];
+    ["Offset of field: FjPreparedHostData::film_grain"]
+        [::core::mem::offset_of!(FjPreparedHostData, film_grain) - 7528usize];
+    ["Offset of field: FjPreparedHostData::enlarger_exposure_abs_bound"]
+        [::core::mem::offset_of!(FjPreparedHostData, enlarger_exposure_abs_bound) - 7536usize];
+};
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FjGaussianKernelInput {
+    pub radius: i32,
+    pub sigma_px: f32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of FjGaussianKernelInput"][::core::mem::size_of::<FjGaussianKernelInput>() - 8usize];
+    ["Alignment of FjGaussianKernelInput"]
+        [::core::mem::align_of::<FjGaussianKernelInput>() - 4usize];
+    ["Offset of field: FjGaussianKernelInput::radius"]
+        [::core::mem::offset_of!(FjGaussianKernelInput, radius) - 0usize];
+    ["Offset of field: FjGaussianKernelInput::sigma_px"]
+        [::core::mem::offset_of!(FjGaussianKernelInput, sigma_px) - 4usize];
+};
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FjGaussianKernelView {
+    pub radius: i32,
+    pub sigma_px: f32,
+    pub weights: FjFloatSpan,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of FjGaussianKernelView"][::core::mem::size_of::<FjGaussianKernelView>() - 24usize];
+    ["Alignment of FjGaussianKernelView"][::core::mem::align_of::<FjGaussianKernelView>() - 8usize];
+    ["Offset of field: FjGaussianKernelView::radius"]
+        [::core::mem::offset_of!(FjGaussianKernelView, radius) - 0usize];
+    ["Offset of field: FjGaussianKernelView::sigma_px"]
+        [::core::mem::offset_of!(FjGaussianKernelView, sigma_px) - 4usize];
+    ["Offset of field: FjGaussianKernelView::weights"]
+        [::core::mem::offset_of!(FjGaussianKernelView, weights) - 8usize];
+};
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FjGaussianKernelFailure {
+    pub reason: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of FjGaussianKernelFailure"][::core::mem::size_of::<FjGaussianKernelFailure>() - 4usize];
+    ["Alignment of FjGaussianKernelFailure"]
+        [::core::mem::align_of::<FjGaussianKernelFailure>() - 4usize];
+    ["Offset of field: FjGaussianKernelFailure::reason"]
+        [::core::mem::offset_of!(FjGaussianKernelFailure, reason) - 0usize];
+};
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FjDirStartInput {
+    pub sigma_px: f64,
+    pub width: i32,
+    pub height: i32,
+    pub identity: u64,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of FjDirStartInput"][::core::mem::size_of::<FjDirStartInput>() - 24usize];
+    ["Alignment of FjDirStartInput"][::core::mem::align_of::<FjDirStartInput>() - 8usize];
+    ["Offset of field: FjDirStartInput::sigma_px"]
+        [::core::mem::offset_of!(FjDirStartInput, sigma_px) - 0usize];
+    ["Offset of field: FjDirStartInput::width"]
+        [::core::mem::offset_of!(FjDirStartInput, width) - 8usize];
+    ["Offset of field: FjDirStartInput::height"]
+        [::core::mem::offset_of!(FjDirStartInput, height) - 12usize];
+    ["Offset of field: FjDirStartInput::identity"]
+        [::core::mem::offset_of!(FjDirStartInput, identity) - 16usize];
+};
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FjDirStartView {
+    pub weights: FjDoubleSpan,
+    pub identity: u64,
+    pub width: i32,
+    pub height: i32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of FjDirStartView"][::core::mem::size_of::<FjDirStartView>() - 32usize];
+    ["Alignment of FjDirStartView"][::core::mem::align_of::<FjDirStartView>() - 8usize];
+    ["Offset of field: FjDirStartView::weights"]
+        [::core::mem::offset_of!(FjDirStartView, weights) - 0usize];
+    ["Offset of field: FjDirStartView::identity"]
+        [::core::mem::offset_of!(FjDirStartView, identity) - 16usize];
+    ["Offset of field: FjDirStartView::width"]
+        [::core::mem::offset_of!(FjDirStartView, width) - 24usize];
+    ["Offset of field: FjDirStartView::height"]
+        [::core::mem::offset_of!(FjDirStartView, height) - 28usize];
+};
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FjDirStartFailure {
+    pub reason: u32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of FjDirStartFailure"][::core::mem::size_of::<FjDirStartFailure>() - 4usize];
+    ["Alignment of FjDirStartFailure"][::core::mem::align_of::<FjDirStartFailure>() - 4usize];
+    ["Offset of field: FjDirStartFailure::reason"]
+        [::core::mem::offset_of!(FjDirStartFailure, reason) - 0usize];
+};
+pub type FjDirStartQuery = ::core::option::Option<
+    unsafe extern "C" fn(
+        arg1: *mut ::core::ffi::c_void,
+        arg2: *const FjDirStartInput,
+        arg3: *mut FjDirStartView,
+        arg4: *mut FjDirStartFailure,
+        arg5: *mut FjErrorBuffer,
+    ) -> FjStatus,
+>;
+pub type FjGaussianQuery = ::core::option::Option<
+    unsafe extern "C" fn(
+        arg1: *mut ::core::ffi::c_void,
+        arg2: *const FjGaussianKernelInput,
+        arg3: *mut FjGaussianKernelView,
+        arg4: *mut FjGaussianKernelFailure,
+        arg5: *mut FjErrorBuffer,
+    ) -> FjStatus,
+>;
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct FjHostPreparation {
+    pub user: *mut ::core::ffi::c_void,
+    pub gaussian: FjGaussianQuery,
+    pub dir_start: FjDirStartQuery,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of FjHostPreparation"][::core::mem::size_of::<FjHostPreparation>() - 24usize];
+    ["Alignment of FjHostPreparation"][::core::mem::align_of::<FjHostPreparation>() - 8usize];
+    ["Offset of field: FjHostPreparation::user"]
+        [::core::mem::offset_of!(FjHostPreparation, user) - 0usize];
+    ["Offset of field: FjHostPreparation::gaussian"]
+        [::core::mem::offset_of!(FjHostPreparation, gaussian) - 8usize];
+    ["Offset of field: FjHostPreparation::dir_start"]
+        [::core::mem::offset_of!(FjHostPreparation, dir_start) - 16usize];
 };
 unsafe extern "C" {
     pub fn fj_cuda_create(out_cuda: *mut *mut FjCuda, error: *mut FjErrorBuffer) -> FjStatus;
@@ -1730,9 +1925,44 @@ unsafe extern "C" {
         frame: *const FjFrame,
         submission: *const FjSubmission,
         prepared: *const FjPreparedHostData,
+        host_preparation: *const FjHostPreparation,
         abort_callback: FjAbortCallback,
         error: *mut FjErrorBuffer,
     ) -> FjRenderOutcome;
+}
+unsafe extern "C" {
+    pub fn fj_cuda_retire_context(
+        cuda: *mut FjCuda,
+        identity: *const FjCudaRetirement,
+        error: *mut FjErrorBuffer,
+    ) -> FjStatus;
+}
+unsafe extern "C" {
+    pub fn fj_cuda_metering(
+        bounds: *const FjRect,
+        method: u32,
+        out: *mut FjAutoExposure,
+        error: *mut FjErrorBuffer,
+    ) -> FjStatus;
+}
+unsafe extern "C" {
+    pub fn fj_cuda_trace_flags() -> u32;
+}
+unsafe extern "C" {
+    pub fn fj_cuda_trace_cutoff(text: FjStringView);
+}
+unsafe extern "C" {
+    pub fn fj_cuda_trace_failure(text: FjStringView);
+}
+unsafe extern "C" {
+    pub fn fj_cuda_trace_startup(text: FjStringView);
+}
+unsafe extern "C" {
+    pub fn fj_cuda_trace_submission(
+        frame: *const FjFrame,
+        submission: *const FjSubmission,
+        reused: u32,
+    );
 }
 unsafe extern "C" {
     pub fn fj_cuda_retire_instance(

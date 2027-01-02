@@ -9,24 +9,29 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <condition_variable>
 #include <limits>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <cuda_runtime_api.h>
 
 #include "Cuda/JuicerCudaFailure.h"
+#include "Cuda/JuicerCudaGrainV2.h"
 
-#include "Cuda/JuicerCudaDeviceLedger.h"
+#include "Cuda/Resources/TrackedResources.h"
 #include "Cuda/Diffusion/JuicerCudaDiffusionResources.h"
 #include "Cuda/JuicerCudaPayloads.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceCore.h"
 #include "RenderValues.h"
 
 struct FjHostPreparation;
+struct FjFilmGrain;
 
 struct JuicerCudaAutoExposurePartial {
     static constexpr int kLaneCount = 4;
@@ -52,91 +57,39 @@ struct JuicerCudaAutoExposureDeviceState {
 
 namespace JuicerCuda {
 
+    struct FrameDeviceAllocations {
+        // A key may be reused while an older ledger-only record still owns its
+        // reservation. Keep both nodes even if a destination map rejects one.
+        std::multimap<void*, TrackedDeviceBuffer> records;
+        bool active = true;
+    };
+
+    // Borrowed only for the two reap passes of one scratch checkpoint.
+    struct HalationCarrierHandoff {
+        const ResourceManager::SubmissionTransaction& transaction;
+        ResourceManager::ScratchRequestExtent extent;
+        FrameDeviceAllocations& frame;
+        void*& carrier;
+    };
+
     struct FocusedRouteResourceInput;
     struct PrintResourceInput;
     struct StaticNoiseInput;
+    struct LargeScratchTransitionReclaimStats;
+    struct PostFrameScratchShedStats;
 
-    // Focused print-preparation contract:
-    // - producer: complete Rust preparation supplies resolved descriptors and host inputs;
-    //   consumers: prepare_print_resources() and pack_print_cuda_payloads().
-    // - update frequency: descriptor miss only; descriptor hits perform no asset lookup,
-    //   spectral derivation, profile packing, allocation, or upload.
-    // - layouts/units: canonical 81-sample host/device spectra, capture-film spectral density,
-    //   resolved density curves on the selected Float32 logE axis, and C/M/Y channel order.
-    //   Filter values are Kodak CC units.
-    // - ownership/lifetime: host inputs borrow held preparation storage for the immediate call;
-    //   device arrays and scalar results are exact-context/epoch Resources residency exposed
-    //   through PreparedCudaFrame.
-    // - schema/hash: profile-table schema v2 separates resolved density-table content from selected
-    //   stock identity. Balance/preflash schema v2 retain stock identity without creative curves.
-    //   Descriptors exclude file discovery, CUDA pointers, frame tokens, and launch policy.
-    // - preparation point: Root's prepared-frame boundary.
-    // - disabled behavior: disabled preflash has zero descriptor identity and no upload.
-    struct PrintProfileTablesDescriptor {
-        static constexpr std::uint32_t kSchemaVersion = 2u;
-
-        std::uint64_t printProfileAssetVersionToken = 0;
-        std::uint64_t densityCurvesHash = 0;
-        std::uint64_t sensitivitiesHash = 0;
-        std::uint32_t densitySampleCount = 0;
-        std::uint32_t spectralSampleCount = 0;
-        std::uint64_t hash = 0;
-    };
-
-    struct PrintFilmDensityTablesDescriptor {
-        static constexpr std::uint32_t kSchemaVersion = 1u;
-
-        std::uint64_t filmProfileAssetVersionToken = 0;
-        std::uint64_t densityTablesHash = 0;
-        std::uint32_t spectralSampleCount = 0;
-        std::uint64_t hash = 0;
-    };
-
-    struct FilteredPrintIlluminantDescriptor {
-        static constexpr std::uint32_t kSchemaVersion = 1u;
-
-        std::uint64_t printIlluminantHash = 0;
-        std::uint64_t dichroicResourceHash = 0;
-        CmyCcTriplet cmyCc{};
-        bool preflash = false;
-        std::uint64_t hash = 0;
-    };
-
-    struct PrintPreflashRawDescriptor {
-        static constexpr std::uint32_t kSchemaVersion = 2u;
-
-        std::uint64_t filmProfileAssetVersionToken = 0;
-        std::uint64_t printProfileAssetVersionToken = 0;
-        std::uint64_t filteredPreflashIlluminantHash = 0;
-        std::uint64_t hash = 0;
-    };
-
-    struct PrintBalanceDescriptor {
-        static constexpr std::uint32_t kSchemaVersion = 3u;
-
-        std::uint64_t filmProfileAssetVersionToken = 0;
-        std::uint64_t filmRawRecipeHash = 0;
-        std::uint64_t filmDevelopRecipeHash = 0;
-        std::uint64_t printProfileAssetVersionToken = 0;
-        std::uint64_t filteredMainIlluminantHash = 0;
-        float cameraExposureCompensationEv = 0.0f;
-        std::uint64_t printBalanceRecipeHash = 0;
-        std::uint64_t hash = 0;
-    };
-
+    // Rust-derived device identities for one exact-context Print owner.
     struct PrintResourceDescriptors {
-        PrintProfileTablesDescriptor profileTables{};
-        PrintFilmDensityTablesDescriptor filmDensityTables{};
-        FilteredPrintIlluminantDescriptor mainIlluminant{};
-        FilteredPrintIlluminantDescriptor preflashIlluminant{};
-        PrintPreflashRawDescriptor preflashRaw{};
-        PrintBalanceDescriptor balance{};
+        std::uint64_t filmDensityTablesHash = 0;
+        std::uint64_t profileTablesHash = 0;
+        std::uint64_t mainIlluminantHash = 0;
+        std::uint64_t preflashIlluminantHash = 0;
+        CmyCcTriplet mainCmyCc{};
         bool preflashActive = false;
-        std::uint64_t hash = 0;
     };
 
     struct PrintPreparedView {
-        ScanTablesPayload filmDensityTables{};
+        FilmDensityTablesPayload filmDensityTables{};
         DeviceCurveView printSensC{};
         DeviceCurveView printSensM{};
         DeviceCurveView printSensY{};
@@ -144,7 +97,6 @@ namespace JuicerCuda {
         DeviceCurveView printDcM{};
         DeviceCurveView printDcY{};
         const float* mainIlluminant = nullptr;
-        const float* mainIlluminantHost = nullptr;
         const float* preflashIlluminant = nullptr;
         int spectralSampleCount = 0;
         float preflashRawCmy[3] = {0.0f, 0.0f, 0.0f};
@@ -153,9 +105,6 @@ namespace JuicerCuda {
         std::uint64_t profileTablesHash = 0;
         std::uint64_t mainIlluminantHash = 0;
         std::uint64_t preflashIlluminantHash = 0;
-        std::uint64_t preflashRawHash = 0;
-        std::uint64_t balanceHash = 0;
-        std::uint64_t preparationHash = 0;
         bool preflashActive = false;
         bool active = false;
     };
@@ -163,7 +112,6 @@ namespace JuicerCuda {
     struct PrintCudaPayloadPack {
         PrintExposePayload expose{};
         PrintDevelopPayload develop{};
-        float printRawScale = 1.0f;
     };
 
     struct AutoExposurePreviewDescriptor {
@@ -193,8 +141,8 @@ namespace JuicerCuda {
 
 // Enqueues auto-exposure metering and writes the exposure scale to device output. This
 // function does not synchronize; it only enqueues work on the given stream.
-// Returns 0 on success, non-zero on failure; on failure outErrorMsg points to a stable message.
-extern "C" int juicer_cuda_auto_exposure_meter_to_device(
+// Reports rejected inputs and CUDA failures at their origin.
+bool juicer_cuda_auto_exposure_meter_to_device(
     const void* srcDeviceBase,
     std::size_t srcRowBytes,
     JuicerCuda::AutoExposurePreviewDescriptor descriptor,
@@ -202,17 +150,17 @@ extern "C" int juicer_cuda_auto_exposure_meter_to_device(
     JuicerCudaAutoExposureScratch scratch,
     JuicerCudaAutoExposureDeviceState outState,
     void* cudaStreamOpaque,
-    const char** outErrorMsg);
+    JuicerCuda::Failure& failure);
 
 // Builds separable center-weighted metering weights (wX/wY) on the GPU. This function does not
 // synchronize; it only enqueues work on the given stream.
-extern "C" int juicer_cuda_auto_exposure_build_center_weight_tables(
+bool juicer_cuda_auto_exposure_build_center_weight_tables(
     int meterWidth,
     int meterHeight,
     float* weightsX,
     float* weightsY,
     void* cudaStreamOpaque,
-    const char** outErrorMsg);
+    JuicerCuda::Failure& failure);
 
 namespace JuicerCuda {
 
@@ -232,85 +180,97 @@ namespace JuicerCuda {
         std::string profileKey;
         int scanRoute = 0;
         int capturePolarity = 0;
+        std::uint64_t submissionId = 0;
+        std::uint64_t frameToken = 0;
+        std::uint64_t scannerHash = 0;
+        std::uint64_t scannedProfileAssetVersion = 0;
+        std::string paperProfileKey;
+    };
+
+    struct ScanErrorBuffer {
+        int* device = nullptr;
+        int* host = nullptr;
+        cudaEvent_t event = nullptr;
     };
 
     struct Resources {
+        struct GaussianAllocation {
+            const std::uint64_t key = 0;
+            float* const weights = nullptr;
+            const std::size_t bytes = 0;
+            std::size_t slots = 0;
+        };
+
+        // One lease per distinct allocation used by any of the 15 Gaussian slots.
+        using GaussianFrameUses = std::array<std::shared_ptr<const GaussianAllocation>, 15>;
+
         struct PendingFrameUseEvent {
-            void* eventOpaque = nullptr;
+            RetiredEvent event;
+            bool recorded = false;
+            bool uploadedTables = false;
+            void* stream = nullptr;
+            GaussianFrameUses gaussianUses{};
         };
 
         enum class RetireKind : std::uint8_t {
             DeviceFree = 0,
             HostPinnedFree = 1,
-            EventDestroy = 2
+            EventOnly = 2
         };
 
         struct RetireEntry {
-            void* ptr = nullptr;
+            PinnedBuffer pinnedBuffer;
             std::size_t bytes = 0;
             RetireKind kind = RetireKind::DeviceFree;
             bool scratchTier = false;
-            void* doneEventOpaque = nullptr; // cudaEvent_t recorded once for this entry.
+            RetiredEvent completion;
             bool requiresContextDrain = false;
-            DeviceByteReservation deviceReservation;
+            bool completionRecorded = false;
+            bool stagingActive = false;
+            ResourceManager::ScratchRequestExtent halationCarrier{};
+            TrackedDeviceBuffer deviceBuffer;
 
             RetireEntry() noexcept = default;
+            ~RetireEntry() = default;
             RetireEntry(const RetireEntry&) = delete;
             RetireEntry& operator=(const RetireEntry&) = delete;
             RetireEntry(RetireEntry&&) noexcept = default;
-            RetireEntry& operator=(RetireEntry&&) noexcept = default;
+            RetireEntry& operator=(RetireEntry&&) = delete;
         };
 
-        struct DeviceSpectralTables {
+        struct DeviceFilmDensityTables {
             float* epsC = nullptr;
             float* epsM = nullptr;
             float* epsY = nullptr;
-            float* Ax = nullptr;
-            float* Ay = nullptr;
-            float* Az = nullptr;
             float* baseDensityMin = nullptr;
             int K = 0;
-            int hasBaseline = 0;
-            float invYn = 1.0f;
-        };
-
-        struct DeviceScanRange {
-            int mediumIsNegative = 1;
-            float min_cmy[3] = {0.0f, 0.0f, 0.0f};
-            float inv_max_cmy[3] = {1.0f, 1.0f, 1.0f};
-        };
-
-        struct DeviceSpectralLut {
-            float* log2PchipXYZ = nullptr; // canonical layout: ((C*res + M)*res + Y) * 3 + XYZ
-            float* slopeC = nullptr;
-            float* slopeM = nullptr;
-            float* slopeY = nullptr;
-            float* cellMin = nullptr; // layout: ((C*(res-1) + M)*(res-1) + Y) * 3 + XYZ
-            float* cellMax = nullptr;
-            std::uint32_t res = 0;
-            std::uint64_t hash = 0;
-
-            bool canonical_ready() const noexcept {
-                return log2PchipXYZ && slopeC && slopeM && slopeY && cellMin && cellMax && res >= 2u;
-            }
         };
 
         struct DeviceGaussianKernel {
             float* weights = nullptr;
+            // Radius and sigma are in pixels on the grid that consumes these weights.
             int radius = 0;
             float sigma = 0.0f;
         };
 
-        struct DeviceSpatialDirBoundary {
+        struct DirStarts {
+            bool complete = false;
             double* weights = nullptr;
             std::size_t bytes = 0;
-            int horizontalLength = 0;
-            int verticalLength = 0;
-            int horizontalTerminalSize = 0;
-            int verticalTerminalSize = 0;
-            std::array<double, 9> horizontalTerminalMatrix{};
-            std::array<double, 9> verticalTerminalMatrix{};
+            double sigmaPixels = 0;
+            int width = 0;
+            int height = 0;
             std::uint64_t identity = 0;
+        };
+
+        // A failed resize may replace one array before its peers. Keep each
+        // physical length until the owning allocation is retired.
+        struct DirReceiver {
+            float* shares = nullptr;
+            double* scale = nullptr;
+            double* hold = nullptr;
+            int shareCount = 0;
+            int scaleCount = 0;
         };
 
         struct DeviceOpticsScratch {
@@ -319,20 +279,37 @@ namespace JuicerCuda {
             float* rgbB = nullptr;
             float* tmp = nullptr;
             float* blurred = nullptr;
+            std::size_t blurredCapacityElements = 0;
             float* aux = nullptr;
             float* grainTmp = nullptr;
             float* grainTmpShared = nullptr;
             GrainFrameUniforms* grainFrameUniforms = nullptr;
-            float* gateTransmittance = nullptr;
-            float* filmDustTransmittance = nullptr;
             int width = 0;
             int height = 0;
             std::size_t capacityElements = 0;
+
+            bool operator==(const DeviceOpticsScratch&) const = default;
+        };
+
+        struct DefectTransmittanceView {
+            struct Plane {
+                float* pixels = nullptr;
+                std::size_t capacityElements = 0;
+
+                bool operator==(const Plane&) const = default;
+            };
+
+            Plane filmDust;
+            Plane gate;
             int gateWidth = 0;
             int gateHeight = 0;
-            std::size_t gateTransmittanceCapacityElements = 0;
-            std::size_t filmDustCapacityElements = 0;
+
+            bool operator==(const DefectTransmittanceView&) const = default;
         };
+
+        // The returned pointers borrow storage under the retained scratch lease.
+        // Inventory readers must hold m or exclude preparation and retirement.
+        [[nodiscard]] DefectTransmittanceView defect_transmittance() const noexcept;
 
         struct DeviceSpatialDirScratch {
             float* rawCorrectionY = nullptr;
@@ -349,13 +326,30 @@ namespace JuicerCuda {
             float* logRawR = nullptr;
             int width = 0;
             int height = 0;
+            // All owned DIR planes have this capacity. filterTemp borrows the
+            // independently sized shared temporary for the current extent.
             std::size_t capacityElements = 0;
+
+            bool operator==(const DeviceSpatialDirScratch&) const = default;
+
+            [[nodiscard]] bool has_owned_filtered_plane() const noexcept {
+                return filteredCorrectionC || filteredCorrectionM || filteredCorrectionY;
+            }
         };
 
         struct PendingScanErrorReadback {
+            void* stream = nullptr;
             int* host = nullptr;
-            void* eventOpaque = nullptr;
+            cudaEvent_t event = nullptr;
             ScanErrorReadbackIdentity identity{};
+            bool hasReadback = false;
+        };
+
+        struct ScanErrorBufferSlot {
+            PinnedBuffer host;
+            RetiredEvent event;
+            int* device = nullptr;
+            bool leased = false;
         };
 
         // Eight-byte-aligned identity, residency, pointer, and container state is grouped first
@@ -364,19 +358,20 @@ namespace JuicerCuda {
         ResourceManager::DeviceContextKey ownerContextKey{};
         std::uint64_t contextEpoch = 0;
         std::shared_ptr<DeviceAllocationLedger> deviceLedger;
-        std::map<void*, DeviceByteReservation> deviceAllocationRecords;
-        std::map<void*, DeviceByteReservation>
+        TrackedDeviceAllocations deviceAllocationRecords;
+        TrackedDeviceAllocations
             contextLossOnlyDeviceAllocationRecords;
-        // Owns immutable Gaussian weights for this exact context/epoch. Named
-        // Gaussian slots below are non-owning views into this cache.
-        std::map<std::uint64_t, float*> gaussianKernelCache;
+        std::list<FrameDeviceAllocations> frameDeviceAllocations;
+        // Reusable keys have at least one active slot. Allocations removed from
+        // this index remain resident until the last frame and its event release them.
+        std::map<std::uint64_t, GaussianAllocation*> gaussianKernelCache;
+        std::map<float*, std::shared_ptr<GaussianAllocation>> gaussianAllocations;
         Diffusion::DiffusionContextResources diffusion;
         std::uint64_t filmFinalSensitivityHash = 0;
         std::uint64_t filmDensityCurvesHash = 0;
+        std::uint64_t filmLogExposureHash = 0;
         std::uint64_t filmDensityLayersHash = 0;
         std::uint64_t filmDirHash = 0;
-        std::uint64_t routeDensityBoundsHash = 0;
-        std::uint64_t routeScannerDescriptorHash = 0;
         std::uint64_t outputGamutTableHash = 0;
         std::uint64_t outputGamutRecipeHash = 0;
         std::size_t retireBytes = 0;
@@ -389,7 +384,6 @@ namespace JuicerCuda {
         // Shared single-plane W×H float scratch used as a blur/unsharp intermediate.
         // Spatial DIR and scanner optics reuse this to reduce peak VRAM.
         float* sharedTmpPlane = nullptr;
-        void* unfencedFrameUseStreamOpaque = nullptr;
         std::size_t sharedTmpCapacityElements = 0;
         std::uint64_t retainedScratchLeaseGeneration = 0;
 
@@ -403,9 +397,6 @@ namespace JuicerCuda {
         std::uint64_t printProfileTablesDescriptorHash = 0;
         std::uint64_t printMainIlluminantDescriptorHash = 0;
         std::uint64_t printPreflashIlluminantDescriptorHash = 0;
-        std::uint64_t printPreflashRawDescriptorHash = 0;
-        std::uint64_t printBalanceDescriptorHash = 0;
-        std::uint64_t printPreparationDescriptorHash = 0;
 
         // The selected TC method owns one integrated 192x192x4 table.
         float* filmTcLut = nullptr;
@@ -414,24 +405,30 @@ namespace JuicerCuda {
         // The active output space owns one 64x720 Cmax table for this exact
         // context/epoch. Prepared views borrow this pointer.
         float* outputGamutCmax = nullptr;
+        struct GrainV2Slot {
+            GrainV2::FilmQuad* bank = nullptr;
+            FjStatus failure{FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
+            bool loading = true;
+            std::condition_variable ready;
+        };
+        std::map<std::uint64_t, std::shared_ptr<GrainV2Slot>> grainV2Banks;
 
         // Submitted prepared-frame use events retained until reuse-gating waits can observe
         // completion. These events are never recorded again after insertion.
         std::vector<PendingFrameUseEvent> pendingFrameUseEvents;
         // Deferred frees to avoid blocking synchronize/free in hot paths.
         std::vector<RetireEntry> retireQueue;
+        // Scratch attachment preparation owns these under the native call gate.
         // Completed untimed cudaEvent_t handles available for later completion fences.
-        std::vector<void*> completionEventPoolOpaque;
-        // Submitted readbacks retained after a prepared frame releases its exclusive scan-error
-        // stage. These entries are not reusable workspace.
+        std::vector<RetiredEvent> completionEventPool;
+        // Scan-error leases remain pending until their original stream event completes.
         std::vector<PendingScanErrorReadback> pendingScanErrorReadbacks;
+        std::vector<ScanErrorBufferSlot> scanErrorBuffers;
 
         DeviceCurve densB;
         DeviceCurve densG;
         DeviceCurve densR;
-        DeviceCurve dirDensB;
-        DeviceCurve dirDensG;
-        DeviceCurve dirDensR;
+        std::array<DirReceiver, 3> dirReceivers{};
         DeviceCurve sensB;
         DeviceCurve sensG;
         DeviceCurve sensR;
@@ -451,28 +448,24 @@ namespace JuicerCuda {
         DeviceCurve printSensM;
         DeviceCurve printSensY;
 
-        DeviceSpectralLut scanNegativeLut;
-        DeviceSpectralLut scanPrintLut;
         float* densityCurvesLayers[3][3] = {{nullptr, nullptr, nullptr},
                                             {nullptr, nullptr, nullptr},
                                             {nullptr, nullptr, nullptr}};
 
         // Focused print resources carry the accepted preparation descriptor identities.
-        DeviceSpectralTables printFilmDensityTables;
+        DeviceFilmDensityTables printFilmDensityTables;
 
-        // Serializes multi-step serving mutations. Always take this mutex before `m`.
+        // Serializes multi-step serving mutations.
         std::mutex servingUpdateMutex;
-        // Serializes only the pointer-to-accounting-token ownership table.
+        // Protects pointer-keyed device allocation records, including context-loss-only records.
         std::mutex deviceAllocationRecordsMutex;
-        // Leaf lock for per-device CUDA resource state. Do not wait on external work while held.
+        // Protects per-device CUDA resource state. Keep waits on external work outside m.
+        // When nested, acquire servingUpdateMutex, then m, then deviceAllocationRecordsMutex.
         std::mutex m;
 
-        DeviceScanRange scanNegativeRange;
-        DeviceScanRange scanPrintRange;
         DeviceOpticsScratch scannerScratch;
         DeviceSpatialDirScratch spatialDirScratch;
-        std::array<DeviceGaussianKernel, 4> spatialDirKernels{};
-        std::array<DeviceSpatialDirBoundary, 4> spatialDirBoundaries{};
+        std::array<DirStarts, 4> dirStarts{};
         DeviceGaussianKernel grainDyeKernel[3][3];
 
         // Four-byte scalar and fixed-array state follows the aligned resource owners.
@@ -489,23 +482,26 @@ namespace JuicerCuda {
         int wangHeight = 0;
         int wangCount = 0;
         int wangColors = 0;
-        int printPreflashShapeK = 0;
         int printIllumK = 0;
         int printPreflashIllumK = 0;
-        float printBalanceFactorMidgray = 1.0f;
-        float printBalanceFactorMidgrayComp = 1.0f;
-        float printBalanceNormalizer = 1.0f;
         int filmTcLutExtent = 0;
         int densityCurvesLayersChannelN[3] = {0, 0, 0};
-        float printPreflashRaw[3] = {0.0f, 0.0f, 0.0f};
-        std::array<float, 81> printIllumFilteredHost{};
-        std::array<float, 81> printPreflashIllumFilteredHost{};
 
         Spektrafilm::RgbToRawMethod filmRgbToRawMethod = Spektrafilm::RgbToRawMethod::Hanatos2025;
-        bool printPreflashValid = false;
-        bool printIllumFilteredHostValid = false;
-        bool printPreflashIllumFilteredHostValid = false;
+        // Native admission serializes preparation through the frame fence.
+        // Completeness permits use on that stream. Other calls must join its event.
+        bool tableUploadPending = false;
+        bool completionFailed = false;
+        bool filmComplete = false;
+        bool outputGamutComplete = false;
+        bool printFilmDensityComplete = false;
+        bool printProfileComplete = false;
+        bool printMainComplete = false;
+        bool printPreflashComplete = false;
+        bool noiseComplete = false;
+        void invalidate_tables() noexcept;
         bool frameUseFenceQuarantined = false;
+        bool gaussianUploadUnfenced = false;
         bool contextInvalidatedByProvenLoss = false;
 
         Resources(
@@ -519,9 +515,39 @@ namespace JuicerCuda {
 
     private:
         friend struct DeferredDestroyQueue;
+        friend bool drain_for_context_retire(Resources& resources, Failure& outError) noexcept;
+        friend void invalidate_resources_after_proven_context_loss(Resources& resources) noexcept;
+        friend bool ensure_optics_scratch(Resources& resources,
+                                          const ResourceManager::ScratchRequestDescriptor& request,
+                                          std::uint64_t expectedLease,
+                                          void* streamOpaque,
+                                          bool& outCanRetry,
+                                          Failure& outError);
+        friend bool reclaim_large_scratch_transition(Resources& resources,
+                                                     const ResourceManager::ScratchRequestDescriptor& request,
+                                                     void* streamOpaque,
+                                                     LargeScratchTransitionReclaimStats& stats,
+                                                     Failure& outError,
+                                                     HalationCarrierHandoff* handoff);
+        friend bool shed_retained_scratch_after_frame(Resources& resources,
+                                                      void* streamOpaque,
+                                                      PostFrameScratchShedStats& stats,
+                                                      Failure& outError);
+
+        // A zero lease reclaims obsolete storage. Only an active lease publishes replacements.
+        std::optional<std::size_t> update_defect_transmittance(const ResourceManager::ScratchRequestDescriptor& request,
+                                                               std::uint64_t expectedLease,
+                                                               void* streamOpaque,
+                                                               Failure& outError,
+                                                               bool* outCanRetry = nullptr);
+        bool drain_defect_transmittance(Failure& outError);
+
+        DefectTransmittanceView _defectTransmittance;
+        std::array<RetiredEvent, 2> _defectRetirementEvents;
+
         // The existing deferred owner links already allocated Resources; queue
         // transfer and exceptional restoration must not allocate storage.
-        Resources* deferredDestroyNext = nullptr;
+        Resources* _deferredDestroyNext = nullptr;
     };
 
     Resources* create(
@@ -529,17 +555,13 @@ namespace JuicerCuda {
         std::uint64_t contextEpoch,
         std::shared_ptr<DeviceAllocationLedger> deviceLedger,
         Failure& outError) noexcept;
-    void destroy(Resources* resources) noexcept;
+    void destroy(Resources* resources, Failure* checkedFailure = nullptr) noexcept;
     void invalidate_deferred_resources_after_proven_context_loss(
-        const ResourceManager::DeviceContextKey& key);
+        const ResourceManager::DeviceContextKey& key, std::uint64_t epoch);
     bool drain_deferred_resources(
         const ResourceManager::DeviceContextKey& key,
+        std::uint64_t epoch,
         Failure& outError);
-#if defined(JUICER_DEFERRED_DESTROY_TEST_HOOK)
-    namespace DeferredDestroyTest {
-        void before_drain(Resources& resources);
-    } // namespace DeferredDestroyTest
-#endif
 
     bool drain_for_context_retire(
         Resources& resources,
@@ -549,20 +571,20 @@ namespace JuicerCuda {
 
     // Narrow context-static serving helper used by the process-owned Root grain slots.
 
+    bool ensure_grain_v2_uploaded(Resources& resources, const FjFilmGrain& input, const GrainV2::FilmQuad*& out, Failure& error);
+
     bool ensure_grain_static_assets_uploaded(
         Resources& resources,
         const StaticNoiseInput& input,
         void* cudaStreamOpaque,
         Failure& outError);
 
-    // Descriptor-driven film and selected scan-route preparation. This is called only behind
-    // Root's prepared-frame boundary and intentionally has no static-noise input.
+    // Prepare the frame's film and optional output gamut device resources.
     bool prepare_focused_route_resources(
         Resources& resources,
         const FocusedRouteResourceInput& input,
         void* cudaStreamOpaque,
-        Failure& outError,
-        const FjHostPreparation* hostPreparation = nullptr);
+        Failure& outError);
 
     bool prepare_print_resources(
         Resources& resources,
@@ -581,40 +603,46 @@ namespace JuicerCuda {
     // Resource acquisition/rebuild calls with admission or retry policy remain
     // manager-owned. Prepared-frame Gaussian serving calls enter here after
     // their active frame or workspace lease has already been validated.
-    bool ensure_spatial_dir_kernel(
-        Resources& resources,
-        Resources::DeviceGaussianKernel& kernel,
-        int radius,
-        float sigma,
-        Failure& outError,
-        const FjHostPreparation* hostPreparation = nullptr);
-    bool clear_spatial_dir_kernel_binding(
+    struct GaussianBinding {
+        Resources::DeviceGaussianKernel& slot;
+        Resources::DeviceGaussianKernel& view;
+        Resources::GaussianFrameUses& frameUses;
+    };
+
+    bool clear_gaussian_kernel_binding(
         Resources& resources,
         Resources::DeviceGaussianKernel& kernel,
         Failure& outError);
-    bool ensure_spatial_dir_boundary(
+    bool ensure_dir_starts(
         Resources& resources,
-        Resources::DeviceSpatialDirBoundary& boundary,
-        const Spektrafilm::DirGaussianComponentPlan& component,
+        Resources::DirStarts& starts,
+        const Spektrafilm::DirSlot& slot,
         int width,
         int height,
         void* cudaStreamOpaque,
-        Failure& outError);
-    bool clear_spatial_dir_boundary_binding(
+        Failure& outError,
+        const FjHostPreparation* hostPreparation);
+    bool clear_dir_starts(
         Resources& resources,
-        Resources::DeviceSpatialDirBoundary& boundary,
+        Resources::DirStarts& starts,
         void* cudaStreamOpaque,
         Failure& outError);
     bool ensure_gaussian_kernel(
         Resources& resources,
-        Resources::DeviceGaussianKernel& kernel,
+        GaussianBinding binding,
         float sigma,
         int radius,
         Failure& outError,
         const FjHostPreparation* hostPreparation = nullptr);
+    bool reap_gaussian_allocations(Resources& resources, std::size_t& reclaimedBytes, Failure& outError);
 
     // Reaps deferred retire entries that are ready and returns reclaimed bytes.
     bool reap_retired_allocations(Resources& resources, std::size_t& reclaimedBytes, Failure& outError);
+
+    struct SpatialDirRawPair {
+        float* y = nullptr;
+        float* m = nullptr;
+    };
 
     bool acquire_retained_frame_scratch_lease(
         Resources& resources,
@@ -653,13 +681,15 @@ namespace JuicerCuda {
         const ResourceManager::ScratchRequestDescriptor& scratchRequest,
         void* cudaStreamOpaque,
         SpatialDirCachedLogRawStageStats& outStats,
+        bool& outCanRetry,
         Failure& outError);
     bool reclaim_large_scratch_transition(
         Resources& resources,
         const ResourceManager::ScratchRequestDescriptor& scratchRequest,
         void* cudaStreamOpaque,
         LargeScratchTransitionReclaimStats& outStats,
-        Failure& outError);
+        Failure& outError,
+        HalationCarrierHandoff* handoff = nullptr);
     bool shed_retained_scratch_after_frame(
         Resources& resources,
         void* cudaStreamOpaque,
@@ -669,53 +699,61 @@ namespace JuicerCuda {
         Resources& resources,
         void* ptr,
         std::size_t bytes,
-        DeviceByteReservation&& reservation,
+        TrackedDeviceBuffer& allocation,
         void* cudaStreamOpaque,
-        const char* label,
+        ResourceManager::ScratchRequestExtent halationCarrier,
         Failure& outError);
     bool adopt_failed_frame_allocation_record(
         Resources& resources,
-        std::map<void*, DeviceByteReservation>::node_type& allocationRecord,
+        TrackedDeviceAllocations::node_type& allocationRecord,
         bool completionCertain,
         Failure& outError) noexcept;
+    bool synchronize_frame_allocations(Resources& resources, void* stream, Failure& failure);
     struct ScanErrorReadbackResult {
         int status = 0;
-        std::uint64_t dirRecipeHash = 0;
-        std::uint64_t dirDescriptorHash = 0;
-        std::uint64_t contextEpoch = 0;
-        std::string profileKey;
-        int scanRoute = 0;
-        int capturePolarity = 0;
+        ScanErrorReadbackIdentity identity;
     };
 
+    bool acquire_scan_error_buffer(Resources& resources, ScanErrorBuffer& outBuffer, Failure& outError);
+    bool release_scan_error_buffer(Resources& resources, int* host, Failure& outError);
     bool retain_scan_error_readback(
         Resources& resources,
-        int*& host,
-        void*& eventOpaque,
-        const ScanErrorReadbackIdentity& identity,
+        const ScanErrorBuffer& buffer,
+        ScanErrorReadbackIdentity& identity,
+        bool hasReadback,
+        void* stream,
         Failure& outError);
     bool poll_scan_error_readbacks(
         Resources& resources,
-        void* cudaStreamOpaque,
         ScanErrorReadbackResult& outResult,
         Failure& outError);
 
-    bool record_frame_use_event(
+    std::string scan_error_diagnostic(int status, const ScanErrorReadbackIdentity& producing);
+    bool wait_for_table_uploads(Resources& resources, void* stream, Failure& outError);
+    struct FrameUseEventResult {
+        bool recorded = false;
+        bool retirementFailed = false;
+
+        [[nodiscard]] bool succeeded() const noexcept {
+            return recorded && !retirementFailed;
+        }
+    };
+
+    FrameUseEventResult record_frame_use_event(
         Resources& resources,
         void* cudaStreamOpaque,
         const char* label,
-        Failure& outError);
+        Failure& outError,
+        const Resources::GaussianFrameUses* gaussianUses = nullptr) noexcept;
 
-    bool register_frame_status_staging(Resources& resources, void* host, std::size_t bytes, Failure& outError);
+    bool allocate_frame_status_staging(Resources& resources, std::size_t bytes, void*& host, cudaEvent_t& event, Failure& outError);
     bool retire_frame_status_staging(
         Resources& resources,
         void* host,
-        cudaEvent_t completionEvent,
+        bool completionRecorded,
         bool requiresContextDrain,
         Failure& outError);
-    void quarantine_unfenced_frame_use(
-        Resources& resources,
-        void* cudaStreamOpaque) noexcept;
+    void quarantine_unfenced_frame_use(Resources& resources) noexcept;
 
     enum class PinnedUploadPurgeDisposition : std::uint8_t {
         NormalRetire = 0,
@@ -723,60 +761,12 @@ namespace JuicerCuda {
     };
 
     // Purges process-shared pinned upload staging blocks for one device/context key.
-    void purge_pinned_upload_staging_for_context(
+    bool purge_pinned_upload_staging_for_context(
         int deviceId,
         void* contextOpaque,
-        PinnedUploadPurgeDisposition disposition) noexcept;
+        std::uint64_t epoch,
+        PinnedUploadPurgeDisposition disposition,
+        Failure& failure) noexcept;
 
-#if defined(JUICER_SCANNER_LUT_TEST_HOOK)
-    namespace ScannerLutTest {
-        void after_prepare(Resources&) noexcept;
-        void after_upload(Resources&) noexcept;
-        bool before_upload(Resources&, const char* label, Failure&) noexcept;
-        std::int32_t retire_fence_error(Resources&, const char* label) noexcept;
-    } // namespace ScannerLutTest
-#endif
-
-#if defined(JUICER_GAUSSIAN_TEST_HOOK)
-    namespace GaussianKernelTest {
-        std::int32_t copy(Resources&, std::uint64_t key, void* destination, const void* source, std::size_t bytes) noexcept;
-        void before_insert(Resources&, std::uint64_t key) noexcept;
-        bool after_upload(Resources&, std::uint64_t key, float* candidate) noexcept;
-        void observed_free(Resources&, std::uint64_t key, void* pointer, bool success) noexcept;
-    } // namespace GaussianKernelTest
-#endif
-
-#if defined(JUICER_PINNED_UPLOAD_TEST_HOOK)
-    namespace PinnedUploadTest {
-        enum class Operation : std::uint8_t {
-            Allocate,
-            CreateEvent,
-            Copy,
-            RecordEvent,
-            Synchronize
-        };
-        std::int32_t injected_error(Operation operation) noexcept;
-        void before_diagnostic();
-        void after_overwrite_staging(Resources&) noexcept;
-
-        struct Block {
-            void* pointer = nullptr;
-            void* event = nullptr;
-            std::size_t capacity = 0;
-            std::uint64_t id = 0;
-        };
-        struct Snapshot {
-            std::size_t available = 0;
-            std::size_t reserved = 0;
-            std::size_t inFlight = 0;
-            std::size_t quarantined = 0;
-            std::size_t totalBytes = 0;
-            std::vector<Block> blocks;
-        };
-        bool upload(Resources& resources, void* destination, const void* source, std::size_t bytes, void* stream, Failure& failure);
-        Snapshot snapshot(const ResourceManager::DeviceContextKey& key);
-        void poll(const ResourceManager::DeviceContextKey& key);
-    } // namespace PinnedUploadTest
-#endif
 
 } // namespace JuicerCuda

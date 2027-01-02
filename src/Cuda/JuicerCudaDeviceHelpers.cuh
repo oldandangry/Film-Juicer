@@ -9,7 +9,9 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "Cuda/Film/FilmTables.cuh"
 #include "Cuda/JuicerCudaPayloads.h"
+#include "juicer_cuda_api.h"
 
 static __device__ __forceinline__ bool device_isfinite(float v) {
     return isfinite(v);
@@ -88,25 +90,6 @@ static __device__ __forceinline__ float sample_density_at_logE_device(
     return y0 + t * (y1 - y0);
 }
 
-static __device__ __forceinline__ float sanitize_inf_logE_for_curve_device(float logE, const JuicerCuda::DeviceCurveView& curve) {
-    if (device_isfinite(logE) || isnan(logE)) {
-        return logE;
-    }
-    const int begin = curve.domainBegin;
-    const int end = curve.domainEnd;
-
-    const float xmin = ldg_f(curve.x + begin);
-    const float xmax = ldg_f(curve.x + end);
-    if (!(xmax >= xmin)) {
-        return logE;
-    }
-    return (logE > 0.0f) ? xmax : xmin;
-}
-
-struct Mat3 {
-    float m[9];
-};
-
 struct ChromaticAdaptationDeviceInput {
     const float* xyz = nullptr;
     const float* sourceWhiteXYZ = nullptr;
@@ -114,14 +97,8 @@ struct ChromaticAdaptationDeviceInput {
 };
 
 struct InputCctfDecodingDevice {
-    int inputColorSpaceIndex = 0;
+    std::uint32_t inputColorSpaceIndex = FJ_INPUT_DWG;
     int applyCctfDecoding = 0;
-};
-
-struct FilmDevelopIntermediatesDevice {
-    float* logERaw = nullptr;
-    float* logESanitized = nullptr;
-    float* layerPre = nullptr;
 };
 
 static __device__ __forceinline__ void mul3(const float m[9], const float v[3], float dst[3]) {
@@ -195,33 +172,48 @@ static __device__ __forceinline__ float decode_srgb_channel_device(float v) {
     return powf((x + 0.055f) / 1.055f, 2.4f);
 }
 
+// Camera log curves use normalised host codes, including extended range.
+// Keep branch tests and the exponent in double precision at the curve knees.
+static __device__ __forceinline__ float decode_input_channel_device(InputCctfDecodingDevice config, float channel) {
+    const double code = static_cast<double>(device_sanitize_channel(channel));
+    switch (config.inputColorSpaceIndex) {
+        case FJ_INPUT_BT2020:
+            return decode_bt2020_channel_device(channel);
+        case FJ_INPUT_SRGB_REC709:
+            return decode_srgb_channel_device(channel);
+        case FJ_INPUT_DWG_INTERMEDIATE:
+            return static_cast<float>(code <= 0.02740668 ? code / 10.44426855 : exp2(code / 0.07329248 - 7.0) - 0.0075);
+        case FJ_INPUT_ACESCCT:
+            return static_cast<float>(code <= 0.155251141552511 ? (code - 0.0729055341958355) / 10.5402377416545 : exp2(code * 17.52 - 9.72));
+        case FJ_INPUT_SGAMUT3_CINE_SLOG3:
+            return static_cast<float>(code >= 171.2102946929 / 1023.0
+                                          ? pow(10.0, (code * 1023.0 - 420.0) / 261.5) * 0.19 - 0.01
+                                          : (code * 1023.0 - 95.0) * 0.01125 / (171.2102946929 - 95.0));
+        case FJ_INPUT_ARRI_LOGC3:
+            // SUP 3.x, EI 800, linear scene exposure factor.
+            return static_cast<float>(code > 5.367655 * 0.010591 + 0.092809
+                                          ? (pow(10.0, (code - 0.385537) / 0.247190) - 0.052272) / 5.555556
+                                          : (code - 0.092809) / 5.367655);
+        case FJ_INPUT_ARRI_LOGC4:
+            return static_cast<float>(code >= 0.0
+                                          ? (exp2(14.0 * ((code * 1023.0 - 95.0) / 928.0) + 6.0) - 64.0) * 117.45 / 262128.0
+                                          : code * 0.1135972086105891 - 0.01805699611991131);
+        case FJ_INPUT_REC709_GAMMA24:
+            return static_cast<float>(copysign(pow(fabs(code), 2.4), code));
+        case FJ_INPUT_DWG:
+        case FJ_INPUT_ACES2065_1:
+        default:
+            return device_sanitize_channel(channel);
+    }
+}
+
 static __device__ __forceinline__ void apply_input_cctf_decoding_device(
     InputCctfDecodingDevice config,
     const float inRgb[3],
     float outRgb[3]) {
-    if (!config.applyCctfDecoding) {
-        outRgb[0] = device_sanitize_channel(inRgb[0]);
-        outRgb[1] = device_sanitize_channel(inRgb[1]);
-        outRgb[2] = device_sanitize_channel(inRgb[2]);
-        return;
+    for (int i = 0; i < 3; ++i) {
+        outRgb[i] = config.applyCctfDecoding ? decode_input_channel_device(config, inRgb[i]) : device_sanitize_channel(inRgb[i]);
     }
-
-    if (config.inputColorSpaceIndex == 1) {
-        outRgb[0] = decode_bt2020_channel_device(inRgb[0]);
-        outRgb[1] = decode_bt2020_channel_device(inRgb[1]);
-        outRgb[2] = decode_bt2020_channel_device(inRgb[2]);
-        return;
-    }
-    if (config.inputColorSpaceIndex == 3) {
-        outRgb[0] = decode_srgb_channel_device(inRgb[0]);
-        outRgb[1] = decode_srgb_channel_device(inRgb[1]);
-        outRgb[2] = decode_srgb_channel_device(inRgb[2]);
-        return;
-    }
-
-    outRgb[0] = device_sanitize_channel(inRgb[0]);
-    outRgb[1] = device_sanitize_channel(inRgb[1]);
-    outRgb[2] = device_sanitize_channel(inRgb[2]);
 }
 
 static __device__ __forceinline__ void mat3_mul9_device(const float m[9], const float v[3], float out[3]) {
@@ -234,7 +226,7 @@ static __device__ __forceinline__ void tri2quad_device(float tx, float ty, float
     const float denom = fmaxf(1.0f - tx, 1e-10f);
     float x = (1.0f - tx);
     x = x * x;
-    float y = ty / denom;
+    const float y = ty / denom;
     qx = fminf(1.0f, fmaxf(0.0f, x));
     qy = fminf(1.0f, fmaxf(0.0f, y));
 }
@@ -250,12 +242,15 @@ static __device__ __forceinline__ float film_tc_lut_at(
 }
 
 static __device__ __forceinline__ int reflect_index_device(int idx, int size) {
-    if (size <= 1)
+    if (size <= 1) {
         return 0;
-    if (idx < 0)
+    }
+    if (idx < 0) {
         return -idx;
-    if (idx >= size)
+    }
+    if (idx >= size) {
         return 2 * (size - 1) - idx;
+    }
     return idx;
 }
 
@@ -276,7 +271,7 @@ static __device__ __forceinline__ void film_tc_cubic_coordinate_device(
     int size,
     int& base,
     float& fraction) {
-    float coordinate =
+    const float coordinate =
         fminf(1.0f, fmaxf(0.0f, normalized)) * static_cast<float>(size - 1);
     if (coordinate >= static_cast<float>(size - 1)) {
         base = size - 2;
@@ -287,11 +282,10 @@ static __device__ __forceinline__ void film_tc_cubic_coordinate_device(
     fraction = coordinate - static_cast<float>(base);
 }
 
-// NOLINTBEGIN(bugprone-easily-swappable-parameters)
 static __device__ __forceinline__ float sample_film_tc_lut_cubic_device(
     const float* JUICER_RESTRICT lut,
     int size,
-    int channel,
+    int channel, // NOLINT(bugprone-easily-swappable-parameters) Select the TC channel before interpolating on the C and M axes.
     float tcC,
     float tcM) {
     int cBase = 0;
@@ -325,186 +319,6 @@ static __device__ __forceinline__ float sample_film_tc_lut_cubic_device(
     }
     return weightSum != 0.0f ? value / weightSum : 0.0f;
 }
-// NOLINTEND(bugprone-easily-swappable-parameters)
-
-// NOLINTBEGIN(bugprone-easily-swappable-parameters)
-static __device__ __forceinline__ float scan_lut_fetch_float_cmy_device(
-    const float* JUICER_RESTRICT lut,
-    int res,
-    int c,
-    int m,
-    int y,
-    int output) {
-    const size_t sRes = static_cast<size_t>(res);
-    const size_t index =
-        ((static_cast<size_t>(c) * sRes + static_cast<size_t>(m)) * sRes + static_cast<size_t>(y)) * 3u +
-        static_cast<size_t>(output);
-    return ldg_f(lut + index);
-}
-
-static __device__ __forceinline__ float scan_lut_fetch_float_cell_cmy_device(
-    const float* JUICER_RESTRICT lut,
-    int cellRes,
-    int c,
-    int m,
-    int y,
-    int output) {
-    const size_t sRes = static_cast<size_t>(cellRes);
-    const size_t index =
-        ((static_cast<size_t>(c) * sRes + static_cast<size_t>(m)) * sRes + static_cast<size_t>(y)) * 3u +
-        static_cast<size_t>(output);
-    return ldg_f(lut + index);
-}
-
-static __device__ __forceinline__ void pchip_coordinate_float_device(
-    float normalized,
-    int res,
-    int& base,
-    float& fraction) {
-    float coordinate = normalized * static_cast<float>(res - 1);
-    coordinate = fminf(static_cast<float>(res - 1), fmaxf(0.0f, coordinate));
-    if (coordinate >= static_cast<float>(res - 1)) {
-        base = res - 2;
-        fraction = 1.0f;
-        return;
-    }
-    base = static_cast<int>(floorf(coordinate));
-    fraction = coordinate - static_cast<float>(base);
-}
-
-static __device__ __forceinline__ float hermite_value_float_device(
-    float y0,
-    float y1,
-    float m0,
-    float m1,
-    float t) {
-    const float t2 = t * t;
-    const float t3 = t2 * t;
-    const float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
-    const float h10 = t3 - 2.0f * t2 + t;
-    const float h01 = -2.0f * t3 + 3.0f * t2;
-    const float h11 = t3 - t2;
-    return h00 * y0 + h10 * m0 + h01 * y1 + h11 * m1;
-}
-
-static __device__ __forceinline__ float linear_mix_float_device(float v0, float v1, float t) {
-    return v0 + t * (v1 - v0);
-}
-
-static __device__ __forceinline__ float bilinear_mix_float_device(
-    float v00,
-    float v10,
-    float v01,
-    float v11,
-    float tc,
-    float tm) {
-    return linear_mix_float_device(
-        linear_mix_float_device(v00, v10, tc),
-        linear_mix_float_device(v01, v11, tc),
-        tm);
-}
-
-static __device__ __forceinline__ bool sample_pchip_float_log2_scan_lut_device(
-    const JuicerCuda::ScanStagePayload& scanStage,
-    const double normalizedCmy[3],
-    float out[3]) {
-    if (!scanStage.scanLutLog2PchipXYZ ||
-        !scanStage.scanLutPchipSlopeC ||
-        !scanStage.scanLutPchipSlopeM ||
-        !scanStage.scanLutPchipSlopeY ||
-        !scanStage.scanLutPchipCellMin ||
-        !scanStage.scanLutPchipCellMax ||
-        scanStage.scanLutRes < 2 ||
-        !normalizedCmy ||
-        !out ||
-        !isfinite(normalizedCmy[0]) ||
-        !isfinite(normalizedCmy[1]) ||
-        !isfinite(normalizedCmy[2])) {
-        return false;
-    }
-
-    int c = 0;
-    int m = 0;
-    int y = 0;
-    float tc = 0.0f;
-    float tm = 0.0f;
-    float ty = 0.0f;
-    pchip_coordinate_float_device(static_cast<float>(normalizedCmy[0]), scanStage.scanLutRes, c, tc);
-    pchip_coordinate_float_device(static_cast<float>(normalizedCmy[1]), scanStage.scanLutRes, m, tm);
-    pchip_coordinate_float_device(static_cast<float>(normalizedCmy[2]), scanStage.scanLutRes, y, ty);
-
-    const int res = scanStage.scanLutRes;
-    const int cellRes = res - 1;
-    for (int output = 0; output < 3; ++output) {
-        const float v000 = hermite_value_float_device(
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutLog2PchipXYZ, res, c, m, y, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutLog2PchipXYZ, res, c + 1, m, y, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeC, res, c, m, y, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeC, res, c + 1, m, y, output),
-            tc);
-        const float v010 = hermite_value_float_device(
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutLog2PchipXYZ, res, c, m + 1, y, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutLog2PchipXYZ, res, c + 1, m + 1, y, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeC, res, c, m + 1, y, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeC, res, c + 1, m + 1, y, output),
-            tc);
-        const float v001 = hermite_value_float_device(
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutLog2PchipXYZ, res, c, m, y + 1, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutLog2PchipXYZ, res, c + 1, m, y + 1, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeC, res, c, m, y + 1, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeC, res, c + 1, m, y + 1, output),
-            tc);
-        const float v011 = hermite_value_float_device(
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutLog2PchipXYZ, res, c, m + 1, y + 1, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutLog2PchipXYZ, res, c + 1, m + 1, y + 1, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeC, res, c, m + 1, y + 1, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeC, res, c + 1, m + 1, y + 1, output),
-            tc);
-
-        const float sm00 = linear_mix_float_device(
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeM, res, c, m, y, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeM, res, c + 1, m, y, output),
-            tc);
-        const float sm10 = linear_mix_float_device(
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeM, res, c, m + 1, y, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeM, res, c + 1, m + 1, y, output),
-            tc);
-        const float sm01 = linear_mix_float_device(
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeM, res, c, m, y + 1, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeM, res, c + 1, m, y + 1, output),
-            tc);
-        const float sm11 = linear_mix_float_device(
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeM, res, c, m + 1, y + 1, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeM, res, c + 1, m + 1, y + 1, output),
-            tc);
-        const float vy0 = hermite_value_float_device(v000, v010, sm00, sm10, tm);
-        const float vy1 = hermite_value_float_device(v001, v011, sm01, sm11, tm);
-
-        const float sy0 = bilinear_mix_float_device(
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeY, res, c, m, y, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeY, res, c + 1, m, y, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeY, res, c, m + 1, y, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeY, res, c + 1, m + 1, y, output),
-            tc,
-            tm);
-        const float sy1 = bilinear_mix_float_device(
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeY, res, c, m, y + 1, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeY, res, c + 1, m, y + 1, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeY, res, c, m + 1, y + 1, output),
-            scan_lut_fetch_float_cmy_device(scanStage.scanLutPchipSlopeY, res, c + 1, m + 1, y + 1, output),
-            tc,
-            tm);
-
-        const float interpolated = hermite_value_float_device(vy0, vy1, sy0, sy1, ty);
-        const float minimum =
-            scan_lut_fetch_float_cell_cmy_device(scanStage.scanLutPchipCellMin, cellRes, c, m, y, output);
-        const float maximum =
-            scan_lut_fetch_float_cell_cmy_device(scanStage.scanLutPchipCellMax, cellRes, c, m, y, output);
-        out[output] = fminf(maximum, fmaxf(minimum, interpolated));
-    }
-    return true;
-}
-// NOLINTEND(bugprone-easily-swappable-parameters)
 
 static __device__ __forceinline__ void convert_input_to_sRGB_device(
     const JuicerCuda::FilmRawPayload& cfg,
@@ -573,7 +387,7 @@ static __device__ __forceinline__ void film_tc_layer_exposures_device(
         return;
     }
 
-    float XYZ[3] = {
+    const float XYZ[3] = {
         device_sanitize_channel(workingXYZ[0]),
         device_sanitize_channel(workingXYZ[1]),
         device_sanitize_channel(workingXYZ[2])};
@@ -637,34 +451,37 @@ static __device__ void mallett_layer_exposures_device(
     const float g = fmaxf(0.0f, device_sanitize_channel(rgbSRGB[1]));
     const float b = fmaxf(0.0f, device_sanitize_channel(rgbSRGB[2]));
 
-    float Eb = 0.0f;
-    float Eg = 0.0f;
-    float Er = 0.0f;
+    float E_b = 0.0f;
+    float E_g = 0.0f;
+    float E_r = 0.0f;
 
     for (int i = 0; i < K; ++i) {
-        const float illum_i = ldg_f(illum + i);
+        const float illumI = ldg_f(illum + i);
         const std::ptrdiff_t basisOffset = static_cast<std::ptrdiff_t>(i) * 3;
         const float b0 = ldg_f(mallettBasis + basisOffset);
         const float b1 = ldg_f(mallettBasis + basisOffset + 1);
         const float b2 = ldg_f(mallettBasis + basisOffset + 2);
-        const float spd = (r * b0 + g * b1 + b * b2) * illum_i;
+        const float spd = (r * b0 + g * b1 + b * b2) * illumI;
         if (!device_isfinite(spd)) {
             continue;
         }
         const float sb = ldg_f(sensB + i);
         const float sg = ldg_f(sensG + i);
         const float sr = ldg_f(sensR + i);
-        if (isfinite(sb))
-            Eb += spd * sb;
-        if (isfinite(sg))
-            Eg += spd * sg;
-        if (isfinite(sr))
-            Er += spd * sr;
+        if (isfinite(sb)) {
+            E_b += spd * sb;
+        }
+        if (isfinite(sg)) {
+            E_g += spd * sg;
+        }
+        if (isfinite(sr)) {
+            E_r += spd * sr;
+        }
     }
 
-    E_out[0] = device_isfinite(Eb) ? fmaxf(0.0f, Eb) : 0.0f;
-    E_out[1] = device_isfinite(Eg) ? fmaxf(0.0f, Eg) : 0.0f;
-    E_out[2] = device_isfinite(Er) ? fmaxf(0.0f, Er) : 0.0f;
+    E_out[0] = device_isfinite(E_b) ? fmaxf(0.0f, E_b) : 0.0f;
+    E_out[1] = device_isfinite(E_g) ? fmaxf(0.0f, E_g) : 0.0f;
+    E_out[2] = device_isfinite(E_r) ? fmaxf(0.0f, E_r) : 0.0f;
 }
 
 static __device__ __forceinline__ void reconstruct_film_raw_device(
@@ -674,7 +491,8 @@ static __device__ __forceinline__ void reconstruct_film_raw_device(
     float filmRaw[3]) {
     switch (config.rgbToRawMethod) {
         case JuicerCuda::kFilmRawMethodHanatos2025:
-        case JuicerCuda::kFilmRawMethodArctic2026beta04: {
+        case JuicerCuda::kFilmRawMethodArctic2026beta04:
+        case JuicerCuda::kFilmRawMethodAthanor2027: {
             float workingXYZ[3] = {};
             convert_input_to_working_xyz_device(config, rgbIn, workingXYZ);
             film_tc_layer_exposures_device(
@@ -703,6 +521,9 @@ static __device__ __forceinline__ void reconstruct_film_raw_device(
             }
             return;
         }
+        default:
+            // pack_film_payloads rejects unknown methods before launch. Leave filmRaw untouched.
+            return;
     }
 }
 
@@ -813,83 +634,37 @@ static __device__ __forceinline__ void compute_logE_raw_selected_device(
     }
 }
 
-template <typename Params>
-static __device__ __forceinline__ void compute_logE_from_film_raw_device(
-    const Params& params,
-    const float filmRaw[3],
-    FilmDevelopIntermediatesDevice outputs) {
-    const JuicerCuda::FilmDevelopPayload& develop = params.filmDevelop;
-
-    compute_logE_raw_from_film_raw_device(params, filmRaw, outputs.logERaw);
-
-    outputs.logESanitized[0] = sanitize_inf_logE_for_curve_device(outputs.logERaw[0], develop.densB);
-    outputs.logESanitized[1] = sanitize_inf_logE_for_curve_device(outputs.logERaw[1], develop.densG);
-    outputs.logESanitized[2] = sanitize_inf_logE_for_curve_device(outputs.logERaw[2], develop.densR);
-
-    outputs.layerPre[0] =
-        sample_density_at_logE_device(develop.densB, outputs.logESanitized[0], develop.gammaFactorB);
-    outputs.layerPre[1] =
-        sample_density_at_logE_device(develop.densG, outputs.logESanitized[1], develop.gammaFactorG);
-    outputs.layerPre[2] =
-        sample_density_at_logE_device(develop.densR, outputs.logESanitized[2], develop.gammaFactorR);
-}
-
-template <typename Params>
-static __device__ __forceinline__ void compute_logE_from_camera_film_linear_exposure_device(
-    const Params& params,
-    const float cameraFilmLinear[3],
-    FilmDevelopIntermediatesDevice outputs) {
-    float correctedFilmRaw[3] = {
-        cameraFilmLinear[0],
-        cameraFilmLinear[1],
-        cameraFilmLinear[2]};
-    apply_film_route_correction_device(params, correctedFilmRaw);
-    compute_logE_from_film_raw_device(params, correctedFilmRaw, outputs);
-}
-
-template <typename Params>
-static __device__ __forceinline__ void compute_logE_and_layer_pre_device(
-    const Params& params,
-    const float rgbIn[3],
-    FilmDevelopIntermediatesDevice outputs) {
-    float filmRaw[3] = {0.0f, 0.0f, 0.0f};
-    compute_film_raw_device(params, rgbIn, filmRaw);
-    compute_logE_from_film_raw_device(params, filmRaw, outputs);
-}
-
 static __device__ __forceinline__ float density_to_light_sample_agx_device(float density, float illuminant) {
-    constexpr float kLog2_10 = 3.32192809488736234787f;
-    const float transmitted = exp2f(-density * kLog2_10) * illuminant;
+    constexpr float kLog2Of10 = 3.32192809488736234787f;
+    const float transmitted = exp2f(-density * kLog2Of10) * illuminant;
     return isnan(transmitted) ? 0.0f : transmitted;
 }
 
+struct PrintWavelength {
+    float4 dyeAndBaseDensity;
+    float4 sensitivityAndIlluminant;
+};
+
+static __host__ __device__ inline bool valid_print_spectrum(const JuicerCuda::PrintExposePayload& expose) {
+    const int count = expose.printIllumK;
+    return count > 0 && expose.printIllumFiltered && expose.negTables.K == count &&
+           expose.negTables.epsC && expose.negTables.epsM && expose.negTables.epsY &&
+           expose.negTables.baseDensityMin && expose.printSensC.y &&
+           expose.printSensM.y && expose.printSensY.y &&
+           expose.printSensC.n >= count && expose.printSensM.n >= count && expose.printSensY.n >= count;
+}
+
+template <bool ShareSpectrum = false>
 static __device__ __forceinline__ bool print_spectral_integrate_device(
     const JuicerCuda::PrintExposePayload& expose,
     const float D_cmy[3],
-    float rawPrint[3]) {
+    float rawPrint[3],
+    const PrintWavelength* spectrum = nullptr) {
     if (!D_cmy || !rawPrint) {
         return false;
     }
 
-    const int K = expose.printIllumK;
-    if (K <= 0 || !expose.printIllumFiltered) {
-        rawPrint[0] = rawPrint[1] = rawPrint[2] = 0.0f;
-        return false;
-    }
-
-    const int negK = expose.negTables.K;
-    if (negK != K || !expose.negTables.epsC || !expose.negTables.epsM || !expose.negTables.epsY) {
-        rawPrint[0] = rawPrint[1] = rawPrint[2] = 0.0f;
-        return false;
-    }
-
-    const bool haveBaseline = (expose.negTables.hasBaseline != 0) && expose.negTables.baseDensityMin;
-
-    if (!expose.printSensC.y || !expose.printSensM.y || !expose.printSensY.y) {
-        rawPrint[0] = rawPrint[1] = rawPrint[2] = 0.0f;
-        return false;
-    }
-    if (expose.printSensC.n < K || expose.printSensM.n < K || expose.printSensY.n < K) {
+    if (!ShareSpectrum && !valid_print_spectrum(expose)) {
         rawPrint[0] = rawPrint[1] = rawPrint[2] = 0.0f;
         return false;
     }
@@ -897,33 +672,52 @@ static __device__ __forceinline__ bool print_spectral_integrate_device(
     float accumC = 0.0f;
     float accumM = 0.0f;
     float accumY = 0.0f;
-    for (int i = 0; i < K; ++i) {
-        const float sC = ldg_f(expose.printSensC.y + i);
-        const float sM = ldg_f(expose.printSensM.y + i);
-        const float sY = ldg_f(expose.printSensY.y + i);
+    for (int i = 0; i < expose.printIllumK; ++i) {
+        float4 sensitivity;
+        if constexpr (ShareSpectrum) {
+            sensitivity = spectrum[i].sensitivityAndIlluminant;
+        } else {
+            sensitivity.x = ldg_f(expose.printSensC.y + i);
+            sensitivity.y = ldg_f(expose.printSensM.y + i);
+            sensitivity.z = ldg_f(expose.printSensY.y + i);
+        }
 
-        const bool activeC = !isnan(sC);
-        const bool activeM = !isnan(sM);
-        const bool activeY = !isnan(sY);
+        const bool activeC = !isnan(sensitivity.x);
+        const bool activeM = !isnan(sensitivity.y);
+        const bool activeY = !isnan(sensitivity.z);
         if (!activeC && !activeM && !activeY) {
             continue;
         }
 
-        const float baseD = haveBaseline ? ldg_f(expose.negTables.baseDensityMin + i) : 0.0f;
-        const float densitySpectral =
-            D_cmy[0] * ldg_f(expose.negTables.epsC + i) +
-            D_cmy[1] * ldg_f(expose.negTables.epsM + i) +
-            D_cmy[2] * ldg_f(expose.negTables.epsY + i) +
-            baseD;
+        float densitySpectral;
+        if constexpr (ShareSpectrum) {
+            const float4 density = spectrum[i].dyeAndBaseDensity;
+            // Vector loads can make the compiler round cyan first. Match scalar Print by
+            // rounding magenta first, fusing cyan then yellow and adding the base separately.
+            const float magenta = __fmul_rn(D_cmy[1], density.y);
+            const float cyanMagenta = __fmaf_rn(D_cmy[0], density.x, magenta);
+            densitySpectral = __fadd_rn(__fmaf_rn(D_cmy[2], density.z, cyanMagenta), density.w);
+        } else {
+            const float baseD = ldg_f(expose.negTables.baseDensityMin + i);
+            densitySpectral =
+                D_cmy[0] * ldg_f(expose.negTables.epsC + i) +
+                D_cmy[1] * ldg_f(expose.negTables.epsM + i) +
+                D_cmy[2] * ldg_f(expose.negTables.epsY + i) +
+                baseD;
+            sensitivity.w = ldg_f(expose.printIllumFiltered + i);
+        }
 
-        const float e = density_to_light_sample_agx_device(densitySpectral, ldg_f(expose.printIllumFiltered + i));
+        const float e = density_to_light_sample_agx_device(densitySpectral, sensitivity.w);
 
-        if (activeC)
-            accumC += e * sC;
-        if (activeM)
-            accumM += e * sM;
-        if (activeY)
-            accumY += e * sY;
+        if (activeC) {
+            accumC += e * sensitivity.x;
+        }
+        if (activeM) {
+            accumM += e * sensitivity.y;
+        }
+        if (activeY) {
+            accumY += e * sensitivity.z;
+        }
     }
 
     rawPrint[0] = accumC;
@@ -1044,17 +838,20 @@ static __device__ __forceinline__ void print_sample_density_curves_device(
     D_cmy[2] = sample_density_at_logE_device(develop.printDcY, logPrint[2], 1.0f);
 }
 
+template <bool ShareSpectrum = false>
 static __device__ __forceinline__ void apply_print_pipeline_device(
     const JuicerCuda::PrintExposePayload& expose,
     const JuicerCuda::PrintDevelopPayload& develop,
     float D_cmy[3],
-    float filmTransmittance) {
+    float filmTransmittance,
+    [[maybe_unused]] float* capturedCyan = nullptr,
+    const PrintWavelength* spectrum = nullptr) {
     if (!expose.active || !D_cmy) {
         return;
     }
 
     float rawPrint[3] = {0.0f, 0.0f, 0.0f};
-    if (!print_spectral_integrate_device(expose, D_cmy, rawPrint)) {
+    if (!print_spectral_integrate_device<ShareSpectrum>(expose, D_cmy, rawPrint, spectrum)) {
         D_cmy[0] = D_cmy[1] = D_cmy[2] = 0.0f;
         return;
     }
@@ -1070,128 +867,6 @@ static __device__ __forceinline__ void apply_print_pipeline_device(
     print_sample_density_curves_device(develop, logPrint, D_cmy);
 }
 
-static __device__ __forceinline__ bool evaluate_langmuir_device(
-    float value,
-    float knee,
-    float reference,
-    float& output) {
-    output = nanf("");
-    if (!isfinite(value) || !isfinite(knee) || !(knee > 0.0f) ||
-        !isfinite(reference)) {
-        return false;
-    }
-
-    const float denominator = knee + value;
-    const float kneePlusReference = knee + reference;
-    const bool directProductSafe =
-        isfinite(denominator) && denominator != 0.0f &&
-        isfinite(kneePlusReference) &&
-        (value == 0.0f ||
-         fabsf(value) <= FLT_MAX / fabsf(kneePlusReference));
-    if (directProductSafe) {
-        output = value * kneePlusReference / denominator;
-        return isfinite(output);
-    }
-
-    const float numeratorScale = 1.0f + reference / knee;
-    if (!isfinite(numeratorScale)) {
-        return false;
-    }
-    if (value >= 0.0f) {
-        const float denominatorScale = 1.0f + value / knee;
-        if (!isfinite(denominatorScale) || denominatorScale == 0.0f) {
-            return false;
-        }
-        output = (value / denominatorScale) * numeratorScale;
-        return isfinite(output);
-    }
-
-    // Retain the directly rounded signed denominator near the receiver pole.
-    if (!isfinite(denominator) || denominator == 0.0f) {
-        return false;
-    }
-    const float denominatorScale = denominator / knee;
-    if (!isfinite(denominatorScale) || denominatorScale == 0.0f) {
-        return false;
-    }
-    if (fabsf(value) <= FLT_MAX / fabsf(numeratorScale)) {
-        output = value * numeratorScale / denominatorScale;
-    } else {
-        output = (value / denominatorScale) * numeratorScale;
-    }
-    return isfinite(output);
-}
-
-static __device__ __forceinline__ unsigned int compute_dir_corrections_device(
-    const JuicerCuda::DirPayload& dir,
-    const float layerDensities[3],
-    float outLayerCorrections[3]) {
-    if (!outLayerCorrections) {
-        return 0x7u;
-    }
-    if (dir.mode == JuicerCuda::DirMode::Inactive) {
-        outLayerCorrections[0] = 0.0f;
-        outLayerCorrections[1] = 0.0f;
-        outLayerCorrections[2] = 0.0f;
-        return 0u;
-    }
-
-    float donors[3] = {
-        dir.dMax[0] - layerDensities[0],
-        dir.dMax[1] - layerDensities[1],
-        dir.dMax[2] - layerDensities[2]};
-    unsigned int failures = 0u;
-    if (dir.mode == JuicerCuda::DirMode::NegativeDonorLangmuir) {
-#pragma unroll
-        for (int channel = 0; channel < 3; ++channel) {
-            const float density = layerDensities[channel];
-            if (!evaluate_langmuir_device(
-                    density,
-                    dir.donorK[channel],
-                    dir.dRef[channel],
-                    donors[channel])) {
-                failures |= 1u << channel;
-            }
-        }
-    }
-
-    outLayerCorrections[0] = dir.M[0] * donors[0] + dir.M[3] * donors[1] + dir.M[6] * donors[2];
-    outLayerCorrections[1] = dir.M[1] * donors[0] + dir.M[4] * donors[1] + dir.M[7] * donors[2];
-    outLayerCorrections[2] = dir.M[2] * donors[0] + dir.M[5] * donors[1] + dir.M[8] * donors[2];
-#pragma unroll
-    for (int channel = 0; channel < 3; ++channel) {
-        if (!isfinite(outLayerCorrections[channel])) {
-            failures |= 1u << channel;
-        }
-    }
-    return failures;
-}
-
-static __device__ __forceinline__ unsigned int finalize_dir_corrections_device(
-    const JuicerCuda::DirPayload& dir,
-    float corrections[3]) {
-    if (dir.mode != JuicerCuda::DirMode::PositiveReceiverLangmuir) {
-        return 0u;
-    }
-    unsigned int failures = 0u;
-#pragma unroll
-    for (int channel = 0; channel < 3; ++channel) {
-        if (dir.receiverCRef[channel] == 0.0f) {
-            corrections[channel] = 0.0f;
-            continue;
-        }
-        const float value = corrections[channel];
-        if (!evaluate_langmuir_device(
-                value,
-                dir.receiverKr[channel],
-                dir.receiverCRef[channel],
-                corrections[channel])) {
-            failures |= 1u << channel;
-        }
-    }
-    return failures;
-}
-
 static __device__ __forceinline__ void signal_dir_failure_device(
     int* status,
     unsigned int channelMask) {
@@ -1201,129 +876,4 @@ static __device__ __forceinline__ void signal_dir_failure_device(
             reinterpret_cast<unsigned int*>(status),
             kDirFailure | ((channelMask & 0x7u) << 9u));
     }
-}
-
-static __device__ __forceinline__ unsigned int apply_dir_runtime_logE_device(
-    float logE_BGR[3],
-    const float layerD_BGR[3],
-    const JuicerCuda::DirPayload& dir) {
-    if (!logE_BGR || !layerD_BGR) {
-        return 0x7u;
-    }
-    if (dir.mode == JuicerCuda::DirMode::Inactive) {
-        return 0u;
-    }
-
-    float corrections[3] = {0.0f, 0.0f, 0.0f};
-    unsigned int failures =
-        compute_dir_corrections_device(dir, layerD_BGR, corrections);
-    failures |= finalize_dir_corrections_device(dir, corrections);
-    if (failures != 0u) {
-        return failures;
-    }
-    unsigned int subtractionFailures = 0u;
-#pragma unroll
-    for (int channel = 0; channel < 3; ++channel) {
-        const float original = logE_BGR[channel];
-        if (isnan(original)) {
-            subtractionFailures |= 1u << channel;
-            continue;
-        }
-        logE_BGR[channel] = original - corrections[channel];
-        if ((!isinf(original) && !isfinite(logE_BGR[channel])) ||
-            (isinf(original) &&
-             (!isinf(logE_BGR[channel]) ||
-              signbit(original) != signbit(logE_BGR[channel])))) {
-            subtractionFailures |= 1u << channel;
-        }
-    }
-    return subtractionFailures;
-}
-
-static __device__ __forceinline__ bool juicer_cuda_spatial_dir_filtered_correction_active_device(
-    const JuicerCuda::FilmDevelopPayload& develop) {
-    return develop.spatialDir.active &&
-           develop.spatialDir.filteredCorrectionY &&
-           develop.spatialDir.filteredCorrectionM &&
-           develop.spatialDir.filteredCorrectionC;
-}
-
-static __device__ __forceinline__ bool juicer_cuda_spatial_dir_cached_log_raw_active_device(
-    const JuicerCuda::FilmDevelopPayload& develop) {
-    return develop.spatialDir.logRawB &&
-           develop.spatialDir.logRawG &&
-           develop.spatialDir.logRawR;
-}
-
-static __device__ __forceinline__ void juicer_cuda_load_spatial_dir_cached_log_raw_device(
-    const JuicerCuda::FilmDevelopPayload& develop,
-    std::size_t pixelIndex,
-    float logRawBgr[3]) {
-    logRawBgr[0] = ldg_f(develop.spatialDir.logRawB + pixelIndex);
-    logRawBgr[1] = ldg_f(develop.spatialDir.logRawG + pixelIndex);
-    logRawBgr[2] = ldg_f(develop.spatialDir.logRawR + pixelIndex);
-}
-
-static __device__ __forceinline__ unsigned int juicer_cuda_develop_dir_final_device(
-    const JuicerCuda::FilmDevelopPayload& develop,
-    const float logRawBgr[3],
-    std::size_t pixelIndex,
-    float densityCmy[3]) {
-    // The focused schedule overwrites these correction planes with density.
-    // They are mutable for this kernel and must not use the read-only __ldg path.
-    const float filteredCorrectionY =
-        develop.spatialDir.filteredCorrectionY[pixelIndex];
-    const float filteredCorrectionM =
-        develop.spatialDir.filteredCorrectionM[pixelIndex];
-    const float filteredCorrectionC =
-        develop.spatialDir.filteredCorrectionC[pixelIndex];
-
-    float corrections[3] = {
-        filteredCorrectionY,
-        filteredCorrectionM,
-        filteredCorrectionC};
-    const unsigned int failures =
-        finalize_dir_corrections_device(develop.dir, corrections);
-    if (failures != 0u) {
-        densityCmy[0] = densityCmy[1] = densityCmy[2] = nanf("");
-        return failures;
-    }
-    float correctedLogRaw[3] = {0.0f, 0.0f, 0.0f};
-    unsigned int subtractionFailures = 0u;
-#pragma unroll
-    for (int channel = 0; channel < 3; ++channel) {
-        const float original = logRawBgr[channel];
-        if (isnan(original)) {
-            subtractionFailures |= 1u << channel;
-            continue;
-        }
-        correctedLogRaw[channel] = original - corrections[channel];
-        if ((!isinf(original) && !isfinite(correctedLogRaw[channel])) ||
-            (isinf(original) &&
-             (!isinf(correctedLogRaw[channel]) ||
-              signbit(original) != signbit(correctedLogRaw[channel])))) {
-            subtractionFailures |= 1u << channel;
-        }
-    }
-    if (subtractionFailures != 0u) {
-        densityCmy[0] = densityCmy[1] = densityCmy[2] = nanf("");
-        return subtractionFailures;
-    }
-
-    const JuicerCuda::DeviceCurveView compensatedB = develop.dirDensB;
-    const JuicerCuda::DeviceCurveView compensatedG = develop.dirDensG;
-    const JuicerCuda::DeviceCurveView compensatedR = develop.dirDensR;
-
-    correctedLogRaw[0] = sanitize_inf_logE_for_curve_device(correctedLogRaw[0], develop.densB);
-    correctedLogRaw[1] = sanitize_inf_logE_for_curve_device(correctedLogRaw[1], develop.densG);
-    correctedLogRaw[2] = sanitize_inf_logE_for_curve_device(correctedLogRaw[2], develop.densR);
-
-    const float densityY = sample_density_at_logE_device(compensatedB, correctedLogRaw[0], develop.gammaFactorB);
-    const float densityM = sample_density_at_logE_device(compensatedG, correctedLogRaw[1], develop.gammaFactorG);
-    const float densityC = sample_density_at_logE_device(compensatedR, correctedLogRaw[2], develop.gammaFactorR);
-
-    densityCmy[0] = densityC;
-    densityCmy[1] = densityM;
-    densityCmy[2] = densityY;
-    return 0u;
 }

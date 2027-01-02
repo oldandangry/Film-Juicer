@@ -1,11 +1,14 @@
-//! Input hull construction and borrowed TC remapping.
+//! Input hull construction, chromaticity compression and output gamut policy.
 
 use crate::color::OutputSpace;
-#[cfg(feature = "test-support")]
-pub mod fixtures;
+#[cfg(test)]
+mod fixtures;
+#[cfg(test)]
+mod input_hull_tests;
+#[cfg(test)]
+mod output_gamut_tests;
 
 use crate::hash;
-use crate::reconstruction::{self, TcError};
 
 #[expect(
     clippy::approx_constant,
@@ -110,7 +113,7 @@ fn d65_center(input: HullInput<'_>) -> Result<[f64; 2], HullError> {
 
 fn fourier_lowpass(
     source: &[f64; DIRECTIONS],
-    #[cfg(feature = "test-support")] mut trace: Option<&mut fixtures::Trace>,
+    #[cfg(test)] mut trace: Option<&mut fixtures::Trace>,
 ) -> [f64; DIRECTIONS] {
     let mut coefficients = [[0.0; 2]; DIRECTIONS];
     for (mode, output) in coefficients.iter_mut().enumerate() {
@@ -120,7 +123,7 @@ fn fourier_lowpass(
             coefficient[0] += radius * angle.cos();
             coefficient[1] += radius * angle.sin();
         }
-        #[cfg(feature = "test-support")]
+        #[cfg(test)]
         if let Some(trace) = trace.as_deref_mut() {
             trace.forward[mode] = coefficient;
         }
@@ -133,7 +136,7 @@ fn fourier_lowpass(
         let weight = (-0.5 * normalized_mode * normalized_mode).exp();
         *output = [coefficient[0] * weight, coefficient[1] * weight];
     }
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     if let Some(trace) = trace.as_deref_mut() {
         trace.coefficients = coefficients;
     }
@@ -148,7 +151,7 @@ fn fourier_lowpass(
             value[0] += coefficient[0] * cosine - coefficient[1] * sine;
             value[1] += coefficient[0] * sine + coefficient[1] * cosine;
         }
-        #[cfg(feature = "test-support")]
+        #[cfg(test)]
         if let Some(trace) = trace.as_deref_mut() {
             trace.inverse[sample] = value;
         }
@@ -168,11 +171,11 @@ fn hull_hash(center: &[f32; 2], xy: &[[f32; 2]; 1025]) -> u64 {
 
 fn build_hull(
     input: HullInput<'_>,
-    #[cfg(feature = "test-support")] mut trace: Option<&mut fixtures::Trace>,
+    #[cfg(test)] mut trace: Option<&mut fixtures::Trace>,
 ) -> Result<Hull, HullError> {
     let polygon = locus(input)?;
     let center = d65_center(input)?;
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     if let Some(trace) = trace.as_deref_mut() {
         trace.locus_center = Some((polygon, center));
     }
@@ -184,16 +187,16 @@ fn build_hull(
             return Err(HullError::RayIntersections);
         }
     }
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     if let Some(trace) = trace.as_deref_mut() {
         trace.reach = Some(reach);
     }
     let mut smoothed = fourier_lowpass(
         &reach,
-        #[cfg(feature = "test-support")]
+        #[cfg(test)]
         trace.as_deref_mut(),
     );
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     if let Some(trace) = trace.as_deref_mut() {
         trace.smoothed = Some(smoothed);
     }
@@ -208,7 +211,7 @@ fn build_hull(
             scale = candidate;
         }
     }
-    #[cfg(feature = "test-support")]
+    #[cfg(test)]
     if let Some(trace) = trace {
         trace.floored = Some(smoothed);
         trace.scale = Some(scale);
@@ -237,7 +240,7 @@ fn build_hull(
 pub fn build_input_hull(input: HullInput<'_>) -> Result<Hull, HullError> {
     build_hull(
         input,
-        #[cfg(feature = "test-support")]
+        #[cfg(test)]
         None,
     )
 }
@@ -250,6 +253,11 @@ pub struct InputHull<'a> {
 impl<'a> InputHull<'a> {
     pub fn new(center: [f32; 2], xy: &'a [[f32; 2]; 1025]) -> Self {
         Self { center, xy }
+    }
+
+    pub(crate) fn same_samples(&self, other: &Self) -> bool {
+        self.center.map(f32::to_bits) == other.center.map(f32::to_bits)
+            && std::ptr::eq(self.xy, other.xy)
     }
 }
 
@@ -297,21 +305,21 @@ fn knee(distance: f64) -> f64 {
     let compressed = normalized / (1.0 + normalized.powf(1.2)).powf(1.0 / 1.2);
     0.815 + scale * compressed
 }
-fn compress(hull: InputHull<'_>, xy: [f32; 2]) -> Result<[f32; 2], TcError> {
+pub(crate) fn compress(hull: InputHull<'_>, xy: [f32; 2]) -> Option<[f32; 2]> {
     if !xy.iter().all(|v| v.is_finite()) {
-        return Err(TcError::UnusableCompressedCoordinates);
+        return None;
     }
     let center = hull.center.map(f64::from);
     let dx = f64::from(xy[0]) - center[0];
     let dy = f64::from(xy[1]) - center[1];
     let distance = dx.hypot(dy);
     if distance < 1e-9 {
-        return Ok(xy);
+        return Some(xy);
     }
     let direction = [dx / distance, dy / distance];
     let boundary = ray_polygon_distance(center, direction, hull.xy);
     if !boundary.is_finite() || boundary <= 1e-12 {
-        return Err(TcError::UnusableCompressedCoordinates);
+        return None;
     }
     let compressed_distance = knee(distance / boundary) * boundary;
     let result = [
@@ -319,48 +327,9 @@ fn compress(hull: InputHull<'_>, xy: [f32; 2]) -> Result<[f32; 2], TcError> {
         center[1] + direction[1] * compressed_distance,
     ];
     if !result.iter().all(|v| v.is_finite()) {
-        return Err(TcError::UnusableCompressedCoordinates);
+        return None;
     }
-    Ok(result.map(|v| v as f32))
-}
-fn bilinear(samples: &[f32], tc: [f32; 2], channel: usize) -> Result<f32, TcError> {
-    let cp = tc[0].clamp(0.0, 1.0) * 191.0;
-    let mp = tc[1].clamp(0.0, 1.0) * 191.0;
-    if !cp.is_finite() || !mp.is_finite() {
-        return Err(TcError::UnusableSamplingCoordinates);
-    }
-    let c0 = cp.floor() as usize;
-    let m0 = mp.floor() as usize;
-    let c1 = (c0 + 1).min(191);
-    let m1 = (m0 + 1).min(191);
-    let cf = cp - c0 as f32;
-    let mf = mp - m0 as f32;
-    let value = |c: usize, m: usize| samples[(c * 192 + m) * 4 + channel];
-    let row0 = value(c0, m0) + cf * (value(c1, m0) - value(c0, m0));
-    let row1 = value(c0, m1) + cf * (value(c1, m1) - value(c0, m1));
-    Ok(row0 + mf * (row1 - row0))
-}
-pub(crate) fn remap_tc_lut(
-    samples: &[f32; reconstruction::TC_LUT_SAMPLE_COUNT],
-    hull: InputHull<'_>,
-) -> Result<Vec<f32>, TcError> {
-    let mut output = reconstruction::tc_scratch(reconstruction::TC_LUT_SAMPLE_COUNT)?;
-    for c in 0..192 {
-        let root = (c as f32 / 191.0).sqrt();
-        for m in 0..192 {
-            let xy = [1.0 - root, (m as f32 / 191.0) * root];
-            let compressed = compress(hull, xy)?;
-            let tc = reconstruction::tri2quad(compressed[0], compressed[1]);
-            for channel in 0..3 {
-                let value = bilinear(samples, tc, channel)?;
-                if !value.is_finite() {
-                    return Err(TcError::NonfiniteRemappedSample);
-                }
-                output[(c * 192 + m) * 4 + channel] = value;
-            }
-        }
-    }
-    Ok(output)
+    Some(result.map(|v| v as f32))
 }
 
 #[cfg(test)]

@@ -1,24 +1,58 @@
 //! Completed scanner correction and host spectral LUTs. Inputs are synchronous borrows.
 
-use crate::hash;
+use crate::{hash, spectral};
 use std::fmt;
 
-mod descriptor;
 mod post_effects;
 pub use post_effects::{
     describe_post_effects, PostEffects, PostEffectsAttempt, PostEffectsParams, PostEffectsError,
     PostEffectsErrorKind,
 };
-pub use descriptor::{
-    describe_lut, LutDescriptor, LutDescriptorError, LutDescriptorInput, LutDescriptorParams,
-    LutSpectra,
-};
 
 mod color;
 pub use color::{Color, ColorError, ColorInput};
 
-mod lut;
-pub use lut::{Lut, LutError, LutInput, LutTables};
+#[derive(Debug)]
+pub enum NormalizationError {
+    InvalidRoundedYSum(f32),
+    InvalidReciprocal { rounded_y_sum: f32, reciprocal: f32 },
+}
+
+impl fmt::Display for NormalizationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::InvalidRoundedYSum(sum) => {
+                write!(f, "rounded Y sum must be finite and positive (got {sum:e})")
+            }
+            Self::InvalidReciprocal {
+                rounded_y_sum,
+                reciprocal,
+            } => write!(
+                f,
+                "f32 reciprocal of rounded Y sum {rounded_y_sum:e} must be finite and positive (got {reciprocal:e})",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for NormalizationError {}
+
+pub(crate) fn prepare_spectral_tables(
+    input: spectral::Input<'_>,
+) -> Result<spectral::Tables, NormalizationError> {
+    let (tables, rounded_y_sum) = spectral::build_tables_with_rounded_y_sum(input);
+    if !(rounded_y_sum.is_finite() && rounded_y_sum > 0.0) {
+        return Err(NormalizationError::InvalidRoundedYSum(rounded_y_sum));
+    }
+    let reciprocal = tables.inv_yn();
+    if !(reciprocal.is_finite() && reciprocal > 0.0) {
+        return Err(NormalizationError::InvalidReciprocal {
+            rounded_y_sum,
+            reciprocal,
+        });
+    }
+    Ok(tables)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
@@ -160,7 +194,14 @@ impl CorrectionError {
             | Self::PrintMidgray(trace)
             | Self::Invalid(trace)
             | Self::Identity(trace) => Some(trace),
-            _ => None,
+            Self::DirectInputs
+            | Self::DirectReference
+            | Self::DirectScan
+            | Self::DirectLookup
+            | Self::PrintInputs
+            | Self::PrintReferenceLookup
+            | Self::PrintScan
+            | Self::PrintLookup => None,
         }
     }
 }
@@ -168,30 +209,48 @@ impl CorrectionError {
 impl fmt::Display for CorrectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::DirectInputs => "ResourceDescriptorMismatch phase=8B direct correction inputs",
+            Self::DirectInputs => "The Direct scanner correction inputs do not match.",
             Self::DirectReference => {
-                "ResourceDescriptorMismatch phase=8B direct synthetic reference"
+                "The synthetic film reference does not match the Direct scanner correction."
             }
-            Self::DirectScan => "MalformedRequiredProfileData phase=8B direct reference scan",
+            Self::DirectScan => "Film-Juicer could not compute the Direct scanner reference.",
             Self::DirectMidgray(_) => {
-                "MalformedRequiredProfileData phase=8B direct corrected midgray"
+                "Film-Juicer could not compute corrected midgray for the Direct scan."
             }
-            Self::DirectLookup => "ResourceDescriptorMismatch phase=8B direct density lookup",
-            Self::PrintInputs => "ResourceDescriptorMismatch phase=8B print correction inputs",
+            Self::DirectLookup => {
+                "The density lookup does not match the Direct scanner correction."
+            }
+            Self::PrintInputs => "The Print scanner correction inputs do not match.",
             Self::PrintReferenceLookup => {
-                "ResourceDescriptorMismatch phase=8B print reference density lookup"
+                "The reference density lookup does not match the Print scanner correction."
             }
-            Self::PrintScan => "MalformedRequiredProfileData phase=8B print reference scan",
+            Self::PrintScan => "Film-Juicer could not compute the Print scanner reference.",
             Self::PrintMidgray(_) => {
-                "MalformedRequiredProfileData phase=8B print corrected midgray"
+                "Film-Juicer could not compute corrected midgray for the Print scan."
             }
-            Self::PrintLookup => "ResourceDescriptorMismatch phase=8B print density lookup",
-            Self::Invalid(_) => "MalformedRequiredProfileData phase=8B scanner correction",
-            Self::Identity(_) => "",
+            Self::PrintLookup => "The density lookup does not match the Print scanner correction.",
+            Self::Invalid(_) => "The scanner correction produced invalid values.",
+            Self::Identity(_) => {
+                "Film-Juicer could not establish the identity of the scanner correction."
+            }
         })
     }
 }
 impl std::error::Error for CorrectionError {}
+
+#[cfg(test)]
+#[test]
+fn correction_identity_error_names_the_failure() {
+    let error = CorrectionError::Identity(Trace {
+        outcome: TraceOutcome::ZeroHash,
+        values: [0.0; 8],
+        hash: 0,
+    });
+    assert_eq!(
+        error.to_string(),
+        "Film-Juicer could not establish the identity of the scanner correction."
+    );
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Storage {
@@ -210,6 +269,8 @@ pub struct Correction {
 }
 
 impl Correction {
+    pub const SCHEMA_VERSION: u32 = 1;
+
     pub fn direct(params: Params, input: Option<DirectInput<'_>>) -> Result<Self, CorrectionError> {
         if !params.direct_inputs_required()? {
             return Ok(Self::inactive(params.route));
@@ -383,7 +444,7 @@ impl Correction {
         for (i, value) in values.iter().enumerate() {
             bytes[3 + 4 * i..7 + 4 * i].copy_from_slice(&value.to_bits().to_le_bytes());
         }
-        bytes[31..].copy_from_slice(&1_u32.to_le_bytes());
+        bytes[31..].copy_from_slice(&Self::SCHEMA_VERSION.to_le_bytes());
         trace.hash = hash::bytes(&bytes);
         if trace.hash == 0 {
             trace.outcome = TraceOutcome::ZeroHash;
@@ -441,9 +502,6 @@ impl Correction {
     }
     pub fn exposure_scale(&self) -> f32 {
         self.value(7, 1.0)
-    }
-    pub fn schema_version(&self) -> u32 {
-        1
     }
     pub fn hash(&self) -> u64 {
         self.trace().map_or(0, |trace| trace.hash)
@@ -514,7 +572,8 @@ fn reference_y(
         } else {
             (f64::from(density[c]) + f64::from(range_min)) * f64::from(inverse[c])
         };
-        // Preserve the native round trip, including zero/nonfinite inverse spans.
+        // Match the native range round trip before the optical-density dot
+        // product. The route chooses the offset sign and the intermediate is unclamped.
         denormalized[c] = if medium == 1 {
             normalized / f64::from(inverse[c]) + f64::from(range_min)
         } else {
@@ -641,87 +700,57 @@ fn print_reference_density(input: PrintInput<'_>, film_density: [f32; 3]) -> Opt
     Some(density)
 }
 
-#[cfg(feature = "test-support")]
-pub mod test_support {
-    use std::cell::Cell;
-    thread_local! { static POST_FAULT: Cell<u32> = const { Cell::new(0) }; }
-    pub fn arm_post_fault(fault: u32) {
-        POST_FAULT.set(fault);
-    }
-    pub(super) fn take_post_fault() -> u32 {
-        POST_FAULT.replace(0)
-    }
-    thread_local! { static DESCRIPTOR_FAULT: Cell<u32> = const { Cell::new(0) }; }
-    pub fn arm_descriptor_fault(fault: u32) {
-        DESCRIPTOR_FAULT.set(fault);
-    }
-    pub(super) fn take_descriptor_fault() -> u32 {
-        DESCRIPTOR_FAULT.replace(0)
-    }
-    thread_local! { static RESERVATION: Cell<u32> = const { Cell::new(0) }; }
-    pub fn reject_lut_reservation(buffer: u32) {
-        RESERVATION.set(buffer);
-    }
-    pub(super) fn take_lut_reservation() -> u32 {
-        RESERVATION.replace(0)
-    }
-    pub fn lookup(query: f32, axis: &[f32], values: &[f32]) -> Option<f32> {
-        super::interpolate(query, axis.len(), values.len(), |i| axis[i], |i| values[i])
-    }
-    pub fn density_curve(
-        query: f32,
-        axis: &[f32],
-        curves: &[[f32; 3]],
-        channel: usize,
-    ) -> Option<f32> {
-        super::sample_curve(query, axis, curves, channel)
-    }
-}
-
-fn bounded(value: f64, fallback: f64, lo: f64, hi: f64) -> f64 {
-    if value.is_finite() {
-        value.clamp(lo, hi)
-    } else {
-        fallback
-    }
-}
-fn bounded_float(value: f64, fallback: f32, lo: f64, hi: f64) -> f32 {
-    bounded(value, f64::from(fallback), lo, hi) as f32
-}
-
-pub struct GlareControls {
-    pub factor: f64,
-    pub density: f64,
-    pub transition: f64,
-    pub active: bool,
-    pub percent: f64,
-    pub roughness: f64,
-    pub blur: f64,
-}
-impl GlareControls {
-    pub fn complete(self, p: &mut crate::recipe::Params) {
-        p.print_shadow_compensation_factor = bounded(self.factor, 0.0, 0.0, 1.0);
-        p.print_shadow_compensation_density = bounded(self.density, 1.2, 0.0, 3.0);
-        p.print_shadow_compensation_transition = bounded(self.transition, 0.3, 0.0, 2.0);
-        p.glare_active = self.active;
-        p.glare_percent = f64::from(bounded_float(self.percent, 0.03, 0.0, 1.0));
-        p.glare_roughness = f64::from(bounded_float(self.roughness, 0.7, 0.0, 1.0));
-        p.glare_blur_sigma_px = f64::from(bounded_float(self.blur, 0.5, 0.0, 10.0));
-    }
-}
-
-pub fn capture_levels(black: f64, white: f64) -> (f64, f64) {
-    (
-        bounded(black, 0.01, 0.0, 1.0),
-        bounded(white, 0.98, 0.0, 1.0),
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::test_cases::RowCases;
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn scanner_normalization_checks_the_rounded_y_and_reciprocal() {
+        let prepare = |first, second| {
+            let mut y = [0.0; 81];
+            y[..2].copy_from_slice(&[first, second]);
+            prepare_spectral_tables(spectral::Input {
+                dyes_cmy: &[[0.0; 3]; 81],
+                observer: spectral::Observer {
+                    x: &y,
+                    y: &y,
+                    z: &y,
+                },
+                illuminant: &[1.0; 81],
+                baseline: None,
+                illuminant_hash: 0,
+            })
+        };
+        for (first, second, expected_sum) in [
+            (1.0, -1.0, 0.0),
+            (-2.0, 0.0, -2.0),
+            (f32::MAX, f32::MAX, f32::INFINITY),
+            (f32::NEG_INFINITY, 0.0, f32::NEG_INFINITY),
+        ] {
+            assert!(matches!(
+                prepare(first, second),
+                Err(NormalizationError::InvalidRoundedYSum(sum)) if sum.to_bits() == expected_sum.to_bits()
+            ));
+        }
+        assert!(matches!(
+            prepare(f32::NAN, 0.0),
+            Err(NormalizationError::InvalidRoundedYSum(sum)) if sum.is_nan()
+        ));
+        assert!(matches!(
+            prepare(f32::from_bits(1), 0.0),
+            Err(NormalizationError::InvalidReciprocal { rounded_y_sum, reciprocal })
+                if rounded_y_sum.to_bits() == 1 && reciprocal == f32::INFINITY
+        ));
+        for (y, inverse_bits) in [
+            (1.0, 0x3f80_0000),
+            (f32::MIN_POSITIVE, 0x7e80_0000),
+            (f32::MAX, 0x0020_0000),
+        ] {
+            let tables = prepare(y, 0.0).unwrap();
+            assert_eq!(tables.inv_yn().to_bits(), inverse_bits);
+        }
+    }
 
     #[cfg(all(not(target_os = "windows"), debug_assertions))]
     const PRESET: &str = "linux-debug";
@@ -766,6 +795,42 @@ mod tests {
             CorrectionError::PrintLookup => 11,
             CorrectionError::Invalid(_) => 12,
             CorrectionError::Identity(_) => 13,
+        }
+    }
+
+    fn correction_message(captured: &str) -> &'static str {
+        match captured {
+            "ResourceDescriptorMismatch phase=8B direct correction inputs" => {
+                "The Direct scanner correction inputs do not match."
+            }
+            "ResourceDescriptorMismatch phase=8B direct synthetic reference" => {
+                "The synthetic film reference does not match the Direct scanner correction."
+            }
+            "MalformedRequiredProfileData phase=8B direct reference scan" => {
+                "Film-Juicer could not compute the Direct scanner reference."
+            }
+            "MalformedRequiredProfileData phase=8B direct corrected midgray" => {
+                "Film-Juicer could not compute corrected midgray for the Direct scan."
+            }
+            "ResourceDescriptorMismatch phase=8B direct density lookup" => {
+                "The density lookup does not match the Direct scanner correction."
+            }
+            "ResourceDescriptorMismatch phase=8B print correction inputs" => {
+                "The Print scanner correction inputs do not match."
+            }
+            "ResourceDescriptorMismatch phase=8B print reference density lookup" => {
+                "The reference density lookup does not match the Print scanner correction."
+            }
+            "MalformedRequiredProfileData phase=8B print reference scan" => {
+                "Film-Juicer could not compute the Print scanner reference."
+            }
+            "MalformedRequiredProfileData phase=8B print corrected midgray" => {
+                "Film-Juicer could not compute corrected midgray for the Print scan."
+            }
+            "MalformedRequiredProfileData phase=8B scanner correction" => {
+                "The scanner correction produced invalid values."
+            }
+            _ => panic!("unexpected captured scanner correction diagnostic: {captured}"),
         }
     }
 
@@ -857,7 +922,7 @@ mod tests {
 
     fn compare(result: Correction, expected: &Value, id: &str) {
         let observed = serde_json::json!({"route":result.route(), "active":result.active(),
-            "black":result.black_correction(), "white":result.white_correction(), "schema":result.schema_version(), "hash":result.hash(),
+            "black":result.black_correction(), "white":result.white_correction(), "schema":Correction::SCHEMA_VERSION, "hash":result.hash(),
             "words":[result.target_black_linear().to_bits(),result.target_white_linear().to_bits(),
                 result.reference_black_y().to_bits(),result.reference_white_y().to_bits(),result.xyz_slope().to_bits(),
                 result.xyz_offset().to_bits(),result.exposure_scale().to_bits()]});
@@ -868,13 +933,14 @@ mod tests {
     #[test]
     fn exact_native_correction_and_actual_resource_inputs() {
         let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/scanner/correction-fixtures");
+            .join("tests/fixtures/scanner/correction");
         let read = |path| {
             serde_json::from_str::<Value>(&std::fs::read_to_string(directory.join(path)).unwrap())
                 .unwrap()
         };
         let manifest = read("manifest.json");
-        let captured = read(manifest["presets"][PRESET]["native"].as_str().unwrap());
+        let captured =
+            crate::test_capture::read_parts(&directory, &manifest["presets"][PRESET]["native"]);
         let checked = read("checked-expectations.json");
         assert_eq!(captured["cases"].as_array().unwrap().len(), 150);
         assert_eq!(captured["products"].as_array().unwrap().len(), 48);
@@ -888,13 +954,23 @@ mod tests {
                     .unwrap()
             })
             .collect::<Vec<_>>();
-        let mut cases = RowCases::new(
-            "scanner-correction-cases",
-            case_rows.iter().map(|row| row["id"].as_str().unwrap()),
+        let cases_ids: Vec<_> =
+            IntoIterator::into_iter(case_rows.iter().map(|row| row["id"].as_str().unwrap()))
+                .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+                .collect();
+        assert!(!cases_ids.is_empty(), "scanner-correction-cases");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "scanner-correction-cases"
         );
         for row in &case_rows {
             let id = row["id"].as_str().unwrap();
-            let case = cases.case(id);
+            let case = AsRef::<str>::as_ref(&(id)).to_owned();
             let normative = &checked["cases"][id];
             match construct(&row["input"], row["spec"]["print"].as_bool().unwrap()) {
                 Ok(value) => {
@@ -907,48 +983,65 @@ mod tests {
                         normative["reason"].as_u64().unwrap(),
                         "{PRESET} {id}: {error}"
                     );
-                    if normative["intentional_exception_replacement"]
+                    let captured = if normative["intentional_exception_replacement"]
                         .as_bool()
                         .unwrap()
                     {
                         assert_eq!(row["native"]["native_outcome"], "exception");
                         assert!(row["native"]["native_bool"].is_null());
-                        assert_eq!(
-                            error.to_string(),
-                            checked["print_byte_diagnostic"].as_str().unwrap()
-                        );
+                        checked["print_byte_diagnostic"].as_str().unwrap()
                     } else {
-                        assert_eq!(
-                            error.to_string(),
-                            row["native"]["diagnostic"].as_str().unwrap(),
-                            "{id}"
-                        );
-                    }
+                        row["native"]["diagnostic"].as_str().unwrap()
+                    };
+                    assert_eq!(error.to_string(), correction_message(captured), "{id}");
                 }
             }
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
         let product_rows = captured["products"].as_array().unwrap();
-        let mut products = RowCases::new(
-            "scanner-correction-products",
+        let products_ids: Vec<_> = IntoIterator::into_iter(
             product_rows
                 .iter()
                 .enumerate()
                 .map(|(index, row)| format!("{}/row-{index}", row["id"].as_str().unwrap()))
                 .collect::<Vec<_>>(),
+        )
+        .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+        .collect();
+        assert!(!products_ids.is_empty(), "scanner-correction-products");
+        let products_count = products_ids.len();
+        let mut products_remaining = products_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            products_remaining.len(),
+            products_count,
+            "scanner-correction-products"
         );
         for (index, row) in product_rows.iter().enumerate() {
             let id = row["id"].as_str().unwrap();
-            let case = products.case(format!("{id}/row-{index}"));
+            let case = AsRef::<str>::as_ref(&(format!("{id}/row-{index}"))).to_owned();
             compare(
                 construct(&row["input"], row["print"].as_bool().unwrap()).unwrap(),
                 &row["native"]["descriptor"],
                 id,
             );
-            case.passed();
+            assert!(
+                products_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        products.finish();
+        assert!(
+            products_remaining.is_empty(),
+            "missing comparisons: {products_remaining:?}"
+        );
     }
 
     #[test]
@@ -965,7 +1058,19 @@ mod tests {
                 })
             })
             .collect::<Vec<_>>();
-        let mut cases = RowCases::new("scanner-demand-byte-flag-route", ids);
+        let cases_ids: Vec<_> = IntoIterator::into_iter(ids)
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(!cases_ids.is_empty(), "scanner-demand-byte-flag-route");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "scanner-demand-byte-flag-route"
+        );
         for route in 0..=255 {
             for flags in 0..4 {
                 let params = Params {
@@ -980,7 +1085,7 @@ mod tests {
                         "route/{route}/flags/{flags}/{}",
                         if print { "print" } else { "direct" }
                     );
-                    let case = cases.case(id);
+                    let case = AsRef::<str>::as_ref(&(id)).to_owned();
                     let demand = if print {
                         params.print_inputs_required()
                     } else {
@@ -1006,11 +1111,17 @@ mod tests {
                         }
                         assert_eq!(reason(result.unwrap_err()), if print { 7 } else { 2 });
                     }
-                    case.passed();
+                    assert!(
+                        cases_remaining.remove(&case),
+                        "unexpected or repeated comparison: {case}"
+                    );
                 }
             }
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 
     #[test]
@@ -1031,3 +1142,6 @@ mod tests {
         assert_eq!(finite_mean(&[f32::NAN, f32::INFINITY]), 0.0);
     }
 }
+
+#[cfg(test)]
+mod film_spectral_witness;

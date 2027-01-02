@@ -1,0 +1,24 @@
+{
+  "strength": 0.0044,
+  "size_mm": 0.004,
+  "layer_weights": [
+    1,
+    1,
+    1.9
+  ],
+  "base_density_offset": 0.1,
+  "fog_density": 0.03,
+  "read_density": "net",
+  "radius_span": 6,
+  "sublayer_shares": [
+    0.25,
+    0.25,
+    0.25,
+    0.25
+  ],
+  "coating_density_scale": 1,
+  "provenance": {
+    "basis": "trial",
+    "source": "Manufacturer-constrained rounded point candidate: Kodak H-1-5203 Nov2011 paired density/granularity graph, each R/G/B record at its own Dmin+1: .004591/.004404/.008289 D. R/G is consistent with unity within plotting uncertainty. Targets map approximately to C/M/Y; spectral cross-talk is not inverted. Other coating settings transferred from accepted Vision3 family. See report for shape residuals and uncertainty."
+  }
+}

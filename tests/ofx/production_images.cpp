@@ -9,8 +9,9 @@
 namespace ofx_test {
     namespace {
         void require(bool condition, const std::string& message) {
-            if (!condition)
+            if (!condition) {
                 throw std::runtime_error(message);
+            }
         }
     } // namespace
     std::vector<float> initial_source(const Case& test) {
@@ -86,6 +87,9 @@ namespace ofx_test {
         author(host, effect, "ScanRoute", {.uiDefault = {std::string("NegativePrintScan")}, .authored = {std::string(test.route)}});
         author(host, effect, "PrintExposure", {.uiDefault = {1.0}, .authored = {1.0}});
         author(host, effect, "PrintPreflash", {.uiDefault = {0.0}, .authored = {0.0}});
+        for (const auto name : kPreflashOffsets) {
+            author(host, effect, name.data(), {.uiDefault = {0.0}, .authored = {0.0}});
+        }
         author(host, effect, "PrintExposureCompensation", {.uiDefault = {1}, .authored = {1}});
         author(host, effect, "EnlargerY", {.uiDefault = {0.0}, .authored = {0.0}});
         author(host, effect, "EnlargerM", {.uiDefault = {0.0}, .authored = {0.0}});
@@ -102,17 +106,16 @@ namespace ofx_test {
         author(host, effect, "CouplersDiffusionTailUm", {.uiDefault = {200.0}, .authored = {200.0}});
         author(host, effect, "CouplersDiffusionTailWeight", {.uiDefault = {0.03}, .authored = {0.03}});
         author(host, effect, "CouplersGammaUseStock", {.uiDefault = {1}, .authored = {1}});
-        author(host, effect, "CouplersGammaSameLayerRgb", {.uiDefault = {0.341, 0.324, 0.273}, .authored = {0.341, 0.324, 0.273}});
-        author(host, effect, "CouplersGammaInterlayerRToGb", {.uiDefault = {0.355, 0.305}, .authored = {0.355, 0.305}});
-        author(host, effect, "CouplersGammaInterlayerGToRb", {.uiDefault = {0.154, 0.358}, .authored = {0.154, 0.358}});
-        author(host, effect, "CouplersGammaInterlayerBToRg", {.uiDefault = {0.171, 0.225}, .authored = {0.171, 0.225}});
+        author(host, effect, "CouplersGammaSameLayerRgb", {.uiDefault = {static_cast<double>(0.5159F), static_cast<double>(0.5934F), static_cast<double>(0.2829F)}, .authored = {0.341, 0.324, 0.273}});
+        author(host, effect, "CouplersGammaInterlayerRToGb", {.uiDefault = {static_cast<double>(0.4032F), static_cast<double>(0.2488F)}, .authored = {0.355, 0.305}});
+        author(host, effect, "CouplersGammaInterlayerGToRb", {.uiDefault = {static_cast<double>(0.2227F), static_cast<double>(0.4340F)}, .authored = {0.154, 0.358}});
+        author(host, effect, "CouplersGammaInterlayerBToRg", {.uiDefault = {static_cast<double>(0.1829F), static_cast<double>(0.1799F)}, .authored = {0.171, 0.225}});
         author(host, effect, "ScannerLensBlurSigmaPx", {.uiDefault = {0.0}, .authored = {0.0}});
         author(host, effect, "ScannerUnsharpMask", {.uiDefault = {0.7, 0.7}, .authored = {0.0, 0.0}});
         author(host, effect, "ScannerBlackCorrection", {.uiDefault = {0}, .authored = {0}});
         author(host, effect, "ScannerWhiteCorrection", {.uiDefault = {0}, .authored = {0}});
         author(host, effect, "ScannerBlackLevel", {.uiDefault = {0.01}, .authored = {0.01}});
         author(host, effect, "ScannerWhiteLevel", {.uiDefault = {0.98}, .authored = {0.98}});
-        author(host, effect, "ScannerLutResolution", {.uiDefault = {17}, .authored = {17}});
         author(host, effect, "HalationActive", {.uiDefault = {1}, .authored = {0}});
         author(host, effect, "HalationScatterAmount", {.uiDefault = {1.0}, .authored = {1.0}});
         author(host, effect, "HalationScatterSpatialScale", {.uiDefault = {1.0}, .authored = {1.0}});
@@ -174,13 +177,14 @@ namespace ofx_test {
         author(host, effect, "GlarePercent", {.uiDefault = {0.03}, .authored = {0.03}});
         author(host, effect, "GlareRoughness", {.uiDefault = {0.7}, .authored = {0.7}});
         author(host, effect, "GlareBlurSigmaPx", {.uiDefault = {0.5}, .authored = {0.5}});
-        author(host, effect, "PrintShadowCompensationFactor", {.uiDefault = {0.0}, .authored = {0.0}});
-        author(host, effect, "PrintShadowCompensationDensity", {.uiDefault = {1.2}, .authored = {1.2}});
-        author(host, effect, "PrintShadowCompensationTransition", {.uiDefault = {0.3}, .authored = {0.3}});
-        author(host, effect, "ReferenceIlluminant", {.uiDefault = {0}, .authored = {0}});
+        author(host, effect, "PrintShadowCompensationFactor", {.uiDefault = {0.0}, .authored = {0.5}});
+        author(host, effect, "PrintShadowCompensationDensity", {.uiDefault = {1.2}, .authored = {1.5}});
+        author(host, effect, "PrintShadowCompensationTransition", {.uiDefault = {0.3}, .authored = {0.75}});
+        author(host, effect, "ReferenceIlluminant", {.uiDefault = {0}, .authored = {2}});
         author(host, effect, "EnlargerIlluminant", {.uiDefault = {3}, .authored = {3}});
         author(host, effect, "OutputColorSpace", {.uiDefault = {0}, .authored = {0}});
         author(host, effect, "OutputCctfEncoding", {.uiDefault = {1}, .authored = {1}});
+        author(host, effect, "ClipOutput", {.uiDefault = {0}, .authored = {0}});
         author(host, effect, "OutputGamutCompression", {.uiDefault = {1}, .authored = {1}});
     }
     void configure(InstanceHost& host, OfxImageEffectHandle effect, const Case& test, const ImageBuffers& device) {

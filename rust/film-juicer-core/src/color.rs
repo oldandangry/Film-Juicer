@@ -15,7 +15,23 @@ pub enum OutputSpace {
     Aces2065,
     DaVinciWideGamut,
     Rec709,
+    AcesCct,
 }
+
+pub(crate) const OUTPUT_COUNT: usize = OutputSpace::AcesCct as usize + 1;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OutputMode {
+    pub encode: bool,
+    pub clip: bool,
+}
+
+impl OutputMode {
+    /// Preserve the original scanner tags and use 3 for unclipped encoded RGB.
+    pub(crate) fn hash_tag(self) -> u8 {
+        u8::from(self.encode) | (u8::from(!self.clip) << 1)
+    }
+}
+
 impl TryFrom<u32> for OutputSpace {
     type Error = ();
     fn try_from(tag: u32) -> Result<Self, Self::Error> {
@@ -29,6 +45,7 @@ impl TryFrom<u32> for OutputSpace {
             6 => Ok(Self::Aces2065),
             7 => Ok(Self::DaVinciWideGamut),
             8 => Ok(Self::Rec709),
+            9 => Ok(Self::AcesCct),
             _ => Err(()),
         }
     }
@@ -40,23 +57,12 @@ pub struct Whites {
     pub destination_xyz: [f32; 3],
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CheckedError {
-    #[cfg(feature = "test-support")]
-    UnsupportedInput,
-}
-
-#[cfg(feature = "test-support")]
-fn check_color_fault(operation: u32) -> Result<(), CheckedError> {
-    crate::film::input::testing::color_fault(operation).map_err(|_| CheckedError::UnsupportedInput)
-}
-
 const CAT16: [f32; 9] = [
     0.401288, 0.650173, -0.051461, -0.250268, 1.204414, 0.045854, -0.002079, 0.048952, 0.953127,
 ];
 
-// The accepted native initializer uses this f32 cofactor sequence. Keep every
-// rounding point, including the reciprocal before multiplying each cofactor.
+// Round the reciprocal in f32 before multiplying. Dividing each cofactor by the
+// determinant directly can change the inverse.
 const fn cat16_inverse() -> [f32; 9] {
     let m = CAT16;
     let det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6])
@@ -115,12 +121,6 @@ pub fn adapt_cat16(xyz: [f32; 3], whites: Whites) -> [f32; 3] {
     multiply(CAT16_INVERSE, lms)
 }
 
-pub fn checked_adapt_cat16(xyz: [f32; 3], whites: Whites) -> Result<[f32; 3], CheckedError> {
-    #[cfg(feature = "test-support")]
-    check_color_fault(2)?;
-    Ok(adapt_cat16(xyz, whites))
-}
-
 pub fn cat16_matrix(whites: Whites) -> [f32; 9] {
     let mut matrix = [0.0; 9];
     for column in 0..3 {
@@ -132,12 +132,6 @@ pub fn cat16_matrix(whites: Whites) -> [f32; 9] {
         }
     }
     matrix
-}
-
-pub fn checked_cat16_matrix(whites: Whites) -> Result<[f32; 9], CheckedError> {
-    #[cfg(feature = "test-support")]
-    check_color_fault(1)?;
-    Ok(cat16_matrix(whites))
 }
 
 const CAT02: [f32; 9] = [
@@ -177,18 +171,39 @@ pub fn cat02_matrix(whites: Whites) -> [f32; 9] {
     matrix
 }
 
-pub fn checked_cat02_matrix(whites: Whites) -> Result<[f32; 9], CheckedError> {
-    #[cfg(feature = "test-support")]
-    check_color_fault(3)?;
-    Ok(cat02_matrix(whites))
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i32)]
 pub enum InputSpace {
-    DavinciWideGamut,
+    DaVinciWideGamut,
     Bt2020,
     Aces2065_1,
     SrgbRec709,
+    DaVinciIntermediate,
+    AcesCct,
+    SonySLog3,
+    ArriLogC3,
+    ArriLogC4,
+    Rec709Gamma24,
+}
+
+impl TryFrom<i32> for InputSpace {
+    type Error = ();
+
+    fn try_from(tag: i32) -> Result<Self, Self::Error> {
+        match tag {
+            0 => Ok(Self::DaVinciWideGamut),
+            1 => Ok(Self::Bt2020),
+            2 => Ok(Self::Aces2065_1),
+            3 => Ok(Self::SrgbRec709),
+            4 => Ok(Self::DaVinciIntermediate),
+            5 => Ok(Self::AcesCct),
+            6 => Ok(Self::SonySLog3),
+            7 => Ok(Self::ArriLogC3),
+            8 => Ok(Self::ArriLogC4),
+            9 => Ok(Self::Rec709Gamma24),
+            _ => Err(()),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -324,12 +339,49 @@ const ACES_TO_XYZ: [f32; 9] = [
     0.00000000,
     1.00882518,
 ];
+// Native-white RGB to XYZ, row-major, rounded once from Colour 0.4.7.
+const AP1_TO_XYZ: [f32; 9] = [
+    0.6624542,
+    0.1340042,
+    0.15618768,
+    0.27222872,
+    0.67408174,
+    0.053689517,
+    -0.0055746497,
+    0.0040607336,
+    1.0103391,
+];
+const S_GAMUT3_CINE_TO_XYZ: [f32; 9] = [
+    0.5990839,
+    0.24892552,
+    0.10244649,
+    0.21507582,
+    0.8850685,
+    -0.10014432,
+    -0.03206585,
+    -0.02765839,
+    1.148782,
+];
+const AWG3_TO_XYZ: [f32; 9] = [
+    0.638008, 0.214704, 0.097744, 0.291954, 0.823841, -0.115795, 0.002798, -0.067034, 1.153294,
+];
+const AWG4_TO_XYZ: [f32; 9] = [
+    0.7048583,
+    0.1297603,
+    0.11583731,
+    0.25452417,
+    0.78147775,
+    -0.03600191,
+    0.0,
+    0.0,
+    1.0890578,
+];
 const SRGB_TO_XYZ: [f32; 9] = [
     0.4124, 0.3576, 0.1805, 0.2126, 0.7152, 0.0722, 0.0193, 0.1192, 0.9505,
 ];
 #[expect(
     clippy::excessive_precision,
-    reason = "Input D65 is distinct from the process DWG white"
+    reason = "Preserve the authored decimal values at the native f32 precision for nominal input D65"
 )]
 const INPUT_D65: [f32; 3] = [0.95045590, 1.0, 1.08905780];
 #[expect(
@@ -361,14 +413,25 @@ fn inverse(m: [f32; 9]) -> [f32; 9] {
 pub fn input_matrices(space: InputSpace) -> InputMatrices {
     InputMatrices {
         rgb_to_xyz: match space {
-            InputSpace::DavinciWideGamut => DWG_TO_XYZ,
+            InputSpace::DaVinciWideGamut | InputSpace::DaVinciIntermediate => DWG_TO_XYZ,
             InputSpace::Bt2020 => BT2020_TO_XYZ,
             InputSpace::Aces2065_1 => ACES_TO_XYZ,
-            InputSpace::SrgbRec709 => SRGB_TO_XYZ,
+            InputSpace::SrgbRec709 | InputSpace::Rec709Gamma24 => SRGB_TO_XYZ,
+            InputSpace::AcesCct => AP1_TO_XYZ,
+            InputSpace::SonySLog3 => S_GAMUT3_CINE_TO_XYZ,
+            InputSpace::ArriLogC3 => AWG3_TO_XYZ,
+            InputSpace::ArriLogC4 => AWG4_TO_XYZ,
         },
         nominal_white_xyz: match space {
-            InputSpace::Aces2065_1 => INPUT_ACES_WHITE,
-            _ => INPUT_D65,
+            InputSpace::Aces2065_1 | InputSpace::AcesCct => INPUT_ACES_WHITE,
+            InputSpace::DaVinciWideGamut
+            | InputSpace::Bt2020
+            | InputSpace::SrgbRec709
+            | InputSpace::DaVinciIntermediate
+            | InputSpace::SonySLog3
+            | InputSpace::ArriLogC3
+            | InputSpace::ArriLogC4
+            | InputSpace::Rec709Gamma24 => INPUT_D65,
         },
         xyz_to_linear_srgb: inverse(SRGB_TO_XYZ),
         d65_white_xyz: INPUT_D65,
@@ -386,8 +449,52 @@ fn finite_channel(value: f32) -> f32 {
 pub fn decode_input(space: InputSpace, decode_cctf: bool, rgb: [f32; 3]) -> [f32; 3] {
     rgb.map(|channel| {
         let value = finite_channel(channel);
-        if !decode_cctf || matches!(space, InputSpace::DavinciWideGamut | InputSpace::Aces2065_1) {
+        if !decode_cctf {
             return value;
+        }
+        // Evaluate the extended curves at the actual binary32 sample in binary64.
+        let code = f64::from(value);
+        match space {
+            InputSpace::DaVinciWideGamut | InputSpace::Aces2065_1 => return value,
+            InputSpace::DaVinciIntermediate => {
+                return if code <= 0.02740668 {
+                    code / 10.44426855
+                } else {
+                    (code / 0.07329248 - 7.0).exp2() - 0.0075
+                } as f32;
+            }
+            InputSpace::AcesCct => {
+                return if code <= 0.155251141552511 {
+                    (code - 0.0729055341958355) / 10.5402377416545
+                } else {
+                    (code * 17.52 - 9.72).exp2()
+                } as f32;
+            }
+            InputSpace::SonySLog3 => {
+                return if code >= 171.2102946929 / 1023.0 {
+                    10_f64.powf((code * 1023.0 - 420.0) / 261.5) * 0.19 - 0.01
+                } else {
+                    (code * 1023.0 - 95.0) * 0.01125 / (171.2102946929 - 95.0)
+                } as f32;
+            }
+            // LogC3 SUP 3.x, EI 800, linear scene exposure factor.
+            InputSpace::ArriLogC3 => {
+                return if code > 5.367655 * 0.010591 + 0.092809 {
+                    (10_f64.powf((code - 0.385537) / 0.247190) - 0.052272) / 5.555556
+                } else {
+                    (code - 0.092809) / 5.367655
+                } as f32;
+            }
+            InputSpace::ArriLogC4 => {
+                return if code >= 0.0 {
+                    let exponent = 14.0 * ((code * 1023.0 - 95.0) / 928.0) + 6.0;
+                    (exponent.exp2() - 64.0) * 117.45 / 262128.0
+                } else {
+                    code * 0.1135972086105891 - 0.01805699611991131
+                } as f32;
+            }
+            InputSpace::Rec709Gamma24 => return code.abs().powf(2.4).copysign(code) as f32,
+            InputSpace::Bt2020 | InputSpace::SrgbRec709 => {}
         }
         // Native max(0, value) selects positive zero on either zero tie.
         let x = if value <= 0.0 { 0.0 } else { value };
@@ -465,7 +572,7 @@ pub fn dwg_to_xyz(rgb: [f32; 3]) -> [f32; 3] {
     multiply(DWG_TO_XYZ, rgb)
 }
 
-pub fn project_linear_rgb_to_xyz(
+pub fn linear_rgb_to_adapted_xyz(
     rgb: [f32; 3],
     rgb_to_xyz: [f32; 9],
     xyz_adapt: [f32; 9],
@@ -476,7 +583,6 @@ pub fn project_linear_rgb_to_xyz(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_cases::RowCases;
 
     #[test]
     fn inverse_matches_the_initialized_native_capture() {
@@ -510,21 +616,36 @@ mod tests {
                 false,
             ),
         ];
-        let mut cases = RowCases::new(
-            "input-matrix-inverse-fallback",
-            determinants.iter().map(|(id, _, _)| *id),
+        let cases_ids: Vec<_> = IntoIterator::into_iter(determinants.iter().map(|(id, _, _)| *id))
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(!cases_ids.is_empty(), "input-matrix-inverse-fallback");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "input-matrix-inverse-fallback"
         );
         for (id, det, expected_identity) in determinants {
-            let case = cases.case(id);
+            let case = AsRef::<str>::as_ref(&(id)).to_owned();
             let mut m = identity;
             m[0] = det;
             if expected_identity {
-                assert_eq!(super::inverse(m), identity);
+                assert_eq!(inverse(m), identity);
             } else {
-                assert_ne!(super::inverse(m), identity);
+                assert_ne!(inverse(m), identity);
             }
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 }

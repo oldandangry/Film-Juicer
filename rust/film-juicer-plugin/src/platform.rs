@@ -94,7 +94,9 @@ fn resources(module: Option<&Path>) -> PathBuf {
                         normalized.push(component);
                     }
                 }
-                _ => normalized.push(component),
+                Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                    normalized.push(component);
+                }
             }
         }
         normalized
@@ -160,22 +162,24 @@ pub(crate) fn resource_directory() -> PathBuf {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "The shared clock interface must represent a failed Windows performance counter query."
+)]
 pub(crate) fn clock_nanoseconds() -> Option<u64> {
-    // libstdc++ high_resolution_clock aliases system_clock on the qualified
-    // Linux target. Preserve its nanosecond epoch count and unsigned cast.
+    // Match libstdc++ high_resolution_clock on Linux, including unsigned wrap before the Unix epoch.
     match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
         Ok(duration) => Some(duration.as_nanos() as u64),
         Err(error) => Some(0u64.wrapping_sub(error.duration().as_nanos() as u64)),
     }
 }
 
-#[cfg(any(windows, feature = "test-support"))]
+#[cfg(windows)]
 pub(crate) fn qpc_nanoseconds(counter: i64, frequency: i64) -> Option<u64> {
     if frequency <= 0 {
         return None;
     }
-    // Preserve the three qualified MSVC steady_clock integer paths, including
-    // truncation before the final unsigned representation of signed nanoseconds.
+    // Match MSVC steady_clock by truncating signed nanoseconds before the unsigned cast.
     let ns = match frequency {
         10_000_000 => counter.wrapping_mul(100),
         24_000_000 => counter
@@ -289,41 +293,4 @@ fn module_path_with_capacity(capacity: usize) -> Option<PathBuf> {
         }
         buffer.resize(buffer.len().checked_mul(2)?, 0);
     }
-}
-
-#[cfg(feature = "test-support")]
-pub(crate) fn characterize(mode: u32, path: &Path) -> PathBuf {
-    match mode {
-        0 => resource_directory(),
-        1 => resources(Some(path)),
-        #[cfg(windows)]
-        3 => resources(module_path_with_capacity(1).as_deref()),
-        _ => resources(None),
-    }
-}
-
-#[cfg(all(feature = "test-support", unix))]
-pub(crate) fn abi() -> [usize; 6] {
-    [
-        std::mem::size_of::<DlInfo>(),
-        std::mem::align_of::<DlInfo>(),
-        std::mem::offset_of!(DlInfo, filename),
-        std::mem::offset_of!(DlInfo, base),
-        std::mem::offset_of!(DlInfo, symbol),
-        std::mem::offset_of!(DlInfo, address),
-    ]
-}
-
-#[cfg(all(feature = "test-support", windows))]
-pub(crate) fn abi() -> [usize; 8] {
-    [
-        std::mem::size_of::<u16>(),
-        std::mem::size_of::<u32>(),
-        std::mem::size_of::<i32>(),
-        std::mem::size_of::<*mut std::ffi::c_void>(),
-        std::mem::align_of::<*mut std::ffi::c_void>(),
-        0x4 | 0x2,
-        std::mem::size_of::<i64>(),
-        std::mem::align_of::<i64>(),
-    ]
 }

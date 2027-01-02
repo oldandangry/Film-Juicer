@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "stock": "kodak_vision3_500t",
+  "records": "records.f32",
+  "sums": "sums.f32",
+  "records_sha256": "61fe7004eb69a3cd5ecf1b9a7d9b476b876f7a3796cfaf80e4535bf69b4bc03f",
+  "sums_sha256": "115dc537fe4f1106d13c64476c77a368a22a4b0b6f1e2679e3c696a17487ff7c",
+  "provenance": {
+    "polarity": "negative",
+    "profile_sha256": "dabadd09d329b3b10148028f8061537bf16c4932282cef5d5bc33452e8f64e47",
+    "response_sha256": "ed0ffc3bbc7567dc4cbf2b66a42843c4074ea0d0430c2193ba72261be1315d4d",
+    "calibration": {
+      "strength": 0.00709,
+      "size_mm": 0.004,
+      "layer_weights": [
+        0.9,
+        1,
+        2.71
+      ],
+      "base_density_offset": 0.1,
+      "fog_density": 0.03,
+      "read_density": "net",
+      "radius_span": 6,
+      "sublayer_shares": [
+        0.25,
+        0.25,
+        0.25,
+        0.25
+      ],
+      "coating_density_scale": 1,
+      "provenance": {
+        "basis": "authored",
+        "source": "Fotufilm Kodak Vision3 500T (vision500t), 87a3f46af093a9e6bf76acf21aca83d3b9e2c600, decoded as a negative with net read density and default 0.03 D fog. The Film-Juicer adapter uses the +0.10 D working offset from the Ektar 100 calibration."
+      }
+    },
+    "generator": {
+      "fotufilm_revision": "87a3f46af093a9e6bf76acf21aca83d3b9e2c600",
+      "swift_version": "Swift version 6.1.2 (swift-6.1.2-RELEASE)",
+      "capture_sha256": "714f21835b9b632c517b396011965567a557c13636d2631d6876565d0c3b1afc",
+      "reference_adapter_sha256": "7da8df6fbadbfde90f7cac84986f0c89c2205eda6921f331538aa45e6574f48d",
+      "probe_adapter_sha256": "d7ae2f8de5652fa091ca915e89a539536e57a41478fb6eca9c70a03cb88bdc81",
+      "coating_seed": "0xA11C40575EED0001",
+      "measurement_seed": "0x5A3F1E1D",
+      "halide_enabled": false
+    }
+  }
+}

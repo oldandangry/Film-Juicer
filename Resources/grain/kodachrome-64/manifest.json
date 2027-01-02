@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "stock": "kodak_kodachrome_64",
+  "records": "records.f32",
+  "sums": "sums.f32",
+  "records_sha256": "7fddbc79965b88a7c79451e0d3ade16f01b846470f6ae613981ab6603affd8f1",
+  "sums_sha256": "9ea8da18f99696fefa7bb3371485a9296eac5fdbb98985a83cf010eeb57fdc92",
+  "provenance": {
+    "polarity": "positive",
+    "profile_sha256": "eada9c17da095730b348970513d3333bc972494e92d9e16e671d252dab61ad48",
+    "response_sha256": "4fc5577543c2a603a21c9f945c9735513266258845246d56f19df688b3dba3e2",
+    "calibration": {
+      "strength": 0.0174,
+      "size_mm": 0.004,
+      "layer_weights": [
+        0.75,
+        1,
+        1.2
+      ],
+      "base_density_offset": 0.1,
+      "fog_density": 0.03,
+      "read_density": "gross",
+      "radius_span": 6,
+      "sublayer_shares": [
+        0.25,
+        0.25,
+        0.25,
+        0.25
+      ],
+      "coating_density_scale": 1,
+      "provenance": {
+        "basis": "fitted",
+        "source": "Fit to Kodak E-88 and E-55 (June 2009), p. 4, 0.010 D RMS at gross diffuse visual D 1.0 through a 48 micrometre circular aperture. The fit uses the Film-Juicer Kodachrome 64 CDF3 curve, its spectral base and dyes, and ISO 5-3 visual weighting. Size, layer weights, fog and population settings retain the pinned Fotufilm model assumptions. The 0.10 D bank offset is a model coordinate."
+      }
+    },
+    "generator": {
+      "fotufilm_revision": "87a3f46af093a9e6bf76acf21aca83d3b9e2c600",
+      "swift_version": "Swift version 6.1.2 (swift-6.1.2-RELEASE)",
+      "capture_sha256": "786da00e813e3445692543f8d43fb18b54190fbbe0325b3e71ea98064dd40730",
+      "reference_adapter_sha256": "7da8df6fbadbfde90f7cac84986f0c89c2205eda6921f331538aa45e6574f48d",
+      "probe_adapter_sha256": "d7ae2f8de5652fa091ca915e89a539536e57a41478fb6eca9c70a03cb88bdc81",
+      "coating_seed": "0xA11C40575EED0001",
+      "measurement_seed": "0x5A3F1E1D",
+      "halide_enabled": false
+    }
+  }
+}

@@ -4,28 +4,14 @@
 
 #include "Cuda/JuicerCudaResources.h"
 #include "Cuda/ResourceManager/JuicerCudaResourceCore.h"
+#include "Cuda/Resources/ResourceInternals.h"
 #include "Logging.h"
 
 #include <cctype>
 #include <cstddef>
-#include <limits>
 #include <string>
 
 namespace JuicerCuda {
-
-    // Scratch acquire helpers remain consumed only by live command wrappers.
-    bool ensure_optics_scratch(
-        Resources& resources,
-        const ResourceManager::ScratchRequestDescriptor& request,
-        std::uint64_t expectedLease,
-        void* cudaStreamOpaque,
-        Failure& outError);
-    bool ensure_spatial_dir_scratch(
-        Resources& resources,
-        const ResourceManager::ScratchRequestDescriptor& request,
-        void* cudaStreamOpaque,
-        Failure& outError);
-    bool validate_resource_owner_locked(Resources& resources, Failure& outError, bool bindIfUnset);
 
     namespace ResourceManager {
 
@@ -63,29 +49,9 @@ namespace JuicerCuda {
             }
 #endif
 
-            constexpr std::uint64_t kLargeFrameThresholdPixels = static_cast<std::uint64_t>(7680ull * 4320ull);
-
-            inline std::uint64_t area_pixels_for_extent(int width, int height) noexcept {
-                if (width <= 0 || height <= 0) {
-                    return 0;
-                }
-                const std::uint64_t w = static_cast<std::uint64_t>(width);
-                const std::uint64_t h = static_cast<std::uint64_t>(height);
-                if (w != 0 && h > (std::numeric_limits<std::uint64_t>::max() / w)) {
-                    return std::numeric_limits<std::uint64_t>::max();
-                }
-                return w * h;
-            }
-
-            inline bool is_large_frame_extent(int width, int height) noexcept {
-                const std::uint64_t area = area_pixels_for_extent(width, height);
-                const int maxDim = std::max(width, height);
-                return maxDim >= 7680 || area >= kLargeFrameThresholdPixels;
-            }
-
         } // namespace
 
-        void trace_large_scratch_transition_checkpoint(
+        static void trace_large_scratch_transition_checkpoint(
             const SubmissionTransaction& transaction,
             const char* commandName,
             const ScratchRequestDescriptor& scratchRequest,
@@ -145,7 +111,7 @@ namespace JuicerCuda {
             (void)error;
 #endif
         }
-        void trace_allocation_retry(
+        static void trace_allocation_retry(
             const SubmissionTransaction& transaction,
             const char* commandName,
             std::size_t reclaimedBytes,
@@ -176,7 +142,7 @@ namespace JuicerCuda {
 #endif
         }
 
-        void trace_reap_pass(
+        static void trace_reap_pass(
             const SubmissionTransaction& transaction,
             const char* commandName,
             std::size_t reclaimedBytes,
@@ -231,7 +197,7 @@ namespace JuicerCuda {
             return state;
         }
 
-        void trace_module_boundary_violation(
+        static void trace_module_boundary_violation(
             const SubmissionTransaction& transaction,
             const char* reason) noexcept {
 #if JUICER_DIAGNOSTICS_COMPILED
@@ -256,14 +222,14 @@ namespace JuicerCuda {
 #endif
         }
 
-        void finalize_submission_transaction(
+        static void finalize_submission_transaction(
             SubmissionTransaction& transaction,
             bool committed) noexcept {
             transaction.committed = committed;
             transaction.active = false;
         }
 
-        bool ensure_submission_active(
+        static bool ensure_submission_active(
             const SubmissionTransaction& transaction,
             std::string& outError) {
             if (transaction.active) {
@@ -273,7 +239,7 @@ namespace JuicerCuda {
             return false;
         }
 
-        bool finalize_submission_end_or_trace(
+        static bool finalize_submission_end_or_trace(
             const SubmissionTransaction& transaction,
             const char* stage,
             std::string* outError = nullptr) {
@@ -289,7 +255,7 @@ namespace JuicerCuda {
             return false;
         }
 
-        bool validate_resolved_memory_budget(
+        static bool validate_resolved_memory_budget(
             const ResolvedMemoryBudget& budget,
             std::string& outError) {
             outError.clear();
@@ -312,7 +278,7 @@ namespace JuicerCuda {
             return true;
         }
 
-        bool resolve_submission_memory_budget(
+        static bool resolve_submission_memory_budget(
             const SubmissionSnapshot& snapshot,
             std::uint64_t deviceBudgetBytes,
             ResolvedMemoryBudget& outBudget,
@@ -359,14 +325,13 @@ namespace JuicerCuda {
                 return false;
             }
 
-            RegistryContextSnapshot contextSnapshot{};
             if (!registry_begin_submission(
                     outTransaction.snapshot.deviceContextKey,
-                    contextSnapshot)) {
+                    outTransaction.snapshot.contextEpoch)) {
                 outError.diagnostic = "registry submission admission failed";
                 return false;
             }
-            outTransaction.contextEpoch = contextSnapshot.contextEpoch;
+            outTransaction.contextEpoch = outTransaction.snapshot.contextEpoch;
 
             std::uint64_t leaseGeneration = state.nextLeaseGeneration.fetch_add(1, std::memory_order_relaxed);
             if (leaseGeneration == 0) {
@@ -409,7 +374,7 @@ namespace JuicerCuda {
             }
         }
 
-        bool ensure_active_for_command(
+        static bool ensure_active_for_command(
             const SubmissionTransaction& transaction,
             std::string& outError,
             const char* commandName) {
@@ -422,14 +387,14 @@ namespace JuicerCuda {
             return true;
         }
 
-        const char* commands_error_or_cstr(const std::string& error, const char* fallback) noexcept {
+        static const char* commands_error_or_cstr(const std::string& error, const char* fallback) noexcept {
             if (error.empty()) {
                 return fallback;
             }
             return error.c_str();
         }
 
-        bool validate_scratch_request_descriptor_for_manager(
+        static bool validate_scratch_request_descriptor_for_manager(
             const ScratchRequestDescriptor& descriptor,
             const char* commandName,
             std::string& outError) noexcept {
@@ -446,13 +411,14 @@ namespace JuicerCuda {
             return true;
         }
 
-        bool run_large_scratch_transition_checkpoint(
+        static bool run_large_scratch_transition_checkpoint(
             const SubmissionTransaction& transaction,
             JuicerCuda::Resources& resources,
             const char* commandName,
             const ScratchRequestDescriptor& scratchRequest,
             void* cudaStreamOpaque,
-            Failure& outError) {
+            Failure& outError,
+            HalationCarrierHandoff* handoff) {
             outError = {};
 
             JuicerCuda::LargeScratchTransitionReclaimStats reclaimStats{};
@@ -461,7 +427,8 @@ namespace JuicerCuda {
                 scratchRequest,
                 cudaStreamOpaque,
                 reclaimStats,
-                outError);
+                outError,
+                handoff);
             trace_large_scratch_transition_checkpoint(
                 transaction,
                 commandName,
@@ -472,7 +439,7 @@ namespace JuicerCuda {
             return ok;
         }
 
-        bool resolve_optional_active_scratch_request(
+        static bool resolve_optional_active_scratch_request(
             const ScratchRequestDescriptor& scratchRequest,
             const char* commandName,
             const ScratchRequestDescriptor*& outActiveScratchRequest,
@@ -497,7 +464,7 @@ namespace JuicerCuda {
             return true;
         }
 
-        bool validate_optics_scratch_request(
+        static bool validate_optics_scratch_request(
             const ScratchRequestDescriptor& scratchRequest,
             const char* commandName,
             std::string& outError) {
@@ -515,7 +482,7 @@ namespace JuicerCuda {
             return true;
         }
 
-        bool validate_spatial_dir_scratch_request(
+        static bool validate_spatial_dir_scratch_request(
             const ScratchRequestDescriptor& scratchRequest,
             const char* commandName,
             std::string& outError) {
@@ -533,25 +500,28 @@ namespace JuicerCuda {
             return true;
         }
 
-        template <typename Action, typename Reclaim = decltype(&JuicerCuda::reap_retired_allocations)>
-        bool execute_allocation_with_reclaim_retry(
+        template <typename Action, typename Reclaim, typename CanRetry>
+        static bool execute_allocation_with_reclaim_retry(
             SubmissionTransaction& transaction,
             JuicerCuda::Resources& resources,
             const char* commandName,
-            Action&& action,
+            const Action& action,
             Failure& outError,
-            Reclaim reclaim = JuicerCuda::reap_retired_allocations) {
+            Reclaim reclaim,
+            CanRetry canRetry) {
             outError = {};
             if (action(outError)) {
                 return true;
             }
-            if (!allocation_capacity_exhausted(outError)) {
+            if (!canRetry(outError)) {
                 return false;
             }
 
-            const Failure firstAllocationError = outError;
+            Failure firstAllocationError = std::move(outError);
+            // NOLINTBEGIN(misc-const-correctness): reclaim() fills both; the check cannot see through the template.
             std::size_t reclaimedBytes = 0;
             Failure reclaimError;
+            // NOLINTEND(misc-const-correctness)
             if (!reclaim(
                     resources,
                     reclaimedBytes,
@@ -562,10 +532,15 @@ namespace JuicerCuda {
                     reclaimedBytes,
                     false,
                     commands_error_or_cstr(reclaimError.diagnostic, "reap_failed"));
-                outError = firstAllocationError;
+                outError = std::move(firstAllocationError);
                 outError.status = reclaimError.status;
+                outError.cleanupContextLoss = reclaimError.cleanupContextLoss;
                 if (!reclaimError.diagnostic.empty()) {
-                    outError.diagnostic += " | reclaim_failed: " + reclaimError.diagnostic;
+                    try {
+                        outError.diagnostic += " | reclaim_failed: " + reclaimError.diagnostic;
+                    } catch (...) {
+                        JuicerLogging::discard_current_exception();
+                    }
                 }
                 return false;
             }
@@ -577,7 +552,7 @@ namespace JuicerCuda {
                     0,
                     true,
                     "reap_no_progress");
-                outError = firstAllocationError;
+                outError = std::move(firstAllocationError);
                 return false;
             }
 
@@ -594,28 +569,39 @@ namespace JuicerCuda {
                 return true;
             }
 
-            outError = firstAllocationError;
+            outError = std::move(firstAllocationError);
             outError.status = retryError.status;
+            outError.cleanupContextLoss = retryError.cleanupContextLoss;
             if (!retryError.diagnostic.empty()) {
-                outError.diagnostic += " | allocation_retry_failed: " + retryError.diagnostic;
+                try {
+                    outError.diagnostic += " | allocation_retry_failed: " + retryError.diagnostic;
+                } catch (...) {
+                    JuicerLogging::discard_current_exception();
+                }
             }
             return false;
         }
 
-
-#if defined(JUICER_ALLOCATION_RETRY_TEST_HOOK)
-        bool test_allocation_retry(
-            bool (*action)(Failure&),
-            bool (*reclaim)(std::size_t&, Failure&),
-            Failure& failure) {
-            SubmissionTransaction transaction;
-            Resources resources({}, 0, {});
+        template <typename Action>
+        static bool execute_dir_allocation_with_reclaim_retry(
+            SubmissionTransaction& transaction,
+            Resources& resources,
+            const char* commandName,
+            const Action& action,
+            bool& canRetry,
+            Failure& outError) {
             return execute_allocation_with_reclaim_retry(
-                transaction, resources, "test_allocation_retry", action, failure, [reclaim](Resources&, std::size_t& bytes, Failure& error) {
-                    return reclaim(bytes, error);
+                transaction, resources, commandName, action, outError, [&](Resources& owner, std::size_t& bytes, Failure& error) {
+                    if (!reap_retired_allocations(owner, bytes, error)) {
+                        canRetry = false;
+                        return false;
+                    }
+                    return true;
+                },
+                [&](const Failure&) {
+                    return canRetry;
                 });
         }
-#endif
 
         bool command_checkpoint_large_scratch_transition(
             SubmissionTransaction& transaction,
@@ -623,7 +609,8 @@ namespace JuicerCuda {
             const ScratchRequestDescriptor& scratchRequest,
             void* cudaStreamOpaque,
             const char* commandName,
-            Failure& outError) {
+            Failure& outError,
+            HalationCarrierHandoff* handoff) {
             outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
             const char* stageName =
                 trace_or_non_empty(commandName, "command_checkpoint_large_scratch_transition");
@@ -643,7 +630,8 @@ namespace JuicerCuda {
                 stageName,
                 scratchRequest,
                 cudaStreamOpaque,
-                outError);
+                outError,
+                handoff);
         }
 
 
@@ -671,21 +659,24 @@ namespace JuicerCuda {
                 return false;
             }
 
-            auto action = [&](Failure& actionError) {
+            bool canRetry = false;
+            const auto action = [&](Failure& actionError) {
                 return JuicerCuda::ensure_retained_spatial_dir_cached_log_raw_stage(
                     resources,
                     transaction.leaseGeneration,
                     scratchRequest,
                     cudaStreamOpaque,
                     outStats,
+                    canRetry,
                     actionError);
             };
 
-            const bool ok = execute_allocation_with_reclaim_retry(
+            const bool ok = execute_dir_allocation_with_reclaim_retry(
                 transaction,
                 resources,
                 stageName,
                 action,
+                canRetry,
                 outError);
 #if JUICER_DIAGNOSTICS_COMPILED
             if (JTRACE_ENABLED(1)) {
@@ -709,7 +700,7 @@ namespace JuicerCuda {
             return ok;
         }
 
-        void trace_post_frame_scratch_shed(
+        static void trace_post_frame_scratch_shed(
             const SubmissionTransaction& transaction,
             const char* commandName,
             const ScratchRequestDescriptor& scratchRequest,
@@ -777,12 +768,7 @@ namespace JuicerCuda {
             }
             (void)activeScratchRequest;
 
-            const bool shedLargeSpatialDir =
-                scratchRequest.needSpatialDir &&
-                is_large_frame_extent(
-                    scratchRequest.requestedWidth,
-                    scratchRequest.requestedHeight);
-            if (!shedLargeSpatialDir) {
+            if (!should_shed_spatial_dir_scratch(scratchRequest)) {
                 return true;
             }
 
@@ -818,6 +804,7 @@ namespace JuicerCuda {
                     outError.diagnostic)) {
                 return false;
             }
+            bool canRetry = false;
             return execute_allocation_with_reclaim_retry(
                 transaction,
                 resources,
@@ -828,8 +815,38 @@ namespace JuicerCuda {
                         scratchRequest,
                         transaction.leaseGeneration,
                         cudaStreamOpaque,
+                        canRetry,
                         actionError);
                 },
+                outError,
+                JuicerCuda::reap_retired_allocations,
+                [&](const Failure&) {
+                    return canRetry;
+                });
+        }
+
+        bool command_prepare_spatial_dir_raw_pair(
+            SubmissionTransaction& transaction,
+            JuicerCuda::Resources& resources,
+            const ScratchRequestDescriptor& scratchRequest,
+            void* cudaStreamOpaque,
+            JuicerCuda::SpatialDirRawPair& out,
+            bool& outCanRetry,
+            Failure& outError) {
+            outCanRetry = false;
+            constexpr const char* stage = "command_prepare_spatial_dir_raw_pair";
+            out = {};
+            outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
+            if (!ensure_active_for_command(transaction, outError.diagnostic, stage) ||
+                !validate_spatial_dir_scratch_request(scratchRequest, stage, outError.diagnostic)) {
+                return false;
+            }
+            return execute_dir_allocation_with_reclaim_retry(
+                transaction, resources, stage, [&](Failure& actionError) {
+                    return JuicerCuda::prepare_spatial_dir_raw_pair(
+                        resources, scratchRequest, transaction.leaseGeneration, cudaStreamOpaque, out, outCanRetry, actionError);
+                },
+                outCanRetry,
                 outError);
         }
 
@@ -838,7 +855,10 @@ namespace JuicerCuda {
             JuicerCuda::Resources& resources,
             const ScratchRequestDescriptor& scratchRequest,
             void* cudaStreamOpaque,
+            JuicerCuda::SpatialDirRawPair borrowedRaw,
+            bool& outCanRetry,
             Failure& outError) {
+            outCanRetry = false;
             outError.status = {FJ_STATUS_PREPARATION_FAILURE, FJ_API_NONE, 0};
             if (!ensure_active_for_command(transaction, outError.diagnostic, "command_ensure_spatial_dir_scratch")) {
                 return false;
@@ -849,7 +869,7 @@ namespace JuicerCuda {
                     outError.diagnostic)) {
                 return false;
             }
-            return execute_allocation_with_reclaim_retry(
+            return execute_dir_allocation_with_reclaim_retry(
                 transaction,
                 resources,
                 "command_ensure_spatial_dir_scratch",
@@ -857,9 +877,13 @@ namespace JuicerCuda {
                     return JuicerCuda::ensure_spatial_dir_scratch(
                         resources,
                         scratchRequest,
+                        transaction.leaseGeneration,
                         cudaStreamOpaque,
+                        borrowedRaw,
+                        outCanRetry,
                         actionError);
                 },
+                outCanRetry,
                 outError);
         }
 

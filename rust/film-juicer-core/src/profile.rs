@@ -4,6 +4,8 @@ mod sampled;
 pub(crate) use sampled::is_legacy_halation;
 pub use sampled::{
     FilmProcessingDefaults, FilmProfile, PrintDensityCurves, PrintDensityError, PrintProfile,
+    PORTRA_400_DIR_GAMMA_BLUE_TO_RG, PORTRA_400_DIR_GAMMA_GREEN_TO_RB,
+    PORTRA_400_DIR_GAMMA_RED_TO_GB, PORTRA_400_DIR_GAMMA_SAME_LAYER, PrintTones,
     ProfileCompletionError, ProfileCompletionErrorKind, ProfileTables,
 };
 
@@ -176,6 +178,34 @@ pub struct CatalogEntryError {
     pub kind: CatalogEntryErrorKind,
 }
 
+impl fmt::Display for CatalogEntryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "catalog entry {}: ", self.path.display())?;
+        match &self.kind {
+            CatalogEntryErrorKind::Read(source) => write!(f, "{source}"),
+            CatalogEntryErrorKind::Json(source) => write!(f, "{source}"),
+            CatalogEntryErrorKind::MissingStock => f.write_str("missing stock"),
+            CatalogEntryErrorKind::UnsupportedRole => f.write_str("unsupported profile role"),
+        }
+    }
+}
+
+impl std::error::Error for CatalogEntryError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self {
+                kind: CatalogEntryErrorKind::Read(error),
+                ..
+            } => Some(error),
+            Self {
+                kind: CatalogEntryErrorKind::Json(error),
+                ..
+            } => Some(error),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum CatalogEntryErrorKind {
     Read(io::Error),
@@ -206,7 +236,16 @@ impl fmt::Display for CatalogError {
         }
     }
 }
-impl std::error::Error for CatalogError {}
+impl std::error::Error for CatalogError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Directory { source, .. } => Some(source),
+            Self::DuplicateKey { .. } | Self::EmptyRole { .. } | Self::MissingDefault { .. } => {
+                None
+            }
+        }
+    }
+}
 
 fn decode_json(bytes: &[u8]) -> Result<Value, serde_json::Error> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
@@ -417,11 +456,11 @@ impl ProfileInfo {
 
 #[derive(Debug)]
 pub struct ProfileSamples {
-    wavelengths: [f32; 81],
-    log_sensitivity: [[f32; 3]; 81],
-    channel_density: [[f32; 3]; 81],
+    wavelengths: [f32; 81],          // nm, keyed by sample bin
+    log_sensitivity: [[f32; 3]; 81], // base-10 sensitivity
+    channel_density: [[f32; 3]; 81], // optical density by sample and dye channel
     base_density: [f32; 81],
-    log_exposure: Vec<f64>,
+    log_exposure: Vec<f64>, // base-10 exposure for development interpolation
     hanatos2025_adaptation_window_params: Option<[f32; 4]>,
     hanatos2025_adaptation_surface_params: Option<[[f32; 15]; 3]>,
 }
@@ -539,7 +578,14 @@ pub enum DensitySampleError {
 
 impl fmt::Display for DensitySampleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "density sample: {self:?}")
+        match self {
+            Self::NonfiniteLayer { channel, layer } => {
+                write!(f, "nonfinite density at channel {channel}, layer {layer}")
+            }
+            Self::NonfiniteTotal { channel } => {
+                write!(f, "nonfinite total density at channel {channel}")
+            }
+        }
     }
 }
 impl std::error::Error for DensitySampleError {}
@@ -611,7 +657,21 @@ impl fmt::Display for ProfileError {
         }
     }
 }
-impl std::error::Error for ProfileError {}
+impl std::error::Error for ProfileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self {
+                kind: ProfileErrorKind::Read(error),
+                ..
+            } => Some(error),
+            Self {
+                kind: ProfileErrorKind::Json(error),
+                ..
+            } => Some(error),
+            _ => None,
+        }
+    }
+}
 
 // Private failures acquire path/role/stock once, at the file-loading boundary.
 #[derive(Debug)]
@@ -637,22 +697,6 @@ fn read_string<'a>(
     .ok_or_else(|| field_error(&format!("info.{key}"), Requirement::String))
 }
 
-fn normalize_illuminant(raw: &str) -> String {
-    let mut normalized = String::new();
-    for byte in raw.bytes() {
-        if byte.is_ascii_alphanumeric() {
-            normalized.push(char::from(byte.to_ascii_uppercase()));
-        } else if (byte == b'-' || byte == b'_' || byte.is_ascii_whitespace())
-            && !normalized.is_empty()
-            && !normalized.ends_with('-')
-        {
-            normalized.push('-');
-        }
-    }
-    normalized.truncate(normalized.trim_end_matches('-').len());
-    normalized
-}
-
 fn blackbody_temperature(raw: &str) -> Option<f64> {
     let raw = raw.trim_matches(|character: char| character.is_ascii_whitespace());
     if !raw.get(..2)?.eq_ignore_ascii_case("BB") {
@@ -666,7 +710,7 @@ fn blackbody_temperature(raw: &str) -> Option<f64> {
 }
 
 fn illuminant_kind(raw: &str) -> Option<IlluminantKind> {
-    let normalized = normalize_illuminant(raw);
+    let normalized = crate::illuminant::normalize_label(raw);
     if matches!(
         normalized.as_str(),
         "D50"
@@ -817,7 +861,7 @@ fn read_model(data: &Value) -> Result<DensityCurveModel, FieldError> {
 
 fn exposure_count_supported(count: usize) -> bool {
     // Native density payloads and indexed curve consumers use signed 32-bit counts.
-    count > 0 && count <= i32::MAX as usize
+    count > 0 && i32::try_from(count).is_ok()
 }
 fn read_log_exposure(data: &Value) -> Result<Vec<f64>, FieldError> {
     let field = "data.log_exposure";
@@ -918,8 +962,12 @@ pub fn load_print_source(path: &Path) -> Result<ProfileSource, ProfileError> {
 }
 
 #[cfg(test)]
+pub(crate) fn test_film_source(document: &Value) -> Result<ProfileSource, (String, Requirement)> {
+    read_source(document, Role::Film).map_err(|error| (error.field, error.requirement))
+}
+
+#[cfg(test)]
 mod tests {
-    use crate::test_cases::RowCases;
     use super::{blackbody_temperature, exposure_count_supported};
 
     #[test]
@@ -938,19 +986,35 @@ mod tests {
             ("BB-1e-999", -0.0),
             ("BB0.1e-323", 0.0),
         ];
-        let mut cases = RowCases::new(
-            "profile-blackbody-tokens",
-            rows.iter().map(|(authored, _)| format!("token/{authored}")),
+        let cases_ids: Vec<_> =
+            IntoIterator::into_iter(rows.iter().map(|(authored, _)| format!("token/{authored}")))
+                .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+                .collect();
+        assert!(!cases_ids.is_empty(), "profile-blackbody-tokens");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "profile-blackbody-tokens"
         );
         for (authored, kelvin) in rows {
-            let case = cases.case(format!("token/{authored}"));
+            let case = AsRef::<str>::as_ref(&(format!("token/{authored}"))).to_owned();
             assert_eq!(
                 blackbody_temperature(authored).unwrap().to_bits(),
                 kelvin.to_bits()
             );
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 
     #[test]
@@ -961,15 +1025,30 @@ mod tests {
             ("maximum", i32::MAX as usize, true),
             ("above-maximum", i32::MAX as usize + 1, false),
         ];
-        let mut cases = RowCases::new(
-            "profile-exposure-count-bounds",
-            rows.iter().map(|(name, _, _)| *name),
+        let cases_ids: Vec<_> = IntoIterator::into_iter(rows.iter().map(|(name, _, _)| *name))
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(!cases_ids.is_empty(), "profile-exposure-count-bounds");
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "profile-exposure-count-bounds"
         );
         for (name, count, expected) in rows {
-            let case = cases.case(name);
+            let case = AsRef::<str>::as_ref(&(name)).to_owned();
             assert_eq!(exposure_count_supported(count), expected);
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 }

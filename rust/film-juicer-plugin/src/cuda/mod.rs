@@ -2,25 +2,51 @@
 
 use std::fmt::{self, Write};
 
-#[allow(
+#[expect(
     unsafe_code,
     dead_code,
+    clippy::allow_attributes,
     clippy::allow_attributes_without_reason,
-    reason = "bindgen emits foreign declarations, layout assertions with generated lint attributes, and records exercised by ABI tests before production cutover"
+    reason = "bindgen emits foreign declarations and layout assertions with generated lint attributes, and ABI tests exercise the generated records"
 )]
 pub(super) mod sys;
 
-#[allow(
+#[expect(
     unsafe_code,
     reason = "the held-render edge admits foreign storage and dispatches synchronous scoped callbacks"
 )]
 pub(crate) mod edge;
 
+#[expect(
+    unsafe_code,
+    reason = "the cold DIR callback projects into render-local backing"
+)]
+mod dir_start;
+mod dir_frame;
+mod effects_frame;
+mod effects_projection;
+mod geometry;
+mod grain_frame;
+#[expect(
+    unsafe_code,
+    reason = "Gaussian callback projection validates call-local foreign records"
+)]
+mod optics;
+
+#[cfg(test)]
+mod abi_tests;
+
 mod frame;
+#[cfg(test)]
+pub(crate) fn projected_grain_v2(
+    state: &film_juicer_core::recipe::RenderState,
+    raw: &sys::FjFrame,
+) -> Option<sys::FjFilmGrain> {
+    frame::grain_v2(state, raw).unwrap_or_else(|_| panic!("Film ABI projection failed"))
+}
 mod frame_policy;
-#[cfg(feature = "test-support")]
-pub(crate) use frame_policy::{empty_halation, halation_projection};
-#[allow(
+pub(crate) const GRAIN_V2_TIME_RANGE: std::ops::RangeInclusive<f64> = -1_000_000.0..=1_000_000.0;
+#[expect(
     unsafe_code,
     reason = "call-local scanner and Gaussian candidates back the synchronous native preparation callbacks"
 )]
@@ -28,7 +54,7 @@ mod host_preparation;
 mod projection;
 mod render;
 
-#[allow(
+#[expect(
     unsafe_code,
     reason = "the sole native owning handle confines construction, terminal FFI and justified thread traits to this edge"
 )]
@@ -53,6 +79,10 @@ impl Failure {
             diagnostic: [0; 1024],
             length: 0,
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The bounded writer always succeeds. A Display error must preserve the original status and any diagnostic prefix."
+        )]
         let _ = write!(failure, "{message}");
         failure
     }
@@ -63,9 +93,11 @@ impl Failure {
             .unwrap_or("native terminal diagnostic is not UTF-8")
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn bytes(&self) -> &[u8] {
-        &self.diagnostic[..self.length]
+    pub(crate) fn diagnostic_c_str(&self) -> &std::ffi::CStr {
+        // Native output is NUL-terminated within capacity. Rust formatting
+        // starts with zeroed storage and leaves room for the terminator.
+        std::ffi::CStr::from_bytes_until_nul(&self.diagnostic[..=self.length])
+            .unwrap_or(c"native terminal diagnostic is not terminated")
     }
 }
 
@@ -100,18 +132,4 @@ impl fmt::Debug for Failure {
     }
 }
 
-pub(crate) use edge::{Abort, Frame, FramePolicy, OwnerBorrow, RenderError, RenderOutcome};
-pub(crate) use render::render;
-
-#[cfg(feature = "test-support")]
-pub(crate) use render::{
-    NoiseCallObservation, noise_call_observation, reset_noise_call_observation,
-    set_short_noise_view, short_noise_view_consumed,
-};
-
-#[cfg(any(test, feature = "test-support"))]
-#[allow(
-    unsafe_code,
-    reason = "the CMake-linked ABI fixture exports a borrowed static layout table and checks raw signatures"
-)]
-mod abi_tests;
+pub(crate) use edge::FramePolicy;

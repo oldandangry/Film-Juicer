@@ -1,6 +1,7 @@
-//! Film-Juicer visual grain from captured resolved controls, borrowing completed development.
+//! Film-Juicer Legacy grain from captured resolved controls, borrowing completed development.
 
 pub mod frame;
+pub mod grain_v2;
 
 use crate::hash;
 use crate::profile::Polarity;
@@ -37,6 +38,18 @@ pub enum Error {
     MissingLayers,
     ZeroIdentity,
 }
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Controls => "invalid Legacy grain controls",
+            Self::MissingLayers => "missing density layers for Legacy grain",
+            Self::ZeroIdentity => "Legacy grain recipe has a zero identity",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
 
 #[derive(Debug)]
 pub struct Recipe {
@@ -157,8 +170,6 @@ fn recipe_hash(recipe: &Recipe) -> u64 {
 
 impl Recipe {
     pub fn new(development: &Development, params: Params) -> Result<Self, Error> {
-        #[cfg(any(test, feature = "test-support"))]
-        let zero_identity = test_support::take();
         if !params.active {
             return Ok(Self {
                 active: false,
@@ -268,8 +279,6 @@ impl Recipe {
             hash: 0,
         };
         let identity = recipe_hash(&recipe);
-        #[cfg(any(test, feature = "test-support"))]
-        let identity = if zero_identity { 0 } else { identity };
         if identity == 0 {
             return Err(Error::ZeroIdentity);
         }
@@ -353,19 +362,6 @@ impl Recipe {
     }
     pub fn hash(&self) -> u64 {
         self.hash
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support {
-    //! Call-bounded reserved-zero rejection witness, absent from production.
-    use std::cell::Cell;
-    thread_local! { static ZERO: Cell<bool> = const { Cell::new(false) }; }
-    pub fn zero_next_identity() {
-        ZERO.set(true);
-    }
-    pub(super) fn take() -> bool {
-        ZERO.replace(false)
     }
 }
 
@@ -676,7 +672,6 @@ mod tests {
     use crate::film::{self, Development};
     use crate::profile::Polarity;
     use crate::route::ScanRoute;
-    use crate::test_cases::RowCases;
     use serde_json::{Value, json};
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -691,15 +686,14 @@ mod tests {
             (false, true) => "linux-debug",
             (false, false) => "linux-release",
         };
-        let directory = root().join("tests/film/grain-fixtures");
-        let manifest: Value =
-            serde_json::from_slice(&std::fs::read(directory.join("manifest.json")).unwrap())
-                .unwrap();
-        serde_json::from_slice(
-            &std::fs::read(directory.join(manifest["presets"][preset][kind].as_str().unwrap()))
-                .unwrap(),
-        )
-        .unwrap()
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/film/grain");
+        let manifest = crate::test_capture::read(&directory, "manifest.json");
+        let selected = &manifest["presets"][preset][kind];
+        match kind {
+            "values" => crate::test_capture::read_parts(&directory, selected),
+            "synthetic" => crate::test_capture::read(&directory, selected.as_str().unwrap()),
+            _ => panic!("unknown grain capture {kind}"),
+        }
     }
     fn floats<const N: usize>(v: &Value) -> [f32; N] {
         std::array::from_fn(|i| f32::from_bits(v[i].as_u64().unwrap() as u32))
@@ -786,14 +780,32 @@ mod tests {
         let with_layers = development(&assets, row, true);
         let without_layers = development(&assets, row, false);
         let rows = captured["controls"].as_array().unwrap();
-        let mut cases = RowCases::new(
-            "grain-controls",
+        let cases_ids: Vec<_> = IntoIterator::into_iter(
             rows.iter()
                 .enumerate()
                 .map(|(index, row)| format!("{}/row-{index}", row["id"].as_str().unwrap())),
+        )
+        .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+        .collect();
+        assert!(
+            !cases_ids.is_empty(),
+            "empty case set: {}",
+            "grain-controls"
+        );
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "duplicate case IDs: {}",
+            "grain-controls"
         );
         for (index, row) in rows.iter().enumerate() {
-            let case = cases.case(format!("{}/row-{index}", row["id"].as_str().unwrap()));
+            let case =
+                AsRef::<str>::as_ref(&(format!("{}/row-{index}", row["id"].as_str().unwrap())))
+                    .to_owned();
             let development = if row["source_layers_hash"].as_u64().unwrap() == 0 {
                 &without_layers
             } else {
@@ -818,9 +830,15 @@ mod tests {
                     row["id"]
                 );
             }
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
         let mut controls = params(&row["controls"]);
         controls.particle_area_um2 = 0.0;
         assert_eq!(
@@ -834,19 +852,38 @@ mod tests {
         let captured = fixture("values");
         assert_eq!(captured["metadata"].as_array().unwrap().len(), 144);
         let rows = captured["metadata"].as_array().unwrap();
-        let mut cases = RowCases::new(
-            "grain-metadata",
+        let cases_ids: Vec<_> = IntoIterator::into_iter(
             rows.iter()
                 .enumerate()
                 .map(|(index, _)| format!("row/{index}")),
+        )
+        .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+        .collect();
+        assert!(
+            !cases_ids.is_empty(),
+            "empty case set: {}",
+            "grain-metadata"
+        );
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "duplicate case IDs: {}",
+            "grain-metadata"
         );
         for (index, row) in rows.iter().enumerate() {
-            let case = cases.case(format!("row/{index}"));
+            let case = AsRef::<str>::as_ref(&(format!("row/{index}"))).to_owned();
             if row["polarity"] == 2 {
                 // Unsupported native polarity has no representation in a completed Development.
                 assert_eq!(row["finite"], json!(([false; 3])));
                 assert_eq!(row["prefix"], json!(([[0u32; 16]; 3])));
-                case.passed();
+                assert!(
+                    cases_remaining.remove(&case),
+                    "unexpected or repeated comparison: {case}"
+                );
                 continue;
             }
             let curves: Vec<[f32; 3]> = row["normalized"]
@@ -863,9 +900,15 @@ mod tests {
             let (finite, prefix) = axis_search_metadata(&curves, polarity);
             assert_eq!(json!(finite), row["finite"]);
             assert_eq!(json!(prefix.map(|v| v.map(f32::to_bits))), row["prefix"]);
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
     }
 
     #[test]
@@ -874,17 +917,36 @@ mod tests {
             let captured = fixture(kind);
             assert_eq!(captured["products"].as_array().unwrap().len(), count);
             let rows = captured["products"].as_array().unwrap();
-            let mut cases = RowCases::new(
-                format!("grain-products-{kind}"),
+            let cases_ids: Vec<_> = IntoIterator::into_iter(
                 rows.iter()
                     .enumerate()
                     .map(|(index, row)| format!("{}/row-{index}", row["key"].as_str().unwrap())),
+            )
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+            assert!(
+                !cases_ids.is_empty(),
+                "empty case set: {}",
+                format_args!("grain-products-{kind}")
+            );
+            let cases_count = cases_ids.len();
+            let mut cases_remaining = cases_ids
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(
+                cases_remaining.len(),
+                cases_count,
+                "duplicate case IDs: {}",
+                format_args!("grain-products-{kind}")
             );
             for (index, row) in rows.iter().enumerate() {
-                let case = cases.case(format!("{}/row-{index}", row["key"].as_str().unwrap()));
+                let case = AsRef::<str>::as_ref(
+                    &(format!("{}/row-{index}", row["key"].as_str().unwrap())),
+                )
+                .to_owned();
                 let directory = if let Some(name) = row["source"].as_str() {
-                    root()
-                        .join("tests/film/grain-fixtures/synthetic")
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("tests/fixtures/film/grain/synthetic")
                         .join(name)
                 } else {
                     root().join("Resources")
@@ -923,9 +985,15 @@ mod tests {
                 assets.release_cached_payloads().unwrap();
                 drop(assets);
                 assert_eq!(project(&recipe), row["grain"], "{}", row["key"]);
-                case.passed();
+                assert!(
+                    cases_remaining.remove(&case),
+                    "unexpected or repeated comparison: {case}"
+                );
             }
-            cases.finish();
+            assert!(
+                cases_remaining.is_empty(),
+                "missing comparisons: {cases_remaining:?}"
+            );
         }
     }
 
@@ -955,29 +1023,5 @@ mod tests {
         recipe.axis_finite_cmy.fill(false);
         recipe.axis_block_prefix_max_cmy[0][0] = 123.0;
         assert_eq!(recipe_hash(&recipe), identity);
-    }
-
-    #[test]
-    fn zero_active_identity_is_rejected_without_leaking_into_another_call() {
-        let captured = fixture("values");
-        let row = &captured["products"][2];
-        let assets = Assets::new(root().join("Resources"));
-        let development = development(&assets, row, true);
-        let mut controls = params(&row["controls"]);
-        super::test_support::zero_next_identity();
-        assert_eq!(
-            Recipe::new(&development, controls).unwrap_err(),
-            Error::ZeroIdentity
-        );
-        super::test_support::zero_next_identity();
-        controls.active = false;
-        controls.particle_area_um2 = f32::NAN;
-        let inactive = Recipe::new(&development, controls).unwrap();
-        assert_eq!(inactive.size_mix_scale().to_bits(), 1.0f32.to_bits());
-        assert_eq!(inactive.hash(), 0);
-        assert_eq!(
-            project(&Recipe::new(&development, params(&row["controls"])).unwrap()),
-            row["grain"]
-        );
     }
 }

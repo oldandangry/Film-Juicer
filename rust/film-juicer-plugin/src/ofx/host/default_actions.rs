@@ -1,5 +1,6 @@
 //! Raw property reads for callback-local action arguments.
 
+use super::super::{ofx_str, sys};
 use std::ffi::{CStr, c_void};
 
 use super::{Callback, Status};
@@ -12,7 +13,7 @@ impl Callback<'_> {
         Status::property(unsafe {
             (self.loaded.suites.get_string)(
                 self.input,
-                c"OfxImageEffectPropFieldToRender".as_ptr(),
+                ofx_str(sys::kOfxImageEffectPropFieldToRender).as_ptr(),
                 0,
                 &mut value,
             )

@@ -1,14 +1,13 @@
 //! Final film sensitivity, its identity and the distinct recipe Mallett scale.
 
-#[cfg(feature = "test-support")]
-pub mod fixtures;
-
 use std::fmt;
 
 use crate::{color, hash};
 
 pub struct BandPass {
+    /// Dimensionless amplitude, center wavelength in nm, transition width in nm.
     pub uv: [f32; 3],
+    /// Same slot order as UV. The filter operation applies the IR width sign.
     pub ir: [f32; 3],
 }
 pub struct Window<'a> {
@@ -18,7 +17,7 @@ pub struct Window<'a> {
 pub enum Method<'a> {
     Hanatos { window: Option<Window<'a>> },
     Mallett,
-    Arctic,
+    Reflectance,
 }
 pub struct Input<'a> {
     pub linear_sensitivity_rgb: &'a [[f32; 3]; 81],
@@ -77,17 +76,20 @@ impl Error {
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if matches!(
-            self.kind,
-            ErrorKind::ReferenceSource | ErrorKind::ReferenceRaw
-        ) {
-            return write!(f, "Exposure preparation failed requirement={:?}", self.kind);
-        }
-        write!(
-            f,
-            "MalformedRequiredProfileData phase=3B field=final_sensitivity requirement={:?}",
-            self.kind
-        )
+        f.write_str(match self.kind {
+            ErrorKind::ReferenceIlluminant => "The reference illuminant is invalid for film sensitivity.",
+            ErrorKind::BandPassResponse => "Film-Juicer could not compute the film sensitivity after band-pass filtering.",
+            ErrorKind::MissingReference => "The reference data required to adapt film sensitivity is missing.",
+            ErrorKind::WindowSample => "The film sensitivity adaptation window produced an invalid sample.",
+            ErrorKind::WindowResponse => "Film-Juicer could not compute the film sensitivity response to the adaptation window.",
+            ErrorKind::AdaptedSensitivity => "The adapted film sensitivity is invalid.",
+            ErrorKind::Hash => "Film-Juicer could not establish the identity of the final film sensitivity.",
+            ErrorKind::MallettResponse => "The Mallett spectral reconstruction produced an invalid film sensitivity response.",
+            ErrorKind::MallettScale => "Film-Juicer could not compute the exposure scale for Mallett spectral reconstruction.",
+            ErrorKind::ReferenceSource | ErrorKind::ReferenceRaw => {
+                return write!(f, "Exposure preparation failed requirement={:?}", self.kind);
+            }
+        })
     }
 }
 impl std::error::Error for Error {}
@@ -257,11 +259,6 @@ pub fn prepare_sensitivity(input: Input<'_>) -> Result<Sensitivity, Error> {
     })
 }
 
-#[cfg(feature = "test-support")]
-pub fn window_sample_for_test(wavelength: f32, params: &[f32; 4]) -> f32 {
-    hanatos_window_sample(wavelength, params)
-}
-
 pub struct MallettInput<'a> {
     pub color: color::InputConversion,
     pub xyz_to_linear_srgb: [f32; 9],
@@ -309,40 +306,12 @@ fn safe_green(green: f32) -> f32 {
     if finite > 1e-9 { finite } else { 1.0 }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BoundaryError {
-    #[cfg(feature = "test-support")]
-    Unsupported,
-    #[cfg(feature = "test-support")]
-    Preparation,
-}
-
-fn visit_fixed_boundary(operation: u32) -> Result<(), BoundaryError> {
-    #[cfg(feature = "test-support")]
-    if let Some(fault) = crate::film::input::testing::exposure_fault(operation) {
-        return match fault {
-            1 => Err(BoundaryError::Unsupported),
-            2 => panic!("exposure production boundary fault"),
-            4 => Err(BoundaryError::Preparation),
-            _ => unreachable!("closed fixed-exposure fault"),
-        };
-    }
-    #[cfg(not(feature = "test-support"))]
-    let _ = operation;
-    Ok(())
-}
-
 pub fn tc_midgray(green: f32) -> MidgrayNormalization {
     let raw_green = safe_green(green);
     MidgrayNormalization {
         raw_green,
         scale: 1.0 / raw_green,
     }
-}
-
-pub fn checked_tc_midgray(green: f32) -> Result<MidgrayNormalization, BoundaryError> {
-    visit_fixed_boundary(4)?;
-    Ok(tc_midgray(green))
 }
 
 fn focused_normalization(green: f32) -> MidgrayNormalization {
@@ -379,6 +348,7 @@ fn mallett_raw(
             continue;
         }
         for (channel, out) in accumulated.iter_mut().enumerate() {
+            // RGB sensitivity is accumulated in the film raw BGR order.
             let sensitivity = sensitivity_rgb[i][2 - channel];
             if sensitivity.is_finite() {
                 *out += f64::from(spd) * f64::from(sensitivity);
@@ -403,11 +373,6 @@ pub fn mallett_midgray(input: MallettInput<'_>) -> MallettMidgray {
         raw_midgray_bgr,
         normalization: focused_normalization(raw_midgray_bgr[1]),
     }
-}
-
-pub fn checked_mallett_midgray(input: MallettInput<'_>) -> Result<MallettMidgray, BoundaryError> {
-    visit_fixed_boundary(3)?;
-    Ok(mallett_midgray(input))
 }
 
 #[derive(Debug)]

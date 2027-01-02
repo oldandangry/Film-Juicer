@@ -7,6 +7,10 @@
 
 #include "Hash.h"
 
+#if defined(JUICER_TEST_SEAMS)
+#include "dir_layout_observation.h"
+#endif
+
 namespace {
 
     void copy_film_floats(float* dst, const float* src, int count) {
@@ -36,66 +40,61 @@ namespace JuicerCuda {
         out = FilmPayloadPack{};
         if (input.sensitivityHash == 0 ||
             prepared.finalSensitivityHash != input.sensitivityHash) {
-            diagnostic = "ResourceDescriptorMismatch phase=3B field=final_sensitivity";
+            diagnostic = "The final film sensitivity does not match the prepared film data.";
             return false;
         }
         if (input.densityCurvesHash == 0 ||
             prepared.normalizedDensityCurvesHash != input.densityCurvesHash) {
-            diagnostic = "ResourceDescriptorMismatch phase=3B field=normalized_density_curves";
-            return false;
-        }
-        if (input.densityBoundsHash == 0) {
-            diagnostic = "ResourceDescriptorMismatch phase=3B field=density_bounds";
+            diagnostic = "The normalized density curves do not match the prepared film data.";
             return false;
         }
         const int densitySamples = static_cast<int>(input.densitySampleCount);
-        if ((input.dirMode != DirNonlinearMode::Inactive)) {
-            if (input.dirHash == 0 ||
-                input.dirAxesHash == 0 ||
-                prepared.dirCouplersHash != input.dirHash) {
-                diagnostic = "ResourceDescriptorMismatch phase=3D-3 field=dirCouplers";
+        if (input.dirActive) {
+            if (input.dirHash < 2 || prepared.dirCouplersHash != input.dirHash || !prepared.dir.active) {
+                diagnostic = "The DIR coupler data does not match the prepared film data.";
                 return false;
             }
-            if (!film_curve_ready(prepared.dirDensB, densitySamples) ||
-                !film_curve_ready(prepared.dirDensG, densitySamples) ||
-                !film_curve_ready(prepared.dirDensR, densitySamples)) {
-                diagnostic = "MissingRequiredResource phase=3D-3 field=dir_density_device_curves";
-                return false;
+            for (int i = 0; i < 3; ++i) {
+                if (!prepared.dir.shares[i] || !prepared.dir.scale[i] || !prepared.dir.hold[i]) {
+                    diagnostic = "CUDA is missing the DIR tables.";
+                    return false;
+                }
             }
-        } else if (prepared.dirCouplersHash != 0) {
-            diagnostic = "ResourceDescriptorMismatch phase=3D-3 field=disabled_dir_resources";
+        } else if (prepared.dirCouplersHash != 0 || prepared.dir.active) {
+            diagnostic = "CUDA received DIR resources with DIR turned off.";
             return false;
         }
         if (!film_curve_ready(prepared.finalSensB, 81) ||
             !film_curve_ready(prepared.finalSensG, 81) ||
             !film_curve_ready(prepared.finalSensR, 81)) {
-            diagnostic = "MissingRequiredResource phase=3B field=final_sensitivity_device_curves";
+            diagnostic = "CUDA is missing the final film sensitivity curves.";
             return false;
         }
         if (densitySamples <= 0 ||
             !film_curve_ready(prepared.normalizedDensB, densitySamples) ||
             !film_curve_ready(prepared.normalizedDensG, densitySamples) ||
             !film_curve_ready(prepared.normalizedDensR, densitySamples)) {
-            diagnostic = "MissingRequiredResource phase=3B field=normalized_density_device_curves";
+            diagnostic = "CUDA is missing the normalized film density curves.";
             return false;
         }
         const bool tcMethod =
             input.method == Spektrafilm::RgbToRawMethod::Hanatos2025 ||
-            input.method == Spektrafilm::RgbToRawMethod::Arctic2026beta04;
+            input.method == Spektrafilm::RgbToRawMethod::Arctic2026beta04 ||
+            input.method == Spektrafilm::RgbToRawMethod::Athanor2027;
         if (tcMethod) {
             if (!prepared.filmTcLut ||
                 prepared.filmTcLutExtent != kFilmTcLutExtent) {
-                diagnostic = "MissingRequiredResource phase=3B field=film_tc_lut";
+                diagnostic = "CUDA is missing the film spectral reconstruction lookup table.";
                 return false;
             }
         } else if (input.method == Spektrafilm::RgbToRawMethod::Mallett2019) {
             if (!prepared.tablesIllum || prepared.tablesK != 81 ||
                 !prepared.mallettBasis || prepared.mallettBasisK != 81) {
-                diagnostic = "MissingRequiredResource phase=3B field=mallett_reconstruction";
+                diagnostic = "CUDA is missing the Mallett spectral reconstruction resources.";
                 return false;
             }
         } else {
-            diagnostic = "UnsupportedMode phase=3B field=rgb_to_raw_method";
+            diagnostic = "CUDA does not support the selected method for converting RGB to raw film exposure.";
             return false;
         }
 
@@ -106,14 +105,14 @@ namespace JuicerCuda {
             !std::isfinite(routeCorrectionScale) ||
             !(routeCorrectionScale > 0.0f)) {
             diagnostic =
-                "ResourceDescriptorMismatch phase=3B field=film_exposure_scale";
+                "The film exposure scale does not match the prepared film data.";
             return false;
         }
         if (input.method == Spektrafilm::RgbToRawMethod::Mallett2019 &&
             (!std::isfinite(input.mallettGreenMidgrayScale) ||
              !(input.mallettGreenMidgrayScale > 0.0f))) {
             diagnostic =
-                "ResourceDescriptorMismatch phase=3B field=mallett_midgray_scale";
+                "The Mallett midgray scale does not match the prepared film data.";
             return false;
         }
         out.filmRaw.inputColorSpaceIndex = input.inputColorSpace;
@@ -128,6 +127,7 @@ namespace JuicerCuda {
         static_assert(
             static_cast<int>(Spektrafilm::RgbToRawMethod::Arctic2026beta04) ==
             kFilmRawMethodArctic2026beta04);
+        static_assert(static_cast<int>(Spektrafilm::RgbToRawMethod::Athanor2027) == kFilmRawMethodAthanor2027);
         out.filmRaw.rgbToRawMethod = static_cast<int>(input.method);
         out.filmRaw.mallettGreenMidgrayScale = input.mallettGreenMidgrayScale;
         copy_film_floats(out.filmRaw.inputRGBToXYZ, prepared.inputRGBToXYZ, 9);
@@ -160,39 +160,15 @@ namespace JuicerCuda {
         out.filmDevelop.densB = prepared.normalizedDensB;
         out.filmDevelop.densG = prepared.normalizedDensG;
         out.filmDevelop.densR = prepared.normalizedDensR;
-        if ((input.dirMode != DirNonlinearMode::Inactive)) {
-            static_assert(
-                static_cast<int>(DirNonlinearMode::Inactive) ==
-                static_cast<int>(DirMode::Inactive));
-            static_assert(
-                static_cast<int>(DirNonlinearMode::NegativeDonorLangmuir) ==
-                static_cast<int>(DirMode::NegativeDonorLangmuir));
-            static_assert(
-                static_cast<int>(DirNonlinearMode::PositiveReceiverLangmuir) ==
-                static_cast<int>(DirMode::PositiveReceiverLangmuir));
-            out.filmDevelop.dir.mode =
-                static_cast<DirMode>(input.dirMode);
-            for (int donorBgr = 0; donorBgr < 3; ++donorBgr) {
-                for (int receiverBgr = 0; receiverBgr < 3; ++receiverBgr) {
-                    out.filmDevelop.dir.M[donorBgr * 3 + receiverBgr] =
-                        input.dirMatrixRgb[2 - donorBgr][2 - receiverBgr];
-                }
-                out.filmDevelop.dir.dMax[donorBgr] =
-                    input.densityMaxRgb[2 - donorBgr];
-                out.filmDevelop.dir.dRef[donorBgr] =
-                    input.densityRefRgb[2 - donorBgr];
-                out.filmDevelop.dir.donorK[donorBgr] =
-                    input.donorKRgb[2 - donorBgr];
-                out.filmDevelop.dir.receiverCRef[donorBgr] =
-                    input.receiverCRefRgb[2 - donorBgr];
-                out.filmDevelop.dir.receiverKr[donorBgr] =
-                    input.receiverKrRgb[2 - donorBgr];
+        if (input.dirActive) {
+            out.filmDevelop.dir = prepared.dir;
+            for (std::size_t donor = 0; donor < 3; ++donor) {
+                std::copy_n(input.dirWeights[donor].begin(), 3, out.filmDevelop.dir.weights[donor]);
             }
-            out.filmDevelop.dirDensB = prepared.dirDensB;
-            out.filmDevelop.dirDensG = prepared.dirDensG;
-            out.filmDevelop.dirDensR = prepared.dirDensR;
         }
-        out.densityBoundsHash = input.densityBoundsHash;
+#if defined(JUICER_TEST_SEAMS)
+        JuicerTest::observe_dir_payload(input, prepared, out);
+#endif
         return true;
     }
 
@@ -208,9 +184,8 @@ namespace {
         std::construct_at(std::addressof(payload));
     }
 
-    // NOLINTBEGIN(bugprone-easily-swappable-parameters) STBN helpers mirror the reviewed seed formula.
     int stbn_offset(
-        std::uint64_t sessionSeed,
+        std::uint64_t sessionSeed, // NOLINT(bugprone-easily-swappable-parameters) Hash the session seed with its salt, then reduce into the dimension.
         int dimension,
         std::uint64_t salt) {
         if (dimension <= 0) {
@@ -223,7 +198,7 @@ namespace {
     }
 
     int stbn_frame_index(
-        std::int64_t frameIndex,
+        std::int64_t frameIndex, // NOLINT(bugprone-easily-swappable-parameters) Wrap the signed frame index within the frame count.
         int frameCount,
         std::uint64_t sessionSeed) {
         if (frameCount <= 0) {
@@ -238,11 +213,10 @@ namespace {
         }
         return frame;
     }
-    // NOLINTEND(bugprone-easily-swappable-parameters)
 
     bool gaussian_binding_ready(
-        const Spektrafilm::VisualGrainGaussian& descriptor,
-        const JuicerCuda::VisualGrainPreparedGaussianView& prepared) {
+        const Spektrafilm::LegacyGrainGaussian& descriptor,
+        const JuicerCuda::LegacyGrainPreparedGaussianView& prepared) {
         if (descriptor.radius <= 0) {
             return descriptor.hash == 0 && !prepared.active &&
                    !prepared.weights && prepared.radius == 0 &&
@@ -255,19 +229,54 @@ namespace {
                prepared.sigma == descriptor.sigmaPx;
     }
 
-    template <typename T>
-    void hash_value(std::uint64_t& hash, const T& value) {
-        Hash::hash_bytes_update(hash, &value, sizeof(value));
+    JuicerCuda::DefectScratchPayload project_scratch(const DefectScratchRecipe& recipe) {
+        JuicerCuda::DefectScratchPayload payload{};
+        payload.cellWidthMm = recipe.cellWidthMm;
+        payload.cellHeightMm = recipe.cellHeightMm;
+        payload.slotProbability = recipe.slotProbability;
+        payload.softnessMinMm = recipe.softnessMinMm;
+        payload.softnessMaxMm = recipe.softnessMaxMm;
+        payload.softnessSizeCapFraction = recipe.softnessSizeCapFraction;
+        payload.supportXMm = recipe.supportXMm;
+        payload.supportYMm = recipe.supportYMm;
+        payload.lengthMinMm = recipe.lengthMinMm;
+        payload.lengthBulkMaxMm = recipe.lengthBulkMaxMm;
+        payload.lengthMaxMm = recipe.lengthMaxMm;
+        payload.lengthTailFraction = recipe.lengthTailFraction;
+        payload.widthMinMm = recipe.widthMinMm;
+        payload.widthBulkMaxMm = recipe.widthBulkMaxMm;
+        payload.widthMaxMm = recipe.widthMaxMm;
+        payload.widthTailFraction = recipe.widthTailFraction;
+        payload.driftFraction = recipe.driftFraction;
+        payload.firstKnotMin = recipe.firstKnotMin;
+        payload.firstKnotMax = recipe.firstKnotMax;
+        payload.secondKnotMin = recipe.secondKnotMin;
+        payload.secondKnotMax = recipe.secondKnotMax;
+        payload.interiorWidthMinFraction = recipe.interiorWidthMinFraction;
+        payload.interiorWidthMaxFraction = recipe.interiorWidthMaxFraction;
+        payload.interiorDepthMinFraction = recipe.interiorDepthMinFraction;
+        payload.interiorDepthMaxFraction = recipe.interiorDepthMaxFraction;
+        payload.endpointAbruptProbability = recipe.endpointAbruptProbability;
+        payload.interruptionProbability = recipe.interruptionProbability;
+        payload.gapCenterMin = recipe.gapCenterMin;
+        payload.gapCenterMax = recipe.gapCenterMax;
+        payload.gapSpanMin = recipe.gapSpanMin;
+        payload.gapSpanMax = recipe.gapSpanMax;
+        payload.scuffProbability = recipe.scuffProbability;
+        payload.scuffLengthMaxMm = recipe.scuffLengthMaxMm;
+        payload.scuffAngleMaxRadians = recipe.scuffAngleMaxRadians;
+        payload.strengthMin = recipe.strengthMin;
+        payload.strengthMax = recipe.strengthMax;
+        return payload;
     }
-
 
 } // namespace
 
 namespace JuicerCuda {
 
-    bool pack_visual_grain_payload(
-        const VisualGrainPayloadInput& input,
-        const PreparedVisualGrainView& prepared,
+    bool pack_legacy_grain_payload(
+        const LegacyGrainPayloadInput& input,
+        const PreparedLegacyGrainView& prepared,
         GrainPayload& outGrain,
         GrainKernelPayload& outKernels,
         std::string& diagnostic) {
@@ -281,18 +290,18 @@ namespace JuicerCuda {
         if (!active) {
             if (input.recipeHash != 0 || prepared.active || prepared.descriptor) {
                 diagnostic =
-                    "ResourceDescriptorMismatch phase=grain_payload field=inactive_state";
+                    "CUDA received legacy grain resources with legacy grain turned off.";
                 return false;
             }
             return true;
         }
         if (input.recipeHash == 0 || !prepared.active || !prepared.descriptor) {
             diagnostic =
-                "MissingRequiredResource phase=grain_payload field=prepared_view";
+                "CUDA is missing the prepared legacy grain resources.";
             return false;
         }
 
-        const Spektrafilm::VisualGrainFrameDescriptor& descriptor =
+        const Spektrafilm::LegacyGrainFrameDescriptor& descriptor =
             *prepared.descriptor;
         if (!descriptor.active || descriptor.hash == 0 ||
             descriptor.recipeHash != input.recipeHash ||
@@ -304,7 +313,7 @@ namespace JuicerCuda {
             descriptor.renderExtent.height <= 0 ||
             !(descriptor.pixelSizeUm > 0.0f) || descriptor.pitchPx <= 0) {
             diagnostic =
-                "ResourceDescriptorMismatch phase=grain_payload field=descriptor";
+                "The legacy grain descriptor does not match its prepared CUDA resources.";
             return false;
         }
 
@@ -312,14 +321,14 @@ namespace JuicerCuda {
         if (!noise.stbn || noise.stbnWidth <= 0 || noise.stbnHeight <= 0 ||
             noise.stbnFrames <= 0) {
             diagnostic =
-                "MissingRequiredResource phase=grain_payload field=stbn";
+                "CUDA is missing the blue noise table for legacy grain.";
             return false;
         }
         if (!noise.wangTiles || !noise.wangLut || noise.wangWidth <= 0 ||
             noise.wangHeight <= 0 || noise.wangCount <= 0 ||
             noise.wangColors <= 0) {
             diagnostic =
-                "ResourceDescriptorMismatch phase=grain_payload field=wang_identity";
+                "The Wang noise tiles do not match the legacy grain settings.";
             return false;
         }
 
@@ -330,7 +339,7 @@ namespace JuicerCuda {
                     descriptor.correlation[index],
                     prepared.correlation[index])) {
                 diagnostic =
-                    "ResourceDescriptorMismatch phase=grain_payload field=correlation_gaussian";
+                    "The Gaussian filter does not match the legacy grain correlation settings.";
                 return false;
             }
         }
@@ -340,7 +349,7 @@ namespace JuicerCuda {
                         descriptor.dyeCloud[layer][channel],
                         prepared.dyeCloud[layer][channel])) {
                     diagnostic =
-                        "ResourceDescriptorMismatch phase=grain_payload field=dye_cloud_gaussian";
+                        "The Gaussian filter does not match the legacy grain dye cloud settings.";
                     return false;
                 }
             }
@@ -354,7 +363,7 @@ namespace JuicerCuda {
                 prepared.densityLayers.hash !=
                     descriptor.densityCurvesLayersHash) {
                 diagnostic =
-                    "MissingRequiredResource phase=grain_payload field=density_layers";
+                    "CUDA is missing the legacy grain density layers.";
                 return false;
             }
             for (std::size_t channel = 0; channel < 3; ++channel) {
@@ -365,7 +374,7 @@ namespace JuicerCuda {
                     baseCurve.domainEnd < baseCurve.domainBegin ||
                     baseCurve.domainEnd >= baseCurve.n) {
                     diagnostic =
-                        "MissingRequiredResource phase=grain_payload field=base_density_curve";
+                        "CUDA is missing the base density curve for legacy grain.";
                     return false;
                 }
             }
@@ -373,7 +382,7 @@ namespace JuicerCuda {
                 for (std::size_t channel = 0; channel < 3; ++channel) {
                     if (!prepared.densityLayers.curves[layer][channel]) {
                         diagnostic =
-                            "MissingRequiredResource phase=grain_payload field=density_layer_curve";
+                            "CUDA is missing a density layer curve for legacy grain.";
                         return false;
                     }
                 }
@@ -382,7 +391,7 @@ namespace JuicerCuda {
                    prepared.densityLayers.active ||
                    prepared.densityLayers.hash != 0) {
             diagnostic =
-                "ResourceDescriptorMismatch phase=grain_payload field=inactive_density_layers";
+                "CUDA received legacy grain density layers with layered grain turned off.";
             return false;
         }
 
@@ -393,7 +402,7 @@ namespace JuicerCuda {
                     Spektrafilm::ProfilePolarity::Positive
                 ? 1
                 : 0;
-        outGrain.nSubLayers = static_cast<int>(coefficients.sublayer_count);
+        outGrain.nSubLayers = static_cast<int>(coefficients.sublayerCount);
         outGrain.originX = descriptor.renderExtent.x;
         outGrain.originY = descriptor.renderExtent.y;
         outGrain.seedBase = descriptor.seedBase;
@@ -428,29 +437,29 @@ namespace JuicerCuda {
         outGrain.breathingMix = descriptor.breathingMix;
         outGrain.breathingDriftUmPerFrame =
             descriptor.breathingDriftUmPerFrame;
-        outGrain.debugView = static_cast<int>(coefficients.debug_view);
+        outGrain.debugView = static_cast<int>(coefficients.debugView);
         outGrain.pixelSizeUm = descriptor.pixelSizeUm;
         outGrain.pitchPx = descriptor.pitchPx;
-        outGrain.microStructure[0] = coefficients.micro_structure[0];
-        outGrain.microStructure[1] = coefficients.micro_structure[1];
-        outGrain.clumpTemporalMix = coefficients.clump_temporal_mix;
+        outGrain.microStructure[0] = coefficients.microStructure[0];
+        outGrain.microStructure[1] = coefficients.microStructure[1];
+        outGrain.clumpTemporalMix = coefficients.clumpTemporalMix;
         outGrain.clumpMorphPeriodFrames =
             descriptor.clumpMorphPeriodFrames;
         outGrain.sizeMixWeightFine = descriptor.effectiveFineWeight;
         outGrain.sizeMixWeight = descriptor.effectiveCoarseWeight;
         outGrain.sizeMixWeightMid = descriptor.effectiveMidWeight;
-        outGrain.sizeMixScale = coefficients.size_mix_scale;
+        outGrain.sizeMixScale = coefficients.sizeMixScale;
         outGrain.sizeMixGain = descriptor.sizeMixGain;
         outGrain.amplitude = coefficients.amplitude;
-        outGrain.chromaMix = coefficients.chroma_mix;
-        outGrain.chromaSharedWeight = coefficients.chroma_shared_weight;
-        outGrain.chromaIndWeight = coefficients.chroma_independent_weight;
+        outGrain.chromaMix = coefficients.chromaMix;
+        outGrain.chromaSharedWeight = coefficients.chromaSharedWeight;
+        outGrain.chromaIndWeight = coefficients.chromaIndependentWeight;
         outGrain.debugScale = descriptor.debugScale;
 
         for (std::size_t channel = 0; channel < 3; ++channel) {
             outGrain.densityMin[channel] =
-                coefficients.particle_density_min_cmy[channel];
-            outGrain.uniformity[channel] = coefficients.uniformity_cmy[channel];
+                coefficients.particleDensityMinCmy[channel];
+            outGrain.uniformity[channel] = coefficients.uniformityCmy[channel];
             outGrain.densityMax[channel] = descriptor.densityMaxCmy[channel];
             outGrain.nParticles[channel] = descriptor.nParticlesCmy[channel];
             outGrain.odParticle[channel] = descriptor.odParticleCmy[channel];
@@ -466,7 +475,7 @@ namespace JuicerCuda {
             if (sublayers) {
                 for (std::size_t block = 0; block < 16; ++block) {
                     outGrain.densityLayerAxisBlockPrefixMax[channel][block] =
-                        coefficients.layer_axis_block_prefix_max[channel][block];
+                        coefficients.layerAxisBlockPrefixMax[channel][block];
                 }
             }
         }
@@ -513,162 +522,10 @@ namespace JuicerCuda {
         if (!descriptor.filmActive && !descriptor.gateOutputActive) {
             return true;
         }
-        outDefects.filmDust.cellWidthMm = descriptor.filmDust.cellWidthMm;
-        outDefects.filmDust.cellHeightMm = descriptor.filmDust.cellHeightMm;
-        outDefects.filmDust.slotProbability = descriptor.filmDust.slotProbability;
-        outDefects.filmDust.softnessMinMm = descriptor.filmDust.softnessMinMm;
-        outDefects.filmDust.softnessMaxMm = descriptor.filmDust.softnessMaxMm;
-        outDefects.filmDust.softnessSizeCapFraction = descriptor.filmDust.softnessSizeCapFraction;
-        outDefects.filmDust.supportXMm = descriptor.filmDust.supportXMm;
-        outDefects.filmDust.supportYMm = descriptor.filmDust.supportYMm;
-        outDefects.filmDust.fiberFraction = descriptor.filmDust.fiberFraction;
-        outDefects.filmDust.fiberDriftFraction = descriptor.filmDust.fiberDriftFraction;
-        outDefects.filmDust.fiberFirstKnotMin = descriptor.filmDust.fiberFirstKnotMin;
-        outDefects.filmDust.fiberFirstKnotMax = descriptor.filmDust.fiberFirstKnotMax;
-        outDefects.filmDust.fiberSecondKnotMin = descriptor.filmDust.fiberSecondKnotMin;
-        outDefects.filmDust.fiberSecondKnotMax = descriptor.filmDust.fiberSecondKnotMax;
-        outDefects.filmDust.fiberInteriorWidthMinFraction = descriptor.filmDust.fiberInteriorWidthMinFraction;
-        outDefects.filmDust.fiberInteriorWidthMaxFraction = descriptor.filmDust.fiberInteriorWidthMaxFraction;
-        outDefects.filmDust.diameterMinMm = descriptor.filmDust.diameterMinMm;
-        outDefects.filmDust.diameterBulkMaxMm = descriptor.filmDust.diameterBulkMaxMm;
-        outDefects.filmDust.diameterMaxMm = descriptor.filmDust.diameterMaxMm;
-        outDefects.filmDust.diameterTailFraction = descriptor.filmDust.diameterTailFraction;
-        outDefects.filmDust.fiberLengthMinMm = descriptor.filmDust.fiberLengthMinMm;
-        outDefects.filmDust.fiberLengthMaxMm = descriptor.filmDust.fiberLengthMaxMm;
-        outDefects.filmDust.fiberWidthMinMm = descriptor.filmDust.fiberWidthMinMm;
-        outDefects.filmDust.fiberWidthMaxMm = descriptor.filmDust.fiberWidthMaxMm;
-        outDefects.filmDust.opacityFaintCumulative = descriptor.filmDust.opacityFaintCumulative;
-        outDefects.filmDust.opacityIntermediateCumulative = descriptor.filmDust.opacityIntermediateCumulative;
-        outDefects.filmDust.compactOpacityMin = descriptor.filmDust.compactOpacityMin;
-        outDefects.filmDust.compactOpacityFaintEnd = descriptor.filmDust.compactOpacityFaintEnd;
-        outDefects.filmDust.compactOpacityIntermediateEnd = descriptor.filmDust.compactOpacityIntermediateEnd;
-        outDefects.filmDust.compactOpacityMax = descriptor.filmDust.compactOpacityMax;
-        outDefects.filmDust.fiberOpacityMin = descriptor.filmDust.fiberOpacityMin;
-        outDefects.filmDust.fiberOpacityFaintEnd = descriptor.filmDust.fiberOpacityFaintEnd;
-        outDefects.filmDust.fiberOpacityIntermediateEnd = descriptor.filmDust.fiberOpacityIntermediateEnd;
-        outDefects.filmDust.fiberOpacityMax = descriptor.filmDust.fiberOpacityMax;
-        outDefects.filmDust.compactDominantAspectMin = descriptor.filmDust.compactDominantAspectMin;
-        outDefects.filmDust.compactDominantAspectMax = descriptor.filmDust.compactDominantAspectMax;
-        outDefects.filmDust.compactSubsidiaryScaleMin = descriptor.filmDust.compactSubsidiaryScaleMin;
-        outDefects.filmDust.compactSubsidiaryScaleMax = descriptor.filmDust.compactSubsidiaryScaleMax;
-        outDefects.filmDust.compactSubsidiaryAspectMin = descriptor.filmDust.compactSubsidiaryAspectMin;
-        outDefects.filmDust.compactSubsidiaryAspectMax = descriptor.filmDust.compactSubsidiaryAspectMax;
-        outDefects.filmDust.compactSubsidiaryOffsetMax = descriptor.filmDust.compactSubsidiaryOffsetMax;
-        outDefects.filmDust.compactSubsidiaryAngleMaxRadians = descriptor.filmDust.compactSubsidiaryAngleMaxRadians;
-        outDefects.filmScratch.cellWidthMm = descriptor.filmScratch.cellWidthMm;
-        outDefects.filmScratch.cellHeightMm = descriptor.filmScratch.cellHeightMm;
-        outDefects.filmScratch.slotProbability = descriptor.filmScratch.slotProbability;
-        outDefects.filmScratch.softnessMinMm = descriptor.filmScratch.softnessMinMm;
-        outDefects.filmScratch.softnessMaxMm = descriptor.filmScratch.softnessMaxMm;
-        outDefects.filmScratch.softnessSizeCapFraction = descriptor.filmScratch.softnessSizeCapFraction;
-        outDefects.filmScratch.supportXMm = descriptor.filmScratch.supportXMm;
-        outDefects.filmScratch.supportYMm = descriptor.filmScratch.supportYMm;
-        outDefects.filmScratch.lengthMinMm = descriptor.filmScratch.lengthMinMm;
-        outDefects.filmScratch.lengthBulkMaxMm = descriptor.filmScratch.lengthBulkMaxMm;
-        outDefects.filmScratch.lengthMaxMm = descriptor.filmScratch.lengthMaxMm;
-        outDefects.filmScratch.lengthTailFraction = descriptor.filmScratch.lengthTailFraction;
-        outDefects.filmScratch.widthMinMm = descriptor.filmScratch.widthMinMm;
-        outDefects.filmScratch.widthBulkMaxMm = descriptor.filmScratch.widthBulkMaxMm;
-        outDefects.filmScratch.widthMaxMm = descriptor.filmScratch.widthMaxMm;
-        outDefects.filmScratch.widthTailFraction = descriptor.filmScratch.widthTailFraction;
-        outDefects.filmScratch.driftFraction = descriptor.filmScratch.driftFraction;
-        outDefects.filmScratch.firstKnotMin = descriptor.filmScratch.firstKnotMin;
-        outDefects.filmScratch.firstKnotMax = descriptor.filmScratch.firstKnotMax;
-        outDefects.filmScratch.secondKnotMin = descriptor.filmScratch.secondKnotMin;
-        outDefects.filmScratch.secondKnotMax = descriptor.filmScratch.secondKnotMax;
-        outDefects.filmScratch.interiorWidthMinFraction = descriptor.filmScratch.interiorWidthMinFraction;
-        outDefects.filmScratch.interiorWidthMaxFraction = descriptor.filmScratch.interiorWidthMaxFraction;
-        outDefects.filmScratch.interiorDepthMinFraction = descriptor.filmScratch.interiorDepthMinFraction;
-        outDefects.filmScratch.interiorDepthMaxFraction = descriptor.filmScratch.interiorDepthMaxFraction;
-        outDefects.filmScratch.endpointAbruptProbability = descriptor.filmScratch.endpointAbruptProbability;
-        outDefects.filmScratch.interruptionProbability = descriptor.filmScratch.interruptionProbability;
-        outDefects.filmScratch.gapCenterMin = descriptor.filmScratch.gapCenterMin;
-        outDefects.filmScratch.gapCenterMax = descriptor.filmScratch.gapCenterMax;
-        outDefects.filmScratch.gapSpanMin = descriptor.filmScratch.gapSpanMin;
-        outDefects.filmScratch.gapSpanMax = descriptor.filmScratch.gapSpanMax;
-        outDefects.filmScratch.scuffProbability = descriptor.filmScratch.scuffProbability;
-        outDefects.filmScratch.scuffLengthMaxMm = descriptor.filmScratch.scuffLengthMaxMm;
-        outDefects.filmScratch.scuffAngleMaxRadians = descriptor.filmScratch.scuffAngleMaxRadians;
-        outDefects.filmScratch.strengthMin = descriptor.filmScratch.strengthMin;
-        outDefects.filmScratch.strengthMax = descriptor.filmScratch.strengthMax;
-        outDefects.gateDust.cellWidthMm = descriptor.gateDust.cellWidthMm;
-        outDefects.gateDust.cellHeightMm = descriptor.gateDust.cellHeightMm;
-        outDefects.gateDust.slotProbability = descriptor.gateDust.slotProbability;
-        outDefects.gateDust.softnessMinMm = descriptor.gateDust.softnessMinMm;
-        outDefects.gateDust.softnessMaxMm = descriptor.gateDust.softnessMaxMm;
-        outDefects.gateDust.softnessSizeCapFraction = descriptor.gateDust.softnessSizeCapFraction;
-        outDefects.gateDust.supportXMm = descriptor.gateDust.supportXMm;
-        outDefects.gateDust.supportYMm = descriptor.gateDust.supportYMm;
-        outDefects.gateDust.fiberFraction = descriptor.gateDust.fiberFraction;
-        outDefects.gateDust.fiberDriftFraction = descriptor.gateDust.fiberDriftFraction;
-        outDefects.gateDust.fiberFirstKnotMin = descriptor.gateDust.fiberFirstKnotMin;
-        outDefects.gateDust.fiberFirstKnotMax = descriptor.gateDust.fiberFirstKnotMax;
-        outDefects.gateDust.fiberSecondKnotMin = descriptor.gateDust.fiberSecondKnotMin;
-        outDefects.gateDust.fiberSecondKnotMax = descriptor.gateDust.fiberSecondKnotMax;
-        outDefects.gateDust.fiberInteriorWidthMinFraction = descriptor.gateDust.fiberInteriorWidthMinFraction;
-        outDefects.gateDust.fiberInteriorWidthMaxFraction = descriptor.gateDust.fiberInteriorWidthMaxFraction;
-        outDefects.gateDust.diameterMinMm = descriptor.gateDust.diameterMinMm;
-        outDefects.gateDust.diameterBulkMaxMm = descriptor.gateDust.diameterBulkMaxMm;
-        outDefects.gateDust.diameterMaxMm = descriptor.gateDust.diameterMaxMm;
-        outDefects.gateDust.diameterTailFraction = descriptor.gateDust.diameterTailFraction;
-        outDefects.gateDust.fiberLengthMinMm = descriptor.gateDust.fiberLengthMinMm;
-        outDefects.gateDust.fiberLengthMaxMm = descriptor.gateDust.fiberLengthMaxMm;
-        outDefects.gateDust.fiberWidthMinMm = descriptor.gateDust.fiberWidthMinMm;
-        outDefects.gateDust.fiberWidthMaxMm = descriptor.gateDust.fiberWidthMaxMm;
-        outDefects.gateDust.opacityFaintCumulative = descriptor.gateDust.opacityFaintCumulative;
-        outDefects.gateDust.opacityIntermediateCumulative = descriptor.gateDust.opacityIntermediateCumulative;
-        outDefects.gateDust.compactOpacityMin = descriptor.gateDust.compactOpacityMin;
-        outDefects.gateDust.compactOpacityFaintEnd = descriptor.gateDust.compactOpacityFaintEnd;
-        outDefects.gateDust.compactOpacityIntermediateEnd = descriptor.gateDust.compactOpacityIntermediateEnd;
-        outDefects.gateDust.compactOpacityMax = descriptor.gateDust.compactOpacityMax;
-        outDefects.gateDust.fiberOpacityMin = descriptor.gateDust.fiberOpacityMin;
-        outDefects.gateDust.fiberOpacityFaintEnd = descriptor.gateDust.fiberOpacityFaintEnd;
-        outDefects.gateDust.fiberOpacityIntermediateEnd = descriptor.gateDust.fiberOpacityIntermediateEnd;
-        outDefects.gateDust.fiberOpacityMax = descriptor.gateDust.fiberOpacityMax;
-        outDefects.gateDust.compactDominantAspectMin = descriptor.gateDust.compactDominantAspectMin;
-        outDefects.gateDust.compactDominantAspectMax = descriptor.gateDust.compactDominantAspectMax;
-        outDefects.gateDust.compactSubsidiaryScaleMin = descriptor.gateDust.compactSubsidiaryScaleMin;
-        outDefects.gateDust.compactSubsidiaryScaleMax = descriptor.gateDust.compactSubsidiaryScaleMax;
-        outDefects.gateDust.compactSubsidiaryAspectMin = descriptor.gateDust.compactSubsidiaryAspectMin;
-        outDefects.gateDust.compactSubsidiaryAspectMax = descriptor.gateDust.compactSubsidiaryAspectMax;
-        outDefects.gateDust.compactSubsidiaryOffsetMax = descriptor.gateDust.compactSubsidiaryOffsetMax;
-        outDefects.gateDust.compactSubsidiaryAngleMaxRadians = descriptor.gateDust.compactSubsidiaryAngleMaxRadians;
-        outDefects.gateScratch.cellWidthMm = descriptor.gateScratch.cellWidthMm;
-        outDefects.gateScratch.cellHeightMm = descriptor.gateScratch.cellHeightMm;
-        outDefects.gateScratch.slotProbability = descriptor.gateScratch.slotProbability;
-        outDefects.gateScratch.softnessMinMm = descriptor.gateScratch.softnessMinMm;
-        outDefects.gateScratch.softnessMaxMm = descriptor.gateScratch.softnessMaxMm;
-        outDefects.gateScratch.softnessSizeCapFraction = descriptor.gateScratch.softnessSizeCapFraction;
-        outDefects.gateScratch.supportXMm = descriptor.gateScratch.supportXMm;
-        outDefects.gateScratch.supportYMm = descriptor.gateScratch.supportYMm;
-        outDefects.gateScratch.lengthMinMm = descriptor.gateScratch.lengthMinMm;
-        outDefects.gateScratch.lengthBulkMaxMm = descriptor.gateScratch.lengthBulkMaxMm;
-        outDefects.gateScratch.lengthMaxMm = descriptor.gateScratch.lengthMaxMm;
-        outDefects.gateScratch.lengthTailFraction = descriptor.gateScratch.lengthTailFraction;
-        outDefects.gateScratch.widthMinMm = descriptor.gateScratch.widthMinMm;
-        outDefects.gateScratch.widthBulkMaxMm = descriptor.gateScratch.widthBulkMaxMm;
-        outDefects.gateScratch.widthMaxMm = descriptor.gateScratch.widthMaxMm;
-        outDefects.gateScratch.widthTailFraction = descriptor.gateScratch.widthTailFraction;
-        outDefects.gateScratch.driftFraction = descriptor.gateScratch.driftFraction;
-        outDefects.gateScratch.firstKnotMin = descriptor.gateScratch.firstKnotMin;
-        outDefects.gateScratch.firstKnotMax = descriptor.gateScratch.firstKnotMax;
-        outDefects.gateScratch.secondKnotMin = descriptor.gateScratch.secondKnotMin;
-        outDefects.gateScratch.secondKnotMax = descriptor.gateScratch.secondKnotMax;
-        outDefects.gateScratch.interiorWidthMinFraction = descriptor.gateScratch.interiorWidthMinFraction;
-        outDefects.gateScratch.interiorWidthMaxFraction = descriptor.gateScratch.interiorWidthMaxFraction;
-        outDefects.gateScratch.interiorDepthMinFraction = descriptor.gateScratch.interiorDepthMinFraction;
-        outDefects.gateScratch.interiorDepthMaxFraction = descriptor.gateScratch.interiorDepthMaxFraction;
-        outDefects.gateScratch.endpointAbruptProbability = descriptor.gateScratch.endpointAbruptProbability;
-        outDefects.gateScratch.interruptionProbability = descriptor.gateScratch.interruptionProbability;
-        outDefects.gateScratch.gapCenterMin = descriptor.gateScratch.gapCenterMin;
-        outDefects.gateScratch.gapCenterMax = descriptor.gateScratch.gapCenterMax;
-        outDefects.gateScratch.gapSpanMin = descriptor.gateScratch.gapSpanMin;
-        outDefects.gateScratch.gapSpanMax = descriptor.gateScratch.gapSpanMax;
-        outDefects.gateScratch.scuffProbability = descriptor.gateScratch.scuffProbability;
-        outDefects.gateScratch.scuffLengthMaxMm = descriptor.gateScratch.scuffLengthMaxMm;
-        outDefects.gateScratch.scuffAngleMaxRadians = descriptor.gateScratch.scuffAngleMaxRadians;
-        outDefects.gateScratch.strengthMin = descriptor.gateScratch.strengthMin;
-        outDefects.gateScratch.strengthMax = descriptor.gateScratch.strengthMax;
+        outDefects.filmDust = descriptor.filmDust;
+        outDefects.filmScratch = project_scratch(descriptor.filmScratch);
+        outDefects.gateDust = descriptor.gateDust;
+        outDefects.gateScratch = project_scratch(descriptor.gateScratch);
         for (int i = 0; i < 4; ++i) {
             const auto& o = descriptor.origins[static_cast<std::size_t>(i)];
             outDefects.origins[i] = {o.cellX, o.cellY, o.localXMm, o.localYMm};

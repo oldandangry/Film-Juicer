@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -15,16 +16,14 @@
 
 #include "context_host.h"
 #include "host_reference.h"
+#include "instance_host.h"
 
 #include "juicer_ofx_api.h"
-#include "../ffi/case_results.h"
 
 namespace {
     using ofx_test::ContextHost;
     using ofx_test::Definition;
-    constexpr std::string_view kCaller = "ofx.context";
-    constexpr std::array kCases{"reference", "filter", "contexts", "acquisitions", "definitions", "properties", "catalog", "reentry"};
-    constexpr std::array<std::pair<std::string_view, std::string_view>, 128> kExpected{{
+    constexpr std::array<std::pair<std::string_view, std::string_view>, 127> kExpected{{
         {"InputGroup", kOfxParamTypeGroup},
         {"Exposure", kOfxParamTypeDouble},
         {"CameraMeteringMethod", kOfxParamTypeChoice},
@@ -75,7 +74,6 @@ namespace {
         {"ScannerWhiteCorrection", kOfxParamTypeBoolean},
         {"ScannerBlackLevel", kOfxParamTypeDouble},
         {"ScannerWhiteLevel", kOfxParamTypeDouble},
-        {"ScannerLutResolution", kOfxParamTypeInteger},
         {"HalationGroup", kOfxParamTypeGroup},
         {"HalationActive", kOfxParamTypeBoolean},
         {"HalationScatterAmount", kOfxParamTypeDouble},
@@ -155,8 +153,9 @@ namespace {
         {"OutputGamutCompression", kOfxParamTypeBoolean},
     }};
     void require(bool value, const std::string& message) {
-        if (!value)
+        if (!value) {
             throw std::runtime_error(message);
+        }
     }
     OfxStatus call(OfxPlugin* plugin, const char* action, const void* handle = nullptr, OfxPropertySetHandle input = nullptr) {
         return plugin->mainEntry(action, handle, input, nullptr);
@@ -168,15 +167,18 @@ namespace {
         return status == kOfxStatOK || status == kOfxStatReplyYes || status == kOfxStatReplyNo || status == kOfxStatReplyDefault;
     }
     int property_result(int status) {
-        if (status == kOfxStatErrUnknown || status == kOfxStatErrUnsupported)
+        if (status == kOfxStatErrUnknown || status == kOfxStatErrUnsupported) {
             return kOfxStatErrMissingHostFeature;
-        if (status == kOfxStatErrValue)
+        }
+        if (status == kOfxStatErrValue) {
             return kOfxStatFailed;
+        }
         return status;
     }
     bool same(const ContextHost& a, const ContextHost& b) {
-        if (ofx_test::reference::context(a)[3] != ofx_test::reference::context(b)[3])
+        if (ofx_test::reference::context(a)[3] != ofx_test::reference::context(b)[3]) {
             return false;
+        }
         auto actual = b.calls;
 #ifdef NDEBUG
         // OFXS omits this read when assertions are disabled.
@@ -191,9 +193,10 @@ namespace {
         require(host.definitions[0].name == "Source" && host.definitions[1].name == "Output" &&
                     host.definitions[0].type == kOfxTypeClip && host.definitions[1].type == kOfxTypeClip,
                 "clip order");
-        for (std::size_t i = 0; i < kExpected.size(); ++i)
+        for (std::size_t i = 0; i < kExpected.size(); ++i) {
             require(host.definitions[i + 2].name == kExpected[i].first && host.definitions[i + 2].type == kExpected[i].second,
                     "declaration census at " + std::to_string(i));
+        }
     }
     void check_choice_pairs(const ContextHost& host) {
         for (std::size_t i = 0; i < host.calls.size(); ++i) {
@@ -210,9 +213,11 @@ namespace {
     }
     std::vector<std::string> matrix_rows(std::string_view prefix, const std::vector<std::string>& names) {
         std::vector<std::string> rows;
-        for (const auto& name : names)
-            for (int status = 0; status < 15; ++status)
+        for (const auto& name : names) {
+            for (int status = 0; status < 15; ++status) {
                 rows.push_back(std::string(prefix) + "/" + name + "/" + std::to_string(status));
+            }
+        }
         return rows;
     }
     std::size_t call_end(const std::vector<ofx_test::ContextCall>& expected, std::string_view key, std::size_t start = 0) {
@@ -227,7 +232,7 @@ namespace {
         return static_cast<std::size_t>(found - expected.begin()) + 1;
     }
     bool matches_trace(const ContextHost& actual, const std::vector<ofx_test::ContextCall>& expected, std::size_t count) {
-        return !actual.callback_error && !expected.empty() && count <= expected.size() &&
+        return !actual.callbackError && !expected.empty() && count <= expected.size() &&
                actual.calls.size() == count && std::equal(actual.calls.begin(), actual.calls.end(), expected.begin());
     }
     const Definition& definition(const ContextHost& host, std::string_view name) {
@@ -237,8 +242,88 @@ namespace {
         require(found != host.definitions.end(), "missing definition " + std::string(name));
         return *found;
     }
-    void advanced_halation_projection(const ContextHost& actual, ContextHost& legacy) {
+    void historical_descriptor_projection(const ContextHost& actual, ContextHost& legacy) {
         using ofx_test::Value;
+        constexpr std::array<std::string_view, 2> processingParameters{"NegativePush", "LinkCameraExposureToPush"};
+        const auto& push = definition(actual, processingParameters[0]);
+        const auto& link = definition(actual, processingParameters[1]);
+        const auto& stock = definition(actual, "FilmProfileKey");
+        const auto& upsampling = definition(actual, "SpectralUpsampling");
+        require(&push == &stock + 1 && &link == &push + 1 && &upsampling == &link + 1 &&
+                    push.type == kOfxParamTypeDouble && link.type == kOfxParamTypeBoolean,
+                "Film processing declaration order and types");
+        const auto& slider = push.properties;
+        require(slider.at(kOfxPropLabel) == std::vector<Value>{std::string("Film Push/Pull")} &&
+                    slider.at(kOfxParamPropHint) == std::vector<Value>{std::string("Changes development. Push for longer development, pull for shorter. Brightness and colour depend on the film. Most responses are estimates, including all -2 settings. Pre-pushed Portras and Kodachrome 64 ignore both controls.")} &&
+                    slider.at(kOfxParamPropDefault) == std::vector<Value>{0.0} &&
+                    slider.at(kOfxParamPropMin) == std::vector<Value>{-2.0} &&
+                    slider.at(kOfxParamPropMax) == std::vector<Value>{2.0} &&
+                    slider.at(kOfxParamPropDisplayMin) == std::vector<Value>{-2.0} &&
+                    slider.at(kOfxParamPropDisplayMax) == std::vector<Value>{2.0} &&
+                    slider.at(kOfxParamPropAnimates) == std::vector<Value>{1},
+                "Film processing range and animation");
+        require(link.properties.at(kOfxPropLabel) == std::vector<Value>{std::string("Change camera EV with Push/Pull")} &&
+                    link.properties.at(kOfxParamPropHint) == std::vector<Value>{std::string("A +1 push gives the film one stop less light. A −1 pull gives it one stop more. Leave off for development alone. Brightness can still change.")} &&
+                    link.properties.at(kOfxParamPropDefault) == std::vector<Value>{0} &&
+                    link.properties.at(kOfxParamPropAnimates) == std::vector<Value>{0},
+                "Processing exposure link default");
+        for (const auto* control : {&push, &link}) {
+            require(control->properties.at(kOfxParamPropParent) == std::vector<Value>{std::string("InputGroup")} &&
+                        control->properties.at(kOfxParamPropEvaluateOnChange) == std::vector<Value>{1},
+                    "Film processing parent and evaluation");
+        }
+        constexpr std::array<std::pair<std::string_view, std::string_view>, 3> preflashOffsets{{
+            {"PrintPreflashY", "Preflash Y offset (Kodak CC)"},
+            {"PrintPreflashM", "Preflash M offset (Kodak CC)"},
+            {"PrintPreflashC", "Preflash C offset (Kodak CC)"},
+        }};
+        const auto amount = std::ranges::find_if(actual.definitions, [](const auto& d) {
+            return d.name == "PrintPreflash";
+        });
+        require(actual.definitions.end() - amount > static_cast<std::ptrdiff_t>(preflashOffsets.size() + 1),
+                "preflash offset declaration position");
+        const auto firstOffset = amount + 1;
+        const auto gamma = std::ranges::find_if(actual.definitions, [](const auto& d) {
+            return d.name == "PrintGammaFactor";
+        });
+        require(actual.definitions.end() - gamma > static_cast<std::ptrdiff_t>(ofx_test::kPrintToneParameters.size() + 1),
+                "print tone declaration position");
+        const auto firstTone = gamma + 1;
+        require(firstTone[2].name == "Couplers", "print tones are directly below print gamma");
+        constexpr std::array labels{"Shadow comp", "Highlight comp"};
+        for (std::size_t i = 0; i < labels.size(); ++i) {
+            const auto& d = firstTone[static_cast<std::ptrdiff_t>(i)];
+            const auto& p = d.properties;
+            require(d.name == ofx_test::kPrintToneParameters[i] && d.type == kOfxParamTypeDouble &&
+                        p.at(kOfxPropLabel) == std::vector<Value>{std::string(labels[i])} &&
+                        p.at(kOfxParamPropParent) == std::vector<Value>{std::string("TuningGroup")} &&
+                        p.at(kOfxParamPropDefault) == std::vector<Value>{0.0} &&
+                        p.at(kOfxParamPropMin) == std::vector<Value>{-1.0} &&
+                        p.at(kOfxParamPropMax) == std::vector<Value>{1.0} &&
+                        p.at(kOfxParamPropDisplayMin) == std::vector<Value>{-1.0} &&
+                        p.at(kOfxParamPropDisplayMax) == std::vector<Value>{1.0} &&
+                        p.at(kOfxParamPropIncrement) == std::vector<Value>{0.05} &&
+                        p.at(kOfxParamPropEvaluateOnChange) == std::vector<Value>{1} &&
+                        p.at(kOfxParamPropAnimates) == std::vector<Value>{0},
+                    "print tone descriptor properties");
+        }
+        for (std::size_t i = 0; i < preflashOffsets.size(); ++i) {
+            const auto& d = firstOffset[static_cast<std::ptrdiff_t>(i)];
+            const auto& [name, label] = preflashOffsets[i];
+            const auto& p = d.properties;
+            require(d.name == name && d.type == kOfxParamTypeDouble &&
+                        p.at(kOfxPropLabel) == std::vector<Value>{std::string(label)} &&
+                        p.at(kOfxParamPropParent) == std::vector<Value>{std::string("PrintGroup")} &&
+                        p.at(kOfxParamPropDefault) == std::vector<Value>{0.0} &&
+                        p.at(kOfxParamPropDisplayMin) == std::vector<Value>{-200.0} &&
+                        p.at(kOfxParamPropDisplayMax) == std::vector<Value>{200.0} &&
+                        p.at(kOfxParamPropIncrement) == std::vector<Value>{1.0} &&
+                        p.at(kOfxParamPropAnimates) == std::vector<Value>{1} &&
+                        !p.contains(kOfxParamPropMin) && !p.contains(kOfxParamPropMax) &&
+                        !p.contains(kOfxParamPropDigits) &&
+                        p.at(kOfxParamPropEnabled) == std::vector<Value>{1},
+                    "preflash offset descriptor properties");
+        }
         constexpr std::array<std::pair<std::string_view, std::string_view>, 14> advanced{{
             {"HalationAdvancedGroup", kOfxParamTypeGroup},
             {"HalationScatterCoreSigmaUm", kOfxParamTypeDouble3D},
@@ -265,8 +350,12 @@ namespace {
         for (std::size_t i = 0; i < advanced.size(); ++i) {
             const auto& d = first[static_cast<std::ptrdiff_t>(i)];
             require(d.name == advanced[i].first && d.type == advanced[i].second, "advanced halation declaration order");
-            const char* const parent = i == 0 ? "HalationGroup" : i > 10 ? "HalationHighlightGroup"
-                                                                         : "HalationAdvancedGroup";
+            const char* parent = "HalationAdvancedGroup";
+            if (i == 0) {
+                parent = "HalationGroup";
+            } else if (i > 10) {
+                parent = "HalationHighlightGroup";
+            }
             require(d.properties.at(kOfxParamPropParent) == std::vector<Value>{std::string(parent)},
                     "advanced halation parent");
             if (d.type != kOfxParamTypeGroup) {
@@ -277,19 +366,19 @@ namespace {
         require(first->properties.at(kOfxPropLabel) == std::vector<Value>{std::string("Advanced Halation")} &&
                     first->properties.at(kOfxParamPropGroupOpen) == std::vector<Value>{0},
                 "advanced halation group");
-        const auto check_rgb = [&](std::string_view name, const std::vector<Value>& defaults, double maximum, double display_max, double increment) {
+        const auto checkRgb = [&](std::string_view name, const std::vector<Value>& defaults, double maximum, double displayMax, double increment) {
             const auto& p = definition(actual, name).properties;
             require(p.at(kOfxParamPropDefault) == defaults && p.at(kOfxParamPropMin) == std::vector<Value>(3, 0.0) &&
                         p.at(kOfxParamPropMax) == std::vector<Value>(3, maximum) && p.at(kOfxParamPropDisplayMin) == std::vector<Value>(3, 0.0) &&
-                        p.at(kOfxParamPropDisplayMax) == std::vector<Value>(3, display_max) && p.at(kOfxParamPropIncrement) == std::vector<Value>{increment} &&
+                        p.at(kOfxParamPropDisplayMax) == std::vector<Value>(3, displayMax) && p.at(kOfxParamPropIncrement) == std::vector<Value>{increment} &&
                         p.at(kOfxParamPropDimensionLabel) == std::vector<Value>{std::string("R"), std::string("G"), std::string("B")},
                     "advanced halation RGB descriptor " + std::string(name));
         };
-        check_rgb("HalationScatterCoreSigmaUm", {2.2, 2.0, 1.6}, 1e6, 10.0, 0.5);
-        check_rgb("HalationScatterTailScaleUm", {9.3, 9.7, 9.1}, 1e6, 40.0, 1.0);
-        check_rgb("HalationScatterTailWeight", {0.78, 0.65, 0.67}, 1.0, 1.0, 0.01);
-        check_rgb("HalationStrengthRgb", {0.05, 0.015, 0.0}, 1e6, 0.5, 0.005);
-        check_rgb("HalationFirstBounceSigmaUm", {65.0, 65.0, 65.0}, 1e6, 150.0, 1.0);
+        checkRgb("HalationScatterCoreSigmaUm", {2.2, 2.0, 1.6}, 1e6, 10.0, 0.5);
+        checkRgb("HalationScatterTailScaleUm", {9.3, 9.7, 9.1}, 1e6, 40.0, 1.0);
+        checkRgb("HalationScatterTailWeight", {0.78, 0.65, 0.67}, 1.0, 1.0, 0.01);
+        checkRgb("HalationStrengthRgb", {0.05, 0.015, 0.0}, 1e6, 0.5, 0.005);
+        checkRgb("HalationFirstBounceSigmaUm", {65.0, 65.0, 65.0}, 1e6, 150.0, 1.0);
         const auto& source = definition(actual, "HalationReflectionSource").properties;
         require(source.at(kOfxParamPropDefault) == std::vector<Value>{0} &&
                     source.at(kOfxParamPropChoiceOption) == std::vector<Value>{std::string("Profile"), std::string("Custom")},
@@ -306,7 +395,7 @@ namespace {
                 "advanced halation renormalization");
         require(definition(actual, "HalationHighlightGroup").properties.at(kOfxPropLabel) == std::vector<Value>{std::string("Highlight Reconstruction")},
                 "highlight reconstruction group");
-        const auto check_scalar = [&](std::string_view name, double initial, double limit, double display, double increment) {
+        const auto checkScalar = [&](std::string_view name, double initial, double limit, double display, double increment) {
             const auto& p = definition(actual, name).properties;
             require(p.at(kOfxParamPropDefault) == std::vector<Value>{initial} &&
                         p.at(kOfxParamPropMin) == std::vector<Value>{0.0} && p.at(kOfxParamPropMax) == std::vector<Value>{limit} &&
@@ -314,34 +403,157 @@ namespace {
                         p.at(kOfxParamPropIncrement) == std::vector<Value>{increment},
                     "highlight descriptor " + std::string(name));
         };
-        check_scalar("HalationHighlightBoostEv", 0.0, 20.0, 8.0, 0.5);
-        check_scalar("HalationHighlightProtectionEv", 4.0, 20.0, 10.0, 0.5);
-        check_scalar("HalationHighlightBoostRange", 0.3, 1.0, 1.0, 0.05);
+        checkScalar("HalationHighlightBoostEv", 0.0, 20.0, 8.0, 0.5);
+        checkScalar("HalationHighlightProtectionEv", 4.0, 20.0, 10.0, 0.5);
+        checkScalar("HalationHighlightBoostRange", 0.3, 1.0, 1.0, 0.05);
+
+        constexpr std::array<std::pair<std::string_view, std::string_view>, 4> grainV2{{
+            {"GrainModel", kOfxParamTypeStrChoice},
+            {"FilmGrainAmountEv", kOfxParamTypeDouble},
+            {"FilmGrainTexelPitchUm", kOfxParamTypeDouble},
+            {"FilmGrainChromaFraction", kOfxParamTypeDouble},
+        }};
+        const auto grainFirst = std::find_if(after, actual.definitions.end(), [](const auto& d) {
+            return d.name == "GrainActive";
+        });
+        require(actual.definitions.end() - grainFirst > static_cast<std::ptrdiff_t>(grainV2.size()),
+                "Grain v2 declaration position");
+        constexpr auto previousGrainHint = "Add grain to the negative.";
+        require(grainFirst->properties.at(kOfxParamPropHint) == std::vector<Value>{std::string("Add grain to the developed camera film.")},
+                "grain enable hint");
+        const auto grain = grainFirst + 1;
+        const auto grainAfter = grain + static_cast<std::ptrdiff_t>(grainV2.size());
+        for (std::size_t i = 0; i < grainV2.size(); ++i) {
+            const auto& d = grain[static_cast<std::ptrdiff_t>(i)];
+            require(d.name == grainV2[i].first && d.type == grainV2[i].second &&
+                        d.properties.at(kOfxParamPropParent) == std::vector<Value>{std::string("GrainGroup")} &&
+                        d.properties.at(kOfxParamPropEvaluateOnChange) == std::vector<Value>{1},
+                    "Grain v2 declaration");
+        }
+        require(grain->properties.at(kOfxParamPropDefault) == std::vector<Value>{std::string("current")} &&
+                    grain->properties.at(kOfxParamPropChoiceEnum) ==
+                        std::vector<Value>{std::string("current"), std::string("film_v1")},
+                "saved grain model choice IDs and default");
+        require(grain->properties.at(kOfxParamPropChoiceOption) ==
+                    std::vector<Value>{std::string("Legacy"), std::string("Grain v2 (beta)")},
+                "grain model display labels");
+        const auto checkGrain = [](const auto& p, double initial, double min, double max) {
+            require(p.at(kOfxParamPropDefault) == std::vector<Value>{initial} &&
+                        p.at(kOfxParamPropMin) == std::vector<Value>{min} &&
+                        p.at(kOfxParamPropMax) == std::vector<Value>{max} &&
+                        p.at(kOfxParamPropSecret) == std::vector<Value>{1},
+                    "Grain v2 control defaults and bounds");
+        };
+        checkGrain(grain[1].properties, 0.0, -3.0, 3.0);
+        checkGrain(grain[2].properties, 1.0, 0.5, 4.0);
+        checkGrain(grain[3].properties, 1.0, 0.0, 1.0);
 
         const auto& active = definition(actual, "HalationActive");
-        constexpr auto previous_hint = "Add profile-derived scatter and halation to the negative raw exposure.";
+        constexpr auto previousHint = "Add profile-derived scatter and halation to the negative raw exposure.";
         require(active.properties.at(kOfxParamPropHint) == std::vector<Value>{std::string("Enable in-emulsion scatter and back-reflection in the capture film.")},
                 "halation enable hint");
         legacy.definitions.assign(actual.definitions.begin(), first);
-        legacy.definitions.insert(legacy.definitions.end(), after, actual.definitions.end());
-        const auto active_index = static_cast<std::size_t>(&active - actual.definitions.data());
-        legacy.definitions[active_index].properties[kOfxParamPropHint] = {std::string(previous_hint)};
+        legacy.definitions.insert(legacy.definitions.end(), after, grain);
+        legacy.definitions.back().properties[kOfxParamPropHint] = {std::string(previousGrainHint)};
+        legacy.definitions.insert(legacy.definitions.end(), grainAfter, actual.definitions.end());
+        const auto activeIndex = static_cast<std::size_t>(&active - actual.definitions.data());
+        legacy.definitions[activeIndex].properties[kOfxParamPropHint] = {std::string(previousHint)};
+        std::erase_if(legacy.definitions, [&](const auto& d) {
+            return std::ranges::any_of(preflashOffsets, [&](const auto& offset) {
+                       return d.name == offset.first;
+                   }) ||
+                   std::ranges::find(ofx_test::kPrintToneParameters, d.name) != ofx_test::kPrintToneParameters.end() || std::ranges::find(processingParameters, d.name) != processingParameters.end();
+        });
+
+        const auto dirDefaults = std::array{
+            std::pair{"CouplersGammaSameLayerRgb", std::vector<Value>{static_cast<double>(0.5159F), static_cast<double>(0.5934F), static_cast<double>(0.2829F)}},
+            std::pair{"CouplersGammaInterlayerRToGb", std::vector<Value>{static_cast<double>(0.4032F), static_cast<double>(0.2488F)}},
+            std::pair{"CouplersGammaInterlayerGToRb", std::vector<Value>{static_cast<double>(0.2227F), static_cast<double>(0.4340F)}},
+            std::pair{"CouplersGammaInterlayerBToRg", std::vector<Value>{static_cast<double>(0.1829F), static_cast<double>(0.1799F)}},
+        };
+        const std::array archivedDirDefaults{
+            std::vector<Value>{0.341, 0.324, 0.273},
+            std::vector<Value>{0.355, 0.305},
+            std::vector<Value>{0.154, 0.358},
+            std::vector<Value>{0.171, 0.225},
+        };
+        std::array<int, dirDefaults.size()> dirTokens{};
+        for (std::size_t index = 0; index < dirDefaults.size(); ++index) {
+            const auto& [name, values] = dirDefaults[index];
+            const auto& current = definition(actual, name);
+            require(current.properties.at(kOfxParamPropDefault) == values,
+                    "startup DIR strengths use the exact widened binary32 words");
+            const auto projected = std::ranges::find(legacy.definitions, name, &Definition::name);
+            require(projected != legacy.definitions.end(), "archived DIR declaration");
+            projected->properties[kOfxParamPropDefault] = archivedDirDefaults[index];
+            dirTokens[index] = static_cast<int>(&current - actual.definitions.data()) + 7;
+        }
 
         // Normalize the mock's definition tokens after excluding the declared new controls.
-        constexpr int first_definition_token = 7;
-        const auto first_token = static_cast<int>(first - actual.definitions.begin()) + first_definition_token;
-        const auto after_token = first_token + static_cast<int>(advanced.size());
-        const auto active_token = static_cast<int>(active_index) + first_definition_token;
+        constexpr int firstDefinitionToken = 7;
+        const auto firstToken = static_cast<int>(first - actual.definitions.begin()) + firstDefinitionToken;
+        const auto afterToken = firstToken + static_cast<int>(advanced.size());
+        const auto activeToken = static_cast<int>(activeIndex) + firstDefinitionToken;
+        const auto grainToken = static_cast<int>(grain - actual.definitions.begin()) + firstDefinitionToken;
+        const auto grainActiveToken = grainToken - 1;
+        const auto grainAfterToken = grainToken + static_cast<int>(grainV2.size());
+        const auto offsetToken = static_cast<int>(firstOffset - actual.definitions.begin()) + firstDefinitionToken;
+        const auto afterOffsetToken = offsetToken + static_cast<int>(preflashOffsets.size());
+        const auto toneToken = static_cast<int>(firstTone - actual.definitions.begin()) + firstDefinitionToken;
+        const auto afterToneToken = toneToken + static_cast<int>(ofx_test::kPrintToneParameters.size());
+        const auto processingToken = static_cast<int>(&push - actual.definitions.data()) + firstDefinitionToken;
+        const auto afterProcessingToken = processingToken + static_cast<int>(processingParameters.size());
         for (auto call : actual.calls) {
-            if ((call.target >= first_token && call.target < after_token) ||
-                (call.operation == "param_define" && std::any_of(advanced.begin(), advanced.end(), [&](const auto& d) {
-                     return d.first == call.property;
-                 })))
+            const auto defines = [&](const auto& d) {
+                return d.first == call.property;
+            };
+            if ((call.target >= firstToken && call.target < afterToken) ||
+                (call.target >= grainToken && call.target < grainAfterToken) ||
+                (call.target >= offsetToken && call.target < afterOffsetToken) ||
+                (call.target >= toneToken && call.target < afterToneToken) ||
+                (call.target >= processingToken && call.target < afterProcessingToken) ||
+                (call.operation == "param_define" &&
+                 std::ranges::find(processingParameters, call.property) != processingParameters.end()) ||
+                (call.operation == "param_define" &&
+                 std::ranges::find(ofx_test::kPrintToneParameters, call.property) != ofx_test::kPrintToneParameters.end()) ||
+                (call.operation == "param_define" &&
+                 (std::any_of(advanced.begin(), advanced.end(), defines) ||
+                  std::any_of(grainV2.begin(), grainV2.end(), defines) ||
+                  std::any_of(preflashOffsets.begin(), preflashOffsets.end(), defines)))) {
                 continue;
-            if (call.target == active_token && call.property == kOfxParamPropHint)
-                call.value = std::string(previous_hint);
-            if (call.target >= after_token)
+            }
+            if (call.target == activeToken && call.property == kOfxParamPropHint) {
+                call.value = std::string(previousHint);
+            }
+            if (call.target == grainActiveToken && call.property == kOfxParamPropHint) {
+                call.value = std::string(previousGrainHint);
+            }
+            if (call.operation == "double" && call.property == kOfxParamPropDefault) {
+                const auto tokens = std::span(dirTokens);
+                const auto token = std::ranges::find(tokens, call.target);
+                if (token != tokens.end()) {
+                    const auto index = static_cast<std::size_t>(token - tokens.begin());
+                    const auto lane = static_cast<std::size_t>(call.index);
+                    require(call.value == dirDefaults[index].second.at(lane), "DIR descriptor setter word");
+                    call.value = archivedDirDefaults[index].at(lane);
+                }
+            }
+            const int target = call.target;
+            if (target >= grainAfterToken) {
+                call.target -= static_cast<int>(grainV2.size());
+            }
+            if (target >= afterToken) {
                 call.target -= static_cast<int>(advanced.size());
+            }
+            if (target >= afterOffsetToken) {
+                call.target -= static_cast<int>(preflashOffsets.size());
+            }
+            if (target >= afterToneToken) {
+                call.target -= static_cast<int>(ofx_test::kPrintToneParameters.size());
+            }
+            if (target >= afterProcessingToken) {
+                call.target -= static_cast<int>(processingParameters.size());
+            }
             legacy.calls.push_back(std::move(call));
         }
     }
@@ -351,27 +563,19 @@ namespace {
         require(calls == expected, "OFXS startup sequence");
     }
     void reference_case(const ContextHost& host, const std::vector<ofx_test::ContextCall>& startup) {
-        JuicerTests::CaseEvent test(kCaller, "reference");
-        const JuicerTests::Cohort rows("ofx.context.reference", {"census", "startup", "missing", "extra", "type", "default", "option_order", "target", "premature_success", "late_stop"});
         {
-            auto row = rows.case_event("census");
             check_census(host);
-            require(!host.callback_error, "reference host callback");
-            row.passed();
+            require(!host.callbackError, "reference host callback");
         }
         {
-            auto row = rows.case_event("startup");
             check_startup(startup);
-            row.passed();
         }
         auto mutation = [&](const char* id, auto change) {
-            auto row = rows.case_event(id);
             ContextHost copy;
             copy.calls = host.calls;
             copy.definitions = host.definitions;
             change(copy);
             require(!same(host, copy), std::string("comparator missed ") + id);
-            row.passed();
         };
         mutation("missing", [](auto& h) {
             h.definitions.pop_back();
@@ -395,7 +599,6 @@ namespace {
             h.calls.back().target += 1;
         });
         {
-            auto row = rows.case_event("premature_success");
             require(matches_trace(host, host.calls, host.calls.size()), "complete trace positive control");
             ContextHost premature;
             premature.calls = host.calls;
@@ -403,10 +606,8 @@ namespace {
             require(first < host.calls.size(), "premature trace control boundary");
             premature.calls.resize(first);
             require(!matches_trace(premature, host.calls, host.calls.size()), "premature success was accepted");
-            row.passed();
         }
         {
-            auto row = rows.case_event("late_stop");
             const auto first = call_end(host.calls, "string/OfxPropLabel");
             const auto second = call_end(host.calls, "string/OfxPropLabel", first);
             require(second > first && host.calls[first - 1].target != host.calls[second - 1].target, "distinct failure control boundaries");
@@ -417,21 +618,164 @@ namespace {
             stopped.calls = host.calls;
             stopped.calls.resize(second);
             require(!matches_trace(stopped, host.calls, first), "late matching failure was accepted");
-            row.passed();
         }
-        test.passed();
+    }
+    void retire_scanner_grid_from_reference(ContextHost& archive) {
+        constexpr auto control = "ScannerLutResolution";
+        const auto definition = std::find_if(archive.definitions.begin(), archive.definitions.end(), [](const auto& row) {
+            return row.name == control;
+        });
+        require(definition != archive.definitions.end() && definition->type == kOfxParamTypeInteger,
+                "archived scanner grid definition");
+        require(std::count_if(archive.definitions.begin(), archive.definitions.end(), [](const auto& row) {
+                    return row.name == control;
+                }) == 1,
+                "archived scanner grid definition count");
+        constexpr int firstDefinitionToken = 7;
+        const auto token = static_cast<int>(definition - archive.definitions.begin()) + firstDefinitionToken;
+        archive.definitions.erase(definition);
+        require(std::erase_if(archive.calls, [&](const auto& call) {
+                    return call.target == token || (call.operation == "param_define" && call.property == control);
+                }) == 10,
+                "archived scanner grid call count");
+        for (auto& call : archive.calls) {
+            if (call.target > token) {
+                --call.target;
+            }
+        }
+    }
+    void expect_athanor_choice(ContextHost& reference) {
+        const auto index = &definition(reference, "SpectralUpsampling") - reference.definitions.data();
+        auto& properties = reference.definitions[static_cast<std::size_t>(index)].properties;
+        auto& choices = properties.at(kOfxParamPropChoiceOption);
+        require(choices == std::vector<ofx_test::Value>{std::string("Hanatos"), std::string("Mallett"), std::string("Arctic")}, "archived spectral choices");
+        constexpr int firstDefinitionToken = 7;
+        const auto target = static_cast<int>(index) + firstDefinitionToken;
+        const ofx_test::ContextCall previous{"string", kOfxParamPropHint, {}, 0, target, properties.at(kOfxParamPropHint).at(0)};
+        const auto hint = std::find(reference.calls.begin(), reference.calls.end(), previous);
+        require(hint != reference.calls.end(), "archived spectral hint");
+        choices.emplace_back(std::string("Athanor"));
+        hint->value = properties.at(kOfxParamPropHint).at(0) = std::string("Choose the spectral reconstruction method used for film exposure. Hanatos uses the Hanatos 2025 LUT when available; Mallett uses the Mallett 2019 sRGB basis reconstruction; Arctic and Athanor use the Arctic 2026 beta04 and Athanor 2027 reflectance LUTs respectively.");
+        reference.calls.insert(hint, {{"dimension", kOfxParamPropChoiceOption, {}, 0, target, 0}, {"string", kOfxParamPropChoiceOption, {}, 3, target, std::string("Athanor")}});
+    }
+    void expect_retained_control_hints(ContextHost& reference) {
+        constexpr auto hint = "This setting is saved with the project and currently has no effect on the rendered image.";
+        constexpr int firstDefinitionToken = 7;
+        for (const std::string_view name : {"PrintShadowCompensationFactor", "PrintShadowCompensationDensity", "PrintShadowCompensationTransition", "ReferenceIlluminant"}) {
+            const auto index = &definition(reference, name) - reference.definitions.data();
+            auto& properties = reference.definitions[static_cast<std::size_t>(index)].properties;
+            const auto target = static_cast<int>(index) + firstDefinitionToken;
+            const ofx_test::ContextCall hintCall{"string", kOfxParamPropHint, {}, 0, target, std::string(hint)};
+
+            if (name == "ReferenceIlluminant") {
+                require(!properties.contains(kOfxParamPropHint), "archived Reference illuminant had no hint");
+                const ofx_test::ContextCall evaluate{"int", kOfxParamPropEvaluateOnChange, {}, 0, target, 1};
+                const auto position = std::find(reference.calls.begin(), reference.calls.end(), evaluate);
+                require(position != reference.calls.end(), "archived Reference illuminant hint position");
+                reference.calls.insert(position, hintCall);
+            } else {
+                auto archivedHint = hintCall;
+                archivedHint.value = properties.at(kOfxParamPropHint).at(0);
+                const auto position = std::find(reference.calls.begin(), reference.calls.end(), archivedHint);
+                require(position != reference.calls.end(), "archived hint call for " + std::string(name));
+                *position = hintCall;
+            }
+            properties[kOfxParamPropHint] = {std::string(hint)};
+        }
+    }
+    void expect_colour_controls(ContextHost& reference) {
+        constexpr int firstToken = 7;
+        const auto appendChoices = [&](const char* name, std::size_t oldCount, const auto& labels) {
+            const auto index = &definition(reference, name) - reference.definitions.data();
+            const auto target = static_cast<int>(index) + firstToken;
+            auto& options = reference.definitions[static_cast<std::size_t>(index)].properties.at(kOfxParamPropChoiceOption);
+            require(options.size() == oldCount, "archived colour menu size");
+            auto position = std::ranges::find_if(reference.calls, [target](const auto& call) {
+                return call.target == target && call.property == kOfxParamPropDefault;
+            });
+            require(position != reference.calls.end(), "colour menu default");
+            for (const auto label : labels) {
+                const auto option = static_cast<int>(options.size());
+                options.emplace_back(std::string(label));
+                position = reference.calls.insert(position, {{"dimension", kOfxParamPropChoiceOption, {}, 0, target, 0}, {"string", kOfxParamPropChoiceOption, {}, option, target, std::string(label)}});
+                position += 2;
+            }
+        };
+        appendChoices("InputColorSpace", 4, std::array{"DaVinci Wide Gamut / DaVinci Intermediate", "ACEScct (AP1)", "Sony S-Gamut3.Cine / S-Log3", "ARRI Wide Gamut 3 / LogC3 EI 800", "ARRI Wide Gamut 4 / LogC4", "Rec.709 / Gamma 2.4"});
+        appendChoices("OutputColorSpace", 9, std::array{"ACEScct (AP1)"});
+
+        // The new Boolean has the same parent, default and evaluation policy as gamut compression.
+        const auto& gamut = definition(reference, "OutputGamutCompression");
+        const auto slot = &gamut - reference.definitions.data();
+        const int target = firstToken + static_cast<int>(slot);
+        const std::string label = "Clip output";
+        const std::string hint = "Limit final RGB to 0-1 after any output encoding. Turn off to keep values below 0 or above 1.";
+        auto clip = gamut;
+        clip.name = "ClipOutput";
+        clip.properties.at(kOfxParamPropDefault) = {0};
+        clip.properties.at(kOfxPropLabel) = {label};
+        clip.properties.at(kOfxParamPropHint) = {hint};
+        reference.definitions.insert(reference.definitions.begin() + slot, clip);
+        const auto position = std::ranges::find_if(reference.calls, [](const auto& call) {
+            return call.operation == "param_define" && call.property == "OutputGamutCompression";
+        });
+        require(position != reference.calls.end(), "gamut checkbox declaration");
+        for (auto& call : reference.calls) {
+            if (call.target >= target) {
+                ++call.target;
+            }
+        }
+        reference.calls.insert(position, {{"param_define", "ClipOutput", kOfxParamTypeBoolean, 0, 0, 0}, {"string", kOfxPropLabel, {}, 0, target, label}, {"string", kOfxParamPropHint, {}, 0, target, hint}, {"int", kOfxParamPropDefault, {}, 0, target, 0}, {"string", kOfxParamPropParent, {}, 0, target, std::string("OutputEncodingGroup")}, {"int", kOfxParamPropEvaluateOnChange, {}, 0, target, 1}});
+    }
+    void expect_control_presentation(ContextHost& reference) {
+        constexpr std::array controls{
+            std::tuple{"InputCctfDecoding", "Decode input CCTF", "Enable to decode the selected input curve. Leave off for linear RGB in the selected colour space."},
+            std::tuple{"OutputCctfEncoding", "Apply output CCTF", "Apply the selected output curve. Turn off for linear RGB."},
+            std::tuple{"CameraAutoExposure", "Auto exposure (camera)", "Sets starting exposure from the input. Turn off for a fixed starting exposure."},
+            std::tuple{"CameraMeteringMethod", "Metering method", "Chooses which parts of the scene influence Auto."},
+            std::tuple{"Exposure", "Camera offset (EV)", "Adds or removes light at the film, even with Auto on. +1 doubles the light. Print balance can reduce the visible change."},
+            std::tuple{"PrintExposureCompensation", "Balance print for camera EV", "Enable to include the camera offset and linked change. Disable to balance the same film at zero offset. Both agree at zero total offset. A colour cast can remain."},
+            std::tuple{"PrintExposure", "Print exposure (×)", "Adjusts light reaching the paper after balancing. 1× leaves it unchanged."},
+        };
+        for (const auto& [name, label, hint] : controls) {
+            const auto index = &definition(reference, name) - reference.definitions.data();
+            auto& properties = reference.definitions[static_cast<std::size_t>(index)].properties;
+            const auto target = static_cast<int>(index) + 7;
+            const ofx_test::ContextCall previousLabel{"string", kOfxPropLabel, {}, 0, target, properties.at(kOfxPropLabel).at(0)};
+            const auto labelCall = std::ranges::find(reference.calls, previousLabel);
+            require(labelCall != reference.calls.end(), "archived exposure label");
+            labelCall->value = properties.at(kOfxPropLabel).at(0) = std::string(label);
+            const ofx_test::ContextCall hintCall{"string", kOfxParamPropHint, {}, 0, target, std::string(hint)};
+            if (properties.contains(kOfxParamPropHint)) {
+                auto previousHint = hintCall;
+                previousHint.value = properties.at(kOfxParamPropHint).at(0);
+                const auto existing = std::ranges::find(reference.calls, previousHint);
+                require(existing != reference.calls.end(), "archived exposure hint");
+                *existing = hintCall;
+            } else {
+                const auto firstDefault = std::ranges::find_if(reference.calls, [target](const auto& row) {
+                    return row.target == target && row.property == kOfxParamPropDefault && row.index == 0;
+                });
+                require(firstDefault != reference.calls.end(), "archived exposure default");
+                reference.calls.insert(firstDefault, hintCall);
+            }
+            properties[kOfxParamPropHint] = {std::string(hint)};
+        }
     }
     void filter_case(OfxPlugin* plugin, const ContextHost& reference) {
-        JuicerTests::CaseEvent test(kCaller, "filter");
-        const JuicerTests::Cohort rows("ofx.context.filter", {"equal", "repeat", "string_choice_sequence"});
         ContextHost first, second;
         {
-            auto row = rows.case_event("equal");
-            require(describe(plugin, first) == kOfxStatOK && !first.callback_error, "candidate filter");
+            require(describe(plugin, first) == kOfxStatOK && !first.callbackError, "candidate filter");
             ContextHost legacy;
-            advanced_halation_projection(first, legacy);
-            check_census(legacy);
+            historical_descriptor_projection(first, legacy);
+            const auto& clip = definition(legacy, "ClipOutput");
+            const auto index = &clip - legacy.definitions.data();
+            require(index > 0 && legacy.definitions[static_cast<std::size_t>(index - 1)].name == "OutputCctfEncoding" &&
+                        clip.type == kOfxParamTypeBoolean,
+                    "clip checkbox follows output encoding");
             require(same(reference, legacy), "candidate legacy descriptors differ from reference");
+            legacy.definitions.erase(legacy.definitions.begin() + index);
+            check_census(legacy);
             auto altered = ofx_test::reference::context(reference);
             altered[3][0][0] = "altered";
             ContextHost changed;
@@ -442,281 +786,214 @@ namespace {
             ContextHost reordered;
             ofx_test::reference::context(altered, reordered);
             require(!same(reordered, legacy), "candidate accepted reordered reference definitions");
-            row.passed();
         }
         {
-            auto row = rows.case_event("repeat");
-            require(describe(plugin, second) == kOfxStatOK && !second.callback_error && first.definitions == second.definitions && first.calls == second.calls, "fresh filter repeat");
-            row.passed();
+            require(describe(plugin, second) == kOfxStatOK && !second.callbackError && first.definitions == second.definitions && first.calls == second.calls, "fresh filter repeat");
         }
         {
-            auto row = rows.case_event("string_choice_sequence");
             check_choice_pairs(first);
-            row.passed();
         }
-        test.passed();
     }
     void contexts_case(OfxPlugin* plugin) {
-        JuicerTests::CaseEvent test(kCaller, "contexts");
-        const JuicerTests::Cohort rows("ofx.context.contexts", {"generator", "transition", "paint", "general", "retimer", "unknown", "null_effect", "null_input", "advertised"});
         const std::array pairs{std::pair{"generator", kOfxImageEffectContextGenerator}, std::pair{"transition", kOfxImageEffectContextTransition}, std::pair{"paint", kOfxImageEffectContextPaint}, std::pair{"general", kOfxImageEffectContextGeneral}, std::pair{"retimer", kOfxImageEffectContextRetimer}};
         for (const auto& [id, name] : pairs) {
-            auto row = rows.case_event(id);
             ContextHost host;
             host.context = name;
-            require(describe(plugin, host) == kOfxStatOK && host.definitions.empty() && host.calls.size() == 5 && !host.callback_error, "nonfilter context");
-            row.passed();
+            require(describe(plugin, host) == kOfxStatOK && host.definitions.empty() && host.calls.size() == 4 && !host.callbackError, "nonfilter context");
         }
         {
-            auto row = rows.case_event("unknown");
             ContextHost host;
             host.context = "unknown";
             require(describe(plugin, host) == kOfxStatFailed && host.calls.size() == 4 && host.definitions.empty(), "unknown context");
-            row.passed();
         }
         {
-            auto row = rows.case_event("null_effect");
             ContextHost host;
             require(call(plugin, kOfxImageEffectActionDescribeInContext, nullptr, host.context_handle()) == kOfxStatErrBadHandle && host.calls.empty(), "null effect");
-            row.passed();
         }
         {
-            auto row = rows.case_event("null_input");
             ContextHost host;
             require(call(plugin, kOfxImageEffectActionDescribeInContext, host.effect_handle()) == kOfxStatErrBadHandle && host.calls.empty(), "null input");
-            row.passed();
         }
         {
-            auto row = rows.case_event("advertised");
             ContextHost host;
-            require(call(plugin, kOfxActionDescribe, host.effect_handle()) == kOfxStatOK && host.effect_values[kOfxImageEffectPropSupportedContexts] == std::vector<ofx_test::Value>{std::string(kOfxImageEffectContextFilter)}, "advertised contexts");
-            row.passed();
+            require(call(plugin, kOfxActionDescribe, host.effect_handle()) == kOfxStatOK && host.effectValues[kOfxImageEffectPropSupportedContexts] == std::vector<ofx_test::Value>{std::string(kOfxImageEffectContextFilter)}, "advertised contexts");
         }
-        test.passed();
     }
     void acquisitions_case(OfxPlugin* plugin, const ContextHost& baseline) {
-        JuicerTests::CaseEvent test(kCaller, "acquisitions");
-        const std::vector<std::string> names{"effect_first", "param_set", "param_props", "get_string/OfxImageEffectPropContext", "effect_second"};
+        const std::vector<std::string> names{"effect_first", "param_set", "param_props", "get_string/OfxImageEffectPropContext"};
         auto ids = matrix_rows("status", names);
-        for (const auto* id : {"null_first", "null_params_filter", "null_params_nonfilter", "null_param_props", "null_second", "distinct_second", "null_context", "failed_null_context", "failed_null_first"})
+        for (const auto* id : {"null_first", "null_params_filter", "null_params_nonfilter", "null_param_props", "null_context", "failed_null_context", "failed_null_first"}) {
             ids.emplace_back(id);
-        const JuicerTests::Cohort rows("ofx.context.acquisitions", ids);
-        for (const auto& name : names)
+        }
+        for (const auto& name : names) {
             for (int status = 0; status < 15; ++status) {
-                auto row = rows.case_event("status/" + name + "/" + std::to_string(status));
                 ContextHost host;
                 host.statuses[name] = status;
                 const auto result = describe(plugin, host);
-                require(result == (accepted(status) ? kOfxStatOK : name.starts_with("get_string/") ? property_result(status)
-                                                                                                   : status),
-                        "acquisition status " + name);
+                int expected = kOfxStatOK;
+                if (!accepted(status)) {
+                    expected = name.starts_with("get_string/") ? property_result(status) : status;
+                }
+                require(result == expected, "acquisition status " + name);
                 const auto count = accepted(status) ? baseline.calls.size() : call_end(baseline.calls, name);
                 require(matches_trace(host, baseline.calls, count), "exact acquisition trace " + name);
-                row.passed();
             }
-        {
-            auto row = rows.case_event("null_first");
-            ContextHost h;
-            h.null_outputs["effect_first"] = true;
-            require(describe(plugin, h) == kOfxStatErrBadHandle, "null first");
-            require(matches_trace(h, baseline.calls, call_end(baseline.calls, "effect_first")), "null first trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("null_params_filter");
             ContextHost h;
-            h.null_outputs["param_set"] = true;
+            h.nullOutputs["effect_first"] = true;
+            require(describe(plugin, h) == kOfxStatErrBadHandle, "null first");
+            require(matches_trace(h, baseline.calls, call_end(baseline.calls, "effect_first")), "null first trace");
+        }
+        {
+            ContextHost h;
+            h.nullOutputs["param_set"] = true;
             auto expected = baseline.calls;
             expected.erase(expected.begin() + static_cast<std::ptrdiff_t>(call_end(expected, "param_props") - 1));
             const auto count = call_end(expected, "param_define/InputGroup") - 1;
             require(describe(plugin, h) == kOfxStatErrBadHandle && h.definitions.size() == 2 && h.definitions[0].name == "Source" && h.definitions[1].name == "Output", "null params filter");
             require(matches_trace(h, expected, count), "null params filter trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("null_params_nonfilter");
             ContextHost h;
-            h.null_outputs["param_set"] = true;
+            h.nullOutputs["param_set"] = true;
             h.context = kOfxImageEffectContextGeneral;
             auto expected = baseline.calls;
             expected.erase(expected.begin() + static_cast<std::ptrdiff_t>(call_end(expected, "param_props") - 1));
             expected[call_end(expected, "get_string/OfxImageEffectPropContext") - 1].text = kOfxImageEffectContextGeneral;
-            const auto count = call_end(expected, "effect_second");
+            const auto count = call_end(expected, "get_string/OfxImageEffectPropContext");
             require(describe(plugin, h) == kOfxStatOK && h.definitions.empty(), "null params nonfilter");
             require(matches_trace(h, expected, count), "null params nonfilter trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("null_param_props");
             ContextHost h;
-            h.null_outputs["param_props"] = true;
+            h.nullOutputs["param_props"] = true;
             require(describe(plugin, h) == kOfxStatOK && h.definitions == baseline.definitions, "unused params properties");
             require(matches_trace(h, baseline.calls, baseline.calls.size()), "unused params properties trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("null_second");
             ContextHost h;
-            h.null_outputs["effect_second"] = true;
-            require(describe(plugin, h) == kOfxStatOK && h.definitions == baseline.definitions, "unused second properties");
-            require(matches_trace(h, baseline.calls, baseline.calls.size()), "unused second properties trace");
-            row.passed();
-        }
-        {
-            auto row = rows.case_event("distinct_second");
-            ContextHost h;
-            h.distinct_second = true;
-            require(describe(plugin, h) == kOfxStatOK && h.definitions == baseline.definitions && h.calls == baseline.calls, "second properties target");
-            row.passed();
-        }
-        {
-            auto row = rows.case_event("null_context");
-            ContextHost h;
-            h.null_outputs["get_string"] = true;
+            h.nullOutputs["get_string"] = true;
             require(describe(plugin, h) == kOfxStatErrBadHandle, "null context");
             require(matches_trace(h, baseline.calls, call_end(baseline.calls, "get_string/OfxImageEffectPropContext")), "null context trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("failed_null_context");
             ContextHost h;
-            h.null_outputs["get_string"] = true;
+            h.nullOutputs["get_string"] = true;
             h.statuses["get_string/OfxImageEffectPropContext"] = kOfxStatErrMemory;
             require(describe(plugin, h) == kOfxStatErrMemory, "failed null context precedence");
             require(matches_trace(h, baseline.calls, call_end(baseline.calls, "get_string/OfxImageEffectPropContext")), "failed null context trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("failed_null_first");
             ContextHost h;
-            h.null_outputs["effect_first"] = true;
+            h.nullOutputs["effect_first"] = true;
             h.statuses["effect_first"] = kOfxStatErrMemory;
             require(describe(plugin, h) == kOfxStatErrMemory, "failed null first precedence");
             require(matches_trace(h, baseline.calls, call_end(baseline.calls, "effect_first")), "failed null first trace");
-            row.passed();
         }
-        test.passed();
     }
     void definitions_case(OfxPlugin* plugin, const ContextHost& baseline) {
-        JuicerTests::CaseEvent test(kCaller, "definitions");
-        const std::vector<std::string> kinds{"InputGroup", "Exposure", "CameraMeteringMethod", "CameraAutoExposure", "FilmProfileKey", "CouplersLangmuirDonorKRgb", "CouplersGammaInterlayerRToGb", "ScannerLutResolution", "GrainResetAdvanced"};
+        const std::vector<std::string> kinds{"InputGroup", "Exposure", "CameraMeteringMethod", "CameraAutoExposure", "FilmProfileKey", "CouplersLangmuirDonorKRgb", "CouplersGammaInterlayerRToGb", "HalationBounceCount", "GrainResetAdvanced"};
         auto ids = matrix_rows("param", {"InputGroup"});
-        for (const auto& name : kinds)
+        for (const auto& name : kinds) {
             ids.push_back("kind/" + name);
-        for (int status = 0; status < 15; ++status)
-            ids.push_back("clip/" + std::to_string(status));
-        for (const auto* id : {"null_param", "null_clip", "failed_null_param", "failed_null_clip"})
-            ids.emplace_back(id);
-        const JuicerTests::Cohort rows("ofx.context.definitions", ids);
+        }
         for (int status = 0; status < 15; ++status) {
-            auto row = rows.case_event("param/InputGroup/" + std::to_string(status));
+            ids.push_back("clip/" + std::to_string(status));
+        }
+        for (const auto* id : {"null_param", "null_clip", "failed_null_param", "failed_null_clip"}) {
+            ids.emplace_back(id);
+        }
+        for (int status = 0; status < 15; ++status) {
             ContextHost h;
             h.statuses["param_define/InputGroup"] = status;
             require(describe(plugin, h) == (accepted(status) ? kOfxStatOK : status), "paramDefine status");
             const auto count = accepted(status) ? baseline.calls.size() : call_end(baseline.calls, "param_define/InputGroup");
             require(matches_trace(h, baseline.calls, count), "exact paramDefine trace");
-            row.passed();
         }
         for (const auto& name : kinds) {
-            auto row = rows.case_event("kind/" + name);
             ContextHost h;
             h.statuses["param_define/" + name] = kOfxStatErrMemory;
             require(describe(plugin, h) == kOfxStatErrMemory, "param kind failure");
             require(matches_trace(h, baseline.calls, call_end(baseline.calls, "param_define/" + name)), "exact parameter kind trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("null_param");
             ContextHost h;
-            h.null_outputs["param_define"] = true;
+            h.nullOutputs["param_define"] = true;
             require(describe(plugin, h) == kOfxStatErrBadHandle, "null parameter");
             require(matches_trace(h, baseline.calls, call_end(baseline.calls, "param_define/InputGroup")), "null parameter trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("null_clip");
             ContextHost h;
-            h.null_outputs["clip_define"] = true;
+            h.nullOutputs["clip_define"] = true;
             require(describe(plugin, h) == kOfxStatErrBadHandle, "null clip");
             require(matches_trace(h, baseline.calls, call_end(baseline.calls, "clip_define/Source")), "null clip trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("failed_null_param");
             ContextHost h;
             h.statuses["param_define/InputGroup"] = kOfxStatErrMemory;
-            h.null_outputs["param_define"] = true;
+            h.nullOutputs["param_define"] = true;
             require(describe(plugin, h) == kOfxStatErrMemory, "paramDefine status before null");
             require(matches_trace(h, baseline.calls, call_end(baseline.calls, "param_define/InputGroup")), "failed null parameter trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("failed_null_clip");
             ContextHost h;
             h.statuses["clip_define/Source"] = kOfxStatErrMemory;
-            h.null_outputs["clip_define"] = true;
+            h.nullOutputs["clip_define"] = true;
             require(describe(plugin, h) == kOfxStatErrBadHandle, "clipDefine ignores status before null");
             require(matches_trace(h, baseline.calls, call_end(baseline.calls, "clip_define/Source")), "failed null clip trace");
-            row.passed();
         }
         for (int status = 0; status < 15; ++status) {
-            auto row = rows.case_event("clip/" + std::to_string(status));
             ContextHost h;
             h.statuses["clip_define/Source"] = status;
             require(describe(plugin, h) == kOfxStatOK && h.definitions == baseline.definitions && h.calls == baseline.calls, "clip status ignored");
-            row.passed();
         }
-        test.passed();
     }
     void properties_case(OfxPlugin* plugin, const ContextHost& baseline) {
-        JuicerTests::CaseEvent test(kCaller, "properties");
         const std::vector<std::string> operations{"string/OfxPropLabel", "int/OfxImageEffectPropSupportsTiles", "double/OfxParamPropDefault", "dimension/OfxImageEffectPropSupportedComponents"};
         auto ids = matrix_rows("required", operations);
         for (int status = 0; status < 15; ++status) {
             ids.push_back("hint/" + std::to_string(status));
             ids.push_back("open/" + std::to_string(status));
         }
-        for (const auto* id : {"hint_then_required", "open_then_required", "append_nonzero", "negative_dimension", "negative_choice", "negative_enum", "unpaired_dimensions", "exact_double"})
+        for (const auto* id : {"hint_then_required", "open_then_required", "append_nonzero", "negative_dimension", "negative_choice", "negative_enum", "unpaired_dimensions", "exact_double"}) {
             ids.emplace_back(id);
-        const JuicerTests::Cohort rows("ofx.context.properties", ids);
-        for (const auto& operation : operations)
+        }
+        for (const auto& operation : operations) {
             for (int status = 0; status < 15; ++status) {
-                auto row = rows.case_event("required/" + operation + "/" + std::to_string(status));
                 ContextHost h;
                 h.statuses[operation] = status;
                 require(describe(plugin, h) == (accepted(status) ? kOfxStatOK : property_result(status)), "property status " + operation);
                 const auto count = accepted(status) ? baseline.calls.size() : call_end(baseline.calls, operation);
                 require(matches_trace(h, baseline.calls, count), "exact required property trace " + operation);
-                row.passed();
             }
-        for (int status = 0; status < 15; ++status)
+        }
+        for (int status = 0; status < 15; ++status) {
             for (const auto& [id, key] : {std::pair{"hint", "string/OfxParamPropHint"}, std::pair{"open", "int/OfxParamPropGroupOpen"}}) {
-                auto row = rows.case_event(std::string(id) + "/" + std::to_string(status));
                 ContextHost h;
                 h.statuses[key] = status;
-                require(describe(plugin, h) == kOfxStatOK && !h.callback_error && h.calls == baseline.calls, "suppressed property status");
-                row.passed();
+                require(describe(plugin, h) == kOfxStatOK && !h.callbackError && h.calls == baseline.calls, "suppressed property status");
             }
+        }
         for (const auto& [id, key] : {std::pair{"hint_then_required", "string/OfxParamPropHint"}, std::pair{"open_then_required", "int/OfxParamPropGroupOpen"}}) {
-            auto row = rows.case_event(id);
             ContextHost h;
             h.statuses[key] = kOfxStatErrMemory;
-            h.status_after[key] = {"double/OfxParamPropDefault", kOfxStatErrMemory};
+            h.statusAfter[key] = {"double/OfxParamPropDefault", kOfxStatErrMemory};
             const auto trigger = call_end(baseline.calls, key);
             const auto count = call_end(baseline.calls, "double/OfxParamPropDefault", trigger);
             require(describe(plugin, h) == kOfxStatErrMemory, "later required failure precedence");
             require(matches_trace(h, baseline.calls, count), "exact later required failure trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("append_nonzero");
             ContextHost h;
             h.dimensions[kOfxParamPropChoiceOption] = 2;
             h.dimensions[kOfxParamPropChoiceEnum] = 2;
             auto expected = baseline.calls;
-            for (auto& c : expected)
-                if (c.operation == "string" && (c.property == kOfxParamPropChoiceOption || c.property == kOfxParamPropChoiceEnum))
+            for (auto& c : expected) {
+                if (c.operation == "string" && (c.property == kOfxParamPropChoiceOption || c.property == kOfxParamPropChoiceEnum)) {
                     c.index = 2;
+                }
+            }
             require(describe(plugin, h) == kOfxStatOK, "nonzero append");
             require(matches_trace(h, expected, expected.size()), "complete nonzero append trace");
             require(std::any_of(h.calls.begin(), h.calls.end(), [](const auto& c) {
@@ -724,94 +1001,72 @@ namespace {
                     }),
                     "append index");
             check_choice_pairs(h);
-            row.passed();
         }
         {
-            auto row = rows.case_event("negative_dimension");
             ContextHost h;
             h.dimensions[kOfxImageEffectPropSupportedComponents] = -1;
             require(describe(plugin, h) == kOfxStatErrBadIndex, "negative dimension");
             require(matches_trace(h, baseline.calls, call_end(baseline.calls, "dimension/OfxImageEffectPropSupportedComponents")), "negative component dimension trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("negative_choice");
             ContextHost h;
             h.dimensions[kOfxParamPropChoiceOption] = -1;
             require(describe(plugin, h) == kOfxStatErrBadIndex, "negative choice dimension");
             require(matches_trace(h, baseline.calls, call_end(baseline.calls, "dimension/OfxParamPropChoiceOption")), "negative choice dimension trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("negative_enum");
             ContextHost h;
             h.dimensions[kOfxParamPropChoiceEnum] = -1;
             require(describe(plugin, h) == kOfxStatErrBadIndex, "negative enum dimension");
             require(matches_trace(h, baseline.calls, call_end(baseline.calls, "dimension/OfxParamPropChoiceEnum")), "negative enum dimension trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("unpaired_dimensions");
             ContextHost h;
             h.dimensions[kOfxParamPropChoiceOption] = 1;
             h.dimensions[kOfxParamPropChoiceEnum] = 0;
             auto expected = baseline.calls;
             const auto count = call_end(expected, "dimension/OfxParamPropChoiceEnum");
-            for (std::size_t i = 0; i < count; ++i)
-                if (expected[i].operation == "string" && expected[i].property == kOfxParamPropChoiceOption)
+            for (std::size_t i = 0; i < count; ++i) {
+                if (expected[i].operation == "string" && expected[i].property == kOfxParamPropChoiceOption) {
                     expected[i].index = 1;
+                }
+            }
             require(describe(plugin, h) == kOfxStatFailed, "mismatched dimensions");
             require(matches_trace(h, expected, count), "mismatched dimensions trace");
-            row.passed();
         }
         {
-            auto row = rows.case_event("exact_double");
             require(std::any_of(baseline.calls.begin(), baseline.calls.end(), [](const auto& c) {
                         return c.operation == "double" && std::holds_alternative<double>(c.value) && std::get<double>(c.value) != 0.0;
                     }),
                     "double positive control");
-            row.passed();
         }
-        test.passed();
     }
     void catalog_case(const ContextHost& host, const ContextHost& reference) {
-        JuicerTests::CaseEvent test(kCaller, "catalog");
-        const JuicerTests::Cohort rows("ofx.context.catalog", {"film", "print", "routes"});
         for (const auto& [id, name, value] : {std::tuple{"film", "FilmProfileKey", "kodak_portra_400"}, std::tuple{"print", "PrintProfileKey", "kodak_portra_endura"}}) {
-            auto row = rows.case_event(id);
             const auto& d = definition(host, name);
             const auto& r = definition(reference, name);
             require(d.properties == r.properties && d.properties.at(kOfxParamPropDefault) == std::vector<ofx_test::Value>{std::string(value)}, "catalog default/equality");
             const auto& keys = d.properties.at(kOfxParamPropChoiceEnum);
             const auto& labels = d.properties.at(kOfxParamPropChoiceOption);
             require(!keys.empty() && keys.size() == labels.size(), "catalog options");
-            row.passed();
         }
         {
-            auto row = rows.case_event("routes");
             const auto& p = definition(host, "ScanRoute").properties;
             require(p.at(kOfxParamPropChoiceEnum) == std::vector<ofx_test::Value>{std::string("NegativeDirectScan"), std::string("NegativePrintScan"), std::string("PositiveDirectScan"), std::string("PositivePrintScan")}, "route keys");
             require(p.at(kOfxParamPropChoiceOption) == std::vector<ofx_test::Value>{std::string("Negative direct scan"), std::string("Negative print scan"), std::string("Positive direct scan"), std::string("Positive print scan")}, "route labels");
-            row.passed();
         }
-        test.passed();
     }
     void reentry_case(OfxPlugin* plugin, const ContextHost& baseline) {
-        JuicerTests::CaseEvent test(kCaller, "reentry");
-        const JuicerTests::Cohort rows("ofx.context.reentry", {"unload", "rebind", "recovery"});
         {
-            auto row = rows.case_event("unload");
             ContextHost h;
             int nested = -1;
             h.reentry = [&] {
                 nested = call(plugin, kOfxActionUnload);
             };
             require(describe(plugin, h) == kOfxStatOK && nested == kOfxStatErrFatal && h.calls == baseline.calls && h.definitions == baseline.definitions, "reentrant unload");
-            row.passed();
         }
         ContextHost replacement;
         {
-            auto row = rows.case_event("rebind");
             ContextHost h;
             h.reentry = [&] {
                 plugin->setHost(replacement.binding());
@@ -820,39 +1075,38 @@ namespace {
             ContextHost next;
             require(describe(plugin, next) == kOfxStatFailed && next.calls.empty(), "rebind disposition");
             require(call(plugin, kOfxActionUnload) == kOfxStatOK, "rebind cleanup");
-            row.passed();
         }
         {
-            auto row = rows.case_event("recovery");
             plugin->setHost(replacement.binding());
             require(call(plugin, kOfxActionLoad) == kOfxStatOK, "rebind reload");
             ContextHost h;
             require(describe(plugin, h) == kOfxStatOK && h.definitions == baseline.definitions && h.calls == baseline.calls, "rebind recovery");
             require(call(plugin, kOfxActionUnload) == kOfxStatOK, "rebind final unload");
-            row.passed();
         }
-        test.passed();
     }
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (JuicerTests::list_requested(argc, argv)) {
-        for (const auto* id : kCases)
-            JuicerTests::list_case(kCaller, id);
-        return 0;
-    }
     require(argc == 3 && std::string_view(argv[1]) == "--reference", "usage: context fixture --reference file");
-    JuicerTests::CaseLog log;
     auto* candidate = OfxGetPlugin(0);
     require(candidate, "candidate descriptor");
     ContextHost oracle;
     ofx_test::reference::context(ofx_test::reference::read(argv[2], "context"), oracle);
+    retire_scanner_grid_from_reference(oracle);
+    require(std::erase_if(oracle.calls, [](const auto& call) {
+                return call.operation == "effect_second";
+            }) == 1,
+            "archived duplicate descriptor acquisition count");
     reference_case(oracle, oracle.startup);
+    expect_retained_control_hints(oracle);
+    expect_athanor_choice(oracle);
+    expect_control_presentation(oracle);
+    expect_colour_controls(oracle);
     ContextHost binding;
     candidate->setHost(binding.binding());
     require(call(candidate, kOfxActionLoad) == kOfxStatOK, "candidate load");
     ContextHost baseline;
-    require(describe(candidate, baseline) == kOfxStatOK && !baseline.callback_error, "candidate baseline");
+    require(describe(candidate, baseline) == kOfxStatOK && !baseline.callbackError, "candidate baseline");
     filter_case(candidate, oracle);
     contexts_case(candidate);
     acquisitions_case(candidate, baseline);
@@ -860,7 +1114,6 @@ int main(int argc, char** argv) try {
     properties_case(candidate, baseline);
     catalog_case(baseline, oracle);
     reentry_case(candidate, baseline);
-    log.finish();
     return 0;
 } catch (const std::exception& error) {
     std::fprintf(stderr, "context fixture: %s\n", error.what());

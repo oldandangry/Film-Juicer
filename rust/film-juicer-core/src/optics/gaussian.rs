@@ -7,6 +7,18 @@ pub enum GaussianKernelError {
     Allocation,
 }
 
+impl std::fmt::Display for GaussianKernelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Radius => "Gaussian radius is outside 1..=2048 pixels",
+            Self::Sigma => "Gaussian sigma must be finite and positive",
+            Self::Allocation => "Gaussian weights allocation failed",
+        })
+    }
+}
+
+impl std::error::Error for GaussianKernelError {}
+
 #[derive(Debug)]
 pub struct GaussianKernel {
     radius: u32,
@@ -16,8 +28,6 @@ pub struct GaussianKernel {
 
 impl GaussianKernel {
     pub fn new(radius: u32, sigma_px: f32) -> Result<Self, GaussianKernelError> {
-        #[cfg(any(test, feature = "test-support"))]
-        let reject = super::test_support::take_gaussian_reservation();
         if !(1..=2048).contains(&radius) {
             return Err(GaussianKernelError::Radius);
         }
@@ -30,10 +40,6 @@ impl GaussianKernel {
             .filter(|n| n.checked_mul(size_of::<f32>()).is_some())
             .ok_or(GaussianKernelError::Allocation)?;
         let mut weights = Vec::new();
-        #[cfg(any(test, feature = "test-support"))]
-        if reject {
-            return Err(GaussianKernelError::Allocation);
-        }
         weights
             .try_reserve_exact(count)
             .map_err(|_| GaussianKernelError::Allocation)?;
@@ -74,24 +80,45 @@ impl GaussianKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_cases::RowCases;
+    use super::super::native_capture;
+    use serde_json::Value;
 
     #[test]
     fn active_domain_and_order() {
         let radius_cases = [("zero", 0), ("above-limit", 2049), ("max", u32::MAX)];
-        let mut cases = RowCases::new(
-            "gaussian-invalid-radius",
-            radius_cases.iter().map(|(id, _)| *id),
+        let cases_ids: Vec<_> = IntoIterator::into_iter(radius_cases.iter().map(|(id, _)| *id))
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(
+            !cases_ids.is_empty(),
+            "empty case set: {}",
+            "gaussian-invalid-radius"
+        );
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "duplicate case IDs: {}",
+            "gaussian-invalid-radius"
         );
         for (id, radius) in radius_cases {
-            let case = cases.case(id);
+            let case = AsRef::<str>::as_ref(&(id)).to_owned();
             assert_eq!(
                 GaussianKernel::new(radius, f32::NAN).unwrap_err(),
                 GaussianKernelError::Radius
             );
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
         let sigma_cases = [
             ("positive-zero", 0.0),
             ("negative-zero", -0.0),
@@ -100,132 +127,211 @@ mod tests {
             ("positive-infinity", f32::INFINITY),
             ("negative-infinity", f32::NEG_INFINITY),
         ];
-        let mut cases = RowCases::new(
-            "gaussian-invalid-sigma",
-            sigma_cases.iter().map(|(id, _)| *id),
+        let cases_ids: Vec<_> = IntoIterator::into_iter(sigma_cases.iter().map(|(id, _)| *id))
+            .map(|id| AsRef::<str>::as_ref(&id).to_owned())
+            .collect();
+        assert!(
+            !cases_ids.is_empty(),
+            "empty case set: {}",
+            "gaussian-invalid-sigma"
+        );
+        let cases_count = cases_ids.len();
+        let mut cases_remaining = cases_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            cases_remaining.len(),
+            cases_count,
+            "duplicate case IDs: {}",
+            "gaussian-invalid-sigma"
         );
         for (id, sigma) in sigma_cases {
-            let case = cases.case(id);
+            let case = AsRef::<str>::as_ref(&(id)).to_owned();
             assert_eq!(
                 GaussianKernel::new(1, sigma).unwrap_err(),
                 GaussianKernelError::Sigma
             );
-            case.passed();
+            assert!(
+                cases_remaining.remove(&case),
+                "unexpected or repeated comparison: {case}"
+            );
         }
-        cases.finish();
+        assert!(
+            cases_remaining.is_empty(),
+            "missing comparisons: {cases_remaining:?}"
+        );
         let kernel = GaussianKernel::new(2048, f32::from_bits(1)).unwrap();
         assert_eq!(kernel.weights().len(), 4097);
         assert_eq!(kernel.weights()[2048], 1.0);
         assert_eq!(kernel.weights().iter().filter(|&&w| w == 0.0).count(), 4096);
     }
 
-    // Maintenance comparison before independent candidate adoption. No golden
-    // generation occurs here; the input comes from the retained native producer.
-    #[test]
-    fn complete_native_capture() {
-        let captured: serde_json::Value =
-            if let Ok(path) = std::env::var("FJ_GAUSSIAN_NATIVE_CAPTURE") {
-                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    // Active radii in the manifest's coefficient-case order. Zero denotes a
+    // captured inactive helper row, including invalid inputs with nonzero radius.
+    // The inventory is shared by both platform payloads. The final 13 manifest
+    // names belong to the production boundary and ABI probes.
+    const LITERAL_RADII: [i32; 28] = [
+        1, 3, 75, 2048, 2048, 1, 2, 3, 7, 75, 76, 127, 512, 2048, 75, 17, 31, 2048, 2048, 3, 3, 0,
+        0, 0, 0, 0, 0, 0,
+    ];
+    // Scanner, grain and FIR DIR, one row per route.
+    const ROUTE_RADII: [[i32; 40]; 4] = [
+        [
+            2, 4, 0, 2, 2, 1, 1, 0, 2, 1, 1, 0, 3, 2, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 2, 0,
+            0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 5,
+        ],
+        [
+            2, 4, 2, 2, 2, 1, 1, 0, 2, 1, 1, 0, 3, 2, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 2, 0,
+            0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 5,
+        ],
+        [
+            2, 4, 0, 2, 2, 1, 1, 0, 2, 1, 1, 0, 3, 2, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 2, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5,
+        ],
+        [
+            2, 4, 2, 2, 2, 1, 1, 0, 2, 1, 1, 0, 3, 2, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 2, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5,
+        ],
+    ];
+
+    fn compare_capture(captured: &Value, manifest: &Value) {
+        let names = manifest["production_cases"].as_array().unwrap();
+        assert_eq!(names.len(), 201);
+        let radii = LITERAL_RADII
+            .into_iter()
+            .chain(ROUTE_RADII.into_iter().flatten());
+        let mut expected_cases = Vec::new();
+        let mut expected_primitives = Vec::new();
+        for (name, radius) in names.iter().zip(radii) {
+            let name = name.as_str().unwrap();
+            let count = if radius == 0 {
+                0
             } else {
-                let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../tests/optics/gaussian-fixtures");
-                let read = |name: &str| -> serde_json::Value {
-                    serde_json::from_slice(&std::fs::read(root.join(name)).unwrap()).unwrap()
-                };
-                let manifest = read("manifest.json");
-                let preset = match (cfg!(windows), cfg!(debug_assertions)) {
-                    (false, true) => "linux-debug",
-                    (false, false) => "linux-release",
-                    (true, true) => "windows-clang-debug",
-                    (true, false) => "windows-clang-release",
-                };
-                let logical = manifest["presets"][preset]["native"].as_str().unwrap();
-                assert_eq!(
-                    read(manifest["contexts"][logical].as_str().unwrap())["preset"],
-                    preset
-                );
-                read(manifest["payloads"][logical].as_str().unwrap())
+                (2 * radius + 1) as usize
             };
-        let mut mismatches = Vec::new();
+            expected_cases.push((name, count));
+            if radius > 0 {
+                // The native producer samples both ends and -1, 0, +1 in
+                // between, including repeated sample indices at radius one.
+                expected_primitives.extend(
+                    [-radius, -1, 0, 1, radius]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(query, sample)| (name, query, sample)),
+                );
+            }
+        }
+        assert_eq!(expected_cases.len(), 188);
+        assert_eq!(manifest["case_count"], expected_cases.len());
+
+        let mut compared_cases = Vec::new();
+        let mut compared_primitives = Vec::new();
         let mut primitive_differences = 0;
-        let mut samples = 0;
-        let rows = captured["cases"].as_array().unwrap();
-        let mut ids = rows
-            .iter()
-            .map(|row| row["name"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>();
-        ids.extend(rows.iter().flat_map(|row| {
-            row["primitives"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .enumerate()
-                .map(|(index, primitive)| {
-                    format!(
-                        "primitive/{}/query/{index}/i/{}",
-                        row["name"].as_str().unwrap(),
-                        primitive["i"].as_i64().unwrap()
-                    )
-                })
-        }));
-        let mut cases = RowCases::new("gaussian-native-cases-and-primitives", ids);
-        for case in rows {
+        for case in captured["cases"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
-            let row_case = cases.case(name);
             let radius = case["radius"].as_i64().unwrap();
             let sigma_bits = case["sigma_bits"].as_u64().unwrap() as u32;
             let sigma = f32::from_bits(sigma_bits);
+            let words = case["weights"].as_array().unwrap();
+            assert_eq!(case["count"], words.len(), "{name}");
             if radius <= 0 || !sigma.is_finite() || sigma <= 0.0 {
-                assert_eq!(case["count"], 0);
-                assert!(case["weights"].as_array().unwrap().is_empty());
-                row_case.passed();
-                continue;
-            }
-            let kernel = GaussianKernel::new(radius as u32, sigma).unwrap();
-            assert_eq!(kernel.radius(), radius as u32);
-            assert_eq!(kernel.sigma_px().to_bits(), sigma_bits);
-            let expected = case["weights"].as_array().unwrap();
-            assert_eq!(kernel.weights().len(), expected.len());
-            assert_eq!(case["count"].as_u64().unwrap() as usize, expected.len());
-            let mismatch_count = mismatches.len();
-            for (index, (actual, word)) in kernel.weights().iter().zip(expected).enumerate() {
-                samples += 1;
-                if actual.to_bits() != word.as_u64().unwrap() as u32 {
-                    mismatches.push(serde_json::json!({"case":case["name"], "radius":radius, "sigma_bits":sigma_bits,
-                        "index":index,"native":word,"rust":actual.to_bits()}));
+                assert!(words.is_empty(), "{name}");
+            } else {
+                let kernel = GaussianKernel::new(radius as u32, sigma).unwrap();
+                assert_eq!(kernel.radius(), radius as u32, "{name}");
+                assert_eq!(kernel.sigma_px().to_bits(), sigma_bits, "{name}");
+                assert_eq!(kernel.weights().len(), words.len(), "{name}");
+                for (index, (actual, word)) in kernel.weights().iter().zip(words).enumerate() {
+                    assert_eq!(
+                        actual.to_bits(),
+                        word.as_u64().unwrap() as u32,
+                        "{name} weight {index}"
+                    );
                 }
             }
-            if mismatches.len() == mismatch_count {
-                row_case.passed();
-            } else {
-                drop(row_case);
-            }
-            for (index, primitive) in case["primitives"].as_array().unwrap().iter().enumerate() {
-                let primitive_case = cases.case(format!(
-                    "primitive/{name}/query/{index}/i/{}",
-                    primitive["i"].as_i64().unwrap()
-                ));
-                let x = f64::from(primitive["i"].as_i64().unwrap() as i32);
+            compared_cases.push((name, words.len()));
+
+            for (query, primitive) in case["primitives"].as_array().unwrap().iter().enumerate() {
+                let sample = i32::try_from(primitive["i"].as_i64().unwrap()).unwrap();
+                let x = f64::from(sample);
                 let s = f64::from(sigma);
                 let argument = -(x * x) / (s * s * 2.0);
-                assert_eq!(argument.to_bits(), primitive["argument"].as_u64().unwrap());
-                if argument.exp().to_bits() != primitive["exp"].as_u64().unwrap() {
-                    primitive_differences += 1;
-                }
-                primitive_case.passed();
+                assert_eq!(
+                    argument.to_bits(),
+                    primitive["argument"].as_u64().unwrap(),
+                    "{name} query {query}"
+                );
+                // The f64 exp differences are diagnostic. The final f32
+                // coefficient words above still compare exactly.
+                primitive_differences +=
+                    usize::from(argument.exp().to_bits() != primitive["exp"].as_u64().unwrap());
+                compared_primitives.push((name, query, sample));
             }
         }
+        expected_cases.sort_unstable();
+        compared_cases.sort_unstable();
+        assert_eq!(
+            compared_cases, expected_cases,
+            "Gaussian coefficient identities and counts"
+        );
+        let words: usize = compared_cases.iter().map(|&(_, count)| count).sum();
+        assert_eq!(words, 22_895);
+        assert_eq!(manifest["sample_words"], words);
+        expected_primitives.sort_unstable();
+        compared_primitives.sort_unstable();
+        assert_eq!(expected_primitives.len(), 505);
+        assert_eq!(
+            compared_primitives, expected_primitives,
+            "Gaussian primitive identities"
+        );
         println!(
-            "Gaussian comparison: {samples} complete sample words; {primitive_differences} f64 exp differences; {} f32 mismatches",
-            mismatches.len()
+            "Gaussian compared cases: {}",
+            serde_json::to_string(&compared_cases).unwrap()
         );
-        for mismatch in &mismatches {
-            println!("{mismatch}");
-        }
-        assert!(
-            mismatches.is_empty(),
-            "exact Gaussian coefficient gate failed"
+        println!(
+            "Gaussian compared primitives: {}",
+            serde_json::to_string(&compared_primitives).unwrap()
         );
-        cases.finish();
+        println!(
+            "Gaussian comparison: {words} complete sample words; {primitive_differences} f64 exp differences"
+        );
+    }
+
+    #[test]
+    fn complete_native_capture() {
+        let (manifest, captured) = native_capture::load(&native_capture::root("gaussian"));
+        compare_capture(&captured, &manifest);
+    }
+
+    #[test]
+    #[ignore = "explicit comparison with FJ_GAUSSIAN_NATIVE_CAPTURE"]
+    fn external_native_capture() {
+        let (manifest, _) = native_capture::load(&native_capture::root("gaussian"));
+        let path = std::env::var_os("FJ_GAUSSIAN_NATIVE_CAPTURE")
+            .expect("provide a complete Gaussian capture");
+        let captured = native_capture::read(std::path::Path::new(&path));
+        compare_capture(&captured, &manifest);
+    }
+
+    #[test]
+    #[should_panic(expected = "Gaussian primitive identities")]
+    fn omitted_primitive_is_rejected() {
+        let (manifest, mut captured) = native_capture::load(&native_capture::root("gaussian"));
+        captured["cases"][0]["primitives"]
+            .as_array_mut()
+            .unwrap()
+            .pop()
+            .unwrap();
+        compare_capture(&captured, &manifest);
+    }
+
+    #[test]
+    #[should_panic(expected = "Gaussian primitive identities")]
+    fn wrong_primitive_identity_is_rejected() {
+        let (manifest, mut captured) = native_capture::load(&native_capture::root("gaussian"));
+        let queries = captured["cases"][0]["primitives"].as_array_mut().unwrap();
+        // The two sample indices have identical argument and exp words.
+        queries[4] = queries[0].clone();
+        compare_capture(&captured, &manifest);
     }
 }

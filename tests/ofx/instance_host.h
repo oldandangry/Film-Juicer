@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -31,8 +32,10 @@ namespace ofx_test {
         bool operator==(const InstanceParamDefinition&) const = default;
     };
 
-    // Frozen from the independent C++ constructor, in handle acquisition order.
-    inline constexpr std::array<InstanceParamDefinition, 125> kInstanceParameters{{{"Exposure", InstanceParamKind::Double},
+    inline constexpr std::array<std::string_view, 2> kPrintToneParameters{"PrintShadowCompression", "PrintHighlightCompression"};
+
+    // Handle acquisition order follows the independent C++ constructor and later control additions.
+    inline constexpr std::array<InstanceParamDefinition, 132> kInstanceParameters{{{"Exposure", InstanceParamKind::Double},
                                                                                    {"CameraAutoExposure", InstanceParamKind::Boolean},
                                                                                    {"CameraFilmFormatPreset", InstanceParamKind::Choice},
                                                                                    {"CameraFilmFormatMm", InstanceParamKind::Double},
@@ -50,8 +53,11 @@ namespace ofx_test {
                                                                                    {"ScanRoute", InstanceParamKind::StringChoice},
                                                                                    {"FilmGammaFactor", InstanceParamKind::Double},
                                                                                    {"PrintGammaFactor", InstanceParamKind::Double},
+                                                                                   {kPrintToneParameters[0], InstanceParamKind::Double},
+                                                                                   {kPrintToneParameters[1], InstanceParamKind::Double},
                                                                                    {"OutputColorSpace", InstanceParamKind::Choice},
                                                                                    {"OutputCctfEncoding", InstanceParamKind::Boolean},
+                                                                                   {"ClipOutput", InstanceParamKind::Boolean},
                                                                                    {"OutputGamutCompression", InstanceParamKind::Boolean},
                                                                                    {"CouplersActive", InstanceParamKind::Boolean},
                                                                                    {"CouplersAmount", InstanceParamKind::Double},
@@ -73,9 +79,11 @@ namespace ofx_test {
                                                                                    {"ScannerWhiteCorrection", InstanceParamKind::Boolean},
                                                                                    {"ScannerBlackLevel", InstanceParamKind::Double},
                                                                                    {"ScannerWhiteLevel", InstanceParamKind::Double},
-                                                                                   {"ScannerLutResolution", InstanceParamKind::Integer},
                                                                                    {"PrintExposure", InstanceParamKind::Double},
                                                                                    {"PrintPreflash", InstanceParamKind::Double},
+                                                                                   {"PrintPreflashY", InstanceParamKind::Double},
+                                                                                   {"PrintPreflashM", InstanceParamKind::Double},
+                                                                                   {"PrintPreflashC", InstanceParamKind::Double},
                                                                                    {"PrintExposureCompensation", InstanceParamKind::Boolean},
                                                                                    {"EnlargerY", InstanceParamKind::Double},
                                                                                    {"EnlargerM", InstanceParamKind::Double},
@@ -156,9 +164,16 @@ namespace ofx_test {
                                                                                    {"GlareBlurSigmaPx", InstanceParamKind::Double},
                                                                                    {"PrintShadowCompensationFactor", InstanceParamKind::Double},
                                                                                    {"PrintShadowCompensationDensity", InstanceParamKind::Double},
-                                                                                   {"PrintShadowCompensationTransition", InstanceParamKind::Double}}};
+                                                                                   {"PrintShadowCompensationTransition", InstanceParamKind::Double},
+                                                                                   {"NegativePush", InstanceParamKind::Double},
+                                                                                   {"LinkCameraExposureToPush", InstanceParamKind::Boolean}}};
 
     inline constexpr std::array<std::string_view, 2> kInstanceClips{{"Source", "Output"}};
+    inline constexpr std::array<std::string_view, 3> kPreflashOffsets{"PrintPreflashY", "PrintPreflashM", "PrintPreflashC"};
+    struct TimedDouble {
+        OfxTime time;
+        double value;
+    };
     using InstanceValue = std::variant<int, double, std::string, void*>;
     struct InstanceCall {
         std::string operation;
@@ -169,6 +184,15 @@ namespace ofx_test {
         std::string scope;
         OfxStatus status = kOfxStatOK;
         bool operator==(const InstanceCall&) const = default;
+    };
+
+    struct InstanceParameterRead {
+        std::size_t order;
+        std::string name;
+        InstanceParamKind kind;
+        std::optional<OfxTime> time;
+        OfxStatus status;
+        std::vector<InstanceValue> values;
     };
 
     struct InstanceChange {
@@ -194,6 +218,8 @@ namespace ofx_test {
         void set_property(OfxPropertySetHandle handle, std::string_view key, std::vector<InstanceValue> values);
         std::vector<InstanceValue> property(OfxPropertySetHandle handle, std::string_view key) const;
         void set_value(OfxImageEffectHandle effect, std::string_view name, std::vector<InstanceValue> values);
+        void set_timed_value(OfxImageEffectHandle effect, std::string_view name, OfxTime time, std::vector<InstanceValue> values);
+        void set_timed_double(OfxImageEffectHandle effect, std::string_view name, TimedDouble key);
         std::vector<InstanceValue> value(OfxImageEffectHandle effect,
                                          std::string_view name) const;
         void set_effect_property(OfxImageEffectHandle effect, std::string_view key, std::vector<InstanceValue> values);
@@ -204,6 +230,7 @@ namespace ofx_test {
         void set_image_get_status(OfxImageEffectHandle effect, std::string_view clip, OfxStatus status);
         void set_image_release_status(OfxImageEffectHandle effect, std::string_view clip, OfxStatus status);
         std::size_t image_release_count(OfxImageEffectHandle effect, std::string_view clip) const;
+        void observe_image_release(std::function<void(std::string_view)> observer);
         void set_abort(bool abort) noexcept;
         // Fixture callbacks execute synchronously and exceptions are contained
         // by the host before returning through the foreign suite boundary.
@@ -211,8 +238,10 @@ namespace ofx_test {
         std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> set_message_callback(
             std::function<OfxStatus(std::string_view, std::string_view, std::string_view)> callback);
         void clear_calls();
-        std::vector<InstanceCall>& calls() noexcept;
-        bool callback_error() const noexcept;
+        // Inspect the general trace between actions, after concurrent callbacks have joined.
+        [[nodiscard]] const std::vector<InstanceCall>& calls() const noexcept;
+        [[nodiscard]] std::vector<InstanceParameterRead> parameter_reads() const;
+        [[nodiscard]] bool callback_error() const noexcept;
         // Invoked once at the selected operation; status applies to that operation.
         void fail_next(std::string operation, OfxStatus status);
         void fail_on_nth(int occurrence, std::string operation, OfxStatus status);
@@ -226,11 +255,11 @@ namespace ofx_test {
         void set_parameter_presentation(OfxImageEffectHandle effect, std::string_view name, std::string_view property, std::vector<InstanceValue> values);
         void return_string_on_failure_next(std::string operation, OfxStatus status);
         void reuse_string_getter_storage(bool enabled) noexcept;
-        std::size_t string_getter_reuses() const noexcept;
+        [[nodiscard]] std::size_t string_getter_reuses() const noexcept;
         void reenter_next(std::string operation, std::function<void()> callback);
 
     private:
         struct Impl;
-        std::unique_ptr<Impl> impl_;
+        std::unique_ptr<Impl> _impl;
     };
 } // namespace ofx_test

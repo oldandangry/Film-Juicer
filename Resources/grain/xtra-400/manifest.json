@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "stock": "fujifilm_xtra_400",
+  "records": "records.f32",
+  "sums": "sums.f32",
+  "records_sha256": "4847031af3e92b1d7a9720f86f38a9ee365a06d87bbaee03f2859b207da50bb5",
+  "sums_sha256": "e57e2a0a984d423b0c7f44016e6153403e87273be5061a40c4ae79ff747ded21",
+  "provenance": {
+    "polarity": "negative",
+    "profile_sha256": "7cf468b0d056262436f12ecdbdf03def3a14bbc76600551bda8f004d9b8700a1",
+    "response_sha256": "19a755239f85555c6abeeed9e735df67b9bddc7a2c0ced805fd11ebf927a2f82",
+    "calibration": {
+      "strength": 0.004,
+      "size_mm": 0.005,
+      "layer_weights": [
+        0.7,
+        1,
+        1.3
+      ],
+      "base_density_offset": 0.1,
+      "fog_density": 0.03,
+      "read_density": "net",
+      "radius_span": 6,
+      "sublayer_shares": [
+        0.25,
+        0.25,
+        0.25,
+        0.25
+      ],
+      "coating_density_scale": 1,
+      "provenance": {
+        "basis": "authored",
+        "source": "Fotufilm Fujifilm Superia X-TRA 400 (superia400), 87a3f46af093a9e6bf76acf21aca83d3b9e2c600, decoded as a negative with net read density and default 0.03 D fog. The Film-Juicer adapter uses the +0.10 D working offset from the Ektar 100 calibration."
+      }
+    },
+    "generator": {
+      "fotufilm_revision": "87a3f46af093a9e6bf76acf21aca83d3b9e2c600",
+      "swift_version": "Swift version 6.1.2 (swift-6.1.2-RELEASE)",
+      "capture_sha256": "82d64c5f7af23606316add7dc378c75722faa8ed1a4ed2c0f824bfe924289644",
+      "reference_adapter_sha256": "7da8df6fbadbfde90f7cac84986f0c89c2205eda6921f331538aa45e6574f48d",
+      "probe_adapter_sha256": "d7ae2f8de5652fa091ca915e89a539536e57a41478fb6eca9c70a03cb88bdc81",
+      "coating_seed": "0xA11C40575EED0001",
+      "measurement_seed": "0x5A3F1E1D",
+      "halide_enabled": false
+    }
+  }
+}
