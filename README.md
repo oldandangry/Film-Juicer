@@ -267,9 +267,9 @@ Other third-party components retain their respective licences and copyright noti
 
 [☕ Buy me a coffee](https://buymeacoffee.com/oldandangry) to support development.
 
-[windows]: https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0
-[linux]: https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0
-[colour-guide]: https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0
-[reversal-guide]: https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0
-[dir-guide]: https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0
-[grain-guide]: https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0
+[windows]: https://github.com/oldandangry/Film-Juicer/releases/download/v2.0.0/Juicer-Setup-2.0.0.exe
+[linux]: https://github.com/oldandangry/Film-Juicer/releases/download/v2.0.0/Film-Juicer-Linux-2.0.0-x86-64.tar.gz
+[colour-guide]: https://oldandangry.github.io/Film-Juicer/manual/colour.html#input
+[reversal-guide]: https://oldandangry.github.io/Film-Juicer/manual/process.html#reversal-slide-film
+[dir-guide]: https://oldandangry.github.io/Film-Juicer/manual/process.html#development-tuning
+[grain-guide]: https://oldandangry.github.io/Film-Juicer/manual/process.html#grain-v2-beta
