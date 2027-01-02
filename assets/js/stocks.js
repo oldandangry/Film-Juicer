@@ -331,12 +331,14 @@
     });
     const overlay = setupOverlay(charts, compareData);
     const scenes = setupScenes(document.querySelector("[data-scenes]"), compareData, overlay);
+    const warning = document.querySelector("[data-comparison-warning]");
     const choose = (select) => {
       const [option] = select.selectedOptions;
       const stock = select.value ? { key: select.value, name: option.text, switchName: option.dataset.switchName } : null;
       for (const other of selects) {
         other.value = select.value;
       }
+      if (warning) warning.hidden = !option?.hasAttribute("data-reversal");
       overlay(stock);
       scenes(stock, select.dataset.compare === "scenes");
     };

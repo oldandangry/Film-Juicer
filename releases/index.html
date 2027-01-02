@@ -7,7 +7,7 @@
 <meta name="description" content="Every Film-Juicer release, newest first, with its downloads.">
 <link rel="icon" href="../assets/icon.svg?v=02fb7d2d04701218" type="image/svg+xml">
 <link rel="preload" href="../assets/fonts/Jost-Variable.ttf?v=6343b70971000b04" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="../assets/css/site.css?v=bc56d4e54c64aaad">
+<link rel="stylesheet" href="../assets/css/site.css?v=1826eaf00b0278e7">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -21,13 +21,13 @@
 <a class="site-nav-link" href="../manual/index.html">Manual</a>
 <a class="site-nav-link" href="../stocks/index.html">Stocks</a>
 <a class="site-nav-link" href="../releases/index.html" aria-current="page">Releases</a>
-<a class="site-source" href="https://github.com/oldandangry/Film-Juicer/tree/16daf75c355cb47e6715b21b66e92f81f88ad259" aria-label="Source code on GitHub"><svg width="20" height="14" viewBox="0 0 20 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M6 1 1 7l5 6M14 1l5 6-5 6M11.5 1 8.5 13"/></svg></a>
+<a class="site-source" href="https://github.com/oldandangry/Film-Juicer/tree/8591cee1f12ce364e9a9bfc7ae86148c0544dd90" aria-label="Source code on GitHub"><svg width="20" height="14" viewBox="0 0 20 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M6 1 1 7l5 6M14 1l5 6-5 6M11.5 1 8.5 13"/></svg></a>
 </nav>
 <a class="site-download" href="../index.html#download" aria-label="Download"><span class="site-download-text">Download</span><svg width="14" height="16" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a>
 </header>
 <main id="main">
 <header class="chapter-head">
-<p class="kicker"><span class="marker" aria-hidden="true"></span>5 releases</p>
+<p class="kicker"><span class="marker" aria-hidden="true"></span>6 releases</p>
 <h1 class="chapter-title" id="page-title">Release notes</h1>
 <div class="chapter-squares" aria-hidden="true"><i></i><i></i><i></i></div>
 <p class="chapter-lede">Every Film-Juicer release, newest first. Check a new version against your grade before replacing an older one in production work.</p>
@@ -35,9 +35,31 @@
 <div class="chapter-layout">
 <nav class="chapter-index" aria-labelledby="release-index-title" data-release-index>
 <p class="chapter-index-title" id="release-index-title">Releases</p>
-<ol><li><a href="#v1.1.1"><b>v1.1.1</b> <span>Scanner fixes</span></a></li><li><a href="#v1.1.0"><b>v1.1.0</b> <span>New film and print profiles</span></a></li><li><a href="#v1.0.1"><b>v1.0.1</b> <span>Linux build</span></a></li><li><a href="#v1.0.0"><b>v1.0.0</b> <span>First release</span></a></li><li><a href="#v0.9.5-RC"><b>v0.9.5-RC</b> <span>Release candidate</span></a></li></ol>
+<ol><li><a href="#v2.0.0"><b>v2.0.0</b> <span>A new foundation for Film-Juicer</span></a></li><li><a href="#v1.1.1"><b>v1.1.1</b> <span>Scanner fixes</span></a></li><li><a href="#v1.1.0"><b>v1.1.0</b> <span>New film and print profiles</span></a></li><li><a href="#v1.0.1"><b>v1.0.1</b> <span>Linux build</span></a></li><li><a href="#v1.0.0"><b>v1.0.0</b> <span>First release</span></a></li><li><a href="#v0.9.5-RC"><b>v0.9.5-RC</b> <span>Release candidate</span></a></li></ol>
 </nav>
 <div class="chapter-body">
+<article class="release" id="v2.0.0" aria-labelledby="v2.0.0-title">
+<p class="release-meta">v2.0.0 · Rendering change · <time datetime="2027-01-02">2 January 2027</time></p>
+<h2 class="release-title" id="v2.0.0-title">A new foundation for Film-Juicer</h2>
+<p>Film-Juicer 2.0.0 brings a major rewrite in Rust, a new DIR model, Film Push/Pull (beta) and Grain v2 (beta). Final RGB is no longer clipped by default.</p>
+<h3 id="v2.0.0-before-updating">Before updating</h3>
+<p>Save a copy of the project. The new DIR model gives less saturated colour by default. Raise <strong>Amount</strong> in <strong>DIR couplers</strong> to bring an existing grade closer to its previous saturation. Results vary by stock.</p>
+<p>Enable <strong>Clip output</strong> if later nodes depend on the 0–1 limit. The <a href="https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0">full release notes</a> cover scan routes, custom DIR strengths, keyframes and renamed controls.</p>
+<p><strong>Reversal (slide) film rendering is currently poor.</strong> See the <a href="../manual/process.html#reversal-slide-film">recommended settings for reversal film</a>.</p>
+<h3 id="v2.0.0-grading-controls">Grading controls</h3>
+<p><a href="../manual/process.html#film-push-pull">Film Push/Pull</a> adjusts development on 17 stocks. <a href="../manual/process.html#grain-v2-beta">Grain v2</a> covers all 20 films. Legacy remains the default.</p>
+<p>Advanced Halation adds per-channel control of scatter and reflections. Highlight Reconstruction also works with halation off. Print controls now include shadow and highlight compensation and coloured preflash.</p>
+<p><a href="../manual/colour.html">Colour management</a> covers the six new inputs and ACEScct output. Athanor joins the <a href="../manual/process.html#spectral-exposure">spectral upsampling methods</a>.</p>
+<h3 id="v2.0.0-the-move-to-rust">The move to Rust</h3>
+<p>The photographic model and OpenFX integration have been rewritten in Rust. The model can now be developed and tested independently of Resolve and CUDA.</p>
+<p>Rendering remains in C++ and CUDA, with substantial changes to memory management and performance. Hardware requirements remain unchanged.</p>
+<p class="release-needs">Needs an NVIDIA Turing GPU or newer and a driver that supports CUDA 13.2. The Linux bundle needs glibc 2.39 or newer.</p>
+<ul class="download-list">
+<li><a class="download-button download-button-filled" href="https://github.com/oldandangry/Film-Juicer/releases/download/v2.0.0/Juicer-Setup-2.0.0.exe"><span><span class="download-name">Download for Windows</span> <span class="download-file">Windows 10 or 11 · installer</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
+<li><a class="download-button" href="https://github.com/oldandangry/Film-Juicer/releases/download/v2.0.0/Film-Juicer-Linux-2.0.0-x86-64.tar.gz"><span><span class="download-name">Download for Linux</span> <span class="download-file">x86-64 · .tar.gz · glibc 2.39+</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
+</ul>
+<p class="release-links"><a href="https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0">All files on GitHub</a></p>
+</article>
 <article class="release" id="v1.1.1" aria-labelledby="v1.1.1-title">
 <p class="release-meta">v1.1.1 · Maintenance · <time datetime="2026-09-25">25 September 2026</time></p>
 <h2 class="release-title" id="v1.1.1-title">Scanner fixes</h2>
@@ -49,11 +71,7 @@
 <li>Added guides for building on Windows and Linux and for installing on Linux.</li>
 </ul>
 <p class="release-needs">Needs an NVIDIA Turing GPU or newer and a driver that supports CUDA 13.2. The Linux bundle needs glibc 2.38 or newer.</p>
-<ul class="download-list">
-<li><a class="download-button download-button-filled" href="https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/Juicer-Setup-1.1.1.exe"><span><span class="download-name">Download for Windows</span> <span class="download-file">Windows 10 or 11 · installer</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
-<li><a class="download-button" href="https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/juicer-Linux-v1.1.1-x86-64.tar.gz"><span><span class="download-name">Download for Linux</span> <span class="download-file">x86-64 · .tar.gz · glibc 2.38+</span></span><svg width="16" height="18" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a></li>
-</ul>
-<p class="release-links"><a href="https://github.com/oldandangry/Film-Juicer/releases/tag/v1.1.1">All files on GitHub</a></p>
+<p class="release-links"><a href="https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/Juicer-Setup-1.1.1.exe">Windows installer</a> · <a href="https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/juicer-Linux-v1.1.1-x86-64.tar.gz">Linux bundle</a> · <a href="https://github.com/oldandangry/Film-Juicer/releases/tag/v1.1.1">All files on GitHub</a></p>
 </article>
 <article class="release" id="v1.1.0" aria-labelledby="v1.1.0-title">
 <p class="release-meta">v1.1.0 · Rendering change · <time datetime="2026-09-22">22 September 2026</time></p>
@@ -111,7 +129,7 @@
 <a class="site-nav-link" href="../manual/index.html">Manual</a>
 <a class="site-nav-link" href="../stocks/index.html">Stocks</a>
 <a class="site-nav-link" href="../releases/index.html" aria-current="page">Releases</a>
-<a class="site-nav-link" href="https://github.com/oldandangry/Film-Juicer/tree/16daf75c355cb47e6715b21b66e92f81f88ad259">Source code</a>
+<a class="site-nav-link" href="https://github.com/oldandangry/Film-Juicer/tree/8591cee1f12ce364e9a9bfc7ae86148c0544dd90">Source code</a>
 <a class="site-nav-link" href="../index.html#download">Download</a>
 </nav>
 <div class="site-licences">

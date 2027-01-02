@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install and first grade · Manual · Film-Juicer</title>
-<meta name="description" content="Install the plug-in on Windows or Linux, then make a first grade with a shot you know well.">
+<meta name="description" content="Installation on Windows and Linux, colour management in Resolve and the relationship between camera exposure and print balance.">
 <link rel="icon" href="../assets/icon.svg?v=02fb7d2d04701218" type="image/svg+xml">
 <link rel="preload" href="../assets/fonts/Jost-Variable.ttf?v=6343b70971000b04" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="../assets/css/site.css?v=bc56d4e54c64aaad">
+<link rel="stylesheet" href="../assets/css/site.css?v=1826eaf00b0278e7">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -21,7 +21,7 @@
 <a class="site-nav-link" href="../manual/index.html" aria-current="true">Manual</a>
 <a class="site-nav-link" href="../stocks/index.html">Stocks</a>
 <a class="site-nav-link" href="../releases/index.html">Releases</a>
-<a class="site-source" href="https://github.com/oldandangry/Film-Juicer/tree/16daf75c355cb47e6715b21b66e92f81f88ad259" aria-label="Source code on GitHub"><svg width="20" height="14" viewBox="0 0 20 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M6 1 1 7l5 6M14 1l5 6-5 6M11.5 1 8.5 13"/></svg></a>
+<a class="site-source" href="https://github.com/oldandangry/Film-Juicer/tree/8591cee1f12ce364e9a9bfc7ae86148c0544dd90" aria-label="Source code on GitHub"><svg width="20" height="14" viewBox="0 0 20 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M6 1 1 7l5 6M14 1l5 6-5 6M11.5 1 8.5 13"/></svg></a>
 </nav>
 <a class="site-download" href="../index.html#download" aria-label="Download"><span class="site-download-text">Download</span><svg width="14" height="16" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a>
 </header>
@@ -29,7 +29,7 @@
 <header class="chapter-head chapter-head-inner">
 <p class="kicker"><span class="marker" aria-hidden="true"></span>Manual / Chapter 01</p>
 <h1 class="chapter-title" id="page-title">Install and first grade</h1>
-<p class="chapter-lede">Install the plug-in on Windows or Linux, then make a first grade with a shot you know well.</p>
+<p class="chapter-lede">Installation on Windows and Linux, colour management in Resolve and the relationship between camera exposure and print balance.</p>
 </header>
 <div class="chapter-layout">
 <nav class="chapter-index" aria-labelledby="chapter-index-title" data-chapter-index>
@@ -43,23 +43,24 @@
 <li>DaVinci Resolve, set to use CUDA for GPU processing.</li>
 <li>An NVIDIA Turing GPU (GeForce GTX 16 or RTX 20 series) or newer, with a driver that supports CUDA 13.2.</li>
 </ul>
-<p>Film-Juicer 1.1.1 includes the CUDA runtime. No toolkit is needed. The examples use development build 2.0.0. Some controls differ.</p>
+<p>Film-Juicer 2.0.0 includes the CUDA runtime. You don't need the CUDA Toolkit.</p>
+<p>Upgrading from 1.1.1? Save a copy of your project and review the <a href="../releases/index.html#v2.0.0">changes to existing grades</a> before updating.</p>
 <aside class="warning" aria-labelledby="warning-01-1">
-<p class="warning-label" id="warning-01-1">Warning / GPU</p>
-<p class="warning-text">Film-Juicer runs only on NVIDIA GPUs. Set DaVinci Resolve to CUDA GPU processing before you add <strong>Juicer</strong> to a node.</p>
+<p class="warning-label" id="warning-01-1">Warning / CUDA processing</p>
+<p class="warning-text">Set Resolve to CUDA processing before adding <strong>Juicer</strong> to a node. With another GPU processing mode, Resolve can report a completed export even though Film-Juicer could not render.</p>
 </aside>
 <h2 id="windows">Windows</h2>
 <ol>
-<li>Download <a href="https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/Juicer-Setup-1.1.1.exe"><strong>Juicer-Setup-1.1.1.exe</strong></a>.</li>
+<li>Download <a href="https://github.com/oldandangry/Film-Juicer/releases/download/v2.0.0/Juicer-Setup-2.0.0.exe"><strong>Juicer-Setup-2.0.0.exe</strong></a>.</li>
 <li>Close Resolve and run the installer.</li>
 <li>Restart Resolve and find <strong>Juicer</strong> under <strong>OpenFX → Negative-juice</strong>.</li>
 </ol>
 <h2 id="linux">Linux</h2>
-<p>Download <a href="https://github.com/oldandangry/Film-Juicer/releases/download/v1.1.1/juicer-Linux-v1.1.1-x86-64.tar.gz"><strong>juicer-Linux-v1.1.1-x86-64.tar.gz</strong></a>. Choose the bundle under <strong>Assets</strong> on the <a href="https://github.com/oldandangry/Film-Juicer/releases/tag/v1.1.1">release page</a>, not GitHub's source-code archives.</p>
-<p>The v1.1.1 bundle needs glibc 2.38 or newer and an NVIDIA driver that supports CUDA 13.2. NVIDIA lists driver 595.45.04 for that version in its <a href="https://docs.nvidia.com/cuda/archive/13.2.0/cuda-toolkit-release-notes/index.html">CUDA 13.2 release notes</a>.</p>
+<p>Download <a href="https://github.com/oldandangry/Film-Juicer/releases/download/v2.0.0/Film-Juicer-Linux-2.0.0-x86-64.tar.gz"><strong>Film-Juicer-Linux-2.0.0-x86-64.tar.gz</strong></a>. Choose the bundle under <strong>Assets</strong> on the <a href="https://github.com/oldandangry/Film-Juicer/releases/tag/v2.0.0">release page</a>, not GitHub's source-code archives.</p>
+<p>The v2.0.0 bundle needs glibc 2.39 or newer and an NVIDIA driver that supports CUDA 13.2. NVIDIA lists driver 595.45.04 for that version in its <a href="https://docs.nvidia.com/cuda/archive/13.2.0/cuda-toolkit-release-notes/index.html">CUDA 13.2 release notes</a>.</p>
 <p>Film-Juicer has been reported working in Resolve on Arch and CachyOS. Other distributions have not been widely tested.</p>
-<p>Close Resolve. When updating, first move the old <code>juicer.ofx.bundle</code> out of the OFX search directories: copying over it keeps files the new release no longer ships. Then, in a terminal opened in the folder that holds the download, run:</p>
-<pre class="code"><code>tar -xzf juicer-Linux-v1.1.1-x86-64.tar.gz
+<p>Close Resolve and move any previous <code>juicer.ofx.bundle</code> out of the OpenFX search paths. Copying over it leaves obsolete files behind. Place the archive in an empty directory and run the following commands there to install the complete bundle.</p>
+<pre class="code"><code>tar -xzf Film-Juicer-Linux-2.0.0-x86-64.tar.gz
 sudo mkdir -p /usr/OFX/Plugins/
 sudo cp -a juicer.ofx.bundle /usr/OFX/Plugins/</code></pre>
 <p>Restart Resolve and find <strong>Juicer</strong> under <strong>OpenFX → Negative-juice</strong>.</p>
@@ -68,18 +69,14 @@ sudo cp -a juicer.ofx.bundle /usr/OFX/Plugins/</code></pre>
 <pre class="code"><code>nvidia-smi
 getconf GNU_LIBC_VERSION
 ldd /usr/OFX/Plugins/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx</code></pre>
-<p>Look for missing libraries or a <code>GLIBC_… not found</code> message, and confirm that Resolve is using CUDA. The driver library is loaded at runtime, so it does not appear in the <code>ldd</code> listing. If your glibc is older than 2.38, you need a newer distribution or your own build of the plug-in.</p>
+<p>Look for missing libraries or a <code>GLIBC_… not found</code> message, and confirm that Resolve is using CUDA. The driver library is loaded at runtime, so it does not appear in the <code>ldd</code> listing. If your glibc is older than 2.39, you need a newer distribution or your own build of the plug-in.</p>
 <h2 id="first-grade">First grade</h2>
-<p>Start with an ungraded shot that you know well, ideally one with a face and some bright highlights.</p>
-<ol>
-<li>Prepare a scene-linear signal and set <strong>Input color space</strong> to match its primaries. Leave <strong>Decode input CCTF</strong> off when the input is already linear. <a href="colour.html#input">Colour management</a> lists the supported encodings.</li>
-<li>Choose a <strong>Film stock</strong>. For a negative film, choose the <strong>Print paper</strong> too: the film's page in <a href="../stocks/index.html">Stocks</a> suggests one. The defaults are <a href="../stocks/kodak_portra_400.html">Kodak Portra 400</a> and <a href="../stocks/kodak_portra_endura.html">Kodak Professional Portra Endura</a>.</li>
-<li>Set capture exposure with <strong>Exposure Compensation Ev</strong>. <strong>Camera auto exposure</strong> is on by default and follows changes in the image. Turn it off to set the exposure by hand.</li>
-<li>Balance the print with <strong>Print exposure</strong> and the enlarger Y, M and C offsets.</li>
-<li>Set <strong>Output color space</strong> and <strong>Apply output CCTF</strong> for the signal your next node expects. The default output is encoded sRGB, so change it if you return to a different working space.</li>
-<li>Once colour and tone are in place, set the film format and refine grain, diffusion, halation and scanner finishing.</li>
-</ol>
-<p>Get the exposure, print balance and colour management right before you add grain, dust or scratches.</p>
+<h3 id="colour-management">Colour management</h3>
+<p>Match the input to the signal at the node and the output to the next operation. The default output is encoded sRGB. <a href="colour.html#input">Colour management</a> covers camera log, DWG/Intermediate and ACES workflows.</p>
+<h3 id="exposure-and-printing">Exposure and printing</h3>
+<p>The default combination is <a href="../stocks/kodak_portra_400.html">Kodak Portra 400</a> printed onto <a href="../stocks/kodak_portra_endura.html">Kodak Professional Portra Endura</a>. Each negative's <a href="../stocks/index.html">stock sheet</a> shows the print material used for its reference scenes.</p>
+<p>For footage already balanced upstream, disable <strong>Auto exposure (camera)</strong>. Use <strong>Camera offset (EV)</strong> to place tones on the film's curves. On a print route, <strong>Print exposure (×)</strong> and the enlarger's Y, M and C offsets set print exposure and colour. See <a href="process.html#printing">Printing</a> for automatic compensation and scan routes.</p>
+<p>Set the <a href="process.html#grain-format-and-physical-artifacts">film format</a> before adjusting grain, diffusion and halation.</p>
 <nav class="chapter-foot" aria-label="Chapters"><a class="chapter-step" href="index.html">← Return to the manual</a><a class="chapter-step" href="process.html" rel="next">Next: The photographic process →</a></nav>
 </article>
 </div>
@@ -90,7 +87,7 @@ ldd /usr/OFX/Plugins/juicer.ofx.bundle/Contents/Linux-x86-64/juicer.ofx</code></
 <a class="site-nav-link" href="../manual/index.html" aria-current="true">Manual</a>
 <a class="site-nav-link" href="../stocks/index.html">Stocks</a>
 <a class="site-nav-link" href="../releases/index.html">Releases</a>
-<a class="site-nav-link" href="https://github.com/oldandangry/Film-Juicer/tree/16daf75c355cb47e6715b21b66e92f81f88ad259">Source code</a>
+<a class="site-nav-link" href="https://github.com/oldandangry/Film-Juicer/tree/8591cee1f12ce364e9a9bfc7ae86148c0544dd90">Source code</a>
 <a class="site-nav-link" href="../index.html#download">Download</a>
 </nav>
 <div class="site-licences">

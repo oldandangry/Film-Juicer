@@ -2444,6 +2444,17 @@ main:has(.chapter-head-inner) {
   background: #ffffff;
 }
 
+.reversal-notice {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  font-size: 1rem;
+  line-height: 1.45;
+}
+
+.sheet .reversal-notice {
+  margin-top: 1rem;
+}
+
 .note-label,
 .warning-label {
   margin: 0 0 0.5rem;

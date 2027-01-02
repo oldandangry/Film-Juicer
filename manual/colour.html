@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Colour management · Manual · Film-Juicer</title>
-<meta name="description" content="Film-Juicer needs to know what the incoming RGB values mean, and what the next node expects back.">
+<meta name="description" content="Input decoding, timeline colour spaces and the range of RGB values passed to the next node.">
 <link rel="icon" href="../assets/icon.svg?v=02fb7d2d04701218" type="image/svg+xml">
 <link rel="preload" href="../assets/fonts/Jost-Variable.ttf?v=6343b70971000b04" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="../assets/css/site.css?v=bc56d4e54c64aaad">
+<link rel="stylesheet" href="../assets/css/site.css?v=1826eaf00b0278e7">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -21,7 +21,7 @@
 <a class="site-nav-link" href="../manual/index.html" aria-current="true">Manual</a>
 <a class="site-nav-link" href="../stocks/index.html">Stocks</a>
 <a class="site-nav-link" href="../releases/index.html">Releases</a>
-<a class="site-source" href="https://github.com/oldandangry/Film-Juicer/tree/16daf75c355cb47e6715b21b66e92f81f88ad259" aria-label="Source code on GitHub"><svg width="20" height="14" viewBox="0 0 20 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M6 1 1 7l5 6M14 1l5 6-5 6M11.5 1 8.5 13"/></svg></a>
+<a class="site-source" href="https://github.com/oldandangry/Film-Juicer/tree/8591cee1f12ce364e9a9bfc7ae86148c0544dd90" aria-label="Source code on GitHub"><svg width="20" height="14" viewBox="0 0 20 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M6 1 1 7l5 6M14 1l5 6-5 6M11.5 1 8.5 13"/></svg></a>
 </nav>
 <a class="site-download" href="../index.html#download" aria-label="Download"><span class="site-download-text">Download</span><svg width="14" height="16" viewBox="0 0 16 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 1v12M3 8l5 5 5-5M1 17h14"/></svg></a>
 </header>
@@ -29,64 +29,144 @@
 <header class="chapter-head chapter-head-inner">
 <p class="kicker"><span class="marker" aria-hidden="true"></span>Manual / Chapter 03</p>
 <h1 class="chapter-title" id="page-title">Colour management</h1>
-<p class="chapter-lede">Film-Juicer needs to know what the incoming RGB values mean, and what the next node expects back.</p>
+<p class="chapter-lede">Input decoding, timeline colour spaces and the range of RGB values passed to the next node.</p>
 </header>
 <div class="chapter-layout">
 <nav class="chapter-index" aria-labelledby="chapter-index-title" data-chapter-index>
 <p class="chapter-index-title" id="chapter-index-title">In this chapter</p>
-<ol><li><a href="#input"><b>01</b> Input</a></li><li><a href="#working-in-dwg-and-davinci-intermediate"><b>02</b> Working in DWG and DaVinci Intermediate</a></li><li><a href="#output-and-range"><b>03</b> Output and range</a></li></ol>
+<ol><li><a href="#input"><b>01</b> Input</a></li><li><a href="#working-in-dwg-and-davinci-intermediate"><b>02</b> Working in DWG and DaVinci Intermediate</a></li><li><a href="#working-in-aces"><b>03</b> Working in ACES</a></li><li><a href="#output-and-range"><b>04</b> Output and range</a></li></ol>
 </nav>
 <article class="chapter-body" aria-labelledby="page-title">
 <h2 id="input">Input</h2>
-<p>Film-Juicer expects scene-linear light, so both the gamut and the encoding of the input have to be right. DaVinci Intermediate and ACEScct are log encodings, and selecting DWG or ACES primaries does not decode them. In the controls, <strong>CCTF</strong> means <em>colour component transfer function</em>: the encoding or decoding applied to each RGB channel.</p>
+<p><strong>Input color space</strong> selects the primaries. <strong>Decode input CCTF</strong> applies the decoding curve for that entry. CCTF stands for colour component transfer function. Decoding is off by default and retains its setting when you change the menu.</p>
+<p>Match the signal reaching the node. If Resolve has already transformed S-Log3 footage to DWG/Intermediate, use the DWG/Intermediate entry. The Sony entry applies when the node receives S-Gamut3.Cine / S-Log3.</p>
 <div class="table-scroll" tabindex="0" role="region" aria-labelledby="input">
 <table>
 <thead>
 <tr>
 <th scope="col">Input color space</th>
-<th scope="col">Decode input CCTF off</th>
-<th scope="col">Decode input CCTF on</th>
+<th scope="col">Decoding on</th>
+<th scope="col">Decoding off</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <th scope="row">DaVinci Wide Gamut</th>
-<td data-label="Decode input CCTF off">Linear DWG</td>
-<td data-label="Decode input CCTF on">No additional decoding</td>
+<td data-label="Decoding on">Linear DWG</td>
+<td data-label="Decoding off">Linear DWG</td>
 </tr>
 <tr>
 <th scope="row">ITU-R BT.2020</th>
-<td data-label="Decode input CCTF off">Linear BT.2020</td>
-<td data-label="Decode input CCTF on">BT.2020 transfer-function decoding</td>
+<td data-label="Decoding on">BT.2020 camera curve</td>
+<td data-label="Decoding off">Linear BT.2020</td>
 </tr>
 <tr>
 <th scope="row">ACES2065-1</th>
-<td data-label="Decode input CCTF off">Linear ACES AP0</td>
-<td data-label="Decode input CCTF on">No additional decoding</td>
+<td data-label="Decoding on">Linear AP0</td>
+<td data-label="Decoding off">Linear AP0</td>
 </tr>
 <tr>
 <th scope="row">sRGB / Rec.709</th>
-<td data-label="Decode input CCTF off">Linear sRGB/Rec.709 primaries</td>
-<td data-label="Decode input CCTF on">sRGB transfer-function decoding</td>
+<td data-label="Decoding on">sRGB</td>
+<td data-label="Decoding off">Linear Rec.709</td>
+</tr>
+<tr>
+<th scope="row">DaVinci Wide Gamut / DaVinci Intermediate</th>
+<td data-label="Decoding on">DaVinci Intermediate</td>
+<td data-label="Decoding off">Linear DWG</td>
+</tr>
+<tr>
+<th scope="row">ACEScct (AP1)</th>
+<td data-label="Decoding on">ACEScct</td>
+<td data-label="Decoding off">Linear AP1 (ACEScg)</td>
+</tr>
+<tr>
+<th scope="row">Sony S-Gamut3.Cine / S-Log3</th>
+<td data-label="Decoding on">S-Log3</td>
+<td data-label="Decoding off">Linear S-Gamut3.Cine</td>
+</tr>
+<tr>
+<th scope="row">ARRI Wide Gamut 3 / LogC3 EI 800</th>
+<td data-label="Decoding on">LogC3 EI 800</td>
+<td data-label="Decoding off">Linear AWG3</td>
+</tr>
+<tr>
+<th scope="row">ARRI Wide Gamut 4 / LogC4</th>
+<td data-label="Decoding on">LogC4</td>
+<td data-label="Decoding off">Linear AWG4</td>
+</tr>
+<tr>
+<th scope="row">Rec.709 / Gamma 2.4</th>
+<td data-label="Decoding on">Gamma 2.4</td>
+<td data-label="Decoding off">Linear Rec.709</td>
 </tr>
 </tbody>
 </table>
 </div>
-<p>The combined <strong>sRGB / Rec.709</strong> label refers to their shared primaries. Its decoder uses the sRGB curve, which differs from gamma 2.4 and from the BT.709 camera encoding. Linearise other encodings in Resolve before they enter the plug-in.</p>
+<p>The two Rec.709 entries share primaries but use different curves. For BT.2020 with gamma 2.4, linearise the signal in Resolve and leave decoding off. The BT.2020 camera curve differs from gamma 2.4.</p>
+<p>For scene-referred exposure, place Film-Juicer before display rendering. Decoding a transfer curve cannot reverse earlier tone mapping. Check how a downstream look or display transform combines with the film and print response.</p>
 <h2 id="working-in-dwg-and-davinci-intermediate">Working in DWG and DaVinci Intermediate</h2>
-<p>For a node receiving DWG/Intermediate, put a Color Space Transform before Juicer from <strong>DaVinci Wide Gamut</strong> with <strong>DaVinci Intermediate</strong> gamma to <strong>DaVinci Wide Gamut</strong> with <strong>Linear</strong> gamma. Set Juicer's input to <strong>DaVinci Wide Gamut</strong>, with input decoding off.</p>
-<p>To return DWG/Intermediate, select <strong>DaVinci Wide Gamut Intermediate</strong> as the output and enable <strong>Apply output CCTF</strong>. Your downstream nodes then receive that encoding. With the checkbox off, the output uses DWG primaries with linear values instead.</p>
-<p>The same principle applies to ACES: convert the incoming encoding and primaries to a supported linear input, then make the return transform explicit. ACEScct, for example, uses AP1 primaries, while Film-Juicer's <strong>ACES2065-1</strong> entry uses AP0. Both the gamut and the encoding need to match.</p>
-<p>If your project already has a display or look transform, check how it combines with Film-Juicer.</p>
+<p>For DWG/Intermediate in and out, select <strong>DaVinci Wide Gamut / DaVinci Intermediate</strong> on input and <strong>DaVinci Wide Gamut Intermediate</strong> on output. Enable both CCTF switches. No upstream conversion to linear DWG is required.</p>
+<p>If an upstream transform already supplies linear DWG, select <strong>DaVinci Wide Gamut</strong> and leave decoding off.</p>
+<h2 id="working-in-aces">Working in ACES</h2>
+<p>For ACEScct in and out, select <strong>ACEScct (AP1)</strong> in both menus and enable both CCTF switches. For ACEScg, use the same menus and disable decoding on a linear input or encoding on a linear output. <strong>ACES2065-1</strong> uses AP0 primaries.</p>
 <h2 id="output-and-range">Output and range</h2>
-<p>The output choices are sRGB, DCI-P3, Display P3, Adobe RGB (1998), BT.2020, ProPhoto RGB, ACES2065-1, DaVinci Wide Gamut Intermediate and Rec.709. <strong>Apply output CCTF</strong> enables the selected space's encoding; with it off, Film-Juicer returns linear RGB in those primaries. ACES2065-1 is linear either way.</p>
-<p><strong>Output gamut compression</strong>, on by default, brings out-of-gamut colours smoothly towards the output space before the final clip.</p>
-<p>Rec.709 output uses gamma 2.4, even though the input's combined sRGB / Rec.709 entry decodes sRGB. Keep that difference in mind if you send an encoded image through the plug-in.</p>
-<aside class="note" aria-labelledby="note-03-1">
-<p class="note-label" id="note-03-1">Note / Output range</p>
-<p class="note-text">Output is always clipped to 0–1, even with <strong>Apply output CCTF</strong> off. Later nodes cannot recover highlights or colours that were clipped here.</p>
-</aside>
-<p>Decoding a display-encoded image removes its transfer function; it cannot undo a tone map or recover scene information already lost upstream. For scene-based exposure work, feed Film-Juicer the image before those operations.</p>
+<p><strong>Output color space</strong> sets the primaries. <strong>Apply output CCTF</strong> is on by default and applies the curve below. Disable it for linear RGB in the selected primaries. The default output is encoded sRGB.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-labelledby="output-and-range">
+<table>
+<thead>
+<tr>
+<th scope="col">Output color space</th>
+<th scope="col">Encoding</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">sRGB</th>
+<td data-label="Encoding">sRGB</td>
+</tr>
+<tr>
+<th scope="row">DCI-P3</th>
+<td data-label="Encoding">Gamma 2.6</td>
+</tr>
+<tr>
+<th scope="row">Display P3</th>
+<td data-label="Encoding">sRGB</td>
+</tr>
+<tr>
+<th scope="row">Adobe RGB (1998)</th>
+<td data-label="Encoding">Gamma approximately 2.2</td>
+</tr>
+<tr>
+<th scope="row">ITU-R BT.2020</th>
+<td data-label="Encoding">BT.2020 camera curve</td>
+</tr>
+<tr>
+<th scope="row">ProPhoto RGB</th>
+<td data-label="Encoding">Gamma 1.8 with a linear toe</td>
+</tr>
+<tr>
+<th scope="row">ACES2065-1</th>
+<td data-label="Encoding">Linear AP0 with either setting</td>
+</tr>
+<tr>
+<th scope="row">DaVinci Wide Gamut Intermediate</th>
+<td data-label="Encoding">DaVinci Intermediate</td>
+</tr>
+<tr>
+<th scope="row">Rec. 709</th>
+<td data-label="Encoding">Gamma 2.4</td>
+</tr>
+<tr>
+<th scope="row">ACEScct (AP1)</th>
+<td data-label="Encoding">ACEScct</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>Clip output</strong> is independent of encoding and always available. It defaults to off. Enable it to limit final RGB to 0–1 after any encoding. Alpha is unaffected.</p>
+<p>With clipping off, both linear and encoded output can carry values outside 0–1. The numbers depend on the curve. A linear value above 1.0 can encode below 1.0 in a log space. Choose the encoding the next node expects.</p>
+<p><strong>Output gamut compression</strong> is on by default. It softens bright highlights and reduces chroma near the gamut boundary before scanner optics. <strong>Scanner black correction</strong> and <strong>Scanner white correction</strong> can also restrict the range. Sharpening can introduce values outside 0–1 later. Disabling clipping cannot recover detail lost earlier.</p>
 <nav class="chapter-foot" aria-label="Chapters"><a class="chapter-step" href="index.html">← Return to the manual</a><a class="chapter-step" href="status.html" rel="next">Next: Performance and project status →</a></nav>
 </article>
 </div>
@@ -97,7 +177,7 @@
 <a class="site-nav-link" href="../manual/index.html" aria-current="true">Manual</a>
 <a class="site-nav-link" href="../stocks/index.html">Stocks</a>
 <a class="site-nav-link" href="../releases/index.html">Releases</a>
-<a class="site-nav-link" href="https://github.com/oldandangry/Film-Juicer/tree/16daf75c355cb47e6715b21b66e92f81f88ad259">Source code</a>
+<a class="site-nav-link" href="https://github.com/oldandangry/Film-Juicer/tree/8591cee1f12ce364e9a9bfc7ae86148c0544dd90">Source code</a>
 <a class="site-nav-link" href="../index.html#download">Download</a>
 </nav>
 <div class="site-licences">
